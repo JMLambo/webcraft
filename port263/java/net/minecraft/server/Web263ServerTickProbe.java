@@ -87,7 +87,10 @@ public final class Web263ServerTickProbe {
 		}
 	}
 
+	public static int totalSent;
+
 	public static void chunkSent() {
+		totalSent++;
 		if (enabled) {
 			chunksSent++;
 		}

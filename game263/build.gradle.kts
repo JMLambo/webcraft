@@ -243,6 +243,16 @@ tasks.register<Jar>("flippedJar") {
 		exclude("net/minecraft/network/CipherBase.class")
 		exclude("net/minecraft/util/worldupdate/WorldUpgrader.class")
 		exclude("net/minecraft/util/worldupdate/WorldUpgrader$*.class")
+		exclude("net/minecraft/world/level/block/state/BlockBehaviour.class")
+		exclude("net/minecraft/world/level/block/state/BlockBehaviour$*.class")
+		exclude("net/minecraft/advancements/triggers/Criterion.class")
+		exclude("net/minecraft/advancements/triggers/Criterion$*.class")
+		exclude("net/minecraft/client/gui/font/FontSet.class")
+		exclude("net/minecraft/client/gui/font/FontSet$*.class")
+		exclude("net/minecraft/client/gui/font/FontManager.class")
+		exclude("net/minecraft/client/gui/font/FontManager$*.class")
+		exclude("net/minecraft/client/gui/font/providers/UnihexProvider.class")
+		exclude("net/minecraft/client/gui/font/providers/UnihexProvider$*.class")
 	}
 	archiveBaseName.set(if (reconstructedJar == null) "game263-flipped" else "game263-reconstructed-flipped")
 	entryCompression = ZipEntryCompression.STORED

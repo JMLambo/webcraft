@@ -26,6 +26,11 @@
     "insert": "Executor"
   },
   {
+    "start": 2660,
+    "delete": 0,
+    "insert": "   /**\n    * Tune switch \"terrainAbsTranslucent\": translucent index buffers go up as 32-bit indices with the section's\n    * base vertex already added, so their draws need no base vertex (WebGL has none: GlApi emulates it by\n    * re-pointing every vertex attribute per draw) and runs of them can be multi-drawn in sorted order. The\n    * base vertex is known only once the section's vertex data has been uploaded, so these index buffers wait\n    * here and are converted between the translucent vertex and index uploads. GlApi.init turns it on (WebGL only:\n    * WebGPU has a native base vertex): costs up to twice the translucent index memory (about 1 MB at render distance\n    * 8), saves about 8% of frame CPU with terrainMultiDraw.\n    */\n   public static volatile boolean web263AbsoluteTranslucent;\n   private final java.util.IdentityHashMap<CompiledSectionMesh, SectionRenderDispatcher.Web263PendingIndices> web263PendingIndices = new java.util.IdentityHashMap<>();\n"
+  },
+  {
     "start": 2708,
     "delete": 0,
     "insert": "net.minecraft."
@@ -104,9 +109,50 @@
     "insert": "         if (Web263MeshOffload.saturated()) {\n            Web263MeshOffload.park(this::web263Rearm);\n            return;\n         }\n\n"
   },
   {
+    "start": 6913,
+    "delete": 0,
+    "insert": [
+      "            if (!this.web263PendingIndices.isEmpty() && buffers == this.chunkUberBuffers.get(",
+      {
+        "copy": 21637,
+        "length": 33
+      },
+      "\n               this.web263StagePendingIndices(buffers);\n            }\n\n"
+    ]
+  },
+  {
+    "start": 7076,
+    "delete": 0,
+    "insert": [
+      "      }\n   }\n\n   private void web263DeferIndices(\n      final CompiledSectionMesh key,\n      final com.mojang.renderpearl.api.pipeline.IndexType indexType,\n      final ByteBuffer indexBuffer,\n      final UploadCallback<CompiledSectionMesh> callback\n   ) {\n      ByteBuffer copy = org.lwjgl.system.MemoryUtil.memAlloc(indexBuffer.remaining()).order(java.nio.ByteOrder.LITTLE_ENDIAN);\n      org.lwjgl.system.MemoryUtil.memCopy(indexBuffer, copy);\n      SectionRenderDispatcher.Web263PendingIndices old = this.web263PendingIndices.put(key, new SectionRenderDispatcher.Web263PendingIndices(copy, indexType, callback));\n      if (old != null) {\n         org.lwjgl.system.MemoryUtil.memFree(old.relative());\n      }\n   }\n\n   private void web263DropPendingIndices(final CompiledSectionMesh key) {\n      SectionRenderDispatcher.Web263PendingIndices old = this.web263PendingIndices.remove(key);\n      if (old != null) {\n         org.lwjgl.system.MemoryUtil.memFree(old.relative());\n      }\n   }\n\n   /** Converts the waiting translucent index buffers whose vertex data is uploaded, and stages them. */\n   private void web263StagePendingIndices(final SectionRenderDispatcher.SectionUberBuffers buffers) {\n      int vertexSize = ChunkSectionLayer.TRANSLUCENT",
+      {
+        "copy": 3543,
+        "length": 42
+      },
+      ".getVertexSize();\n      java.util.Iterator<Entry<CompiledSectionMesh, SectionRenderDispatcher.Web263PendingIndices>> iterator = this.web263PendingIndices.entrySet().iterator();\n\n      while (iterator.hasNext()) {\n         Entry<CompiledSectionMesh, SectionRenderDispatcher.Web263PendingIndices> entry = iterator.next();\n         Allocation vertexSlice = buffers.vertexBuffer.getAllocation(entry.getKey());\n         if (vertexSlice == null) {\n            continue;\n         }\n\n         SectionRenderDispatcher.Web263PendingIndices pending = entry.getValue();\n         int base = (int)(vertexSlice.getOffsetFromHeap() / vertexSize);\n         ByteBuffer relative = pending.relative();\n         int count = relative.remaining() / pending.indexType().bytes;\n         ByteBuffer absolute = org.lwjgl.system.MemoryUtil.memAlloc(count * 4).order(java.nio.ByteOrder.LITTLE_ENDIAN);\n         if (pending.indexType() == com.mojang.renderpearl.api.pipeline.IndexType.SHORT) {\n            for (int i = 0; i < count; i++) {\n               absolute.putInt(i * 4, (relative.getShort(i * 2) & 0xFFFF) + base);\n            }\n         } else {\n            for (int i = 0; i < count; i++) {\n               absolute.putInt(i * 4, relative.getInt(i * 4) + base);\n            }\n         }\n\n         UploadCallback<CompiledSectionMesh> callback = pending.callback();\n         boolean staged = buffers.indexBuffer.addAllocation(entry.getKey(), mesh -> {\n            mesh.web263AbsoluteIndices = true;\n            callback.bufferHasBeenUploaded(mesh);\n         }, absolute);\n         org.lwjgl.system.MemoryUtil.memFree(absolute);\n         if (!staged) {\n            break;\n         }\n\n         org.lwjgl.system.MemoryUtil.memFree(relative);\n         iterator.remove();\n"
+    ]
+  },
+  {
+    "start": 7766,
+    "delete": 0,
+    "insert": "         for (SectionRenderDispatcher.Web263PendingIndices pending : this.web263PendingIndices.values()) {\n            org.lwjgl.system.MemoryUtil.memFree(pending.relative());\n         }\n\n         this.web263PendingIndices.clear();\n"
+  },
+  {
     "start": 8326,
     "delete": 0,
     "insert": "      public int visibleStamp;\n"
+  },
+  {
+    "start": 13421,
+    "delete": 0,
+    "insert": [
+      "\n         if (oldMesh",
+      {
+        "copy": 10863,
+        "length": 32
+      },
+      "compiled && !SectionRenderDispatcher.this.web263PendingIndices.isEmpty()) {\n            SectionRenderDispatcher.this.web263DropPendingIndices(compiled);\n         }\n"
+    ]
   },
   {
     "start": 13547,
@@ -117,6 +163,32 @@
     "start": 13561,
     "delete": 10,
     "insert": "minecraft.client.renderer.Web263Culling.createDistanceSorting"
+  },
+  {
+    "start": 16140,
+    "delete": 0,
+    "insert": [
+      "if (layer == ChunkSectionLayer.TRANSLUCENT && SectionRenderDispatcher.web263AbsoluteTranslucent) {\n                     SectionRenderDispatcher.this.web263DeferIndices(key, draw.indexType(), indexBuffer, callback);\n                  } else {\n                     if (layer == ChunkSectionLayer.TRANSLUCENT && !SectionRenderDispatcher.this.web263PendingIndices.isEmpty()) {\n                        SectionRenderDispatcher.this.web263DropPendingIndices(key);\n                     }\n\n                     if (layer == ChunkSectionLayer.TRANSLUCENT && key.web263AbsoluteIndices) {\n                        ",
+      {
+        "copy": 16140,
+        "length": 57
+      },
+      "mesh -> {\n                           mesh.web263AbsoluteIndices = false;\n                           callback.bufferHasBeenUploaded(mesh);\n                        }, indexBuffer)",
+      {
+        "copy": 22640,
+        "length": 56
+      }
+    ]
+  },
+  {
+    "start": 16220,
+    "delete": 0,
+    "insert": [
+      {
+        "copy": 23697,
+        "length": 43
+      }
+    ]
   },
   {
     "start": 16697,
@@ -309,5 +381,22 @@
     "start": 23254,
     "delete": 159,
     "insert": ""
+  },
+  {
+    "start": 25300,
+    "delete": 0,
+    "insert": [
+      "\n   private record Web263PendingIndices(\n      ByteBuffer relative, com.mojang.renderpearl.api.pipeline.IndexType indexType, ",
+      {
+        "copy": 15655,
+        "length": 44
+      },
+      "\n   ) {\n   "
+    ]
+  },
+  {
+    "start": 25302,
+    "delete": 0,
+    "insert": "}\n"
   }
 ]

@@ -202,6 +202,31 @@ public final class WebMemProbe {
 
 	private static double setNum(String name, double value) {
 		switch (name) {
+			// scale: render scale of the 3D scene with a pack, shader pack render target memory
+			case "renderScale":
+				return com.mojang.blaze3d.pipeline.Web263SceneScale.set(value);
+			case "packSharedAlt":
+				net.minecraft.client.web.shaderpack.ShaderPackRuntime.sharedAlt = value != 0;
+				return value != 0 ? 1 : 0;
+			case "packNativeNorm":
+				net.minecraft.client.web.shaderpack.ShaderPackRuntime.nativeNorm = value != 0;
+				return value != 0 ? 1 : 0;
+			case "packStorage":
+				net.minecraft.client.web.shaderpack.ShaderPackRuntime.exactStorage = value != 0;
+				return value != 0 ? 1 : 0;
+			// terrain: draw submission. terrainMultiDraw returns -1 once it is known that this browser cannot do it.
+			case "terrainMultiDraw":
+				net.minecraft.client.renderer.chunk.ChunkSectionsToRender.DrawSeparate.web263MultiDraw = value != 0;
+				com.mojang.renderpearl.backend.opengl.GlApi.terrainTwinsAtLink = value != 0;
+				return com.mojang.renderpearl.backend.opengl.GlApi.terrainBatchUnavailable() != 0 ? -1 : value != 0 ? 1 : 0;
+			case "terrainAbsTranslucent":
+				net.minecraft.client.renderer.chunk.SectionRenderDispatcher.web263AbsoluteTranslucent = value != 0;
+				net.minecraft.client.Minecraft.getInstance().levelRenderer.web263ResortTranslucent();
+				return value != 0 ? 1 : 0;
+			// packload: repaired shader-pack programs link in parallel
+			case "packPar":
+				net.minecraft.client.web.shaderpack.ShaderPackRuntime.parallelRepair = value != 0;
+				return value != 0 ? 1 : 0;
 			case "guiScale":
 				net.minecraft.client.Minecraft.getInstance().options.guiScale().set(Math.max(0, (int)value));
 				return net.minecraft.client.Minecraft.getInstance().options.guiScale().get();

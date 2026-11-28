@@ -72,6 +72,14 @@ public class WebMain {
 	}
 
 	public static void main(String[] args) {
+		// boot (page and server worker): ?lazyblockcache=1 builds each block state's shape cache on first use;
+		// ?lazycriterion=1 stops building an advancement criterion codec's debug name on every decode;
+		// ?lazyunifont=1 parses the unifont glyphs on first use; ?lazymodels=1 loads block and item models
+		// when a world starts loading instead of at startup
+		System.setProperty("web263.lazyBlockCache", Boolean.toString(WebWorkerTransport.queryInt("lazyblockcache", 0) == 1));
+		System.setProperty("web263.lazyCriterionName", Boolean.toString(WebWorkerTransport.queryInt("lazycriterion", 0) == 1));
+		System.setProperty("web263.lazyUnifont", Boolean.toString(WebWorkerTransport.queryInt("lazyunifont", 0) == 1));
+		System.setProperty("web263.lazyModels", Boolean.toString(WebWorkerTransport.queryInt("lazymodels", 0) == 1));
 		if (WebWorkerTransport.inWorker()) {
 			WebServerMain.main(args);
 			return;

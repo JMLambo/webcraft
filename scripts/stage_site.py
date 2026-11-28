@@ -37,7 +37,10 @@ Nothing is fetched from the network. Sounds or languages the launcher store lack
 named and left out; --download fetches them (sha1-checked) into the store from the server the
 launcher uses.
 
-Serve the result with any static server that sends .gz files as they are (no Content-Encoding):
+The engine and page files also get .br/.gz siblings (--no-precompress skips them); a server should
+send those with Content-Encoding, as serve_minecraft_web.py does, so the browser can keep the engine
+in its HTTP cache and reuse its compiled code. The shards (*.bin.gz, *.json.gz) are sent as they are
+(no Content-Encoding):
 
     python scripts/serve_minecraft_web.py --web <out> --port 8262
 """
@@ -451,6 +454,13 @@ def build(args, out, work):
         if gone:
             raise StageError("objects disappeared from the launcher store while staging: %s" % some(gone))
         stage_page(args, jar, out)
+        if not args.no_precompress:
+            # .br/.gz siblings of the engine and the page files, sent with Content-Encoding by
+            # serve_minecraft_web.py. The uncompressed 57 MB engine is too big for Chrome's HTTP cache,
+            # so without them every visit downloads it again and V8's compiled-code cache never applies
+            # (measured: warm boot to the title screen 8.9-9.5 s uncompressed, 7.4-7.9 s with .br).
+            from serve_minecraft_web import precompress
+            precompress(str(out), args.brotli_quality)
 
     print("assets:    %d files, %s (%s gzipped)" % (len(assets_index), megabytes(len(assets)),
                                                    megabytes(len(outputs["assets.bin.gz"]))))
@@ -483,6 +493,12 @@ def main():
                         help="fetch objects the launcher store lacks from the launcher's download server")
     parser.add_argument("--raw-assets", action="store_true",
                         help="also write assets.bin and assets_index.json uncompressed")
+    parser.add_argument("--no-precompress", action="store_true",
+                        help="skip the .br/.gz siblings of the engine and page files (serve_minecraft_web.py"
+                             " sends them with Content-Encoding; without them the engine is not HTTP-cached)")
+    parser.add_argument("--brotli-quality", type=int, default=9, choices=range(12), metavar="0-11",
+                        help="Brotli quality of the .br siblings (default 9; 11, for release builds, makes the"
+                             " engine about 14%% smaller and takes about 4 minutes)")
     args = parser.parse_args()
     for name in ("jar", "assets", "engine", "out", "version_json", "libraries", "shader_bake"):
         if getattr(args, name):

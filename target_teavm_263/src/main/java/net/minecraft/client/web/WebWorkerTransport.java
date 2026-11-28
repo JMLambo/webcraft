@@ -223,6 +223,8 @@ public final class WebWorkerTransport {
 			+ "self.__minecraftGenWorker = true;\n"
 			+ "self.__minecraftGenWorkers = 0;\n"
 			+ "self.__minecraftChunkTransportDebug = false;\n"
+			// The page's URL flags, as the server worker got them: a blob worker has no location.search of its own.
+			+ "self.__minecraftQuery = " + quote(pageQuery()) + ";\n"
 			+ "self.onmessage = function(e) {\n"
 			+ "  var d = e.data;\n"
 			+ "  if (!d || !d.__minecraftGenInit) return;\n"

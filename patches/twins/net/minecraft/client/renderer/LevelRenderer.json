@@ -27,24 +27,19 @@
     ]
   },
   {
-    "start": 8980,
+    "start": 8983,
     "delete": 0,
-    "insert": "   private boolean web263OcclusionUpdatedInExtract;\n"
+    "insert": "private boolean web263OcclusionUpdatedInExtract;\n   "
   },
   {
-    "start": 9067,
+    "start": 9078,
     "delete": 0,
-    "insert": "   private float[] simdFogMinX = new float[0];\n   private float[] simdFogMinY = new float[0];\n   private float[] simdFogMinZ = new float[0];\n   private float[] simdFogMaxX = new float[0];\n   private float[] simdFogMaxY = new float[0];\n   private float[] simdFogMaxZ = new float[0];\n   private int[] simdFogMask = new int[0];\n"
-  },
-  {
-    "start": 9077,
-    "delete": 0,
-    "insert": " boolean hasTemporaryGizmos;\n   private final"
+    "insert": "float[] simdFogMinX = new float[0];\n   private float[] simdFogMinY = new float[0];\n   private float[] simdFogMinZ = new float[0];\n   private float[] simdFogMaxX = new float[0];\n   private float[] simdFogMaxY = new float[0];\n   private float[] simdFogMaxZ = new float[0];\n   private int[] simdFogMask = new int[0];\n   private boolean hasTemporaryGizmos;\n   private final "
   },
   {
     "start": 9108,
-    "delete": 9,
-    "insert": "empty"
+    "delete": 15,
+    "insert": "emptyGizmos"
   },
   {
     "start": 9222,
@@ -66,22 +61,7 @@
     "start": 10928,
     "delete": 0,
     "insert": [
-      "   }\n\n   private",
-      {
-        "copy": 21341,
-        "length": 32
-      },
-      "() {\n      return",
-      {
-        "copy": 21375,
-        "length": 44
-      },
-      " && !net.minecraft.client.web.shaderpack.ShaderPacks.isActive();\n   }\n\n   private RenderTarget getOrCreateEntityOutlineTarget",
-      {
-        "copy": 57705,
-        "length": 44
-      },
-      "if (this.entityOutlineTarget == null) {\n         ",
+      "   }\n\n   private boolean useImprovedTransparency() {\n      return this.gameRenderer.useImprovedTransparency() && !net.minecraft.client.web.shaderpack.ShaderPacks.isActive();\n   }\n\n   private RenderTarget getOrCreateEntityOutlineTarget(final int width, final int height) {\n      if (this.entityOutlineTarget == null) {\n         ",
       {
         "copy": 10269,
         "length": 114
@@ -100,19 +80,15 @@
     "insert": "try {\n         "
   },
   {
-    "start": 11354,
-    "delete": 0,
+    "start": 11347,
+    "delete": 7,
     "insert": [
-      "   ",
+      "\n         ",
       {
         "copy": 21342,
         "length": 39
       },
-      {
-        "copy": 21394,
-        "length": 33
-      },
-      "   "
+      "useImprovedTransparency();\n         "
     ]
   },
   {
@@ -132,30 +108,30 @@
     ]
   },
   {
-    "start": 11456,
-    "delete": 0,
-    "insert": "   "
+    "start": 11449,
+    "delete": 7,
+    "insert": "\n         "
   },
   {
-    "start": 11497,
-    "delete": 0,
-    "insert": "   "
+    "start": 11490,
+    "delete": 7,
+    "insert": "\n         "
   },
   {
-    "start": 11539,
-    "delete": 0,
-    "insert": "   "
+    "start": 11532,
+    "delete": 7,
+    "insert": "\n         "
   },
   {
-    "start": 11610,
-    "delete": 0,
-    "insert": "   "
+    "start": 11603,
+    "delete": 7,
+    "insert": "\n         "
   },
   {
-    "start": 11645,
-    "delete": 0,
+    "start": 11638,
+    "delete": 7,
     "insert": [
-      "   ",
+      "\n         ",
       {
         "copy": 11877,
         "length": 53
@@ -164,79 +140,79 @@
     ]
   },
   {
-    "start": 11703,
-    "delete": 0,
-    "insert": "      "
+    "start": 11696,
+    "delete": 7,
+    "insert": "\n            "
   },
   {
-    "start": 11745,
-    "delete": 0,
-    "insert": "      "
+    "start": 11738,
+    "delete": 7,
+    "insert": "\n            "
   },
   {
-    "start": 11834,
-    "delete": 0,
-    "insert": "      "
+    "start": 11827,
+    "delete": 7,
+    "insert": "\n            "
   },
   {
-    "start": 11877,
-    "delete": 37,
-    "insert": "     "
+    "start": 11870,
+    "delete": 45,
+    "insert": "\n            "
   },
   {
-    "start": 12003,
-    "delete": 0,
-    "insert": "      "
+    "start": 11996,
+    "delete": 7,
+    "insert": "\n            "
   },
   {
-    "start": 12129,
-    "delete": 0,
-    "insert": "      "
+    "start": 12122,
+    "delete": 7,
+    "insert": "\n            "
   },
   {
-    "start": 12172,
-    "delete": 0,
-    "insert": "      "
+    "start": 12165,
+    "delete": 7,
+    "insert": "\n            "
   },
   {
-    "start": 12229,
-    "delete": 0,
-    "insert": "      "
+    "start": 12222,
+    "delete": 7,
+    "insert": "\n            "
   },
   {
-    "start": 12323,
-    "delete": 0,
-    "insert": "      "
+    "start": 12316,
+    "delete": 7,
+    "insert": "\n            "
   },
   {
-    "start": 12391,
-    "delete": 0,
-    "insert": "      "
+    "start": 12384,
+    "delete": 7,
+    "insert": "\n            "
   },
   {
-    "start": 12461,
-    "delete": 0,
-    "insert": "      "
+    "start": 12454,
+    "delete": 7,
+    "insert": "\n            "
   },
   {
-    "start": 12550,
-    "delete": 0,
-    "insert": "      "
+    "start": 12540,
+    "delete": 10,
+    "insert": "\n               "
   },
   {
-    "start": 12638,
-    "delete": 0,
-    "insert": "      "
+    "start": 12631,
+    "delete": 7,
+    "insert": "\n            "
   },
   {
-    "start": 12647,
-    "delete": 0,
-    "insert": "      "
+    "start": 12640,
+    "delete": 7,
+    "insert": "\n            "
   },
   {
-    "start": 12806,
-    "delete": 0,
-    "insert": "      "
+    "start": 12799,
+    "delete": 7,
+    "insert": "\n            "
   },
   {
     "start": 12810,
@@ -249,130 +225,130 @@
     "insert": ""
   },
   {
-    "start": 12866,
-    "delete": 0,
-    "insert": "      "
+    "start": 12856,
+    "delete": 10,
+    "insert": "\n               "
   },
   {
-    "start": 12959,
-    "delete": 0,
-    "insert": "      "
+    "start": 12946,
+    "delete": 13,
+    "insert": "\n                  "
   },
   {
-    "start": 13073,
-    "delete": 0,
-    "insert": "      "
+    "start": 13063,
+    "delete": 10,
+    "insert": "\n               "
   },
   {
-    "start": 13085,
-    "delete": 0,
-    "insert": "      "
+    "start": 13075,
+    "delete": 10,
+    "insert": "\n               "
   },
   {
-    "start": 13188,
-    "delete": 0,
-    "insert": "      "
+    "start": 13178,
+    "delete": 10,
+    "insert": "\n               "
   },
   {
-    "start": 13287,
-    "delete": 0,
-    "insert": "      "
+    "start": 13274,
+    "delete": 13,
+    "insert": "\n                  "
   },
   {
-    "start": 13381,
-    "delete": 0,
-    "insert": "      "
+    "start": 13371,
+    "delete": 10,
+    "insert": "\n               "
   },
   {
-    "start": 13393,
-    "delete": 0,
-    "insert": "      "
+    "start": 13383,
+    "delete": 10,
+    "insert": "\n               "
   },
   {
-    "start": 13515,
-    "delete": 0,
-    "insert": "      "
+    "start": 13505,
+    "delete": 10,
+    "insert": "\n               "
   },
   {
-    "start": 13610,
-    "delete": 0,
-    "insert": "      "
+    "start": 13597,
+    "delete": 13,
+    "insert": "\n                  "
   },
   {
-    "start": 13716,
-    "delete": 0,
-    "insert": "      "
+    "start": 13706,
+    "delete": 10,
+    "insert": "\n               "
   },
   {
-    "start": 13729,
-    "delete": 0,
-    "insert": "      "
+    "start": 13718,
+    "delete": 11,
+    "insert": "\n\n               "
   },
   {
-    "start": 13800,
-    "delete": 0,
-    "insert": "      "
+    "start": 13787,
+    "delete": 13,
+    "insert": "\n                  "
   },
   {
-    "start": 13914,
-    "delete": 0,
-    "insert": "      "
+    "start": 13904,
+    "delete": 10,
+    "insert": "\n               "
   },
   {
-    "start": 13926,
-    "delete": 0,
-    "insert": "      "
+    "start": 13915,
+    "delete": 11,
+    "insert": "\n\n               "
   },
   {
-    "start": 14018,
-    "delete": 0,
-    "insert": "      "
+    "start": 14005,
+    "delete": 13,
+    "insert": "\n                  "
   },
   {
-    "start": 14124,
-    "delete": 0,
-    "insert": "      "
+    "start": 14114,
+    "delete": 10,
+    "insert": "\n               "
   },
   {
-    "start": 14136,
-    "delete": 0,
-    "insert": "      "
+    "start": 14126,
+    "delete": 10,
+    "insert": "\n               "
   },
   {
-    "start": 14235,
-    "delete": 0,
-    "insert": "      "
+    "start": 14225,
+    "delete": 10,
+    "insert": "\n               "
   },
   {
-    "start": 14338,
-    "delete": 0,
-    "insert": "      "
+    "start": 14328,
+    "delete": 10,
+    "insert": "\n               "
   },
   {
-    "start": 14456,
-    "delete": 0,
-    "insert": "      "
+    "start": 14449,
+    "delete": 7,
+    "insert": "\n            "
   },
   {
-    "start": 14465,
-    "delete": 0,
-    "insert": "      "
+    "start": 14457,
+    "delete": 8,
+    "insert": "\n\n            "
   },
   {
-    "start": 14541,
-    "delete": 0,
-    "insert": "      "
+    "start": 14531,
+    "delete": 10,
+    "insert": "\n               "
   },
   {
-    "start": 14659,
-    "delete": 0,
-    "insert": "      "
+    "start": 14652,
+    "delete": 7,
+    "insert": "\n            "
   },
   {
-    "start": 14668,
-    "delete": 0,
+    "start": 14660,
+    "delete": 8,
     "insert": [
-      "      ",
+      "\n\n            ",
       {
         "copy": 16147,
         "length": 44
@@ -386,49 +362,49 @@
     "insert": "getOrCreateEntityOutlineTarget(screenWidth, screenHeight)"
   },
   {
-    "start": 14769,
-    "delete": 0,
-    "insert": "      }\n\n            "
+    "start": 14762,
+    "delete": 7,
+    "insert": "\n            }\n\n            "
   },
   {
-    "start": 14821,
-    "delete": 0,
-    "insert": "      "
+    "start": 14814,
+    "delete": 7,
+    "insert": "\n            "
   },
   {
-    "start": 14892,
-    "delete": 0,
-    "insert": "      "
+    "start": 14885,
+    "delete": 7,
+    "insert": "\n            "
   },
   {
-    "start": 14921,
-    "delete": 0,
-    "insert": "      "
+    "start": 14911,
+    "delete": 10,
+    "insert": "\n               "
   },
   {
-    "start": 14941,
-    "delete": 0,
-    "insert": "      "
+    "start": 14928,
+    "delete": 13,
+    "insert": "\n                  "
   },
   {
-    "start": 15023,
-    "delete": 0,
-    "insert": "      "
+    "start": 15010,
+    "delete": 13,
+    "insert": "\n                  "
   },
   {
-    "start": 15063,
-    "delete": 0,
-    "insert": "      "
+    "start": 15047,
+    "delete": 16,
+    "insert": "\n                     "
   },
   {
-    "start": 15102,
-    "delete": 0,
-    "insert": "      "
+    "start": 15086,
+    "delete": 16,
+    "insert": "\n                     "
   },
   {
-    "start": 15149,
-    "delete": 0,
-    "insert": "      "
+    "start": 15130,
+    "delete": 19,
+    "insert": "\n                        "
   },
   {
     "start": 15184,
@@ -446,35 +422,40 @@
     "insert": "\n                        "
   },
   {
-    "start": 15296,
-    "delete": 0,
-    "insert": "      "
+    "start": 15280,
+    "delete": 16,
+    "insert": "\n                     "
   },
   {
-    "start": 15308,
-    "delete": 0,
-    "insert": "      "
+    "start": 15298,
+    "delete": 10,
+    "insert": "\n               "
   },
   {
-    "start": 15316,
-    "delete": 0,
-    "insert": "      "
+    "start": 15309,
+    "delete": 7,
+    "insert": "\n            "
   },
   {
-    "start": 15325,
-    "delete": 0,
-    "insert": "      "
+    "start": 15318,
+    "delete": 7,
+    "insert": "\n            "
   },
   {
-    "start": 15357,
-    "delete": 0,
-    "insert": "      "
+    "start": 15347,
+    "delete": 10,
+    "insert": "\n               "
   },
   {
-    "start": 15412,
-    "delete": 0,
+    "start": 15405,
+    "delete": 7,
+    "insert": "\n            "
+  },
+  {
+    "start": 15413,
+    "delete": 8,
     "insert": [
-      "      }\n\n            ",
+      "\n\n            ",
       {
         "copy": 17137,
         "length": 43
@@ -489,43 +470,18 @@
         "copy": 17236,
         "length": 38
       },
-      "\n\n               ",
-      {
-        "copy": 17285,
-        "length": 5
-      },
-      "\n                  ",
+      "\n\n               try {\n                  ",
       {
         "copy": 17303,
         "length": 57
       },
-      "\n               ",
-      {
-        "copy": 17370,
-        "length": 11
-      },
-      "\n                  ",
+      "\n               } finally {\n                  ",
       {
         "copy": 17394,
         "length": 38
       },
-      "\n               ",
-      {
-        "copy": 17442,
-        "length": 1
-      },
-      "\n\n               ",
-      {
-        "copy": 17454,
-        "length": 15
-      },
-      "\n            "
+      "\n               }\n\n               profiler.pop();\n            }\n\n            "
     ]
-  },
-  {
-    "start": 15421,
-    "delete": 0,
-    "insert": "      "
   },
   {
     "start": 15447,
@@ -533,14 +489,14 @@
     "insert": "this.terrainMatrixScratch.set"
   },
   {
-    "start": 15527,
-    "delete": 0,
-    "insert": "      "
+    "start": 15520,
+    "delete": 7,
+    "insert": "\n            "
   },
   {
     "start": 15598,
-    "delete": 0,
-    "insert": "\n              "
+    "delete": 1,
+    "insert": "\n               "
   },
   {
     "start": 15660,
@@ -548,19 +504,19 @@
     "insert": "\n               && !net.minecraft.client.web.shaderpack.ShaderPacks.isActive()"
   },
   {
-    "start": 15668,
-    "delete": 0,
-    "insert": "      "
+    "start": 15661,
+    "delete": 7,
+    "insert": "\n            "
   },
   {
-    "start": 15719,
-    "delete": 0,
-    "insert": "      "
+    "start": 15712,
+    "delete": 7,
+    "insert": "\n            "
   },
   {
-    "start": 15773,
-    "delete": 0,
-    "insert": "      "
+    "start": 15763,
+    "delete": 10,
+    "insert": "\n               "
   },
   {
     "start": 15846,
@@ -573,14 +529,14 @@
     "insert": ""
   },
   {
-    "start": 15898,
-    "delete": 0,
-    "insert": "      "
+    "start": 15891,
+    "delete": 7,
+    "insert": "\n            "
   },
   {
-    "start": 15916,
-    "delete": 0,
-    "insert": "      "
+    "start": 15906,
+    "delete": 10,
+    "insert": "\n               "
   },
   {
     "start": 15981,
@@ -593,191 +549,165 @@
     "insert": ""
   },
   {
-    "start": 16033,
-    "delete": 0,
-    "insert": "      "
+    "start": 16026,
+    "delete": 7,
+    "insert": "\n            "
   },
   {
-    "start": 16042,
-    "delete": 0,
-    "insert": "      "
+    "start": 16034,
+    "delete": 8,
+    "insert": "\n\n            "
   },
   {
-    "start": 16147,
-    "delete": 0,
-    "insert": "      "
+    "start": 16140,
+    "delete": 7,
+    "insert": "\n            "
   },
   {
-    "start": 16201,
-    "delete": 0,
-    "insert": "      "
+    "start": 16191,
+    "delete": 10,
+    "insert": "\n               "
   },
   {
-    "start": 16339,
-    "delete": 0,
-    "insert": "      "
+    "start": 16329,
+    "delete": 10,
+    "insert": "\n               "
   },
   {
-    "start": 16385,
-    "delete": 0,
-    "insert": "      "
+    "start": 16372,
+    "delete": 13,
+    "insert": "\n                  "
   },
   {
-    "start": 16473,
-    "delete": 0,
-    "insert": "      "
+    "start": 16463,
+    "delete": 10,
+    "insert": "\n               "
   },
   {
-    "start": 16481,
-    "delete": 0,
-    "insert": "      "
+    "start": 16474,
+    "delete": 7,
+    "insert": "\n            "
   },
   {
-    "start": 16490,
-    "delete": 0,
-    "insert": "      "
+    "start": 16482,
+    "delete": 8,
+    "insert": "\n\n            "
   },
   {
-    "start": 16535,
-    "delete": 0,
-    "insert": "      "
+    "start": 16528,
+    "delete": 7,
+    "insert": "\n            "
   },
   {
-    "start": 16595,
-    "delete": 0,
-    "insert": "      "
+    "start": 16585,
+    "delete": 10,
+    "insert": "\n               "
   },
   {
-    "start": 16609,
-    "delete": 0,
-    "insert": "      "
+    "start": 16596,
+    "delete": 13,
+    "insert": "\n                  "
   },
   {
-    "start": 16662,
-    "delete": 0,
-    "insert": "      "
+    "start": 16652,
+    "delete": 10,
+    "insert": "\n               "
   },
   {
-    "start": 16674,
-    "delete": 0,
-    "insert": "      "
+    "start": 16663,
+    "delete": 11,
+    "insert": "\n\n               "
   },
   {
-    "start": 16693,
-    "delete": 0,
-    "insert": "      "
+    "start": 16683,
+    "delete": 10,
+    "insert": "\n               "
   },
   {
-    "start": 16756,
-    "delete": 0,
-    "insert": "      "
+    "start": 16743,
+    "delete": 13,
+    "insert": "\n                  "
   },
   {
-    "start": 16786,
-    "delete": 0,
-    "insert": "      "
+    "start": 16776,
+    "delete": 10,
+    "insert": "\n               "
   },
   {
-    "start": 16798,
-    "delete": 0,
-    "insert": "      "
+    "start": 16787,
+    "delete": 11,
+    "insert": "\n\n               "
   },
   {
-    "start": 16817,
-    "delete": 0,
-    "insert": "      "
+    "start": 16807,
+    "delete": 10,
+    "insert": "\n               "
   },
   {
     "start": 16866,
     "delete": 0,
     "insert": [
-      "\n      ",
-      {
-        "copy": 16867,
-        "length": 37
-      },
-      "      }\n            });\n            profiler.pop",
+      "\n                  profiler.pop();\n               }\n            });\n            profiler.pop",
       {
         "copy": 17357,
         "length": 42
       },
-      "targets.clear();\n      ",
+      "targets.clear();\n            modelViewStack.popMatrix();\n            if (featureFrame != null) {\n               featureFrame.close();\n            }\n         }\n         profiler.push(\"compileSections\");\n         this.compileSections(cameraState);\n         profiler.pop();\n         if (!this.web263OcclusionUpdatedInExtract) {\n            ",
       {
-        "copy": 16966,
+        "copy": 17485,
         "length": 40
       },
-      "      if (featureFrame != null) {\n         ",
+      "\n            ",
       {
-        "copy": 17000,
-        "length": 34
-      },
-      "      }\n         }\n",
-      {
-        "copy": 50374,
-        "length": 38
-      },
-      "s\");\n   ",
-      {
-        "copy": 17068,
-        "length": 47
-      },
-      "   profiler.pop();\n         if (!this.web263OcclusionUpdatedInExtract) {\n            profiler.push(\"updateSectionOcclusion\");\n   ",
-      {
-        "copy": 59899,
-        "length": 35
-      },
-      ".update(",
-      {
-        "copy": 17566,
-        "length": 87
-      },
-      ");"
+        "copy": 17532,
+        "length": 123
+      }
     ]
   },
   {
-    "start": 16912,
-    "delete": 620,
-    "insert": "   "
+    "start": 16906,
+    "delete": 38,
+    "insert": "         "
   },
   {
-    "start": 17537,
-    "delete": 41,
+    "start": 16949,
+    "delete": 190,
     "insert": "web263OcclusionUpdatedInExtract"
   },
   {
-    "start": 17579,
-    "delete": 28,
-    "insert": "="
+    "start": 17140,
+    "delete": 31,
+    "insert": ""
   },
   {
-    "start": 17608,
-    "delete": 68,
+    "start": 17173,
+    "delete": 52,
     "insert": "false"
   },
   {
-    "start": 17684,
-    "delete": 0,
-    "insert": "   "
+    "start": 17236,
+    "delete": 448,
+    "insert": ""
   },
   {
-    "start": 17784,
-    "delete": 0,
-    "insert": "   "
+    "start": 17777,
+    "delete": 7,
+    "insert": "\n         "
   },
   {
-    "start": 17838,
-    "delete": 0,
-    "insert": "   "
+    "start": 17828,
+    "delete": 10,
+    "insert": "\n            "
   },
   {
-    "start": 17935,
-    "delete": 0,
-    "insert": "   "
+    "start": 17925,
+    "delete": 10,
+    "insert": "\n            "
   },
   {
-    "start": 18056,
-    "delete": 0,
-    "insert": "   "
+    "start": 18043,
+    "delete": 13,
+    "insert": "\n               "
   },
   {
     "start": 18092,
@@ -786,8 +716,8 @@
   },
   {
     "start": 18111,
-    "delete": 2,
-    "insert": " finally {\n   "
+    "delete": 8,
+    "insert": " finally {\n         "
   },
   {
     "start": 18157,
@@ -822,9 +752,9 @@
     "insert": "boolean useFastTerrain = Web263RenderFlags.FAST_TERRAIN_SHADER && !com.mojang.blaze3d.webgpu.WebGpuBackend.live();\n               "
   },
   {
-    "start": 23162,
+    "start": 23161,
     "delete": 0,
-    "insert": "                     && !useFastTerrain\n"
+    "insert": "\n                     && !useFastTerrain"
   },
   {
     "start": 23248,
@@ -842,76 +772,64 @@
     "insert": "try {\n               "
   },
   {
-    "start": 23823,
-    "delete": 0,
-    "insert": "   "
+    "start": 23804,
+    "delete": 19,
+    "insert": "\n                     "
   },
   {
-    "start": 23865,
-    "delete": 0,
-    "insert": "   "
+    "start": 23846,
+    "delete": 19,
+    "insert": "\n                     "
   },
   {
-    "start": 23905,
-    "delete": 0,
-    "insert": "   "
+    "start": 23883,
+    "delete": 22,
+    "insert": "\n                        "
   },
   {
-    "start": 23976,
-    "delete": 0,
-    "insert": "   "
+    "start": 23954,
+    "delete": 22,
+    "insert": "\n                        "
   },
   {
-    "start": 24031,
-    "delete": 0,
-    "insert": "   "
+    "start": 24009,
+    "delete": 22,
+    "insert": "\n                        "
   },
   {
-    "start": 24070,
-    "delete": 0,
-    "insert": "   "
+    "start": 24048,
+    "delete": 22,
+    "insert": "\n                        "
   },
   {
-    "start": 24125,
-    "delete": 0,
-    "insert": "   "
+    "start": 24103,
+    "delete": 22,
+    "insert": "\n                        "
   },
   {
-    "start": 24166,
-    "delete": 0,
-    "insert": "   "
+    "start": 24147,
+    "delete": 19,
+    "insert": "\n                     "
   },
   {
-    "start": 24186,
-    "delete": 0,
-    "insert": "   "
+    "start": 24170,
+    "delete": 16,
+    "insert": "\n                  "
   },
   {
-    "start": 24247,
-    "delete": 0,
-    "insert": "   "
+    "start": 24231,
+    "delete": 16,
+    "insert": "\n                  "
   },
   {
-    "start": 24330,
-    "delete": 0,
-    "insert": "   "
+    "start": 24314,
+    "delete": 16,
+    "insert": "\n                  "
   },
   {
-    "start": 24380,
-    "delete": 0,
-    "insert": [
-      "   if (!",
-      {
-        "copy": 27596,
-        "length": 44
-      },
-      ") {\n                        net.minecraft.client.web.shaderpack.ShaderPacks.beforeTranslucent();\n   ",
-      {
-        "copy": 41771,
-        "length": 35
-      },
-      "      "
-    ]
+    "start": 24361,
+    "delete": 19,
+    "insert": "\n                     if (!this.levelRenderState.renderWireframeTerrain) {\n                        net.minecraft.client.web.shaderpack.ShaderPacks.beforeTranslucent();\n                     }\n                     "
   },
   {
     "start": 24461,
@@ -921,14 +839,7 @@
   {
     "start": 24478,
     "delete": 0,
-    "insert": [
-      "\n   ",
-      {
-        "copy": 17361,
-        "length": 33
-      },
-      "   net.minecraft.client.web.shaderpack.ShaderPacks.endWorldPass();"
-    ]
+    "insert": "\n            } finally {\n               net.minecraft.client.web.shaderpack.ShaderPacks.endWorldPass();"
   },
   {
     "start": 37347,
@@ -937,104 +848,48 @@
   },
   {
     "start": 38411,
-    "delete": 3,
-    "insert": "int"
+    "delete": 0,
+    "insert": [
+      "int visibleCount = this.visibleSections.size();\n            boolean fogCullEnabled = Web263RenderFlags.FOG_CULLING\n               && net.minecraft.client.renderer.fog.FogRenderer.isFogEnabled()\n               && this.levelRenderState.cameraRenderState.fogData != null\n               && this.levelRenderState.cameraRenderState.fogData.color.w >= 1.0F;\n            boolean usedSimdFogCull = false;\n            if (fogCullEnabled && visibleCount >= 16) {\n               Web263Culling.BatchCullHook hook = Web263Culling.simdCullHook;\n               if (hook != null) {\n                  net.minecraft.client.renderer.fog.FogData fog",
+      {
+        "copy": 28551,
+        "length": 42
+      },
+      ".fogData;\n                  double spherical = Math.max(fog.environmentalStart, fog.environmentalEnd);\n                  double cylindrical = Math.max(fog.renderDistanceStart, fog.renderDistanceEnd);\n                  float sphRadSq = spherical > 0.0 ? (float)(spherical * spherical) : 0.0F;\n                  float cylRadSq = cylindrical > 0.0 ? (float)(cylindrical * cylindrical) : 0.0F;\n                  if (sphRadSq > 0.0F || cylRadSq > 0.0F) {\n                     if (this.simdFogMinX.length < visibleCount) {\n                        int cap = Math.max(256, Integer.highestOneBit(visibleCount - 1) << 1);\n                        this.simdFogMinX = new float[cap];\n                        this.simdFogMinY = new float[cap];\n                        this.simdFogMinZ = new float[cap];\n                        this.simdFogMaxX = new float[cap];\n                        this.simdFogMaxY = new float[cap];\n                        this.simdFogMaxZ = new float[cap];\n                     }\n                     int maskWords = (visibleCount + 31) >>> 5;\n                     if (this.simdFogMask.length < maskWords) {\n                        this.simdFogMask = new int[Math.max(16, maskWords)];\n                     }\n                     Vec3 cam",
+      {
+        "copy": 36936,
+        "length": 47
+      },
+      "\n                     double cx = cam.x;\n                     double cy = cam.y;\n                     double cz = cam.z;\n                     "
+    ]
   },
   {
-    "start": 38415,
-    "delete": 38,
-    "insert": "visibleCount"
+    "start": 38416,
+    "delete": 0,
+    "insert": [
+      "int i = 0; i < visibleCount; i++) {\n                        net.minecraft.world.phys.AABB box = this.visibleSections.get(i).getBoundingBox();\n                        this.simdFogMinX[i] = (float)(box.minX - cx - 1.0);\n                        this.simdFogMinY[i] = (float)(box.minY - cy - 1.0);\n                        this.simdFogMinZ[i] = (float)(box.minZ - cz - 1.0);\n                        this.simdFogMaxX[i] = (float)(box.maxX - cx + 1.0);\n                        this.simdFogMaxY[i] = (float)(box.maxY - cy + 1.0);\n                        this.simdFogMaxZ[i] = (float)(box.maxZ - cz + 1.0);\n                     }\n                     usedSimdFogCull = hook.cullAabbsFrustumFog(\n                        null, 0.0F, 0.0F, 0.0F, sphRadSq, cylRadSq,\n                        this.simdFogMinX, this.simdFogMinY, this.simdFogMinZ,\n                        this.simdFogMaxX, this.simdFogMaxY, this.simdFogMaxZ,\n                        visibleCount, this.simdFogMask\n                     );\n                  } else {\n                     fogCullEnabled = false",
+      {
+        "copy": 41769,
+        "length": 52
+      },
+      "\n\n            for (int si = 0; si < visibleCount; si++) {\n               "
+    ]
   },
   {
-    "start": 38454,
-    "delete": 9,
+    "start": 38462,
+    "delete": 1,
     "insert": "="
   },
   {
     "start": 38484,
     "delete": 0,
-    "insert": ".size("
+    "insert": ".get(si);\n               if (usedSimdFogCull"
   },
   {
-    "start": 38485,
+    "start": 38487,
     "delete": 0,
-    "insert": ";\n            boolean"
-  },
-  {
-    "start": 38486,
-    "delete": 1,
     "insert": [
-      "fogCullEnabled = Web263RenderFlags.FOG_CULLING\n               &&",
-      {
-        "copy": 3923,
-        "length": 32
-      },
-      "og.FogRenderer.isFogEnabled()\n               &&",
-      {
-        "copy": 28272,
-        "length": 41
-      },
-      "fogData != null\n               &&",
-      {
-        "copy": 28272,
-        "length": 41
-      },
-      "fogData.color.w >= 1.0F;\n            boolean usedSimdFogCull = false;\n            if (fogCullEnabled && visibleCount >= 16) {\n               Web263Culling.BatchCullHook hook = Web263Culling.simdCullHook;\n               if (hook != null) {\n                 ",
-      {
-        "copy": 3923,
-        "length": 32
-      },
-      "og.FogData fog",
-      {
-        "copy": 36936,
-        "length": 43
-      },
-      "fogData;\n                  double spherical = Math.max(fog.environmentalStart, fog.environmentalEnd);\n                  double cylindrical = Math.max(fog.renderDistanceStart, fog.renderDistanceEnd);\n                  float sphRadSq = spherical > 0.0 ? (float)(spherical * spherical) : 0.0F;\n                  float cylRadSq = cylindrical > 0.0 ? (float)(cylindrical * cylindrical) : 0.0F;\n                  if (sphRadSq > 0.0F || cylRadSq > 0.0F) {\n                     if (this.simdFogMinX.length < visible",
-      {
-        "copy": 39988,
-        "length": 33
-      },
-      "int cap = Math.max(256, Integer.highestOneBit(visibleCount - 1) << 1);\n                        this.simdFogMinX = new float[cap];\n                        this.simdFogMinY = new float[cap];\n                        this.simdFogMinZ = new float[cap];\n                        this.simdFogMaxX = new float[cap];\n                        this.simdFogMaxY = new float[cap];\n                        this.simdFogMaxZ = new float[cap];\n   ",
-      {
-        "copy": 41771,
-        "length": 35
-      },
-      "      int maskWords = (visibleCount + 31) >>> 5;\n                     if (this.simdFogMask.length < maskWords) {\n                        this.simdFogMask = new int[Math.max(16, maskWords)];\n   ",
-      {
-        "copy": 41771,
-        "length": 35
-      },
-      "      Vec3 cam",
-      {
-        "copy": 36936,
-        "length": 54
-      },
-      "               double cx = cam.x;\n                     double cy = cam.y;\n                     double cz = cam.z;\n                     for (int i = 0; i < visibleCount; i++) {\n                        net.minecraft.world.phys.AABB box = this.visibleSections.get(i).getBoundingBox();\n                        this.simdFogMinX[i] = (float)(box.minX - cx - 1.0);\n                        this.simdFogMinY[i] = (float)(box.minY - cy - 1.0);\n                        this.simdFogMinZ[i] = (float)(box.minZ - cz - 1.0);\n                        this.simdFogMaxX[i] = (float)(box.maxX - cx + 1.0);\n                        this.simdFogMaxY[i] = (float)(box.maxY - cy + 1.0);\n                        this.simdFogMaxZ[i] = (float)(box.maxZ - cz + 1.0);\n   ",
-      {
-        "copy": 41771,
-        "length": 35
-      },
-      "      usedSimdFogCull = hook.cullAabbsFrustumFog(\n                        null, 0.0F, 0.0F, 0.0F, sphRadSq, cylRadSq,\n                        this.simdFogMinX, this.simdFogMinY, this.simdFogMinZ,\n                        this.simdFogMaxX, this.simdFogMaxY, this.simdFogMaxZ,\n                        visibleCount, this.simdFogMask\n",
-      {
-        "copy": 39404,
-        "length": 42
-      },
-      "} else {\n                     fogCullEnabled = false",
-      {
-        "copy": 41769,
-        "length": 53
-      },
-      "\n            for (int si = 0; si < visibleCount; si++) {\n               ",
-      {
-        "copy": 60546,
-        "length": 46
-      },
-      "= this.visibleSections.get(si);\n               if (usedSimdFogCull) {\n                  if ((this.simdFogMask[si >>> 5] & (1 << (si & 31))) == 0) {\n                     Web263Culling.fogSections++;\n                     continue",
-      {
-        "copy": 41769,
-        "length": 38
-      },
-      " else if (fogCullEnabled\n                  && Web263Culling.beyondFog(section.getBoundingBox(),\n                     ",
+      "\n                  if ((this.simdFogMask[si >>> 5] & (1 << (si & 31))) == 0) {\n                     Web263Culling.fogSections++;\n                     continue;\n                  }\n               } else if (fogCullEnabled\n                  && Web263Culling.beyondFog(section.getBoundingBox(),\n                     ",
       {
         "copy": 28273,
         "length": 44
@@ -1052,10 +907,30 @@
     "insert": "\n               if (sectionMesh instanceof CompiledSectionMesh compiled) compiled.markAnimationsActive();"
   },
   {
-    "start": 40700,
+    "start": 39871,
     "delete": 0,
+    "insert": "                     boolean web263Absolute = false;\n"
+  },
+  {
+    "start": 40289,
+    "delete": 0,
+    "insert": "web263Absolute = layer == ChunkSectionLayer.TRANSLUCENT\n                           && sectionMesh instanceof CompiledSectionMesh web263Mesh\n                           && web263Mesh.web263AbsoluteIndices;\n                        "
+  },
+  {
+    "start": 40300,
+    "delete": 0,
+    "insert": " web263Absolute ? IndexType.INT :"
+  },
+  {
+    "start": 40633,
+    "delete": 0,
+    "insert": " web263Absolute ? 0 :"
+  },
+  {
+    "start": 40699,
+    "delete": 1,
     "insert": [
-      "                     if (Web263RenderFlags.SODIUM_CHUNKS && indexBuffer == null && Web263RenderFlags.canRebaseQuads(baseVertex)) {\n                        firstIndex = Web263RenderFlags.quadFirstIndex(baseVertex);\n                        baseVertex = 0;\n                        if (firstIndex + ",
+      "\n                     if (Web263RenderFlags.SODIUM_CHUNKS && indexBuffer == null && Web263RenderFlags.canRebaseQuads(baseVertex)) {\n                        firstIndex = Web263RenderFlags.quadFirstIndex(baseVertex);\n                        baseVertex = 0;\n                        if (firstIndex + ",
       {
         "copy": 39956,
         "length": 88
@@ -1069,14 +944,52 @@
     ]
   },
   {
+    "start": 41952,
+    "delete": 0,
+    "insert": [
+      "   /** terrainAbsTranslucent: re-sorts, and so re-uploads in the current index format, the translucent geometry of every visible section. */\n   public void web263ResortTranslucent() {\n      ",
+      {
+        "copy": 38411,
+        "length": 76
+      },
+      "\n         if (section.getSectionMesh() instanceof CompiledSectionMesh mesh && mesh.hasTranslucentGeometry()) {\n            mesh.setTranslucencyPointOfView(null);\n            section.resortTransparency();\n         }\n      }\n   }\n\n"
+    ]
+  },
+  {
     "start": 42633,
     "delete": 1533,
     "insert": ""
   },
   {
+    "start": 44678,
+    "delete": 6,
+    "insert": [
+      {
+        "copy": 44689,
+        "length": 34
+      },
+      " separate ="
+    ]
+  },
+  {
+    "start": 44724,
+    "delete": 0,
+    "insert": "\n         "
+  },
+  {
     "start": 44745,
     "delete": 12,
     "insert": "drawGroups, respectTranslucentOrder"
+  },
+  {
+    "start": 44795,
+    "delete": 0,
+    "insert": "\n      "
+  },
+  {
+    "start": 44797,
+    "delete": 0,
+    "insert": "\n      separate.web263SectionInfos = sectionInfos;\n      return separate;"
   },
   {
     "start": 51216,
@@ -1161,13 +1074,7 @@
   {
     "start": 57843,
     "delete": 0,
-    "insert": [
-      {
-        "copy": 58428,
-        "length": 34
-      },
-      " = null;\n      }"
-    ]
+    "insert": "\n         this.entityOutlineTarget = null;\n      }"
   },
   {
     "start": 58000,
@@ -1177,13 +1084,7 @@
   {
     "start": 58042,
     "delete": 0,
-    "insert": [
-      {
-        "copy": 58428,
-        "length": 34
-      },
-      " = null;\n      }"
-    ]
+    "insert": "\n         this.entityOutlineTarget = null;\n      }"
   },
   {
     "start": 58425,
@@ -1221,9 +1122,9 @@
     "insert": "int"
   },
   {
-    "start": 60314,
-    "delete": 11,
-    "insert": "X"
+    "start": 60311,
+    "delete": 14,
+    "insert": "camX"
   },
   {
     "start": 60328,
@@ -1248,31 +1149,12 @@
   {
     "start": 60450,
     "delete": 0,
-    "insert": [
-      " == null\n            ||",
-      {
-        "copy": 61184,
-        "length": 33
-      },
-      ".getX("
-    ]
+    "insert": " == null\n            || this.lastTranslucentSortBlockPos.getX("
   },
   {
     "start": 60451,
     "delete": 0,
-    "insert": [
-      " != camX\n            ||",
-      {
-        "copy": 61184,
-        "length": 33
-      },
-      ".getY() != camY\n            ||",
-      {
-        "copy": 61184,
-        "length": 33
-      },
-      ".getZ() != camZ"
-    ]
+    "insert": " != camX\n            || this.lastTranslucentSortBlockPos.getY() != camY\n            || this.lastTranslucentSortBlockPos.getZ() != camZ"
   },
   {
     "start": 60500,
@@ -1298,12 +1180,7 @@
     "start": 61491,
     "delete": 0,
     "insert": [
-      "      if (this.useImprovedTransparency() || !",
-      {
-        "copy": 61884,
-        "length": 32
-      },
-      " || ",
+      "      if (this.useImprovedTransparency() || !section.hasTranslucentGeometry() || ",
       {
         "copy": 61831,
         "length": 38
@@ -1324,25 +1201,13 @@
   {
     "start": 62552,
     "delete": 0,
-    "insert": [
-      "      if (this.entityOutlineTarget != null",
-      {
-        "copy": 58425,
-        "length": 37
-      },
-      ".destroyBuffers();",
-      {
-        "copy": 58428,
-        "length": 34
-      },
-      " = null;\n      }\n"
-    ]
+    "insert": "      if (this.entityOutlineTarget != null) {\n         this.entityOutlineTarget.destroyBuffers();\n         this.entityOutlineTarget = null;\n      }\n"
   },
   {
-    "start": 62707,
+    "start": 62701,
     "delete": 0,
     "insert": [
-      "   private int visibleStamp;\n   private final java.util.function.LongPredicate hiddenEntitySection = node -> {\n      SectionRenderDispatcher.RenderSection section = this.viewArea.getRenderSection(node);\n      if (section == null) return false;\n      SectionMesh mesh = section.getSectionMesh();\n      return mesh != CompiledSectionMesh.UNCOMPILED && mesh != CompiledSectionMesh.EMPTY\n         && section.visibleStamp != this.visibleStamp;\n   };\n\n   public void markVisibleSections() {\n      int stamp = ++this.visibleStamp;\n      ",
+      "   }\n\n   private int visibleStamp;\n   private final java.util.function.LongPredicate hiddenEntitySection = node -> {\n      SectionRenderDispatcher.RenderSection section = this.viewArea.getRenderSection(node);\n      if (section == null) return false;\n      SectionMesh mesh = section.getSectionMesh();\n      return mesh != CompiledSectionMesh.UNCOMPILED && mesh != CompiledSectionMesh.EMPTY\n         && section.visibleStamp != this.visibleStamp;\n   };\n\n   public void markVisibleSections() {\n      int stamp = ++this.visibleStamp;\n      ",
       {
         "copy": 38411,
         "length": 75
@@ -1367,7 +1232,7 @@
         "copy": 62943,
         "length": 36
       },
-      "this.particleSectionPos.set(Mth.floor(x), Mth.floor(y), Mth.floor(z)));\n      return section != null && section.visibleStamp != this.visibleStamp;\n   }\n\n"
+      "this.particleSectionPos.set(Mth.floor(x), Mth.floor(y), Mth.floor(z)));\n      return section != null && section.visibleStamp != this.visibleStamp;\n"
     ]
   },
   {

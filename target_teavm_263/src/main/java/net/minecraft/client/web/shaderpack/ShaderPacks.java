@@ -67,6 +67,14 @@ public final class ShaderPacks {
 		installFileInput(ShaderPacks::accept);
 		// ?shadowevery=N: redraw the shadow map every N frames (default 1 = every frame)
 		ShaderPackRuntime.shadowInterval = Math.max(1, Math.min(8, queryInt("shadowevery", ShaderPackRuntime.shadowInterval)));
+		// ?packprepass=0: no depth pre-pass for a pack's opaque terrain (ShaderPackRuntime.depthPrepass);
+		// ?packprepassmin=N: only for terrain fragment shaders of at least N characters.
+		ShaderPackRuntime.depthPrepass = queryInt("packprepass", 1) != 0;
+		// ?packhoist=0: implicit-derivative lookups stay inside branches as the pack wrote them
+		ShaderPackRuntime.derivativeHoist = queryInt("packhoist", 1) != 0;
+		// ?packpar=1: programs the driver rejected are repaired and relinked together, not one after another
+		ShaderPackRuntime.parallelRepair = queryInt("packpar", 1) != 0;
+		ShaderPackRuntime.prepassMinChars = Math.max(0, queryInt("packprepassmin", ShaderPackRuntime.prepassMinChars));
 		// test and support hooks: window.__shaderPack("name.zip" | null), window.__shaderPackStatus()
 		// window.__shaderPackDebug(passes, colortex): run only the first passes and show one buffer; (-1, -1) = normal
 		installDebugHook((passes, show) -> {
@@ -82,7 +90,6 @@ public final class ShaderPacks {
 	@JSBody(params = {"name", "fallback"}, script = "try { var m = new RegExp('[?&]' + name + '=(-?[0-9]+)').exec(location.search || '');"
 		+ " return m ? parseInt(m[1], 10) : fallback; } catch (e) { return fallback; }")
 	private static native int queryInt(String name, int fallback);
-
 	@JSFunctor
 	private interface DebugHook extends JSObject {
 		void debug(int passes, int show);
@@ -527,6 +534,37 @@ public final class ShaderPacks {
 		rebind = true;
 	}
 
+	/**
+	 * Called by the ChunkSectionsToRender twin before opaque terrain, after the shadow map: true if
+	 * the pack's terrain program is expensive enough to be worth a depth pre-pass, in which case the
+	 * caller draws solid and cutout terrain once (depth only), calls {@link #endDepthPrepass}, draws
+	 * them again and calls {@link #endOpaqueTerrain}.
+	 */
+	public static boolean beginDepthPrepass() {
+		ShaderPackRuntime rt = runtime;
+		if (rt == null || !rt.beginDepthPrepass()) {
+			return false;
+		}
+		rebind = true;
+		return true;
+	}
+
+	public static void endDepthPrepass() {
+		ShaderPackRuntime rt = runtime;
+		if (rt != null) {
+			rt.endDepthPrepass();
+		}
+		rebind = true;
+	}
+
+	public static void endOpaqueTerrain() {
+		ShaderPackRuntime rt = runtime;
+		if (rt != null) {
+			rt.endOpaqueTerrain();
+		}
+		rebind = true;
+	}
+
 	/** Called by the GlCommandEncoder twin whenever a pipeline is bound for drawing. */
 	public static void onPipelineBound(final com.mojang.renderpearl.backend.opengl.GlRenderPipeline pipeline) {
 		ShaderPackRuntime rt = runtime;
@@ -548,6 +586,8 @@ public final class ShaderPacks {
 		/** 0 translating, 1 compiling, 2 waiting for links, 3 warming up 1x1 PSO draws. */
 		int phase;
 		String shown = "";
+		boolean repaired;
+		boolean repairing;
 	}
 
 	private static Job job;
@@ -635,7 +675,13 @@ public final class ShaderPacks {
 				int started = j.runtime.linksStarted();
 				int done = j.runtime.linksDone();
 				progress(j, "Loading: the graphics driver has built " + done + " of " + started + " programs");
-				if (done >= started) {
+				if (ShaderPackRuntime.parallelRepair && !j.repaired && (j.repairing || done >= started)) {
+					// repair the programs the driver rejected, a few per frame; their new links then run together
+					j.repairing = true;
+					if (!j.runtime.repairStep()) {
+						j.repaired = true;
+					}
+				} else if (done >= started) {
 					startWarmup(j);
 				}
 			} else {

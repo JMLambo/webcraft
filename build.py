@@ -9,7 +9,9 @@ Steps (run one by name, or `all`):
     sources    decompile the classes this port changes and apply patches/ to them
     jar        compile the patched classes into build/client-26.3-patched.jar
     compiler   build the patched TeaVM compiler into build/teavm
-    link       link the game to WebAssembly (about 20 minutes, 12 GB of free RAM)
+    link       link the game to WebAssembly (about 20 minutes, 12 GB of free RAM), then optimize
+               it with Binaryen's wasm-opt if that is installed (3 more minutes; --no-wasm-opt
+               skips it, for quicker development builds)
     site       assemble the playable folder in site/
 
 Nothing here downloads Minecraft. The jar, its libraries and its assets are read from the
@@ -119,7 +121,8 @@ def download(spec, folder):
 
 def decompile(inputs, out):
     manifest = inputs.manifest
-    families = set(manifest["classes"])
+    isolated = sorted(family for family, entry in manifest["classes"].items() if entry.get("isolated"))
+    families = set(manifest["classes"]) - set(isolated)
     vineflower = download(manifest["decompiler"], os.path.join(BUILD, "tools"))
     subset = os.path.join(BUILD, "subset.jar")
     os.makedirs(BUILD, exist_ok=True)
@@ -133,6 +136,17 @@ def decompile(inputs, out):
     with open(os.path.join(BUILD, "decompile.log"), "w") as log:
         run([java(inputs.need("jdk25")), "-Xmx4g", "-jar", vineflower, *context, subset, out],
             stdout=log, stderr=subprocess.STDOUT)
+        # A family marked "isolated" in the manifest gets a decompiler run of its own, with nothing
+        # else in the subset. The decompiler writes a class differently depending on which other
+        # classes share its subset (nested class names, imports), so a family added to the shared
+        # subset above would change the decompiled text, and the checksum, of families already there.
+        for family in isolated:
+            with zipfile.ZipFile(inputs.jar) as source, zipfile.ZipFile(subset, "w", zipfile.ZIP_STORED) as target:
+                for name in sorted(source.namelist()):
+                    if name.endswith(".class") and name[:-6].split("$")[0] == family:
+                        target.writestr(zipfile.ZipInfo(name, (1980, 1, 1, 0, 0, 0)), source.read(name))
+            run([java(inputs.need("jdk25")), "-Xmx4g", "-jar", vineflower, *context, subset, out],
+                stdout=log, stderr=subprocess.STDOUT)
 
 def step_sources(inputs):
     from source_edits import apply_edits
@@ -237,6 +251,11 @@ def step_link(inputs):
 
     run([sys.executable, os.path.join(ROOT, "port263", "split_huge_wasm.py"),
          os.path.join(linked, "classes263.wasm"), os.path.join(engine, "classes263.wasm")])
+    if inputs.wasm_opt:
+        # Measured: 13% less page CPU per frame, 11% less server tick time, a 12% smaller download.
+        # Without wasm-opt, or when its output fails a check, the engine stays as linked.
+        run([sys.executable, os.path.join(ROOT, "scripts", "optimize_engine.py"),
+             os.path.join(engine, "classes263.wasm"), os.path.join(engine, "classes263.wasm")])
     shutil.copyfile(os.path.join(linked, "classes263.wasm-runtime.js"),
                     os.path.join(engine, "classes263.wasm-runtime.js"))
     print("engine in " + os.path.relpath(engine, ROOT))
@@ -248,7 +267,7 @@ def step_site(inputs):
     run([sys.executable, os.path.join(ROOT, "scripts", "stage_site.py"), "--jar", inputs.jar,
          "--assets", os.path.join(inputs.minecraft_dir, "assets"),
          "--engine", os.path.join(BUILD, "engine"), "--out", out,
-         "--java", java(inputs.need("jdk25"))])
+         "--java", java(inputs.need("jdk25")), "--brotli-quality", str(inputs.brotli_quality)])
     print("done: python scripts/serve_minecraft_web.py --web site")
 
 STEPS = {"sources": step_sources, "jar": step_jar, "compiler": step_compiler, "link": step_link, "site": step_site}
@@ -261,9 +280,16 @@ def main():
     parser.add_argument("--jdk17", default=os.environ.get("JDK17_HOME"), help="a JDK 17 home (or JDK17_HOME)")
     parser.add_argument("--jdk25", default=os.environ.get("JDK25_HOME"), help="a JDK 25 home (or JDK25_HOME)")
     parser.add_argument("--link-memory-mb", type=int, default=12288)
+    parser.add_argument("--no-wasm-opt", action="store_true",
+                        help="link: leave the engine as TeaVM wrote it (skips Binaryen's wasm-opt)")
+    parser.add_argument("--brotli-quality", type=int, default=9, choices=range(12), metavar="0-11",
+                        help="site: Brotli quality of the .br files (default 9; 11 makes the engine "
+                             "download about 14%% smaller and takes about 4 more minutes)")
     args = parser.parse_args()
     inputs = Inputs(args)
     inputs.link_memory_mb = args.link_memory_mb
+    inputs.wasm_opt = not args.no_wasm_opt
+    inputs.brotli_quality = args.brotli_quality
     for name in (STEPS if args.step == "all" else [args.step]):
         print("== " + name, flush=True)
         STEPS[name](inputs)

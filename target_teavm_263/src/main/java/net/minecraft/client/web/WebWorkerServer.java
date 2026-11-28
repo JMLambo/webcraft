@@ -128,6 +128,134 @@ public final class WebWorkerServer extends MinecraftServer {
 		return current;
 	}
 
+	@org.teavm.jso.JSFunctor
+	private interface ServerTuneFn extends org.teavm.jso.JSObject {
+		double set(String name, double value);
+	}
+
+	@org.teavm.jso.JSFunctor
+	private interface ServerStatsFn extends org.teavm.jso.JSObject {
+		String stats();
+	}
+
+	// Benchmark hooks of the server worker, called from DevTools on the worker's own console:
+	// self.__minecraftServerTune(name, value) flips a candidate switch without a restart,
+	// self.__minecraftServerStats() reports the chunk pipeline (cumulative chunks sent, chunks
+	// waiting to be sent to players, player tickets in execution, synchronous chunk waits).
+	static void installBenchHooks() {
+		registerBenchHooks((ServerTuneFn) WebWorkerServer::tune, (ServerStatsFn) WebWorkerServer::benchStats,
+			(ServerHashFn) WebWorkerServer::chunkHashes);
+	}
+
+	@org.teavm.jso.JSFunctor
+	private interface ServerHashFn extends org.teavm.jso.JSObject {
+		String hash(int radius);
+	}
+
+	// self.__minecraftServerHash(r): one hash of the block states of every full chunk within r chunks of
+	// the first player (null where a chunk is not full), so two runs can be compared chunk by chunk.
+	@org.teavm.jso.JSBody(params = {"tune", "stats", "hash"}, script = "self.__minecraftServerTune = function(n, v) { return tune(n, +v); };"
+		+ "self.__minecraftServerStats = function() { return JSON.parse(stats()); };"
+		+ "self.__minecraftServerHash = function(r) { return JSON.parse(hash(r | 0)); };")
+	private static native void registerBenchHooks(ServerTuneFn tune, ServerStatsFn stats, ServerHashFn hash);
+
+	private static String chunkHashes(final int radius) {
+		MinecraftServer server = current;
+		if (server == null || server.getPlayerList().getPlayers().isEmpty()) {
+			return "null";
+		}
+		net.minecraft.server.level.ServerPlayer player = server.getPlayerList().getPlayers().get(0);
+		net.minecraft.server.level.ServerChunkCache chunks = player.level().getChunkSource();
+		ChunkPos at = player.chunkPosition();
+		int r = Math.max(0, Math.min(12, radius));
+		StringBuilder out = new StringBuilder(32 + (2 * r + 1) * (2 * r + 1) * 12);
+		out.append("{\"x\":").append(at.x()).append(",\"z\":").append(at.z()).append(",\"r\":").append(r).append(",\"h\":[");
+		for (int dz = -r; dz <= r; dz++) {
+			for (int dx = -r; dx <= r; dx++) {
+				if (dx != -r || dz != -r) {
+					out.append(',');
+				}
+				net.minecraft.world.level.chunk.LevelChunk chunk = chunks.getChunkNow(at.x() + dx, at.z() + dz);
+				if (chunk == null) {
+					out.append("null");
+					continue;
+				}
+				long h = 0xcbf29ce484222325L;
+				for (net.minecraft.world.level.chunk.LevelChunkSection section : chunk.getSections()) {
+					if (section.hasOnlyAir()) {
+						h = (h ^ 0xffffL) * 0x100000001b3L;
+						continue;
+					}
+					for (int y = 0; y < 16; y++) {
+						for (int z = 0; z < 16; z++) {
+							for (int x = 0; x < 16; x++) {
+								h = (h ^ net.minecraft.world.level.block.Block.getId(section.getBlockState(x, y, z))) * 0x100000001b3L;
+							}
+						}
+					}
+				}
+				out.append((int)(h ^ (h >>> 32)));
+			}
+		}
+		return out.append("]}").toString();
+	}
+
+	private static double tune(final String name, final double value) {
+		switch (name) {
+			case "ticketSlots":
+				net.minecraft.server.Web263Lan.localTicketSlots = Math.max(0, Math.min(64, (int)value));
+				return net.minecraft.server.Web263Lan.localTicketSlots;
+			case "playerChunkNoWait":
+				net.minecraft.server.Web263ServerLoad.playerChunkNoWait = value != 0;
+				return value != 0 ? 1 : 0;
+			case "tickHold":
+				WebServerPump.tickHold = value != 0;
+				return value != 0 ? 1 : 0;
+			case "releaseOnSend":
+				net.minecraft.server.Web263Lan.localReleaseOnSend = value != 0;
+				return value != 0 ? 1 : 0;
+			case "eagerSaveDelayMs":
+				net.minecraft.server.Web263ServerLoad.eagerSaveDelayMs = Math.max(0, Math.min(60_000, (int)value));
+				return net.minecraft.server.Web263ServerLoad.eagerSaveDelayMs;
+			default:
+				return Double.NaN;
+		}
+	}
+
+	private static String benchStats() {
+		MinecraftServer server = current;
+		int pending = 0;
+		int players = 0;
+		if (server != null) {
+			for (net.minecraft.server.level.ServerPlayer player : server.getPlayerList().getPlayers()) {
+				if (player.connection != null) {
+					pending += player.connection.chunkSender.web263PendingCount();
+					players++;
+				}
+			}
+		}
+		return "{\"sent\":" + net.minecraft.server.Web263ServerTickProbe.totalSent
+			+ ",\"pending\":" + pending
+			+ ",\"players\":" + players
+			+ ",\"inExecution\":" + net.minecraft.server.Web263Lan.ticketsInExecution
+			+ ",\"ticks\":" + (server == null ? 0 : server.getTickCount())
+			+ ",\"chunkWaits\":" + net.minecraft.server.Web263Lan.chunkWaits
+			+ ",\"chunkWaitMs\":" + net.minecraft.server.Web263Lan.chunkWaitNanos / 1_000_000L
+			+ ",\"playerChunkSkips\":" + net.minecraft.server.Web263ServerLoad.playerChunkSkips
+			+ ",\"ticketSlots\":" + net.minecraft.server.Web263Lan.localTicketSlots
+			+ ",\"playerChunkNoWait\":" + net.minecraft.server.Web263ServerLoad.playerChunkNoWait
+			+ ",\"tickHold\":" + WebServerPump.tickHold
+			+ ",\"holds\":" + WebServerPump.holds
+			+ ",\"holdMs\":" + WebServerPump.holdNanos / 1_000_000L
+			+ ",\"releaseOnSend\":" + net.minecraft.server.Web263Lan.localReleaseOnSend
+			+ ",\"eagerSaveDelayMs\":" + net.minecraft.server.Web263ServerLoad.eagerSaveDelayMs
+			+ ",\"saves\":" + net.minecraft.server.Web263ServerLoad.savesTotal
+			+ ",\"savesEager\":" + net.minecraft.server.Web263ServerLoad.savesEager
+			+ ",\"savesUnload\":" + net.minecraft.server.Web263ServerLoad.savesUnload
+			+ ",\"busyMs\":" + WebServerMain.busyNanos / 1_000_000L
+			+ ",\"gen\":\"" + WebGenLane.stats() + "\"}";
+	}
+
 	public static void open(final WebLifecycleMsg.OpenSpec spec) throws Exception {
 		if (current != null) {
 			throw new IllegalStateException("a world is already open in this worker");

@@ -30,6 +30,37 @@ public final class GlslEs {
 		"if \\([^)]*\\.UseRgss == 1\\)\\s*\\{\\s*vec2 param = (\\w+);\\s*vec2 param_1 = [^;]+;\\s*(\\w+) = sampleRGSS\\((\\w+), param, param_1\\);\\s*\\}\\s*else\\s*\\{[^}]*\\}"
 	);
 
+	public static final String SECTION_TABLE_BLOCK = "Web263SectionTable";
+	public static final int SECTION_TABLE_ROWS = 1024;
+	private static final Pattern CHUNK_SECTION_BLOCK = Pattern.compile(
+		"uniform\\s+\\w+\\s*\\{\\s*ivec3\\s+ChunkPosition\\s*;\\s*float\\s+ChunkVisibility\\s*;\\s*\\}\\s*(\\w+)\\s*;"
+	);
+
+	/**
+	 * The vertex shader of a terrain program's multi-draw twin (GlApi.terrainBatchReady): section origin
+	 * and visibility come from a table row per draw (gl_DrawID) instead of the ChunkSection block, so
+	 * one multiDrawElementsWEBGL call draws many sections. {@code translated} is a vertex shader as
+	 * translate() returned it; the result is null if it has no ChunkSection block.
+	 */
+	public static String withSectionTable(String translated) {
+		int versionEnd = translated.indexOf('\n');
+		Matcher m = CHUNK_SECTION_BLOCK.matcher(translated);
+		if (versionEnd < 0 || !translated.startsWith("#version 300 es") || !m.find()) {
+			return null;
+		}
+		String pos = m.group(1) + ".ChunkPosition";
+		String vis = m.group(1) + ".ChunkVisibility";
+		String rest = translated.substring(m.end());
+		if (!rest.contains(pos)) {
+			return null;
+		}
+		return translated.substring(0, versionEnd + 1)
+			+ "#extension GL_ANGLE_multi_draw : require\n"
+			+ translated.substring(versionEnd + 1, m.end())
+			+ "\nlayout(std140) uniform " + SECTION_TABLE_BLOCK + "\n{\n    ivec4 web263Rows[" + SECTION_TABLE_ROWS + "];\n};\n"
+			+ rest.replace(pos, "web263Rows[gl_DrawID].xyz").replace(vis, "intBitsToFloat(web263Rows[gl_DrawID].w)");
+	}
+
 	public static String translate(String source, boolean fragmentShader) {
 		if (fragmentShader && "true".equals(System.getProperty("web263.fastTerrainShader")) && source.contains("sampleRGSS(")) {
 			source = TERRAIN_RGSS_BRANCH.matcher(source).replaceAll("$2 = texture($3, $1);");

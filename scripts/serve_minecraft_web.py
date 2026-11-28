@@ -60,7 +60,7 @@ def _zstd_packer():
         return pack_cli
     return None
 
-def precompress(web):
+def precompress(web, brotli_quality=9):
     try:
         import brotli
     except ImportError:
@@ -75,7 +75,7 @@ def precompress(web):
                 data = handle.read()
             mtime = os.path.getmtime(path)
             for suffix, pack in ((".gz", lambda d: gzip.compress(d, 9)),
-                                 (".br", (lambda d: brotli.compress(d, quality=9, lgwin=24)) if brotli else None),
+                                 (".br", (lambda d: brotli.compress(d, quality=brotli_quality, lgwin=24)) if brotli else None),
                                  (".zst", zstd_pack)):
                 out = path + suffix
                 if pack is None or os.path.exists(out) and os.path.getmtime(out) >= mtime:
@@ -280,7 +280,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return False
         accepted = self._accepted_encodings()
         local_mtime = os.path.getmtime(local)
-        for suffix, encoding in ((".zst", "zstd"), (".br", "br"), (".gz", "gzip")):
+        # .br first: on the engine, Brotli 9 is 10.4 MB and the zstd 15 that precompress writes is 11.2 MB.
+        for suffix, encoding in ((".br", "br"), (".zst", "zstd"), (".gz", "gzip")):
             packed = local + suffix
             if encoding in accepted and os.path.isfile(packed) and os.path.getmtime(packed) >= local_mtime:
                 st = os.stat(packed)
@@ -323,11 +324,14 @@ def main():
     parser.add_argument("--bind", default="127.0.0.1")
     parser.add_argument("--origin", help="public origin for preview tags, e.g. https://minecraft-web.example")
     parser.add_argument("--precompress", action="store_true", help="write .gz/.br files, then exit")
+    parser.add_argument("--brotli-quality", type=int, default=9, choices=range(12), metavar="0-11",
+                        help="with --precompress: Brotli quality (default 9; 11 makes the engine about 14%% "
+                             "smaller and takes about 4 minutes)")
     parser.add_argument("--quiet", action="store_true")
     args = parser.parse_args()
     WEB = os.path.abspath(args.web)
     if args.precompress:
-        precompress(WEB)
+        precompress(WEB, args.brotli_quality)
         return 0
     Handler.origin = args.origin.rstrip("/") if args.origin else None
     print("Minecraft Web on http://%s:%d/  (share links: /play/<server>)" % (args.bind, args.port))

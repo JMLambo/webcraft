@@ -1,1 +1,260 @@
-[{"start":2282,"delete":0,"insert":"      if (group == ChunkSectionLayerGroup.OPAQUE && !renderWireframeTerrain && net.minecraft.client.web.shaderpack.ShaderPacks.beginShadow()) {\n         try {\n            this.renderLayers(group.layers(), sampler, renderPass, atlas, lightmap, null, null);\n         } finally {\n            net.minecraft.client.web.shaderpack.ShaderPacks.endShadow();\n         }\n      }\n"},{"start":7379,"delete":22,"insert":"net.minecraft.client.renderer.LevelRenderer.ChunkDrawGroup"},{"start":7404,"delete":13,"insert":[{"copy":4537,"length":40},"boolean respectTranslucentOrder"]},{"start":7597,"delete":22,"insert":"net.minecraft.client.renderer.LevelRenderer.ChunkDrawGroup"},{"start":7622,"delete":13,"insert":[{"copy":4789,"length":35},"boolean respectTranslucentOrder"]},{"start":7807,"delete":13,"insert":"drawGroupsPerLayer"},{"start":7823,"delete":13,"insert":[{"copy":4998,"length":34},"respectTranslucentOrder = respectTranslucentOrder"]},{"start":8439,"delete":22,"insert":"net.minecraft.client.renderer.LevelRenderer.ChunkDrawGroup"},{"start":8463,"delete":5,"insert":"groups"},{"start":8476,"delete":13,"insert":"drawGroupsPerLayer"},{"start":8515,"delete":1,"insert":"groups == null || groups.isEmpty()) {\n            return;\n         }\n         boolean reverse = layer.translucent() && this.respectTranslucentOrder;\n         int groupCount = groups.size();\n         for (int gi = 0; gi < groupCount; gi++) {\n            net.minecraft.client.renderer.LevelRenderer.ChunkDrawGroup group = groups.get(reverse ? groupCount - 1 - gi : gi);\n            List<net.minecraft.client.renderer.DynamicGpuData.IndexedDraw> draws = group.draws();\n            if ("},{"start":8534,"delete":0,"insert":"\n               continue;\n            }"},{"start":8558,"delete":19,"insert":"setVertexBuffer"},{"start":8578,"delete":5,"insert":"0"},{"start":8585,"delete":0,"insert":"group.vertexBuffer());\n            GpuBuffer idxBuf = group.indexBuffer() == null ? "},{"start":8603,"delete":0,"insert":[" : group.indexBuffer().buffer();\n            IndexType idxType = group",{"copy":6308,"length":42},"group.indexType();\n            renderPass.setIndexBuffer(idxBuf"]},{"start":8605,"delete":17,"insert":"idxType);\n            int"},{"start":8623,"delete":4,"insert":"drawCount = draws"},{"start":8628,"delete":2,"insert":"size();\n            for (int di = 0; di < drawCount; di++) {\n               net.minecraft.client.renderer.DynamicGpuData.IndexedDraw draw = draws.get(reverse ? drawCount - 1 - di : di);\n               renderPass.setUniform"},{"start":8645,"delete":1,"insert":""},{"start":8670,"delete":0,"insert":"[draw.baseInstance()]"},{"start":8672,"delete":0,"insert":"\n               renderPass.drawIndexed(draw.indexCount(), 1, draw.firstIndex(), draw.baseVertex(), 0);\n            }"}]
+[
+  {
+    "start": 2288,
+    "delete": 0,
+    "insert": "if (group == ChunkSectionLayerGroup.OPAQUE && !renderWireframeTerrain && net.minecraft.client.web.shaderpack.ShaderPacks.beginShadow()) {\n         try {\n            "
+  },
+  {
+    "start": 2306,
+    "delete": 10,
+    "insert": ""
+  },
+  {
+    "start": 2331,
+    "delete": 10,
+    "insert": " "
+  },
+  {
+    "start": 2349,
+    "delete": 10,
+    "insert": " "
+  },
+  {
+    "start": 2370,
+    "delete": 10,
+    "insert": " "
+  },
+  {
+    "start": 2386,
+    "delete": 10,
+    "insert": " "
+  },
+  {
+    "start": 2405,
+    "delete": 0,
+    "insert": " null, null);"
+  },
+  {
+    "start": 2415,
+    "delete": 0,
+    "insert": [
+      "} finally {\n            net.minecraft.client.web.shaderpack.ShaderPacks.endShadow();\n         }\n      }\n      boolean depthPrepass = group == ChunkSectionLayerGroup.OPAQUE && !renderWireframeTerrain\n         && net.minecraft.client.web.shaderpack.ShaderPacks.beginDepthPrepass();\n      if (depthPrepass) {\n         try {\n            this.renderLayers(group.layers(), sampler, renderPass, atlas, lightmap, null, null);\n         } finally {\n            net.minecraft.client.web.shaderpack.ShaderPacks.endDepthPrepass();\n         }\n      }\n      try",
+      {
+        "copy": 2831,
+        "length": 43
+      },
+      "group",
+      {
+        "copy": 2908,
+        "length": 109
+      }
+    ]
+  },
+  {
+    "start": 2473,
+    "delete": 10,
+    "insert": "\n            "
+  },
+  {
+    "start": 2550,
+    "delete": 7,
+    "insert": "\n         "
+  },
+  {
+    "start": 2559,
+    "delete": 0,
+    "insert": "\n      } finally {\n         if (depthPrepass) {\n            net.minecraft.client.web.shaderpack.ShaderPacks.endOpaqueTerrain();\n         }\n      }"
+  },
+  {
+    "start": 7379,
+    "delete": 22,
+    "insert": "net.minecraft.client.renderer.LevelRenderer.ChunkDrawGroup"
+  },
+  {
+    "start": 7404,
+    "delete": 13,
+    "insert": [
+      {
+        "copy": 4537,
+        "length": 40
+      },
+      "boolean respectTranslucentOrder"
+    ]
+  },
+  {
+    "start": 7597,
+    "delete": 22,
+    "insert": "net.minecraft.client.renderer.LevelRenderer.ChunkDrawGroup"
+  },
+  {
+    "start": 7622,
+    "delete": 13,
+    "insert": [
+      {
+        "copy": 4789,
+        "length": 35
+      },
+      "boolean respectTranslucentOrder"
+    ]
+  },
+  {
+    "start": 7807,
+    "delete": 13,
+    "insert": "drawGroupsPerLayer"
+  },
+  {
+    "start": 7823,
+    "delete": 13,
+    "insert": [
+      {
+        "copy": 4998,
+        "length": 34
+      },
+      "respectTranslucentOrder = respectTranslucentOrder"
+    ]
+  },
+  {
+    "start": 8286,
+    "delete": 10,
+    "insert": "com"
+  },
+  {
+    "start": 8297,
+    "delete": 12,
+    "insert": [
+      {
+        "copy": 457,
+        "length": 32
+      },
+      "CompiledRenderPipeline compiledPipeline = "
+    ]
+  },
+  {
+    "start": 8342,
+    "delete": 0,
+    "insert": "\n            "
+  },
+  {
+    "start": 8421,
+    "delete": 0,
+    "insert": "\n         "
+  },
+  {
+    "start": 8422,
+    "delete": 0,
+    "insert": [
+      ";",
+      {
+        "copy": 5456,
+        "length": 33
+      },
+      "compiledPipeline"
+    ]
+  },
+  {
+    "start": 8439,
+    "delete": 22,
+    "insert": "net.minecraft.client.renderer.LevelRenderer.ChunkDrawGroup"
+  },
+  {
+    "start": 8463,
+    "delete": 5,
+    "insert": "groups"
+  },
+  {
+    "start": 8476,
+    "delete": 13,
+    "insert": "drawGroupsPerLayer"
+  },
+  {
+    "start": 8515,
+    "delete": 0,
+    "insert": "groups == null || groups.isEmpty()) {\n            return;\n         }\n         boolean reverse = layer.translucent() && this.respectTranslucentOrder;\n         if (web263MultiDraw\n            && renderPipelineOverride == null\n            && ("
+  },
+  {
+    "start": 8516,
+    "delete": 0,
+    "insert": [
+      "layer.translucent() || SectionRenderDispatcher.web263AbsoluteTranslucent)\n            && this.web263SectionInfos != null\n            && !net.minecraft.client.web.shaderpack.ShaderPacks.isActive()\n            && compiledPipeline instanceof com.mojang.renderpearl.frontend.FrontendRenderPipeline frontendPipeline\n            && frontendPipeline.backendRenderPipeline() instanceof com.mojang.renderpearl.backend.opengl.GlRenderPipeline glPipeline\n            && com.mojang.renderpearl.backend.opengl.GlApi.terrainBatchReady(glPipeline.program().getProgramId())) {\n            this.web263RenderMultiDraw(groups",
+      {
+        "copy": 4198,
+        "length": 52
+      },
+      "reverse);\n            return;\n         }\n         int groupCount = groups.size();\n         for (int gi = 0; gi < groupCount; gi++) {\n            net.minecraft.client.renderer.LevelRenderer.ChunkDrawGroup group = groups.get(reverse ? groupCount - 1 - gi : gi);\n            List<net.minecraft.client.renderer.DynamicGpuData.IndexedDraw> draws = group.draws();\n            if ("
+    ]
+  },
+  {
+    "start": 8534,
+    "delete": 0,
+    "insert": "\n               continue;\n            }"
+  },
+  {
+    "start": 8558,
+    "delete": 19,
+    "insert": "setVertexBuffer"
+  },
+  {
+    "start": 8578,
+    "delete": 5,
+    "insert": "0"
+  },
+  {
+    "start": 8585,
+    "delete": 0,
+    "insert": "group.vertexBuffer());\n            GpuBuffer idxBuf = group.indexBuffer() == null ? "
+  },
+  {
+    "start": 8603,
+    "delete": 0,
+    "insert": [
+      " : group.indexBuffer().buffer();\n            IndexType idxType = group",
+      {
+        "copy": 6308,
+        "length": 42
+      },
+      "group.indexType();\n            renderPass.setIndexBuffer(idxBuf"
+    ]
+  },
+  {
+    "start": 8605,
+    "delete": 17,
+    "insert": "idxType);\n            int"
+  },
+  {
+    "start": 8623,
+    "delete": 4,
+    "insert": "drawCount = draws"
+  },
+  {
+    "start": 8628,
+    "delete": 2,
+    "insert": "size();\n            for (int di = 0; di < drawCount; di++) {\n               net.minecraft.client.renderer.DynamicGpuData.IndexedDraw draw = draws.get(reverse ? drawCount - 1 - di : di);\n               renderPass.setUniform"
+  },
+  {
+    "start": 8645,
+    "delete": 1,
+    "insert": ""
+  },
+  {
+    "start": 8670,
+    "delete": 0,
+    "insert": "[draw.baseInstance()]"
+  },
+  {
+    "start": 8672,
+    "delete": 0,
+    "insert": [
+      "\n               renderPass.drawIndexed(draw.indexCount(), 1, draw.firstIndex(), draw.baseVertex(), 0);\n            }\n         }\n      }\n\n      /**\n       * Tune switch \"terrainMultiDraw\": opaque layers as one WEBGL_multi_draw call per run of draws (GlApi.terrainBatchReady),\n       * and translucent ones too while SectionRenderDispatcher.web263AbsoluteTranslucent gives their draws no base vertex.\n       */\n      public static boolean web263MultiDraw = true;\n      /** The ChunkSection values per section (index = IndexedDraw.baseInstance), set by LevelRenderer. */\n      public @Nullable List<net.minecraft.client.renderer.DynamicGpuData.ChunkSectionInfo> web263SectionInfos;\n      private static final int WEB263_MAX_DRAWS = com.mojang.blaze3d.webgl.GlslEs.SECTION_TABLE_ROWS;\n      private static long web263Rows;\n      private static long web263Counts;\n      private static long web263Offsets;\n      private static long web263Bases;\n      private static org.lwjgl.PointerBuffer web263OffsetsBuffer;\n      private static java.nio.IntBuffer web263CountsBuffer;\n      private static java.nio.IntBuffer web263BasesBuffer;\n\n      /**\n       * Opaque terrain without per-draw uniform binds: a run of draws that need no base vertex goes out\n       * as one multi-draw on the program's twin, whose vertex shader takes draw i's section origin from\n       * table row i (gl_DrawID). A draw with a base vertex, and a run of one, keep the per-draw path and\n       * the ChunkSection block. Draws go out in the per-section path's order (reverse = sorted translucent order).\n       */\n      private void web263RenderMultiDraw(\n         final List<net.minecraft.client.renderer.LevelRenderer.ChunkDrawGroup> groups",
+      {
+        "copy": 5163,
+        "length": 163
+      },
+      "boolean reverse\n      ) {\n         if (web263Rows == 0L) {\n            web263Rows = org.lwjgl.system.MemoryUtil.nmemAlloc(16L * WEB263_MAX_DRAWS);\n            web263Counts = org.lwjgl.system.MemoryUtil.nmemAlloc(4L * WEB263_MAX_DRAWS);\n            web263Offsets = org.lwjgl.system.MemoryUtil.nmemAlloc(8L * WEB263_MAX_DRAWS);\n            web263Bases = org.lwjgl.system.MemoryUtil.nmemCalloc(WEB263_MAX_DRAWS, 4L);\n            web263CountsBuffer = org.lwjgl.system.MemoryUtil.memIntBuffer(web263Counts, WEB263_MAX_DRAWS);\n            web263BasesBuffer = org.lwjgl.system.MemoryUtil.memIntBuffer(web263Bases, WEB263_MAX_DRAWS);\n            web263OffsetsBuffer = org.lwjgl.system.MemoryUtil.memPointerBuffer(web263Offsets, WEB263_MAX_DRAWS);\n         }\n         List<net.minecraft.client.renderer.DynamicGpuData.ChunkSectionInfo> infos = this.web263SectionInfos;\n         int groupCount = groups.size();\n         for (int gi = 0; gi < groupCount; gi++) {\n            net.minecraft.client.renderer.LevelRenderer.ChunkDrawGroup group = groups.get(reverse ? groupCount - 1 - gi : gi);\n            List<net.minecraft.client.renderer.DynamicGpuData.IndexedDraw> draws = group.draws();\n            int drawCount = draws.size();\n            if (drawCount == 0) {\n               continue;\n            }\n            renderPass.setVertexBuffer(0, group.vertexBuffer());\n            GpuBuffer idxBuf = group",
+      {
+        "copy": 6429,
+        "length": 46
+      },
+      "group.indexBuffer().buffer();\n            IndexType idxType = group.indexType() == null ? defaultIndexType : group.indexType();\n            renderPass.setIndexBuffer(idxBuf, idxType);\n            int indexBytes = idxType.bytes;\n            int di = 0;\n            while (di < drawCount) {\n               net.minecraft.client.renderer.DynamicGpuData.IndexedDraw first = draws.get(reverse ? drawCount - 1 - di : di);\n               renderPass.setUniform(\"ChunkSection\", this.chunkSectionInfos[first.baseInstance()]);\n               int run = 0;\n               while (di + run < drawCount && run < WEB263_MAX_DRAWS) {\n                  net.minecraft.client.renderer.DynamicGpuData.IndexedDraw draw = draws.get(reverse ? drawCount - 1 - (di + run) : di + run);\n                  if (draw.baseVertex() != 0) {\n                     break;\n                  }\n                  net.minecraft.client.renderer.DynamicGpuData.ChunkSectionInfo info = infos.get(draw.baseInstance());\n                  long row = web263Rows + 16L * run;\n                  org.lwjgl.system.MemoryUtil.memPutInt(row, info.x());\n                  org.lwjgl.system.MemoryUtil.memPutInt(row + 4L, info.y());\n                  org.lwjgl.system.MemoryUtil.memPutInt(row + 8L, info.z());\n                  org.lwjgl.system.MemoryUtil.memPutInt(row + 12L, Float.floatToRawIntBits(info.visibility()));\n                  org.lwjgl.system.MemoryUtil.memPutInt(web263Counts + 4L * run, draw.indexCount());\n                  org.lwjgl.system.MemoryUtil.memPutLong(web263Offsets + 8L * run, (long)draw.firstIndex() * indexBytes);\n                  run++;\n               }\n               if (run <= 1) {\n                  renderPass.drawIndexed(first.indexCount(), 1, first.firstIndex(), first.baseVertex(), 0);\n                  di++;\n                  continue;\n               }\n               com.mojang.renderpearl.backend.opengl.GlApi.uploadTerrainSectionRows(web263Rows, run);\n               renderPass.multiDrawIndexed(web263OffsetsBuffer, web263CountsBuffer, web263BasesBuffer, run);\n               di += run;\n            }"
+    ]
+  }
+]

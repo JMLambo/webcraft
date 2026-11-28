@@ -15,6 +15,21 @@ public final class Web263ServerLoad {
 	private static final int MAX_LEVEL = 3;
 	private static final int TICKS_BETWEEN_CHANGES = 20;
 
+	// Candidate (server tune "playerChunkNoWait"; changes what the server reads for a player standing
+	// in a chunk that is not generated yet): while connections are ticked or packets handled, a FULL
+	// chunk that is not ready is read as an empty chunk instead of generated synchronously.
+	public static boolean playerChunkNoWait;
+	public static int inConnectionTick;
+	public static int playerChunkSkips;
+
+	// Candidate (server tune "eagerSaveDelayMs", 0 = as before): a chunk's first eager save waits this
+	// long after the chunk first became unsaved, as every later one already waits 10 s, so the light
+	// that arrives from neighbours generated just after it does not cause a second full save.
+	public static int eagerSaveDelayMs;
+	public static int savesTotal;
+	public static int savesEager;
+	public static int savesUnload;
+
 	private static int level;
 	private static double smoothedMs;
 	private static int ticksSinceChange;

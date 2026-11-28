@@ -19,6 +19,7 @@ import java.util.Random;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import org.teavm.jso.JSBody;
 
 /**
  * Runs a shader pack's world, shadow and full-screen programs (prepare, gbuffers, shadow,
@@ -85,6 +86,7 @@ public final class ShaderPackRuntime {
 	static final int COMPARE_REF_TO_TEXTURE = 34894;
 	static final int COMPARE_FUNC = 34893;
 	static final int LEQUAL = 515;
+	static final int EQUAL = 514;
 	static final int COLOR = 6144;
 	static final int DEPTH = 6145;
 	static final int FRAMEBUFFER_COMPLETE = 36053;
@@ -154,6 +156,8 @@ public final class ShaderPackRuntime {
 		boolean nearest;
 		boolean clear = true;
 		boolean blendedWrite;
+		/** False when no full-screen pass writes it and translucents do not copy it: alt is never used. */
+		boolean needsAlt = true;
 		float[] clearColor = {0, 0, 0, 0};
 		int[] clearColorInt = {0, 0, 0, 0};
 
@@ -232,6 +236,10 @@ public final class ShaderPackRuntime {
 
 		Format rgba8 = new Format("RGBA8", 32856, RGBA, UNSIGNED_BYTE);
 		Format rgba16f = floatTargets ? new Format("RGBA16F", 34842, RGBA, HALF_FLOAT) : rgba8;
+		Format exact = floatTargets && nativeNorm ? nativeNormFormat(n) : null;
+		if (exact != null) {
+			return exact;
+		}
 
 		// Only promote non-mipmapped 16-bit UNORM/SNORM targets to 32F when BOTH EXT_float_blend and OES_texture_float_linear exist
 		if (floatTargets && float32Ok && !mipmap && fixedPointRange(n) != null && n.contains("16")) {
@@ -276,6 +284,42 @@ public final class ShaderPackRuntime {
 				return rgba16f;
 		}
 	}
+
+	/**
+	 * {@code __minecraftTune('packNativeNorm', 1)}: 8-bit SNORM and 16-bit UNORM/SNORM targets keep
+	 * their declared width as native textures (EXT_render_snorm, EXT_texture_norm16) instead of
+	 * RGBA16F/RGBA32F stand-ins twice or four times as wide. Applies from the next pack load.
+	 */
+	public static boolean nativeNorm = false;
+	/** Bit 1: EXT_render_snorm enabled, bit 2: EXT_texture_norm16 enabled; -1 = not probed yet. */
+	private static int normExtensions = -1;
+
+	private static Format nativeNormFormat(final String n) {
+		if (normExtensions < 0) {
+			normExtensions = enableNormExtensions();
+		}
+		boolean snorm = (normExtensions & 1) != 0;
+		boolean norm16 = (normExtensions & 2) != 0;
+		switch (n) {
+			case "R8_SNORM": return snorm ? new Format(n, 36756, RED, BYTE) : null;
+			case "RG8_SNORM": return snorm ? new Format(n, 36757, RG, BYTE) : null;
+			case "RGB8_SNORM":
+			case "RGBA8_SNORM": return snorm ? new Format("RGBA8_SNORM", 36759, RGBA, BYTE) : null;
+			case "R16": return norm16 ? new Format(n, 33322, RED, UNSIGNED_SHORT) : null;
+			case "RG16": return norm16 ? new Format(n, 33324, RG, UNSIGNED_SHORT) : null;
+			case "RGB16":
+			case "RGBA16": return norm16 ? new Format("RGBA16", 32859, RGBA, UNSIGNED_SHORT) : null;
+			case "R16_SNORM": return snorm && norm16 ? new Format(n, 36760, RED, SHORT) : null;
+			case "RG16_SNORM": return snorm && norm16 ? new Format(n, 36761, RG, SHORT) : null;
+			case "RGB16_SNORM":
+			case "RGBA16_SNORM": return snorm && norm16 ? new Format("RGBA16_SNORM", 36763, RGBA, SHORT) : null;
+			default: return null;
+		}
+	}
+
+	@JSBody(script = "try { var c = document.getElementById('game_frame'); var gl = c && c.getContext('webgl2'); if (!gl) { return 0; }"
+		+ " return (gl.getExtension('EXT_render_snorm') ? 1 : 0) | (gl.getExtension('EXT_texture_norm16') ? 2 : 0); } catch (e) { return 0; }")
+	private static native int enableNormExtensions();
 
 	/** Legacy overload preserved for compatibility. */
 	static Format format(final String name, final boolean floatTargets, final boolean float32) {
@@ -444,6 +488,9 @@ public final class ShaderPackRuntime {
 		int unboundColorLoc = -1;
 		int unboundNormalLoc = -1;
 		int fallbackLightUnit = -1;
+		// Depth pre-pass variant of an opaque terrain program (null when not built): the same
+		// shaders with every output zeroed at the end of main.
+		Pass depthOnly;
 	}
 
 	/** Deduplicated world/shadow program group backed by one {@link PackPrograms.Program}. */
@@ -455,6 +502,7 @@ public final class ShaderPackRuntime {
 		final boolean marksScene;
 		Pass terrainPass;
 		Pending pendingTerrain;
+		Pending pendingDepthOnly;
 		/** Layout-specialized variants for non-terrain formats (null value = link failed). */
 		final Map<String, Pass> variants = new HashMap<>();
 		final Map<String, Pending> pendingVariants = new HashMap<>();
@@ -595,6 +643,14 @@ public final class ShaderPackRuntime {
 	private boolean directScene;
 	private boolean packedSceneTarget;
 	private final Set<Integer> translucentReadWrite = new HashSet<>();
+	/** Colour targets some prepare/deferred/composite pass draws into (null until the build finishes). */
+	private boolean[] fullScreenWritten;
+	/**
+	 * {@code __minecraftTune('packSharedAlt', 1)}: a target no full-screen pass writes gets no second
+	 * (ping-pong) texture; its alt is the main texture. Applies to targets allocated after the switch
+	 * (next resize or pack load).
+	 */
+	public static boolean sharedAlt = false;
 	private ShaderUniforms worldUniforms;
 
 	// ---- shared GL resources ----
@@ -787,6 +843,8 @@ public final class ShaderPackRuntime {
 		String name;
 		int program;
 		int vsShader;
+		boolean repaired;
+		boolean repairFailed;
 		int fsShader;
 		boolean linkingEntity;
 		int[] entityLocations;
@@ -814,6 +872,9 @@ public final class ShaderPackRuntime {
 		for (WorldProgramGroup g : this.buildWorldGroups) {
 			if (g.pendingTerrain != null) {
 				all.add(g.pendingTerrain);
+			}
+			if (g.pendingDepthOnly != null) {
+				all.add(g.pendingDepthOnly);
 			}
 			all.addAll(g.pendingVariants.values());
 		}
@@ -994,6 +1055,10 @@ public final class ShaderPackRuntime {
 						pd.isWorldPass = true;
 						pd.marksScene = g.marksScene;
 						g.pendingTerrain = pd;
+						if (this.wantsDepthPrepass(g)) {
+							// Compiled alongside the program itself (KHR_parallel_shader_compile)
+							g.pendingDepthOnly = this.startDepthOnlyVariant(g, db, applyAlpha);
+						}
 					} else {
 						this.log.add("world program " + g.source.name + " failed");
 					}
@@ -1247,9 +1312,26 @@ public final class ShaderPackRuntime {
 			if (g.pendingTerrain != null) {
 				Pending pd = g.pendingTerrain;
 				g.pendingTerrain = null;
+				String submittedVertex = pd.vertexSource;
+				String submittedFragment = pd.fragmentSource;
 				g.terrainPass = this.finishPass(pd);
 				if (g.terrainPass != null && g.isShadow) {
 					remapShadowUniforms(g.terrainPass);
+				}
+				if (g.pendingDepthOnly != null) {
+					Pass main = g.terrainPass;
+					boolean fixed = main != null
+						&& !(submittedVertex.equals(main.vertexSource) && submittedFragment.equals(main.fragmentSource));
+					Pending dp = g.pendingDepthOnly;
+					g.pendingDepthOnly = null;
+					Pass depthOnly = this.finishDepthOnlyVariant(dp, main, fixed);
+					if (main != null) {
+						main.depthOnly = depthOnly;
+						if (depthOnly != null) {
+							this.log.add("world program " + main.name + ": depth pre-pass for opaque terrain ("
+								+ main.fragmentSource.length() + " chars of fragment shader)");
+						}
+					}
 				}
 			}
 			for (Map.Entry<String, Pending> ve : g.pendingVariants.entrySet()) {
@@ -1285,6 +1367,10 @@ public final class ShaderPackRuntime {
 					+ this.target(this.sceneTarget).format.name + ": world programs write it directly (HDR/precision preserved)");
 			}
 			this.log.add("world program " + this.terrainPass.name + " draws terrain into " + Arrays.toString(this.terrainPass.drawBuffers));
+		}
+		if (this.hoistLod0 + this.hoistHoisted + this.hoistKept > 0) {
+			this.log.add("lookups inside branches: " + this.hoistLod0 + " given level 0, " + this.hoistHoisted
+				+ " given gradients taken before the branch, " + this.hoistKept + " left as written");
 		}
 
 		// Finish full-screen passes
@@ -1360,6 +1446,22 @@ public final class ShaderPackRuntime {
 				}
 			}
 		}
+		// Which targets need a ping-pong pair: full-screen passes write the side they do not read
+		this.fullScreenWritten = new boolean[ShaderPack.MAX_COLOR_TARGETS];
+		for (Pass p : this.passes) {
+			if (p.drawBuffers != null) {
+				for (int idx : p.drawBuffers) {
+					if (idx >= 0 && idx < ShaderPack.MAX_COLOR_TARGETS) {
+						this.fullScreenWritten[idx] = true;
+					}
+				}
+			}
+		}
+		for (Target t : this.targets) {
+			if (t != null) {
+				t.needsAlt = this.needsAlt(t.index);
+			}
+		}
 
 		this.log.add("built " + built + " of " + programs.programs.size() + " programs; float targets " + this.floatTargets);
 		boolean ok = built > 0 || programs.programs.isEmpty();
@@ -1432,7 +1534,8 @@ public final class ShaderPackRuntime {
 							: WHITE_CLEAR_INT;
 						Target tmp = new Target(idx, fmt);
 						tmp.nearest = this.directives.shadowColorNearest[idx] || !filterable(tmp);
-						this.shadowColorTex[idx] = colorTexture(tmp, this.shadowRes, this.shadowRes);
+						this.shadowColorTex[idx] = colorTexture(tmp, this.shadowRes, this.shadowRes,
+							this.directives.shadowColorMipmap[idx] && filterableFormat(fmt));
 						if (this.directives.shadowColorMipmap[idx] && filterableFormat(fmt)) {
 							GlApi.glGenerateMipmap(TEXTURE_2D);
 						}
@@ -1472,6 +1575,9 @@ public final class ShaderPackRuntime {
 		for (WorldProgramGroup g : this.buildWorldGroups) {
 			if (g.terrainPass != null && seen.add(g.terrainPass)) {
 				this.warmupQueue.add(g.terrainPass);
+				if (g.terrainPass.depthOnly != null && seen.add(g.terrainPass.depthOnly)) {
+					this.warmupQueue.add(g.terrainPass.depthOnly);
+				}
 			}
 			for (Pass vp : g.variants.values()) {
 				if (vp != null && seen.add(vp)) {
@@ -1787,7 +1893,9 @@ public final class ShaderPackRuntime {
 		int tex = GlApi.glGenTextures();
 		bindUnit0(tex);
 		resetUnpack();
-		GlApi.glTexImage2D(TEXTURE_2D, 0, DEPTH_COMPONENT32F, w, h, 0, DEPTH_COMPONENT, FLOAT, (ByteBuffer) null);
+		if (!exactStorage || !texStorage2D(1, DEPTH_COMPONENT32F, w, h)) {
+			GlApi.glTexImage2D(TEXTURE_2D, 0, DEPTH_COMPONENT32F, w, h, 0, DEPTH_COMPONENT, FLOAT, (ByteBuffer) null);
+		}
 		GlApi.glTexParameteri(TEXTURE_2D, MIN_FILTER, NEAREST);
 		GlApi.glTexParameteri(TEXTURE_2D, MAG_FILTER, NEAREST);
 		return tex;
@@ -1875,10 +1983,202 @@ public final class ShaderPackRuntime {
 	private boolean alphaTestNext;
 	private String alphaTestDirectiveNext;
 
+	/** {@code ?packhoist=0} leaves implicit-derivative lookups in branches as the pack wrote them (see {@link GlslDerivativeHoist}). */
+	public static boolean derivativeHoist = true;
+	/** {@code ?packpar=1}: repaired programs link in parallel (see {@link #repairStep}). */
+	public static boolean parallelRepair = true;
+	private int hoistLod0;
+	private int hoistHoisted;
+	private int hoistKept;
+
+	/**
+	 * Whether {@code texture()} on this sampler reads level 0 whatever the derivatives: the
+	 * textures this runtime never samples with a mipmap filter. Anything not listed is treated as
+	 * mipmapped, which is always safe.
+	 */
+	private boolean samplerIsSingleLevel(final String name) {
+		int color = ShaderPack.colorTargetIndex(name);
+		if (color >= 0) {
+			return !this.directives.mipmap[color];
+		}
+		int shadowColor = ShaderPack.shadowColorTargetIndex(name);
+		if (shadowColor >= 0) {
+			return !this.directives.shadowColorMipmap[shadowColor];
+		}
+		switch (name) {
+			case "depthtex0":
+			case "depthtex1":
+			case "depthtex2":
+			case "gdepthtex":
+			case "noisetex":
+			case "shadow":
+			case "shadowtex0":
+			case "shadowtex1":
+			case "watershadow":
+			case "shadowtex0HW":
+			case "shadowtex1HW":
+				return true;
+			default:
+				return false;
+		}
+	}
+
+	// ---- depth pre-pass for a pack's opaque terrain ----
+	//
+	// A fragment shader that can discard while depth writes are on is not depth-tested before it
+	// runs (measured on ANGLE's Direct3D 11 back end: Complementary's terrain program cost about
+	// twice the frame with its discards than without them), so every hidden layer of terrain and
+	// leaves pays for the pack's whole shader. With the pre-pass, opaque terrain is drawn twice:
+	// first depth only, by a variant of the pack's program whose outputs are zeroed at the end of
+	// main (the compiler then drops everything that does not decide a discard), then by the pack's
+	// own program with the depth test at EQUAL and depth writes off, which shades each visible
+	// pixel once. The vertex shader is the same text in both, so both produce the same depth.
+	// Measured with Complementary Reimagined r5.9.3 at 1646x872: 27.5 ms a frame without, 20 ms with.
+
+	/** {@code ?packprepass=0} turns the pre-pass off. */
+	public static boolean depthPrepass = true;
+	/**
+	 * A terrain fragment shader shorter than this (translated source, characters) is drawn
+	 * without the pre-pass: for a cheap shader the second set of draw calls costs more than the
+	 * shading it saves. {@code ?packprepassmin=N}.
+	 */
+	public static int prepassMinChars = 40000;
+
+	private boolean depthOnlyNext;
+	/** Between {@link #beginDepthPrepass} and {@link #endDepthPrepass}. */
+	private boolean prepassMode;
+	/** The pre-pass of this frame's opaque terrain is drawn; the terrain itself follows. */
+	private boolean prepassDone;
+	private boolean prepassLogged;
+
+	private static final Pattern OUT_DECLARATION = Pattern.compile(
+		"(?m)^[ \\t]*(?:layout\\s*\\([^)]*\\)\\s*)?out\\s+(?:(?:highp|mediump|lowp)\\s+)?(\\w+)\\s+(\\w+)\\s*;");
+
+	private boolean wantsDepthPrepass(final WorldProgramGroup g) {
+		return depthPrepass && g.terrainLayout && !g.isShadow && !g.source.name.equals("gbuffers_water")
+			&& g.fragment != null && g.fragment.length() >= prepassMinChars;
+	}
+
+	/** {@code fs} with every output set to zero after its main has run; text is only appended, so line numbers hold. */
+	static String depthOnlyFragment(final String fs) {
+		Matcher m = MAIN_DECL.matcher(fs);
+		if (!m.find()) {
+			return fs;
+		}
+		StringBuilder tail = new StringBuilder();
+		Matcher o = OUT_DECLARATION.matcher(fs);
+		while (o.find()) {
+			String zero = zeroOf(o.group(1));
+			if (zero != null) {
+				tail.append(' ').append(o.group(2)).append(" = ").append(zero).append(';');
+			}
+		}
+		if (tail.length() == 0) {
+			return fs;
+		}
+		return fs.substring(0, m.start()) + "void iris_depthMain()" + fs.substring(m.end())
+			+ "\nvoid main() { iris_depthMain();" + tail + " }\n";
+	}
+
+	private static String zeroOf(final String type) {
+		switch (type) {
+			case "float": return "0.0";
+			case "int": return "0";
+			case "uint": return "0u";
+			case "vec2": case "vec3": case "vec4": return type + "(0.0)";
+			case "ivec2": case "ivec3": case "ivec4": return type + "(0)";
+			case "uvec2": case "uvec3": case "uvec4": return type + "(0u)";
+			default: return null;
+		}
+	}
+
+	private Pending startDepthOnlyVariant(final WorldProgramGroup g, final int[] drawBuffers, final boolean applyAlpha) {
+		this.alphaTestNext = applyAlpha;
+		this.alphaTestDirectiveNext = g.source.alphaTest;
+		this.depthOnlyNext = true;
+		Pending pd = this.startPass(g.source.name, g.source.vertex, g.fragment, drawBuffers,
+			g.source.outputs, g.source.outputTypes, g.source);
+		if (pd != null) {
+			pd.isWorldPass = true;
+			pd.marksScene = g.marksScene;
+		}
+		return pd;
+	}
+
+	private void discardPending(final Pending pd) {
+		if (pd.vsShader != 0) {
+			GlApi.glDeleteShader(pd.vsShader);
+			pd.vsShader = 0;
+		}
+		if (pd.fsShader != 0) {
+			GlApi.glDeleteShader(pd.fsShader);
+			pd.fsShader = 0;
+		}
+		GlApi.glDeleteProgram(pd.program);
+	}
+
+	/**
+	 * Finishes the depth-only variant of {@code main}. When {@code main} only compiled after its
+	 * sources were fixed up, the variant is rebuilt from the fixed sources instead of going
+	 * through the same fix-up rounds again.
+	 */
+	private Pass finishDepthOnlyVariant(final Pending pd, final Pass main, final boolean mainFixed) {
+		if (pd == null) {
+			return null;
+		}
+		if (main == null) {
+			this.discardPending(pd);
+			return null;
+		}
+		Pending use = pd;
+		if (mainFixed) {
+			this.discardPending(pd);
+			boolean savedEntity = this.linkingEntity;
+			this.linkingEntity = false;
+			int program;
+			try {
+				program = this.startLink(main.vertexSource, depthOnlyFragment(main.fragmentSource), main.name);
+			} finally {
+				this.linkingEntity = savedEntity;
+			}
+			if (program == 0) {
+				return null;
+			}
+			use = new Pending();
+			use.name = pd.name;
+			use.program = program;
+			use.vsShader = this.lastVsShader;
+			use.fsShader = this.lastFsShader;
+			use.drawBuffers = pd.drawBuffers;
+			use.outputs = pd.outputs;
+			use.outputTypes = pd.outputTypes;
+			use.source = pd.source;
+			use.vertexSource = this.lastVertexSource;
+			use.fragmentSource = this.lastFragmentSource;
+			use.isWorldPass = pd.isWorldPass;
+			use.marksScene = pd.marksScene;
+			use.hasCustomAlphaTest = pd.hasCustomAlphaTest;
+			use.unboundColorLoc = this.lastUnboundColorLoc;
+			use.unboundNormalLoc = this.lastUnboundNormalLoc;
+		}
+		Pass p = this.finishPass(use);
+		if (p == null) {
+			this.log.add(main.name + ": no depth-only variant; drawn without the depth pre-pass");
+		}
+		return p;
+	}
+
 	private Pending startPass(final String name, final String vs, final String fs, final int[] drawBuffers,
 		final Map<Integer, String> outputs, final Map<Integer, String> outputTypes, final PackPrograms.Program source) {
 		boolean own = !name.startsWith("shaderpack_") && !name.equals("final");
 		String frag = fs;
+		if (derivativeHoist && !name.startsWith("shaderpack_")) {
+			GlslDerivativeHoist.Result hoist = GlslDerivativeHoist.rewrite(frag, this::samplerIsSingleLevel);
+			frag = hoist.source;
+			this.hoistLod0 += hoist.lod0;
+			this.hoistHoisted += hoist.hoisted;
+			this.hoistKept += hoist.kept;
+		}
 		boolean customAlpha = false;
 		if (own && this.alphaTestNext && outputs != null && outputs.get(0) != null) {
 			String out0Type = outputTypes == null ? null : outputTypes.get(0);
@@ -1894,6 +2194,10 @@ public final class ShaderPackRuntime {
 		this.alphaTestDirectiveNext = null;
 		boolean isShadow = name.startsWith("shadow");
 		String finalFrag = own && !isShadow ? this.emulateFixedPoint(frag, drawBuffers, outputs, outputTypes) : frag;
+		if (this.depthOnlyNext) {
+			this.depthOnlyNext = false;
+			finalFrag = depthOnlyFragment(finalFrag);
+		}
 		int program = this.startLink(vs, finalFrag, name);
 		if (program == 0) {
 			return null;
@@ -1917,6 +2221,101 @@ public final class ShaderPackRuntime {
 		return pd;
 	}
 
+	/**
+	 * Repairs the shaders of a program whose first link failed and starts linking the repaired pair; does not
+	 * wait for the link. On success pd.program is the new program, on failure false (and the log says why).
+	 */
+	private boolean startRepair(final Pending pd, int vs, int fs, final boolean vsOk, final boolean fsOk) {
+		String name = pd.name;
+		int program = pd.program;
+		String vsErr = !vsOk && vs != 0 ? GlApi.glGetShaderInfoLog(vs) : "";
+		String fsErr = !fsOk && fs != 0 ? GlApi.glGetShaderInfoLog(fs) : "";
+		GlApi.glDeleteProgram(program);
+		if (!vsOk) {
+			if (vs != 0) {
+				GlApi.glDeleteShader(vs);
+			}
+			vs = this.compileAfterError(VERTEX_SHADER, pd.vertexSource, name + ".vsh", vsErr);
+			if (vs != 0) {
+				pd.vertexSource = this.lastSource;
+			}
+		}
+		if (!fsOk) {
+			if (fs != 0) {
+				GlApi.glDeleteShader(fs);
+			}
+			fs = vs == 0 ? 0 : this.compileAfterError(FRAGMENT_SHADER, pd.fragmentSource, name + ".fsh", fsErr);
+			if (fs != 0) {
+				pd.fragmentSource = this.lastSource;
+			}
+		}
+		if (vs == 0 || fs == 0) {
+			if (vs != 0) {
+				GlApi.glDeleteShader(vs);
+			}
+			if (fs != 0) {
+				GlApi.glDeleteShader(fs);
+			}
+			return false;
+		}
+		program = GlApi.glCreateProgram();
+		GlApi.glAttachShader(program, vs);
+		GlApi.glAttachShader(program, fs);
+		this.bindProgramAttributes(program, name, pd.linkingEntity, pd.entityLocations);
+		pd.unboundColorLoc = this.lastUnboundColorLoc;
+		pd.unboundNormalLoc = this.lastUnboundNormalLoc;
+		GlApi.glLinkProgram(program);
+		GlApi.glDeleteShader(vs);
+		GlApi.glDeleteShader(fs);
+		pd.program = program;
+		return true;
+	}
+
+	private List<Pending> repairList;
+	private int repairIndex;
+
+	/**
+	 * {@code ?packpar=1}: once every first link is done, repairs the failed ones a few at a time (about 6 ms of
+	 * work per call) and starts each new link at once, so the driver builds them in parallel while the frame
+	 * loop keeps drawing, instead of waiting for each one in turn inside {@link #buildFinish}.
+	 * Returns true while programs remain to be repaired.
+	 */
+	public boolean repairStep() {
+		if (this.repairList == null) {
+			this.repairList = this.pendings();
+			this.repairIndex = 0;
+		}
+		long until = System.currentTimeMillis() + 6L;
+		while (this.repairIndex < this.repairList.size()) {
+			Pending pd = this.repairList.get(this.repairIndex++);
+			int vs = pd.vsShader;
+			int fs = pd.fsShader;
+			if (pd.repaired || pd.repairFailed || GlApi.glGetProgrami(pd.program, LINK_STATUS) != 0) {
+				continue;
+			}
+			boolean vsOk = vs != 0 && GlApi.glGetShaderi(vs, COMPILE_STATUS) != 0;
+			boolean fsOk = fs != 0 && GlApi.glGetShaderi(fs, COMPILE_STATUS) != 0;
+			if (vsOk && fsOk) {
+				continue;
+			}
+			pd.vsShader = 0;
+			pd.fsShader = 0;
+			if (this.startRepair(pd, vs, fs, vsOk, fsOk)) {
+				pd.repaired = true;
+			} else {
+				pd.repairFailed = true;
+			}
+			if (System.currentTimeMillis() >= until) {
+				break;
+			}
+		}
+		if (this.repairIndex >= this.repairList.size()) {
+			this.repairList = null;
+			return false;
+		}
+		return true;
+	}
+
 	private Pass finishPass(final Pending pd) {
 		String name = pd.name;
 		int program = pd.program;
@@ -1925,55 +2324,27 @@ public final class ShaderPackRuntime {
 		int fs = pd.fsShader;
 		pd.vsShader = 0;
 		pd.fsShader = 0;
+		if (pd.repairFailed) {
+			return null;
+		}
+		if (pd.repaired && GlApi.glGetProgrami(program, LINK_STATUS) == 0) {
+			this.log.add(name + ": link failed: " + firstLines(GlApi.glGetProgramInfoLog(program), 3));
+			GlApi.glDeleteProgram(program);
+			return null;
+		}
 		if (GlApi.glGetProgrami(program, LINK_STATUS) == 0) {
 			boolean vsOk = vs != 0 && GlApi.glGetShaderi(vs, COMPILE_STATUS) != 0;
 			boolean fsOk = fs != 0 && GlApi.glGetShaderi(fs, COMPILE_STATUS) != 0;
 			if (!vsOk || !fsOk) {
-				String vsErr = !vsOk && vs != 0 ? GlApi.glGetShaderInfoLog(vs) : "";
-				String fsErr = !fsOk && fs != 0 ? GlApi.glGetShaderInfoLog(fs) : "";
-				GlApi.glDeleteProgram(program);
-				if (!vsOk) {
-					if (vs != 0) {
-						GlApi.glDeleteShader(vs);
-					}
-					vs = this.compileAfterError(VERTEX_SHADER, pd.vertexSource, name + ".vsh", vsErr);
-					if (vs != 0) {
-						pd.vertexSource = this.lastSource;
-					}
-				}
-				if (!fsOk) {
-					if (fs != 0) {
-						GlApi.glDeleteShader(fs);
-					}
-					fs = vs == 0 ? 0 : this.compileAfterError(FRAGMENT_SHADER, pd.fragmentSource, name + ".fsh", fsErr);
-					if (fs != 0) {
-						pd.fragmentSource = this.lastSource;
-					}
-				}
-				if (vs == 0 || fs == 0) {
-					if (vs != 0) {
-						GlApi.glDeleteShader(vs);
-					}
-					if (fs != 0) {
-						GlApi.glDeleteShader(fs);
-					}
+				if (!this.startRepair(pd, vs, fs, vsOk, fsOk)) {
 					return null;
 				}
-				program = GlApi.glCreateProgram();
-				GlApi.glAttachShader(program, vs);
-				GlApi.glAttachShader(program, fs);
-				this.bindProgramAttributes(program, name, pd.linkingEntity, pd.entityLocations);
-				pd.unboundColorLoc = this.lastUnboundColorLoc;
-				pd.unboundNormalLoc = this.lastUnboundNormalLoc;
-				GlApi.glLinkProgram(program);
-				GlApi.glDeleteShader(vs);
-				GlApi.glDeleteShader(fs);
+				program = pd.program;
 				if (GlApi.glGetProgrami(program, LINK_STATUS) == 0) {
 					this.log.add(name + ": link failed: " + firstLines(GlApi.glGetProgramInfoLog(program), 3));
 					GlApi.glDeleteProgram(program);
 					return null;
 				}
-				pd.program = program;
 			} else {
 				if (vs != 0) {
 					GlApi.glDeleteShader(vs);
@@ -2440,6 +2811,7 @@ public final class ShaderPackRuntime {
 			for (int k = 0; k < 4; k++) {
 				t.clearColorInt[k] = (int) t.clearColor[k];
 			}
+			t.needsAlt = this.needsAlt(index);
 			this.targets[index] = t;
 			// If lazily requested after ensureSize() (e.g. lazy entity variant), allocate immediately
 			if (this.width > 0 && this.height > 0) {
@@ -2451,13 +2823,30 @@ public final class ShaderPackRuntime {
 					th = bs.relative ? Math.max(1, Math.round(this.height * bs.height)) : Math.max(1, Math.round(bs.height));
 				}
 				t.main = colorTexture(t, tw, th);
-				t.alt = colorTexture(t, tw, th);
+				t.alt = altTexture(t, tw, th);
 				t.width = tw;
 				t.height = th;
 				this.clearTargetBothOnResize(t);
 			}
 		}
 		return t;
+	}
+
+	/** Before the build finishes every target counts as written (a pair); after it, only real writers. */
+	private boolean needsAlt(final int index) {
+		return this.fullScreenWritten == null || this.fullScreenWritten[index] || this.translucentReadWrite.contains(index);
+	}
+
+	/** The alt side: its own texture, or with {@link #sharedAlt} the main one when no pass flips it. */
+	private static int altTexture(final Target t, final int w, final int h) {
+		return sharedAlt && !t.needsAlt ? t.main : colorTexture(t, w, h);
+	}
+
+	private static void deleteTargetTextures(final Target t) {
+		deleteTexture(t.main);
+		if (t.alt != t.main) {
+			deleteTexture(t.alt);
+		}
 	}
 
 	// ---- resize, FBO caching, and single-bind MRT clearing ----
@@ -2499,8 +2888,7 @@ public final class ShaderPackRuntime {
 				continue;
 			}
 			if (t.main != 0) {
-				deleteTexture(t.main);
-				deleteTexture(t.alt);
+				deleteTargetTextures(t);
 			}
 			int tw = w;
 			int th = h;
@@ -2510,7 +2898,7 @@ public final class ShaderPackRuntime {
 				th = bs.relative ? Math.max(1, Math.round(h * bs.height)) : Math.max(1, Math.round(bs.height));
 			}
 			t.main = colorTexture(t, tw, th);
-			t.alt = colorTexture(t, tw, th);
+			t.alt = altTexture(t, tw, th);
 			t.width = tw;
 			t.height = th;
 			this.clearTargetBothOnResize(t);
@@ -2592,11 +2980,30 @@ public final class ShaderPackRuntime {
 		p.fboGen = -1;
 	}
 
+	/**
+	 * {@code __minecraftTune('packStorage', 1)}: targets are allocated as immutable storage with exactly
+	 * the levels they use (one, or the whole chain for a mipmapped target), instead of being defined
+	 * level 0 only with glTexImage2D. Applies to targets allocated after the switch (next resize or
+	 * pack load).
+	 */
+	public static boolean exactStorage = false;
+
+	@JSBody(params = {"levels", "internal", "w", "h"}, script = "var c = document.getElementById('game_frame'); var gl = c && c.getContext('webgl2');"
+		+ " if (!gl) { return false; } gl.texStorage2D(3553, levels, internal, w, h); return true;")
+	private static native boolean texStorage2D(int levels, int internal, int w, int h);
+
 	private static int colorTexture(final Target t, final int w, final int h) {
+		return colorTexture(t, w, h, t.mipmap);
+	}
+
+	private static int colorTexture(final Target t, final int w, final int h, final boolean mipmapped) {
 		int tex = GlApi.glGenTextures();
 		bindUnit0(tex);
 		resetUnpack();
-		GlApi.glTexImage2D(TEXTURE_2D, 0, t.format.internal, w, h, 0, t.format.format, t.format.type, (ByteBuffer) null);
+		int levels = mipmapped ? 32 - Integer.numberOfLeadingZeros(Math.max(w, h)) : 1;
+		if (!exactStorage || !texStorage2D(levels, t.format.internal, w, h)) {
+			GlApi.glTexImage2D(TEXTURE_2D, 0, t.format.internal, w, h, 0, t.format.format, t.format.type, (ByteBuffer) null);
+		}
 		int filter = (t.nearest || !filterable(t)) ? NEAREST : LINEAR;
 		GlApi.glTexParameteri(TEXTURE_2D, MIN_FILTER, filter);
 		GlApi.glTexParameteri(TEXTURE_2D, MAG_FILTER, filter);
@@ -2612,8 +3019,10 @@ public final class ShaderPackRuntime {
 		GlApi.glDrawBuffers(DRAW_BUF_0);
 		GlApi.glFramebufferTexture2D(FRAMEBUFFER, COLOR_ATTACHMENT0, TEXTURE_2D, t.main, 0);
 		clearBufferSlot(0, t);
-		GlApi.glFramebufferTexture2D(FRAMEBUFFER, COLOR_ATTACHMENT0, TEXTURE_2D, t.alt, 0);
-		clearBufferSlot(0, t);
+		if (t.alt != t.main) {
+			GlApi.glFramebufferTexture2D(FRAMEBUFFER, COLOR_ATTACHMENT0, TEXTURE_2D, t.alt, 0);
+			clearBufferSlot(0, t);
+		}
 		GlApi.glFramebufferTexture2D(FRAMEBUFFER, COLOR_ATTACHMENT0, TEXTURE_2D, 0, 0);
 	}
 
@@ -2823,7 +3232,7 @@ public final class ShaderPackRuntime {
 		Target t0 = this.target(this.sceneTarget);
 		if (t0.main == 0) {
 			t0.main = colorTexture(t0, w, h);
-			t0.alt = colorTexture(t0, w, h);
+			t0.alt = altTexture(t0, w, h);
 			t0.width = w;
 			t0.height = h;
 		}
@@ -2893,6 +3302,8 @@ public final class ShaderPackRuntime {
 		this.skyBasicRanThisFrame = false;
 		this.depthSnapshotted = false;
 		this.opaqueDepthValid = false;
+		this.prepassMode = false;
+		this.prepassDone = false;
 		if (this.terrainPass == null || this.broken) {
 			return;
 		}
@@ -3035,14 +3446,17 @@ public final class ShaderPackRuntime {
 		float alphaRef = 0.0F;
 		boolean keepVanillaSampler = false;
 
+		boolean opaqueTerrain = false;
 		if (this.isSolidTerrain(pipeline)) {
 			want = this.terrainSolidPass;
 			stage = ShaderUniforms.STAGE_TERRAIN_SOLID;
 			alphaRef = 0.0F; // solid terrain disables alpha test
+			opaqueTerrain = true;
 		} else if (this.isCutoutTerrain(pipeline)) {
 			want = this.terrainCutoutPass;
 			stage = ShaderUniforms.STAGE_TERRAIN_CUTOUT;
 			alphaRef = 0.1F;
+			opaqueTerrain = true;
 		} else if (this.isTranslucentTerrain(pipeline)) {
 			want = this.waterPass != null ? this.waterPass : this.terrainPass;
 			stage = ShaderUniforms.STAGE_TERRAIN_TRANSLUCENT;
@@ -3079,10 +3493,15 @@ public final class ShaderPackRuntime {
 			return;
 		}
 
+		// Depth pre-pass: the program that runs is a variant of `want`; targets and blending stay those of `want`
+		boolean depthPass = opaqueTerrain && this.prepassMode && want.depthOnly != null;
+		boolean afterDepthPass = opaqueTerrain && this.prepassDone && !this.prepassMode && want.depthOnly != null;
+		Pass run = depthPass ? want.depthOnly : want;
+
 		try {
-			if (want.lastVanillaPipeline != pipeline) {
-				this.bindWorldInterface(want, pipeline, frontend);
-				want.lastVanillaPipeline = pipeline;
+			if (run.lastVanillaPipeline != pipeline) {
+				this.bindWorldInterface(run, pipeline, frontend);
+				run.lastVanillaPipeline = pipeline;
 			}
 			if (current == null) {
 				this.savedFbo = bound;
@@ -3107,10 +3526,10 @@ public final class ShaderPackRuntime {
 				this.scratchColors[dbLen] = this.worldMainColor;
 			}
 			this.attach(want, this.scratchColors, count, this.worldMainDepth);
-			GlStateManager._colorMaskAll(true, true, true, true);
-			if (want.hasCustomBlend) {
+			GlStateManager._colorMaskAll(!depthPass, !depthPass, !depthPass, !depthPass);
+			if (!depthPass && want.hasCustomBlend) {
 				this.applyBlend(want);
-			} else if (this.hasIndexedBlend) {
+			} else if (!depthPass && this.hasIndexedBlend) {
 				// Ensure integer attachments do not inherit an enabled blend flag
 				for (int i = 0; i < dbLen && i < this.maxDrawBuffers; i++) {
 					int idx = want.drawBuffers[i];
@@ -3123,7 +3542,13 @@ public final class ShaderPackRuntime {
 			if (!want.hasCustomAlphaTest) {
 				this.worldUniforms.setAlphaTestRef(alphaRef);
 			}
-			this.useWorldProgram(want, keepVanillaSampler);
+			this.useWorldProgram(run, keepVanillaSampler);
+			if (afterDepthPass) {
+				// Depth is already final: shade only the fragment the pre-pass kept. The next
+				// pipeline bind puts the pipeline's own depth state back.
+				GlStateManager._depthFunc(EQUAL);
+				GlStateManager._depthMask(false);
+			}
 			this.worldRan = true;
 		} catch (RuntimeException e) {
 			this.worldFrame = false;
@@ -3355,6 +3780,42 @@ public final class ShaderPackRuntime {
 
 	public boolean hasShadowPass() {
 		return this.shadowPass != null && this.terrainPass != null && !this.broken;
+	}
+
+	/**
+	 * Before a pack's opaque terrain: true if solid and cutout terrain should first be drawn once
+	 * depth only (the caller draws both layers, calls {@link #endDepthPrepass}, draws them again
+	 * and calls {@link #endOpaqueTerrain}).
+	 */
+	public boolean beginDepthPrepass() {
+		this.prepassMode = false;
+		this.prepassDone = false;
+		if (!depthPrepass || !this.worldFrame || this.broken || this.shadowMode || this.midDeferred || debugPasses >= 0) {
+			return false;
+		}
+		Pass solid = this.terrainSolidPass;
+		Pass cutout = this.terrainCutoutPass;
+		if (solid == null || cutout == null || solid.depthOnly == null || cutout.depthOnly == null) {
+			return false;
+		}
+		if (!this.prepassLogged) {
+			this.prepassLogged = true;
+			System.out.println("[shaderpack] depth pre-pass on for opaque terrain");
+		}
+		this.prepassMode = true;
+		return true;
+	}
+
+	public void endDepthPrepass() {
+		if (this.prepassMode) {
+			this.prepassMode = false;
+			this.prepassDone = true;
+		}
+	}
+
+	public void endOpaqueTerrain() {
+		this.prepassMode = false;
+		this.prepassDone = false;
 	}
 
 	public static int shadowInterval = 1;
@@ -3628,9 +4089,16 @@ public final class ShaderPackRuntime {
 	/** Debugging: a pass's final GLSL ES sources and its uniforms' current values. */
 	public String describe(final String passName, final ShaderUniforms uniforms) {
 		List<Pass> all = new ArrayList<>(this.passes);
+		// "gbuffers_terrain#depth" / "#nodiscard": the depth pre-pass variants of a terrain program
+		int hash = passName.indexOf('#');
+		String suffix = hash < 0 ? "" : passName.substring(hash + 1);
+		String baseName = hash < 0 ? passName : passName.substring(0, hash);
 		for (WorldProgramGroup g : this.worldGroupsByProgram.values()) {
 			if (g.terrainPass != null) {
-				all.add(g.terrainPass);
+				Pass tp = suffix.equals("depth") ? g.terrainPass.depthOnly : g.terrainPass;
+				if (tp != null) {
+					all.add(tp);
+				}
 			}
 			for (Pass vp : g.variants.values()) {
 				if (vp != null) {
@@ -3639,7 +4107,7 @@ public final class ShaderPackRuntime {
 			}
 		}
 		for (Pass p : all) {
-			if (!p.name.equals(passName)) {
+			if (!p.name.equals(baseName)) {
 				continue;
 			}
 			StringBuilder b = new StringBuilder();
@@ -3841,10 +4309,15 @@ public final class ShaderPackRuntime {
 		this.pendingPasses.clear();
 		for (WorldProgramGroup g : this.worldGroupsByProgram.values()) {
 			g.pendingTerrain = null;
+			g.pendingDepthOnly = null;
 			g.pendingVariants.clear();
 			if (g.terrainPass != null) {
 				this.clearPassFbos(g.terrainPass);
 				GlApi.glDeleteProgram(g.terrainPass.program);
+				if (g.terrainPass.depthOnly != null) {
+					GlApi.glDeleteProgram(g.terrainPass.depthOnly.program);
+					g.terrainPass.depthOnly = null;
+				}
 				g.terrainPass = null;
 			}
 			for (Pass vp : g.variants.values()) {
@@ -3898,8 +4371,7 @@ public final class ShaderPackRuntime {
 		}
 		for (Target t : this.targets) {
 			if (t != null && t.main != 0) {
-				deleteTexture(t.main);
-				deleteTexture(t.alt);
+				deleteTargetTextures(t);
 				t.main = 0;
 				t.alt = 0;
 			}
@@ -3968,7 +4440,7 @@ public final class ShaderPackRuntime {
 		for (Target t : this.targets) {
 			if (t != null && t.width > 0 && t.height > 0) {
 				int bpp = bytesPerPixel(t.format);
-				total += 2L * t.width * t.height * bpp;
+				total += (t.alt != t.main ? 2L : 1L) * t.width * t.height * bpp;
 			}
 		}
 		return total;

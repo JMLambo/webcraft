@@ -266,6 +266,23 @@
     ]
   },
   {
+    "start": 53146,
+    "delete": 0,
+    "insert": "            if (this.modelManager.web263Waiting()) {\n               this.modelManager.web263Await();\n            }\n\n"
+  },
+  {
+    "start": 58118,
+    "delete": 0,
+    "insert": [
+      "      if (this.modelManager.web263Waiting()",
+      {
+        "copy": 68891,
+        "length": 33
+      },
+      "LevelLoadingScreen) {\n         this.modelManager.web263Start();\n      }\n\n"
+    ]
+  },
+  {
     "start": 58352,
     "delete": 0,
     "insert": "         ClientPhaseProbe.begin(ClientPhaseProbe.CLIENT_TICK);\n"
@@ -309,6 +326,28 @@
     "start": 60462,
     "delete": 0,
     "insert": "\n      }"
+  },
+  {
+    "start": 60779,
+    "delete": 0,
+    "insert": [
+      "      // web263: a frame that throws after acquiring the window surface presents it before the throw goes on;\n      // left acquired, the check in web263RenderFrame would skip every later frame (black for the session)\n      try {\n         this.web263RenderFrame",
+      {
+        "copy": 59775,
+        "length": 34
+      },
+      "RuntimeException | Error e) {",
+      {
+        "copy": 64069,
+        "length": 61
+      },
+      "try {\n               this.windowSurface.present();\n            } catch (RuntimeException | Error second) {\n               e.addSuppressed(second);\n            }\n         }\n\n         throw e",
+      {
+        "copy": 66242,
+        "length": 32
+      },
+      "web263RenderFrame(final boolean advanceGameTime) {\n"
+    ]
   },
   {
     "start": 63121,

@@ -181,6 +181,17 @@
 			var WEAK_GPU_PIXEL_BUDGET = 921600;
 			var WEAK_GPU_RE = /Intel.*\b(U?HD|Iris\(R\) Graphics [56]|GMA)\b|Intel\(R\) Graphics\b|Mesa Intel|Mali|PowerVR|Adreno \(TM\) ([1-5]\d\d|61\d)|Panfrost|Freedreno|Turnip|virgl|V3D|AMD.*(Stoney|Radeon\(TM\) R[2-5]|Vega [1-3]|610M)|SwiftShader|llvmpipe/i;
 			var forcedScale = parseFloat((/[?&]scale=([0-9.]+)/.exec(location.search) || [])[1]);
+			// ?renderscale=0.5 .. 1: the 3D scene is drawn at that fraction of the canvas and stretched, the interface is not
+			var sceneScale = parseFloat((/[?&]renderscale=([0-9.]+)/.exec(location.search) || [])[1]);
+			if (!(sceneScale >= 0.5 && sceneScale < 1)) { sceneScale = 1; }
+			// A weak GPU with a pack selected draws the scene at the pixel count the old whole-canvas 0.5 gave, keeping the interface sharp.
+			window.__minecraftWebSceneScale = function () {
+				if (sceneScale < 1) { return sceneScale; }
+				if (forcedScale >= 0.25 || !isWeakGpu() || !shaderPackSelected()) { return 1; }
+				var c = document.getElementById("game_frame");
+				var r = c ? window.__minecraftWebPixelRatio(c) : 1;
+				return r > 0.5 ? Math.max(0.5, 0.5 / r) : 1;
+			};
 			var weakGpu = null;
 			var glProbeReady = false;
 			function isWeakGpu() {
@@ -229,7 +240,6 @@
 						r = Math.min(r, Math.max(0.65, Math.sqrt(WEAK_GPU_PIXEL_BUDGET / css)));
 					}
 				}
-				if (shaderPackSelected() && weak) { r = Math.min(r, 0.5); }
 				return r;
 			};
 			function fitCanvas() {
@@ -261,6 +271,59 @@
 
 			function get(store, key, url, decompress) {
 				return window.__minecraftFetchThenCache(store, key, [url], { decompress: !!decompress });
+			}
+
+			// GPU shader warm-up. The engine links ~120 GL programs during its first resource reload and
+			// waits on each link in turn: on a first visit (empty GPU shader cache) that is ~3.8 s of the
+			// page thread blocked. shader-warm.json (scripts/capture_shader_warm.mjs) lists those programs;
+			// a worker compiles them on an OffscreenCanvas context while the engine is still starting, so
+			// the engine's links find them in the GPU process's program cache. It runs on every boot: the
+			// engine's links then hit that in-memory cache and are never written to Chrome's disk shader
+			// cache, so skipping it on a later boot (tried) brings the cold wait back once. WebGL2 only; no
+			// list on the server means no warm-up. ?noshaderwarm turns it off.
+			function startShaderWarm() {
+				if (/[?&]noshaderwarm(?:[=&]|$)/.test(location.search) || window.__minecraftEarlyWebGpu) { return; }
+				if (typeof OffscreenCanvas === "undefined" || typeof Worker === "undefined") { return; }
+				var done = "";
+				try {
+					var src = "onmessage = function (e) {\n"
+						+ "  var t0 = performance.now(), skip = e.data.skip;\n"
+						+ "  fetch(e.data.url).then(function (r) { return r.ok ? r.json() : null; }).then(function (w) {\n"
+						+ "    if (!w || w.v !== 1 || !w.programs || !w.programs.length) { postMessage({ n: 0 }); return; }\n"
+						+ "    if (w.id && w.id === skip) { postMessage({ n: 0, id: w.id, skipped: true }); return; }\n"
+						+ "    var gl = new OffscreenCanvas(1, 1).getContext('webgl2', { alpha: false, antialias: false, depth: false, stencil: false, powerPreference: 'high-performance' });\n"
+						+ "    if (!gl) { postMessage({ n: 0 }); return; }\n"
+						+ "    (w.exts || []).forEach(function (x) { try { gl.getExtension(x); } catch (err) {} });\n"
+						+ "    var par = gl.getExtension('KHR_parallel_shader_compile');\n"
+						+ "    var sh = [];\n"
+						+ "    var shader = function (i, type) { if (!sh[i]) { var s = gl.createShader(type); gl.shaderSource(s, w.sources[i]); gl.compileShader(s); sh[i] = s; } return sh[i]; };\n"
+						+ "    var progs = w.programs.map(function (p) {\n"
+						+ "      var pr = gl.createProgram();\n"
+						+ "      gl.attachShader(pr, shader(p.vs, gl.VERTEX_SHADER)); gl.attachShader(pr, shader(p.fs, gl.FRAGMENT_SHADER));\n"
+						+ "      (p.attribs || []).forEach(function (a) { gl.bindAttribLocation(pr, a[0], a[1]); });\n"
+						+ "      if (p.tf) { gl.transformFeedbackVaryings(pr, p.tf[0], p.tf[1]); }\n"
+						+ "      gl.linkProgram(pr); return pr;\n"
+						+ "    });\n"
+						+ "    var poll = function () {\n"
+						+ "      if (par) { for (var i = 0; i < progs.length; i++) { if (!gl.getProgramParameter(progs[i], 0x91B1)) { setTimeout(poll, 50); return; } } }\n"
+						+ "      var ok = 0; for (var j = 0; j < progs.length; j++) { if (gl.getProgramParameter(progs[j], gl.LINK_STATUS)) { ok++; } }\n"
+						+ "      postMessage({ n: progs.length, ok: ok, id: w.id, ms: Math.round(performance.now() - t0) });\n"
+						+ "      var l = gl.getExtension('WEBGL_lose_context'); if (l) { l.loseContext(); }\n"
+						+ "    };\n"
+						+ "    poll();\n"
+						+ "  }).catch(function (err) { postMessage({ n: 0, error: String(err) }); });\n"
+						+ "};\n";
+					var url = URL.createObjectURL(new Blob([src], { type: "text/javascript" }));
+					var worker = new Worker(url);
+					var finish = function () { try { worker.terminate(); } catch (e) {} URL.revokeObjectURL(url); };
+					worker.onmessage = function (e) {
+						var d = e.data || {};
+						window.__minecraftShaderWarm = { programs: d.n, linked: d.ok, workerMs: d.ms, doneAt: Math.round(performance.now()) };
+						finish();
+					};
+					worker.onerror = finish;
+					worker.postMessage({ url: new URL("shader-warm.json", location.href).href, skip: done });
+				} catch (e) {}
 			}
 
 			function installObjectShim(bin, map) {
@@ -475,6 +538,7 @@
 						fetchProfilesManifest();
 					}
 					var before = Promise.resolve(shell.beforeMain ? shell.beforeMain() : null).catch(function () {});
+					startShaderWarm();
 					var store = window.__minecraftInstallWebStore();
 					var metaName = unseal([16136, 30253, 50373, 23855, 65126, 56916, 20175, 9234, 4513, 32876, 63702, 55465, 13951, 63348, 22922]);
 					var meta = await fetch(metaName, { cache: "no-store" }).then(function (r) {

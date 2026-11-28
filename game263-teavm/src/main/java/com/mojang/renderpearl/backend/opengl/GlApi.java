@@ -2,6 +2,7 @@
 
 package com.mojang.renderpearl.backend.opengl;
 
+import com.mojang.blaze3d.webgl.GlslEs;
 import com.mojang.blaze3d.webgl.WebGL2RenderingContext;
 import com.mojang.blaze3d.webgl.WebGLDrawBuffersIndexed;
 import com.mojang.blaze3d.webgl.WebGLQueryObject;
@@ -165,6 +166,180 @@ public final class GlApi {
 		floatBlend = context.getExtension(JSString.valueOf("EXT_float_blend")) != null;
 		floatLinear = context.getExtension(JSString.valueOf("OES_texture_float_linear")) != null;
 		parallelCompile = context.getExtension(JSString.valueOf("KHR_parallel_shader_compile")) != null;
+		multiDrawProbed = false;
+		multiDrawAvailable = false;
+		sectionTableBuffer = 0;
+		java.util.Arrays.fill(twinState, TWIN_NONE);
+		for (int i = 0; i < twinPrograms.size(); i++) {
+			twinPrograms.set(i, null);
+		}
+		// WebGL has no base vertex: translucent terrain goes up with absolute indices (tune "terrainAbsTranslucent").
+		// Only here, so the WebGPU back end, which has one, keeps the original index data.
+		net.minecraft.client.renderer.chunk.SectionRenderDispatcher.web263AbsoluteTranslucent = true;
+	}
+
+	// Terrain multi-draw (WEBGL_multi_draw; tune "terrainMultiDraw"). A terrain program
+	// gets a twin: the same fragment shader, and a vertex shader that reads the section origin from a
+	// table row per draw (GlslEs.withSectionTable). One multiDrawElementsWEBGL call on the twin then
+	// replaces a bindBufferRange + drawElements pair per section. The engine's own programs and shader
+	// text are not touched; while the switch is on (the default) a terrain program's twin is started as
+	// soon as the program links (terrainTwinsAtLink), so the shader warm-up records it and a world never
+	// waits on it; a twin that does not link is never used: the caller keeps drawing section by section.
+	private static final byte TWIN_NONE = 0;
+	private static final byte TWIN_LINKING = 1;
+	private static final byte TWIN_READY = 2;
+	private static final byte TWIN_FAILED = 3;
+	private static boolean multiDrawProbed;
+	private static boolean multiDrawAvailable;
+	private static int sectionTableBinding = -1;
+	private static int sectionTableBuffer;
+	private static int sectionTableRing;
+	private static final int SECTION_TABLE_RING = 256 * 1024;
+	private static final int SECTION_TABLE_BYTES = GlslEs.SECTION_TABLE_ROWS * 16;
+	private static byte[] twinState = new byte[64];
+	// A table like programs: TeaVM's WasmGC back end emits invalid code for Java arrays of JS-object types.
+	private static final List<WebGLProgram> twinPrograms = newTable();
+	private static long multiDrawOffsets;
+	private static int multiDrawOffsetsCapacity;
+	/** Start each terrain program's twin as soon as the program links (on while terrainMultiDraw is on). */
+	public static boolean terrainTwinsAtLink = true;
+
+	@JSBody(params = {"gl"}, script =
+		"var ext = gl.getExtension('WEBGL_multi_draw'); gl.__web263MultiDraw = ext; return !!ext && typeof ext.multiDrawElementsWEBGL === 'function';")
+	private static native boolean jsMultiDrawExtension(WebGL2RenderingContext gl);
+
+	@JSBody(params = {"gl", "mode", "counts", "type", "offsets", "drawcount"}, script =
+		"var m = globalThis.__teavmMemory.buffer; if (gl.__web263I32Buffer !== m) { gl.__web263I32Buffer = m; gl.__web263I32 = new Int32Array(m); }"
+		+ " gl.__web263MultiDraw.multiDrawElementsWEBGL(mode, gl.__web263I32, counts >>> 2, type, gl.__web263I32, offsets >>> 2, drawcount);")
+	private static native void jsMultiDrawElements(WebGL2RenderingContext gl, int mode, int counts, int type, int offsets, int drawcount);
+
+	@JSBody(params = {"gl", "program"}, script =
+		"var s = gl.getAttachedShaders(program) || [];"
+		+ " for (var i = 0; i < s.length; i++) { if (gl.getShaderParameter(s[i], gl.SHADER_TYPE) === gl.VERTEX_SHADER) { return gl.getShaderSource(s[i]); } }"
+		+ " return null;")
+	private static native String jsVertexSource(WebGL2RenderingContext gl, WebGLProgram program);
+
+	/** Compiles {@code vertexSource} and links it with the fragment shader of {@code program}; null if that has none. */
+	@JSBody(params = {"gl", "program", "vertexSource"}, script =
+		"var s = gl.getAttachedShaders(program) || [], fs = null;"
+		+ " for (var i = 0; i < s.length; i++) { if (gl.getShaderParameter(s[i], gl.SHADER_TYPE) === gl.FRAGMENT_SHADER) { fs = s[i]; } }"
+		+ " if (!fs) { return null; }"
+		+ " var vs = gl.createShader(gl.VERTEX_SHADER); gl.shaderSource(vs, vertexSource); gl.compileShader(vs);"
+		+ " var twin = gl.createProgram(); gl.attachShader(twin, vs); gl.attachShader(twin, fs); gl.linkProgram(twin); gl.deleteShader(vs);"
+		+ " return twin;")
+	private static native WebGLProgram jsLinkTwin(WebGL2RenderingContext gl, WebGLProgram program, String vertexSource);
+
+	/**
+	 * A linked twin gets the block bindings and sampler units of its original, and its table block the
+	 * table's binding point. Returns "" when the twin can be used, otherwise why not.
+	 */
+	@JSBody(params = {"gl", "program", "twin", "current", "tableBlock", "tableBinding"}, script =
+		"if (!gl.getProgramParameter(twin, gl.LINK_STATUS)) {"
+		+ "  var log = 'link: ' + gl.getProgramInfoLog(twin), sh = gl.getAttachedShaders(twin) || [];"
+		+ "  for (var k = 0; k < sh.length; k++) { if (!gl.getShaderParameter(sh[k], gl.COMPILE_STATUS)) { log += ' | shader: ' + gl.getShaderInfoLog(sh[k]); } }"
+		+ "  return log; }"
+		+ " var table = false, n = gl.getProgramParameter(twin, gl.ACTIVE_UNIFORM_BLOCKS);"
+		+ " for (var i = 0; i < n; i++) {"
+		+ "  var name = gl.getActiveUniformBlockName(twin, i);"
+		+ "  if (name === tableBlock) { gl.uniformBlockBinding(twin, i, tableBinding); table = true; continue; }"
+		+ "  var j = gl.getUniformBlockIndex(program, name);"
+		+ "  if (j === gl.INVALID_INDEX) { return 'block ' + name + ' is not in the original program'; }"
+		+ "  gl.uniformBlockBinding(twin, i, gl.getActiveUniformBlockParameter(program, j, gl.UNIFORM_BLOCK_BINDING)); }"
+		+ " if (!table) { return 'no table block'; }"
+		+ " var problem = '', m = gl.getProgramParameter(twin, gl.ACTIVE_UNIFORMS);"
+		+ " gl.useProgram(twin);"
+		+ " for (var u = 0; u < m && !problem; u++) {"
+		+ "  var info = gl.getActiveUniform(twin, u), from = info ? gl.getUniformLocation(program, info.name) : null, to = info ? gl.getUniformLocation(twin, info.name) : null;"
+		+ "  if (!from || !to) { continue; }"
+		+ "  var t = info.type;"
+		+ "  if (t === gl.SAMPLER_2D || t === gl.SAMPLER_3D || t === gl.SAMPLER_CUBE || t === gl.SAMPLER_2D_SHADOW || t === gl.SAMPLER_2D_ARRAY"
+		+ "    || t === gl.INT_SAMPLER_2D || t === gl.UNSIGNED_INT_SAMPLER_2D) { gl.uniform1i(to, gl.getUniform(program, from)); }"
+		+ "  else { problem = 'uniform ' + info.name + ' is not a sampler'; } }"
+		+ " gl.useProgram(current);"
+		+ " return problem;")
+	private static native String jsFinishTwin(WebGL2RenderingContext gl, WebGLProgram program, WebGLProgram twin, WebGLProgram current,
+		String tableBlock, int tableBinding);
+
+	/**
+	 * True when draws of {@code program} (a terrain pipeline's GL program) may go out as
+	 * uploadTerrainSectionRows + RenderPass.multiDrawIndexed. The first call for a program starts
+	 * building its twin; until that is linked, and for good if it is not, the answer is false.
+	 */
+	public static boolean terrainBatchReady(final int program) {
+		if (gl == null || program <= 0 || program >= programs.size()) {
+			return false;
+		}
+		if (!multiDrawProbed) {
+			multiDrawProbed = true;
+			sectionTableBinding = (int)jsNumber(gl.getParameter(35375)) - 1;
+			multiDrawAvailable = org.lwjgl.system.MemoryUtil.LINEAR && sectionTableBinding >= UBO_SLOTS
+				&& (int)jsNumber(gl.getParameter(35376)) >= SECTION_TABLE_BYTES && jsMultiDrawExtension(gl);
+		}
+		if (!multiDrawAvailable) {
+			return false;
+		}
+		if (program >= twinState.length) {
+			twinState = java.util.Arrays.copyOf(twinState, Math.max(program + 1, twinState.length * 2));
+		}
+		while (twinPrograms.size() <= program) {
+			twinPrograms.add(null);
+		}
+		byte state = twinState[program];
+		if (state == TWIN_NONE) {
+			WebGLProgram original = programs.get(program);
+			String vertex = original == null ? null : jsVertexSource(gl, original);
+			String withTable = vertex == null ? null : GlslEs.withSectionTable(vertex);
+			WebGLProgram twin = withTable == null ? null : jsLinkTwin(gl, original, withTable);
+			twinPrograms.set(program, twin);
+			twinState[program] = twin == null ? TWIN_FAILED : TWIN_LINKING;
+			return false;
+		}
+		if (state == TWIN_LINKING) {
+			WebGLProgram twin = twinPrograms.get(program);
+			if (parallelCompile && jsNumber(gl.getProgramParameter(twin, 37297)) == 0) {
+				return false;
+			}
+			String problem = jsFinishTwin(gl, programs.get(program), twin, currentProgram > 0 ? programs.get(currentProgram) : null,
+				GlslEs.SECTION_TABLE_BLOCK, sectionTableBinding);
+			if (problem.isEmpty()) {
+				state = TWIN_READY;
+			} else {
+				state = TWIN_FAILED;
+				gl.deleteProgram(twin);
+				twinPrograms.set(program, null);
+				System.out.println("[26.3-web] terrain multi-draw is off for program " + program + ": " + problem);
+			}
+			twinState[program] = state;
+		}
+		return state == TWIN_READY;
+	}
+
+	/** -1 when multi-draw was looked for and cannot be used here (no extension, too few uniform buffer bindings), else 0. */
+	public static int terrainBatchUnavailable() {
+		return multiDrawProbed && !multiDrawAvailable ? -1 : 0;
+	}
+
+	/**
+	 * Uploads {@code rows} 16-byte table rows (ivec3 section origin, float visibility bits) from linear
+	 * memory and binds them as the section table of the next multi-draw. Row i belongs to draw i.
+	 */
+	public static void uploadTerrainSectionRows(final long address, final int rows) {
+		int bytes = rows * 16;
+		int offset = (sectionTableRing + 255) & ~255;
+		if (offset + bytes > SECTION_TABLE_RING) {
+			offset = 0;
+		}
+		if (sectionTableBuffer == 0) {
+			sectionTableBuffer = glGenBuffers();
+			glBindBuffer(35345, sectionTableBuffer);
+			glBufferData(35345, (long)(SECTION_TABLE_RING + SECTION_TABLE_BYTES), 35048);
+			offset = 0;
+		} else {
+			glBindBuffer(35345, sectionTableBuffer);
+		}
+		gl.bufferSubData(35345, offset, linearView((int)address, bytes));
+		glBindBufferRange(35345, sectionTableBinding, sectionTableBuffer, offset, SECTION_TABLE_BYTES);
+		sectionTableRing = offset + bytes;
 	}
 
 	public static void resetStateCaches() {
@@ -1343,6 +1518,14 @@ public final class GlApi {
 			}
 			gl.deleteProgram(programs.get(program));
 			programs.set(program, null);
+			if (program < twinState.length && twinState[program] != TWIN_NONE) {
+				WebGLProgram twin = program < twinPrograms.size() ? twinPrograms.get(program) : null;
+				if (twin != null) {
+					gl.deleteProgram(twin);
+					twinPrograms.set(program, null);
+				}
+				twinState[program] = TWIN_NONE;
+			}
 			if (program < uniformLocationList.size()) {
 				uniformLocationList.set(program, null);
 			}
@@ -1350,7 +1533,12 @@ public final class GlApi {
 	}
 	public static void glAttachShader(int program, int shader) { gl.attachShader(programs.get(program), shaders.get(shader)); }
 	public static void glDetachShader(int program, int shader) { gl.detachShader(programs.get(program), shaders.get(shader)); }
-	public static void glLinkProgram(int program) { gl.linkProgram(programs.get(program)); }
+	public static void glLinkProgram(int program) {
+		gl.linkProgram(programs.get(program));
+		if (terrainTwinsAtLink) {
+			terrainBatchReady(program);
+		}
+	}
 	public static void glUseProgram(int program) {
 		if (bindFilter && currentProgram == program) {
 			churnBindSkipped++;
@@ -1683,6 +1871,33 @@ public final class GlApi {
 		}
 	}
 	public static void nglMultiDrawElementsBaseVertex(int mode, long count, int type, long indices, int drawcount, long basevertex) {
+		// The terrain batch: the bound program's twin reads row i of the section table for draw i.
+		WebGLProgram twin = currentProgram > 0 && currentProgram < twinState.length && twinState[currentProgram] == TWIN_READY
+			? twinPrograms.get(currentProgram) : null;
+		if (twin != null && drawcount > 0 && count < (1L << 40) && indices < (1L << 40) && basevertex < (1L << 40) && (count & 3L) == 0) {
+			int base = org.lwjgl.system.MemoryUtil.memGetInt(basevertex);
+			boolean sameBase = true;
+			for (int i = 1; i < drawcount && sameBase; i++) {
+				sameBase = org.lwjgl.system.MemoryUtil.memGetInt(basevertex + 4L * i) == base;
+			}
+			if (sameBase) {
+				if (multiDrawOffsetsCapacity < drawcount) {
+					if (multiDrawOffsets != 0L) {
+						org.lwjgl.system.MemoryUtil.nmemFree(multiDrawOffsets);
+					}
+					multiDrawOffsetsCapacity = Math.max(1024, drawcount);
+					multiDrawOffsets = org.lwjgl.system.MemoryUtil.nmemAlloc(4L * multiDrawOffsetsCapacity);
+				}
+				for (int i = 0; i < drawcount; i++) {
+					org.lwjgl.system.MemoryUtil.memPutInt(multiDrawOffsets + 4L * i, (int)org.lwjgl.system.MemoryUtil.memGetLong(indices + 8L * i));
+				}
+				applyBaseVertex(base);
+				gl.useProgram(twin);
+				jsMultiDrawElements(gl, mode, (int)count, type, (int)multiDrawOffsets, drawcount);
+				gl.useProgram(programs.get(currentProgram));
+				return;
+			}
+		}
 		IntBuffer counts = org.lwjgl.system.MemoryUtil.memIntBuffer(count, drawcount);
 		java.nio.LongBuffer offsets = org.lwjgl.system.MemoryUtil.memLongBuffer(indices, drawcount);
 		IntBuffer bases = org.lwjgl.system.MemoryUtil.memIntBuffer(basevertex, drawcount);

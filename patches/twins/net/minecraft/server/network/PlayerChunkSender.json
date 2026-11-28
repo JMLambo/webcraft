@@ -251,7 +251,14 @@
   {
     "start": 5218,
     "delete": 0,
-    "insert": "      if (this.web263Batches > 0) {\n         int millis = (int)Math.min(60_000L, (System.nanoTime() - this.web263SentNanos[this.web263Head]) / 1_000_000L);\n         this.web263InFlight -= this.web263SentChunks[this.web263Head];\n         this.web263Head = (this.web263Head + 1) % WEB263_TRACKED_BATCHES;\n         this.web263Batches--;\n         if (millis < Web263Lan.chunkFastAckMs) {\n            this.web263Window = Math.min(Web263Lan.chunkWindowMax, this.web263Window + 1);\n         } else if (millis > Web263Lan.chunkSlowAckMs) {\n            this.web263Window = Math.max(Web263Lan.chunkWindowMin, this.web263Window / 2);\n         }\n         Web263Lan.acks++;\n         Web263Lan.ackMillis += millis;\n      }\n   }\n\n   public int web263Window() {\n      return this.web263Transport == WEB263_REMOTE ? this.web263Window : 0;\n   }\n\n   public int web263InFlight() {\n      return this.web263InFlight;\n"
+    "insert": [
+      "      if (this.web263Batches > 0) {\n         int millis = (int)Math.min(60_000L, (System.nanoTime() - this.web263SentNanos[this.web263Head]) / 1_000_000L);\n         this.web263InFlight -= this.web263SentChunks[this.web263Head];\n         this.web263Head = (this.web263Head + 1) % WEB263_TRACKED_BATCHES;\n         this.web263Batches--;\n         if (millis < Web263Lan.chunkFastAckMs) {\n            this.web263Window = Math.min(Web263Lan.chunkWindowMax, this.web263Window + 1);\n         } else if (millis > Web263Lan.chunkSlowAckMs) {\n            this.web263Window = Math.max(Web263Lan.chunkWindowMin, this.web263Window / 2);\n         }\n         Web263Lan.acks++;\n         Web263Lan.ackMillis += millis;\n      }\n   }\n\n   public int web263Window() {\n      return this.web263Transport == WEB263_REMOTE ? this.web263Window : 0;\n   }\n\n   public int web263InFlight() {\n      return this.web263InFlight;\n   }\n\n   public int web263PendingCount(",
+      {
+        "copy": 5266,
+        "length": 36
+      },
+      "size();\n"
+    ]
   },
   {
     "start": 5322,

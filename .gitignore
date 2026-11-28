@@ -268,3 +268,9 @@ relays.local.txt
 /target_teavm_263/src/main/java/net/minecraft/world/level/chunk/storage/RegionFileVersion.java
 /target_teavm_263/src/main/java/net/minecraft/world/level/validation/DirectoryValidator.java
 /target_teavm_263/src/main/java/net/minecraft/world/level/validation/PathAllowList.java
+/target_teavm_263/src/main/java/net/minecraft/world/level/block/state/BlockBehaviour.java
+/target_teavm_263/src/main/java/net/minecraft/advancements/triggers/Criterion.java
+/target_teavm_263/src/main/java/net/minecraft/client/gui/font/FontSet.java
+/target_teavm_263/src/main/java/net/minecraft/client/gui/font/FontManager.java
+/target_teavm_263/src/main/java/net/minecraft/client/gui/font/providers/UnihexProvider.java
+/port263/java/net/minecraft/client/resources/model/ModelManager.java

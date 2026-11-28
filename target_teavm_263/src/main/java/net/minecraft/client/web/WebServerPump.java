@@ -4,8 +4,14 @@ package net.minecraft.client.web;
 
 import java.io.IOException;
 import java.util.function.Function;
+import net.minecraft.core.SectionPos;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerChunkCache;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.util.Mth;
 import net.minecraft.util.Util;
+import net.minecraft.world.phys.AABB;
 
 public final class WebServerPump implements MinecraftServer.ServerLoopHost {
 	private static final long CATCHUP_BUDGET_NANOS = 30L * 1000000L;
@@ -110,6 +116,113 @@ public final class WebServerPump implements MinecraftServer.ServerLoopHost {
 			return org.teavm.classlib.impl.Trampoline.hasWork();
 		} catch (Throwable e) {
 			org.slf4j.LoggerFactory.getLogger("26.3-web").error("idle drain failed, halting integrated server", e);
+			current.halt(false);
+			return false;
+		}
+	}
+
+	// Candidate (server tune "tickHold", default off). A tick or an inbound packet that reads a player's
+	// own chunk before it is loaded waits inside that read, and while it waits nothing can arrive from
+	// the worldgen workers, so the chunk's whole dependency pyramid is generated on this thread. With
+	// the switch on the server does not start a tick, and leaves inbound packets queued, while such a
+	// chunk is missing; it keeps running chunk tasks and worker results instead. The simulation reads
+	// the same chunk and runs the same ticks: the pause only moves to the tick boundary.
+	public static boolean tickHold;
+	public static int holds;
+	public static long holdNanos;
+	private static final long MAX_HOLD_NANOS = 10_000L * 1_000_000L;
+	private static long holdStart;
+	private static boolean holdGaveUp;
+
+	public static boolean holdForPlayerChunks() {
+		if (!tickHold) {
+			return false;
+		}
+		MinecraftServer current = server;
+		// Not with LAN guests: their reads of chunks that are not full already skip (Web263Lan.strictLoaded).
+		boolean waiting = current != null && current.isRunning() && net.minecraft.server.Web263Lan.remoteGuests == 0
+			&& playerChunkMissing(current);
+		long now = System.nanoTime();
+		if (!waiting) {
+			if (holdStart != 0L) {
+				holdNanos += now - holdStart;
+				holdStart = 0L;
+			}
+			holdGaveUp = false;
+			return false;
+		}
+		if (holdGaveUp) {
+			return false;
+		}
+		if (holdStart == 0L) {
+			holdStart = now;
+			holds++;
+		} else if (now - holdStart > MAX_HOLD_NANOS) {
+			// Never wait here longer than this: the tick then runs and waits the old way.
+			holdNanos += now - holdStart;
+			holdStart = 0L;
+			holdGaveUp = true;
+			return false;
+		}
+		return true;
+	}
+
+	// The chunks a player's tick and its movement packets read: the ones under its bounding box, one
+	// block wider. A missing one is requested the way the blocking read would request it.
+	private static boolean playerChunkMissing(final MinecraftServer current) {
+		boolean missing = false;
+		try {
+			for (ServerPlayer player : current.getPlayerList().getPlayers()) {
+				if (player.isRemoved()) {
+					continue;
+				}
+				AABB box = player.getBoundingBox();
+				ServerChunkCache chunks = player.level().getChunkSource();
+				int x1 = SectionPos.blockToSectionCoord(Mth.floor(box.maxX + 1.0));
+				int z1 = SectionPos.blockToSectionCoord(Mth.floor(box.maxZ + 1.0));
+				for (int x = SectionPos.blockToSectionCoord(Mth.floor(box.minX - 1.0)); x <= x1; x++) {
+					for (int z = SectionPos.blockToSectionCoord(Mth.floor(box.minZ - 1.0)); z <= z1; z++) {
+						if (!chunks.web263FullOrRequest(x, z)) {
+							missing = true;
+						}
+					}
+				}
+			}
+		} catch (Throwable e) {
+			return false;
+		}
+		return missing;
+	}
+
+	// One loop turn of what a blocking chunk wait runs: the chunk tasks of every level and the
+	// trampoline, until the budget ends or the hold is over (true), or nothing is runnable (false).
+	public static boolean drainHeld(final long budgetNanos) {
+		MinecraftServer current = server;
+		if (current == null || !current.isRunning()) {
+			return false;
+		}
+		long deadline = System.nanoTime() + budgetNanos;
+		try {
+			for (int n = 1; ; n++) {
+				boolean ran = false;
+				for (ServerLevel level : current.getAllLevels()) {
+					if (level.getChunkSource().pollTask()) {
+						ran = true;
+					}
+				}
+				long now = System.nanoTime();
+				if (now >= deadline || ((n & 7) == 0 && !playerChunkMissing(current))) {
+					return true;
+				}
+				if (!ran) {
+					if (!org.teavm.classlib.impl.Trampoline.hasWork()) {
+						return !playerChunkMissing(current);
+					}
+					org.teavm.classlib.impl.Trampoline.drainUntil(Math.min(deadline, now + 1_000_000L));
+				}
+			}
+		} catch (Throwable e) {
+			org.slf4j.LoggerFactory.getLogger("26.3-web").error("held drain failed, halting integrated server", e);
 			current.halt(false);
 			return false;
 		}
