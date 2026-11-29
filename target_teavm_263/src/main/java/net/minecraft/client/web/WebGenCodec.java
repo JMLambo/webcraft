@@ -25,7 +25,7 @@ import net.minecraft.world.level.levelgen.structure.pools.JigsawJunction;
 import net.minecraft.world.level.levelgen.structure.pools.StructureTemplatePool;
 
 final class WebGenCodec {
-	static final int PROTOCOL = 1;
+	static final int PROTOCOL = 2;
 	static final byte INIT = 1;
 	static final byte JOB = 2;
 	static final byte READY = 3;
@@ -133,6 +133,21 @@ final class WebGenCodec {
 		}
 	}
 
+	static void readBiomeContainers(
+		final FriendlyByteBuf buf,
+		final PalettedContainer<Holder<Biome>>[] dst,
+		final int offset,
+		final int expectedSections
+	) {
+		int n = buf.readVarInt();
+		if (n != expectedSections) {
+			throw new IllegalStateException("section count " + n + " != " + expectedSections);
+		}
+		for (int i = 0; i < n; i++) {
+			dst[offset + i].read(buf);
+		}
+	}
+
 	static void writeTerrain(final FriendlyByteBuf buf, final ChunkAccess chunk) {
 		LevelChunkSection[] sections = chunk.getSections();
 		buf.writeVarInt(sections.length);
@@ -141,6 +156,10 @@ final class WebGenCodec {
 		}
 		writeHeightmap(buf, chunk, Heightmap.Types.WORLD_SURFACE_WG);
 		writeHeightmap(buf, chunk, Heightmap.Types.OCEAN_FLOOR_WG);
+		writeHeightmap(buf, chunk, Heightmap.Types.MOTION_BLOCKING);
+		writeHeightmap(buf, chunk, Heightmap.Types.MOTION_BLOCKING_NO_LEAVES);
+		writeHeightmap(buf, chunk, Heightmap.Types.OCEAN_FLOOR);
+		writeHeightmap(buf, chunk, Heightmap.Types.WORLD_SURFACE);
 		ShortList[] post = chunk.getPostProcessing();
 		buf.writeVarInt(post.length);
 		for (ShortList list : post) {
@@ -163,6 +182,10 @@ final class WebGenCodec {
 		}
 		readHeightmap(buf, chunk, Heightmap.Types.WORLD_SURFACE_WG);
 		readHeightmap(buf, chunk, Heightmap.Types.OCEAN_FLOOR_WG);
+		readHeightmap(buf, chunk, Heightmap.Types.MOTION_BLOCKING);
+		readHeightmap(buf, chunk, Heightmap.Types.MOTION_BLOCKING_NO_LEAVES);
+		readHeightmap(buf, chunk, Heightmap.Types.OCEAN_FLOOR);
+		readHeightmap(buf, chunk, Heightmap.Types.WORLD_SURFACE);
 		int m = buf.readVarInt();
 		if (m != chunk.getPostProcessing().length) {
 			throw new IllegalStateException("post-processing section count " + m + " != " + chunk.getPostProcessing().length);

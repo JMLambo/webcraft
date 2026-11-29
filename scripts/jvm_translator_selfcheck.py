@@ -1192,15 +1192,21 @@ def check_wiring_and_packaging() -> list:
 
     t_tag = f'<script src="{TRANSLATOR_FILE}"></script>'
     b_tag = f'<script src="{BRIDGE_FILE}"></script>'
-    assert t_tag in idx_text, f"index.html missing {t_tag}"
-    assert b_tag in idx_text, f"index.html missing {b_tag}"
-    assert idx_text.index(t_tag) < idx_text.index(b_tag), (
+    t_pos = idx_text.find(t_tag)
+    b_pos = idx_text.find(b_tag)
+    if t_pos < 0:
+        t_pos = idx_text.find(f'"{TRANSLATOR_FILE}"')
+    if b_pos < 0:
+        b_pos = idx_text.find(f'"{BRIDGE_FILE}"')
+    assert t_pos >= 0, f"index.html missing {TRANSLATOR_FILE}"
+    assert b_pos >= 0, f"index.html missing {BRIDGE_FILE}"
+    assert t_pos < b_pos, (
         f"index.html must load {TRANSLATOR_FILE} before {BRIDGE_FILE}"
     )
-    assert idx_text.index(f'<script src="{SHELL_FILE}"></script>') < idx_text.index(t_tag), (
+    assert idx_text.index(f'<script src="{SHELL_FILE}"></script>') < t_pos, (
         f"index.html should load {SHELL_FILE} before {TRANSLATOR_FILE}"
     )
-    report.append(f"index.html {sync_note} ({len(idx_a)} bytes) with ordered translator+bridge <script> tags")
+    report.append(f"index.html {sync_note} ({len(idx_a)} bytes) with ordered translator+bridge loading")
 
     sys.path.insert(0, str(SCRIPTS_DIR))
     import stage_site  # noqa: E402

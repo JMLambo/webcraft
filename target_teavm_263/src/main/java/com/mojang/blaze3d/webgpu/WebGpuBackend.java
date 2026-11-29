@@ -94,7 +94,15 @@ public class WebGpuBackend implements GpuBackend {
 	}
 
 	public static void whenReady(final Runnable next) {
+		if (deviceReady()) {
+			next.run();
+			return;
+		}
 		startProbeJs();
+		if (!"probing".equals(WebGpuNatives.state())) {
+			next.run();
+			return;
+		}
 		WebGpuNatives.waitSettled(next::run, PROBE_TIMEOUT_MS);
 	}
 
@@ -225,7 +233,7 @@ public class WebGpuBackend implements GpuBackend {
 		+ "function buildDeviceDesc(adapter) {\n"
 		+ "  var desc = {};\n"
 		+ "  var reqFeatures = [];\n"
-		+ "  var wantFeatures = ['indirect-first-instance', 'timestamp-query', 'float32-filterable', 'depth-clip-control', 'bgra8unorm-storage'];\n"
+		+ "  var wantFeatures = ['indirect-first-instance', 'chromium-experimental-multi-draw-indirect', 'timestamp-query', 'float32-filterable', 'float32-blendable', 'depth-clip-control', 'depth32float-stencil8', 'rg11b10ufloat-renderable', 'texture-formats-tier1', 'bgra8unorm-storage'];\n"
 		+ "  if (adapter.features && typeof adapter.features.has === 'function') {\n"
 		+ "    for (var fi = 0; fi < wantFeatures.length; fi++) {\n"
 		+ "      if (adapter.features.has(wantFeatures[fi])) { reqFeatures.push(wantFeatures[fi]); }\n"
@@ -241,7 +249,10 @@ public class WebGpuBackend implements GpuBackend {
 		+ "    maxUniformBufferBindingSize: 262144,\n"
 		+ "    maxComputeWorkgroupStorageSize: 32768,\n"
 		+ "    maxComputeInvocationsPerWorkgroup: 1024,\n"
-		+ "    maxColorAttachmentBytesPerSample: 64\n"
+		+ "    maxColorAttachmentBytesPerSample: 64,\n"
+		+ "    maxDynamicUniformBuffersPerPipelineLayout: 64,\n"
+		+ "    maxSampledTexturesPerShaderStage: 64,\n"
+		+ "    maxInterStageShaderVariables: 32\n"
 		+ "  };\n"
 		+ "  if (adapter.limits) {\n"
 		+ "    for (var lk in desired) {\n"
@@ -259,7 +270,7 @@ public class WebGpuBackend implements GpuBackend {
 		+ "  if (window.__minecraftWebGpuState !== 'probing') { return; }\n"
 		+ "  if (!adapter) { window.__minecraftWebGpuState = 'no adapter'; return; }\n"
 		+ "  var limits = {};\n"
-		+ "  for (var k in adapter.limits) { limits[k] = adapter.limits[k]; }\n"
+		+ "  if (adapter.limits) { for (var k in adapter.limits) { limits[k] = adapter.limits[k]; } }\n"
 		+ "  window.__minecraftWebGpuLimits = limits;\n"
 		+ "  window.__minecraftWebGpuAdapterInfo = adapter.info || {};\n"
 		+ "  if (adapter.isFallbackAdapter) { window.__minecraftWebGpuState = 'software fallback adapter'; return; }\n"

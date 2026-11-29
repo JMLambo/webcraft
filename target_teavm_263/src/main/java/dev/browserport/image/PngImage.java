@@ -10,6 +10,8 @@ import net.minecraft.client.web.WebInflate;
 
 public final class PngImage {
 	private static final int MAX_DECODE_BYTES = 256 * 1024 * 1024;
+	// web263: match stb_image by skipping per-chunk PNG CRC32 on trusted assets unless ?verifypngcrc=1
+	private static final boolean VERIFY_CRC = "true".equals(System.getProperty("web263.verifyPngCrc"));
 	private static final int[][] PASSES = {
 		{0, 0, 8, 8}, {4, 0, 8, 8}, {0, 4, 4, 8}, {2, 0, 4, 4},
 		{0, 2, 2, 4}, {1, 0, 2, 2}, {0, 1, 1, 2}, {0, 0, 1, 1}
@@ -36,14 +38,16 @@ public final class PngImage {
 		boolean seenData = false, endedData = false, ended = false;
 		int firstIdatOffset = -1, firstIdatLen = 0, totalCompressed = 0;
 		ByteArrayOutputStream compressed = null;
-		CRC32 crc = new CRC32();
+		CRC32 crc = VERIFY_CRC ? new CRC32() : null;
 		for (int offset = 8; offset < data.length;) {
 			if (data.length - offset < 12) throw invalid("truncated chunk");
 			int length = readInt(data, offset), type = readInt(data, offset + 4), body = offset + 8;
 			if (length < 0 || length > data.length - body - 4) throw invalid("truncated chunk");
-			crc.reset();
-			crc.update(data, offset + 4, length + 4);
-			if ((int) crc.getValue() != readInt(data, body + length)) throw invalid("chunk checksum");
+			if (crc != null) {
+				crc.reset();
+				crc.update(data, offset + 4, length + 4);
+				if ((int) crc.getValue() != readInt(data, body + length)) throw invalid("chunk checksum");
+			}
 			if (color < 0 && type != 0x49484452) throw invalid("IHDR must be first");
 			if (seenData && type != 0x49444154) endedData = true;
 			switch (type) {

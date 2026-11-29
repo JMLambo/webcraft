@@ -153,6 +153,60 @@ globalThis.__minecraftXmlUtf8Decode = function (text) {
   return out.subarray(0, w);
 };
 
+globalThis.__minecraftWin1252Decode = function (text) {
+  var len = text.length;
+  if (!len) { return new Uint8Array(0); }
+  var tbl = globalThis.__minecraftWin1252Decode._t;
+  if (!tbl) {
+    // 256-entry WHATWG windows-1252 byte -> Unicode code point table.
+    var cp = new Uint16Array(256);
+    for (var i = 0; i < 256; i++) { cp[i] = i; }
+    var c1 = [
+      0x20AC, 0x0081, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021,
+      0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x008D, 0x017D, 0x008F,
+      0x0090, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
+      0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x009D, 0x017E, 0x0178
+    ];
+    for (var k = 0; k < 32; k++) { cp[0x80 + k] = c1[k]; }
+    var low = new Int16Array(256);
+    low.fill(-1);
+    var hi = Object.create(null);
+    for (var b = 0; b < 256; b++) {
+      var u = cp[b];
+      if (u < 256) { low[u] = b; } else { hi[u] = b; }
+    }
+    tbl = { cp: cp, low: low, hi: hi };
+    globalThis.__minecraftWin1252Decode._t = tbl;
+  }
+  var lowTbl = tbl.low, hiTbl = tbl.hi;
+  var out = new Uint8Array(len), w = 0;
+  for (var p = 0; p < len; p++) {
+    var c = text.charCodeAt(p);
+    if (c === 0xFFFD) {
+      throw new Error('Win1252 payload corrupted (U+FFFD found): document was decoded as UTF-8 instead of windows-1252. Open via file:// or rebuild with --encoding b122.');
+    }
+    var byteVal = c < 256 ? lowTbl[c] : hiTbl[c];
+    if (byteVal === undefined || byteVal < 0) {
+      throw new Error('Invalid win1252 payload character: U+' + c.toString(16));
+    }
+    if (byteVal === 0 || byteVal === 13) {
+      throw new Error('Invalid raw NUL or CR in win1252 payload');
+    }
+    if (byteVal === 92) {
+      if (++p >= len) { throw new Error('Truncated win1252 escape sequence'); }
+      var ec = text.charCodeAt(p);
+      if (ec === 48) { out[w++] = 0; }
+      else if (ec === 114) { out[w++] = 13; }
+      else if (ec === 92) { out[w++] = 92; }
+      else if (ec === 76) { out[w++] = 60; }
+      else { throw new Error('Invalid win1252 escape sequence'); }
+    } else {
+      out[w++] = byteVal;
+    }
+  }
+  return out.subarray(0, w);
+};
+
 globalThis.__minecraftPayloadDecode = function (el, explicitEnc) {
   var text, enc;
   if (typeof el === 'string') {
@@ -165,6 +219,7 @@ globalThis.__minecraftPayloadDecode = function (el, explicitEnc) {
   }
   if (enc === 'b122') { return globalThis.__minecraftBase122Decode(text); }
   if (enc === 'xutf') { return globalThis.__minecraftXmlUtf8Decode(text); }
+  if (enc === 'win1252') { return globalThis.__minecraftWin1252Decode(text); }
   if (enc === 'h85') { return globalThis.__minecraftHTML85Decode(text); }
   throw new Error('Unknown payload encoding: ' + enc);
 };
@@ -297,6 +352,7 @@ globalThis.__minecraftParallelUnpack = function (wasmEl, restEl, loaderInput, on
       'globalThis.__minecraftHTML85Decode = ' + globalThis.__minecraftHTML85Decode.toString() + ';',
       'globalThis.__minecraftBase122Decode = ' + globalThis.__minecraftBase122Decode.toString() + ';',
       'globalThis.__minecraftXmlUtf8Decode = ' + globalThis.__minecraftXmlUtf8Decode.toString() + ';',
+      'globalThis.__minecraftWin1252Decode = ' + globalThis.__minecraftWin1252Decode.toString() + ';',
       'globalThis.__minecraftPayloadDecode = ' + globalThis.__minecraftPayloadDecode.toString() + ';',
       'globalThis.__minecraftArchiveUnpack = ' + globalThis.__minecraftArchiveUnpack.toString() + ';',
       'globalThis.__minecraftXZRawDecode = ' + globalThis.__minecraftXZRawDecode.toString() + ';',

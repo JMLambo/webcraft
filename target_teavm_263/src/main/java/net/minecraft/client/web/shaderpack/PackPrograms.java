@@ -47,9 +47,29 @@ public final class PackPrograms {
 		public String alphaTest;
 		/** Dynamic per-frame enable expression when {@code program.<name>.enabled} references runtime uniforms, or null. */
 		public PackExpression enabledExpr;
+		/** Bitmask of colortex targets (bit {@code 1 << idx}) whose mipmaps this program samples. */
+		public int mipmapMask;
+		/** Exact Iris execution order index for full-screen post passes (-1 for world/shadow programs). */
+		public int postOrderIndex = -1;
 
 		Program(final String name) {
 			this.name = name;
+		}
+	}
+
+	/** Notification item emitted as soon as a program finishes translating (for pipelined compile/link). */
+	public static final class BuiltEntry {
+		/** Logical world/shadow program name (e.g. {@code gbuffers_terrain}), or null for a full-screen post pass. */
+		public final String worldRole;
+		public final boolean terrainLayout;
+		public final boolean isShadow;
+		public final Program program;
+
+		BuiltEntry(final String worldRole, final boolean terrainLayout, final boolean isShadow, final Program program) {
+			this.worldRole = worldRole;
+			this.terrainLayout = terrainLayout;
+			this.isShadow = isShadow;
+			this.program = program;
 		}
 	}
 
@@ -159,12 +179,36 @@ public final class PackPrograms {
 	public PackOptions packOptions;
 	/** Programs disabled by the active profile ({@code !program.X}). */
 	public final Set<String> disabledPrograms = new LinkedHashSet<>();
+	/** Enables GL_ANGLE_multi_draw + Web263SectionTable in terrain/water/shadow vertex shaders. */
+	public boolean terrainMultiDraw;
+	/** Optional cap on GLSL {@code const int shadowMapResolution} (0 = uncapped). */
+	public int maxShadowResolution;
 
 	private final Map<String, PackExpression> dynamicEnabled = new HashMap<>();
 	private final Set<String> customUniformNames = new HashSet<>();
 	private final Map<String, String> staticOptionValues = new HashMap<>();
 	private final Map<String, Program> builtWorldCache = new HashMap<>();
 	private final Map<String, String> virtualFiles = new HashMap<>();
+	/** Cached pre-split lines per file path shared across every preprocessed program in this pack load. */
+	private final Map<String, List<GlslPreprocessor.SourceLine>> splitCache = new HashMap<>();
+	/** Bitmask of colortex targets enabled for mipmapping globally via {@code shaders.properties}. */
+	private int propertiesMipmapMask;
+	private boolean directivesReady;
+	private final List<BuiltEntry> streamed = new ArrayList<>();
+
+	public boolean directivesReady() {
+		return this.directivesReady;
+	}
+
+	/** Drains programs translated since the last call (for pipelined GPU compile/link). */
+	public List<BuiltEntry> drainStreamed() {
+		if (this.streamed.isEmpty()) {
+			return Collections.emptyList();
+		}
+		List<BuiltEntry> out = new ArrayList<>(this.streamed);
+		this.streamed.clear();
+		return out;
+	}
 
 	public PackPrograms(final ShaderPack pack, final String dimensionId, final Map<String, String> options) {
 		this.pack = pack;
@@ -254,6 +298,11 @@ public final class PackPrograms {
 		this.staticOptionValues.clear();
 		this.builtWorldCache.clear();
 		this.worldPrograms.clear();
+		this.programs.clear();
+		this.splitCache.clear();
+		this.streamed.clear();
+		this.propertiesMipmapMask = 0;
+		this.directivesReady = false;
 
 		// Ensure optionMacros & disabledPrograms are populated without double-preprocessing shader files
 		if (this.optionMacros.isEmpty()) {
@@ -316,7 +365,31 @@ public final class PackPrograms {
 			this.blockProperties = ShaderPack.parseProperties(bp.process("/block.properties").code.toString()).asMap();
 		}
 
-		// Step 1: primary terrain program (also determines sceneTarget without double-preprocessing!)
+		// Discover post-processing programs in exact Iris order: prepare*, deferred*, composite*, final
+		List<String> postNames = new ArrayList<>();
+		for (String group : new String[] {"prepare", "deferred", "composite"}) {
+			if (this.pack.programFile(this.folder, group, ".fsh") != null) {
+				postNames.add(group);
+			}
+			for (int i = 1; i < 100; i++) {
+				if (this.pack.programFile(this.folder, group + i, ".fsh") != null) {
+					postNames.add(group + i);
+				}
+			}
+		}
+		if (this.pack.programFile(this.folder, "final", ".fsh") != null) {
+			postNames.add("final");
+		}
+
+		// Identify the small set of post programs whose sources/#includes declare buffer Formats or noiseTextureResolution
+		// so directives.formats[] is complete BEFORE gbuffers_terrain starts compiling in pipelined mode.
+		Set<Integer> prereqPostIndices = this.findDirectivePrereqPosts(postNames);
+		for (int orderIdx : prereqPostIndices) {
+			final String name = postNames.get(orderIdx);
+			this.steps.add(() -> this.runPostStep(name, orderIdx));
+		}
+
+		// Primary terrain program (determines sceneTarget & unlocks pipelined GPU compile/link)
 		this.steps.add(() -> {
 			String resolved = this.resolveWorldName("gbuffers_terrain");
 			if (resolved != null && this.enabled(resolved)) {
@@ -326,34 +399,44 @@ public final class PackPrograms {
 				if (this.terrain != null && this.terrain.drawBuffers != null) {
 					this.sceneTarget = firstValidTarget(this.terrain.drawBuffers);
 				}
+				if (this.terrain != null) {
+					this.streamed.add(new BuiltEntry("gbuffers_terrain", true, false, this.terrain));
+				}
 			} else {
 				this.sceneTarget = this.findSceneTargetFallback();
 			}
+			this.applyPropertyBufferOverrides();
+			this.directivesReady = true;
 		});
 
-		// Step 2: water (gbuffers_water)
+		// Critical-path world programs next: water, shadow, entities (start ANGLE compiling ASAP)
 		this.steps.add(() -> {
 			if (this.terrain != null) {
 				if (this.hasProgramFiles("gbuffers_water") && this.enabled("gbuffers_water")) {
 					this.water = this.buildCachedWorld("gbuffers_water", false);
 					this.worldPrograms.put("gbuffers_water", this.water);
 					this.log.add("world program for translucent terrain: gbuffers_water");
+					if (this.water != null) {
+						this.streamed.add(new BuiltEntry("gbuffers_water", true, false, this.water));
+					}
 				} else {
 					this.worldPrograms.put("gbuffers_water", this.terrain);
+					this.streamed.add(new BuiltEntry("gbuffers_water", true, false, this.terrain));
 				}
 			}
 		});
 
-		// Step 3: shadow pass
 		this.steps.add(() -> {
 			if (this.terrain != null && this.hasProgramFiles("shadow") && this.enabled("shadow")) {
 				this.shadow = this.buildCachedWorld("shadow", false);
 				this.worldPrograms.put("shadow", this.shadow);
 				this.log.add("shadow program: shadow");
+				if (this.shadow != null) {
+					this.streamed.add(new BuiltEntry("shadow", true, true, this.shadow));
+				}
 			}
 		});
 
-		// Step 4: entities
 		this.steps.add(() -> {
 			if (this.terrain != null) {
 				String resolved = this.resolveWorldName("gbuffers_entities");
@@ -361,6 +444,9 @@ public final class PackPrograms {
 					this.entities = this.buildCachedWorld(resolved, true);
 					this.worldPrograms.put("gbuffers_entities", this.entities);
 					this.log.add("world program for entities: " + resolved);
+					if (this.entities != null) {
+						this.streamed.add(new BuiltEntry("gbuffers_entities", false, false, this.entities));
+					}
 				}
 			}
 			this.log.add("scene colour goes to colortex" + this.sceneTarget);
@@ -386,41 +472,110 @@ public final class PackPrograms {
 				Program p = this.buildCachedWorld(req, entityLayout);
 				if (p != null) {
 					this.worldPrograms.put(req, p);
+					this.streamed.add(new BuiltEntry(req, !entityLayout, req.startsWith("shadow"), p));
 				}
 			});
 		}
 		// Resolve fallback mappings for all remaining EXTRA_WORLD_PROGRAMS (fast O(1) map lookups)
 		this.steps.add(this::populateWorldFallbacks);
 
-		// Post-processing programs: prepare*, deferred*, composite*, final
-		List<String> names = new ArrayList<>();
-		for (String group : new String[] {"prepare", "deferred", "composite"}) {
-			if (this.pack.programFile(this.folder, group, ".fsh") != null) {
-				names.add(group);
+		// Remaining post-processing programs (prepare*, deferred*, composite*, final)
+		for (int i = 0; i < postNames.size(); i++) {
+			if (prereqPostIndices.contains(i)) {
+				continue;
 			}
-			for (int i = 1; i < 100; i++) {
-				if (this.pack.programFile(this.folder, group + i, ".fsh") != null) {
-					names.add(group + i);
-				}
-			}
-		}
-		if (this.pack.programFile(this.folder, "final", ".fsh") != null) {
-			names.add("final");
-		}
-		for (String name : names) {
-			this.steps.add(() -> {
-				if (!this.enabled(name)) {
-					this.log.add(name + ": disabled by shaders.properties");
-					return;
-				}
-				Program p = this.build(name);
-				if (p != null) {
-					this.programs.add(p);
-				}
-			});
+			final String name = postNames.get(i);
+			final int orderIdx = i;
+			this.steps.add(() -> this.runPostStep(name, orderIdx));
 		}
 		// Final step: re-apply shaders.properties buffer overrides so they win over shader consts
 		this.steps.add(this::applyPropertyBufferOverrides);
+	}
+
+	private void runPostStep(final String name, final int orderIdx) {
+		if (!this.enabled(name)) {
+			this.log.add(name + ": disabled by shaders.properties");
+			return;
+		}
+		Program p = this.build(name);
+		if (p != null) {
+			p.postOrderIndex = orderIdx;
+			this.insertPostProgram(p);
+			this.streamed.add(new BuiltEntry(null, false, false, p));
+		}
+	}
+
+	/** Inserts {@code p} into {@link #programs} maintaining exact Iris {@code postOrderIndex} order. */
+	private void insertPostProgram(final Program p) {
+		int n = this.programs.size();
+		int at = n;
+		while (at > 0 && this.programs.get(at - 1).postOrderIndex > p.postOrderIndex) {
+			at--;
+		}
+		this.programs.add(at, p);
+	}
+
+	private static final Pattern RAW_INCLUDE_LINE = Pattern.compile("(?m)^[ \\t]*#[ \\t]*include[ \\t]+[\"<]([^\"<>]+)[\">]");
+
+	/**
+	 * Lightweight raw-text {@code #include} BFS to find post programs declaring buffer {@code *Format}
+	 * or {@code noiseTextureResolution} directives, so they translate before {@code gbuffers_terrain}
+	 * unlocks pipelined GPU compilation.
+	 */
+	private Set<Integer> findDirectivePrereqPosts(final List<String> postNames) {
+		Set<Integer> out = new LinkedHashSet<>();
+		if (postNames.isEmpty()) {
+			return out;
+		}
+		Map<String, Boolean> fileHasDirective = new HashMap<>();
+		Map<String, List<String>> fileIncludes = new HashMap<>();
+		for (int i = 0; i < postNames.size(); i++) {
+			String fsh = this.pack.programFile(this.folder, postNames.get(i), ".fsh");
+			if (fsh != null && this.fileTreeHasDirective(fsh, fileHasDirective, fileIncludes, new HashSet<>())) {
+				out.add(i);
+			}
+		}
+		return out;
+	}
+
+	private boolean fileTreeHasDirective(final String path, final Map<String, Boolean> hasCache,
+		final Map<String, List<String>> incCache, final Set<String> visiting) {
+		if (!visiting.add(path)) {
+			return false;
+		}
+		Boolean direct = hasCache.get(path);
+		List<String> incs = incCache.get(path);
+		if (direct == null) {
+			String text = this.loadFile(path);
+			if (text == null) {
+				hasCache.put(path, Boolean.FALSE);
+				incCache.put(path, Collections.emptyList());
+				return false;
+			}
+			boolean hit = text.contains("Format") || text.contains("noiseTextureResolution");
+			hasCache.put(path, hit);
+			direct = hit;
+			if (text.contains("#include") || text.contains("# include")) {
+				List<String> list = new ArrayList<>(4);
+				Matcher m = RAW_INCLUDE_LINE.matcher(text);
+				while (m.find()) {
+					list.add(GlslPreprocessor.resolve(path, m.group(1).trim()));
+				}
+				incs = list;
+			} else {
+				incs = Collections.emptyList();
+			}
+			incCache.put(path, incs);
+		}
+		if (direct) {
+			return true;
+		}
+		for (int i = 0, n = incs.size(); i < n; i++) {
+			if (this.fileTreeHasDirective(incs.get(i), hasCache, incCache, visiting)) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	private boolean hasProgramFiles(final String name) {
@@ -472,6 +627,7 @@ public final class PackPrograms {
 			}
 			if (cached != null) {
 				this.worldPrograms.put(req, cached);
+				this.streamed.add(new BuiltEntry(req, !entityLayout, req.startsWith("shadow"), cached));
 			}
 		}
 	}
@@ -496,7 +652,10 @@ public final class PackPrograms {
 				continue;
 			}
 			try {
-				GlslPreprocessor.Result r = new GlslPreprocessor(this::loadFile, new LinkedHashMap<>(this.macros), this.options).process(fsh);
+				GlslPreprocessor.Result r = new GlslPreprocessor(this::loadFile, new LinkedHashMap<>(this.macros), this.options)
+					.withSplitCache(this.splitCache)
+					.withMaxShadowResolution(this.maxShadowResolution)
+					.process(fsh);
 				return firstValidTarget(ShaderPack.drawBuffers(r));
 			} catch (RuntimeException e) {
 				return 0;
@@ -612,9 +771,16 @@ public final class PackPrograms {
 					case "clearColor":
 						this.directives.clearColor[idx] = ShaderPack.parseVec4(v, this.directives.consts);
 						break;
-					case "mipmap":
-						this.directives.mipmap[idx] = v.equals("true");
+					case "mipmap": {
+						boolean enabled = v.equals("true");
+						this.directives.mipmap[idx] = enabled;
+						if (enabled) {
+							this.propertiesMipmapMask |= 1 << idx;
+						} else {
+							this.propertiesMipmapMask &= ~(1 << idx);
+						}
 						break;
+					}
 					case "nearest":
 						this.directives.nearest[idx] = v.equals("true");
 						break;
@@ -825,13 +991,22 @@ public final class PackPrograms {
 		p.enabledExpr = this.dynamicEnabled.get(name);
 		String fsh = this.pack.programFile(this.folder, name, ".fsh");
 		String vsh = this.pack.programFile(this.folder, name, ".vsh");
-		GlslPreprocessor.Result frag = new GlslPreprocessor(this::loadFile, new LinkedHashMap<>(this.macros), this.options).process(fsh);
+		GlslPreprocessor.Result frag = new GlslPreprocessor(this::loadFile, new LinkedHashMap<>(this.macros), this.options)
+			.withSplitCache(this.splitCache)
+			.withMaxShadowResolution(this.maxShadowResolution)
+			.process(fsh);
 		GlslPreprocessor.Result vert;
 		if (vsh != null) {
-			vert = new GlslPreprocessor(this::loadFile, new LinkedHashMap<>(this.macros), this.options).process(vsh);
+			vert = new GlslPreprocessor(this::loadFile, new LinkedHashMap<>(this.macros), this.options)
+				.withSplitCache(this.splitCache)
+				.withMaxShadowResolution(this.maxShadowResolution)
+				.process(vsh);
 		} else {
 			this.virtualFiles.put("/__default.vsh", DEFAULT_VERTEX);
-			vert = new GlslPreprocessor(this::loadFile, new LinkedHashMap<>(this.macros), this.options).process("/__default.vsh");
+			vert = new GlslPreprocessor(this::loadFile, new LinkedHashMap<>(this.macros), this.options)
+				.withSplitCache(this.splitCache)
+				.withMaxShadowResolution(this.maxShadowResolution)
+				.process("/__default.vsh");
 			p.notes.add("no vertex shader; using a generated one");
 		}
 		for (GlslPreprocessor.Result r : new GlslPreprocessor.Result[] {vert, frag}) {
@@ -856,14 +1031,20 @@ public final class PackPrograms {
 
 		// Shadow programs use standard depth (packs compare against it); world programs use 26.3 reversed depth
 		boolean flipZ = !name.startsWith("shadow");
-		GlslTranslator.Output v = GlslTranslator.translate(vertCode, true, vert.version, gbuffers, flipZ, entity);
-		GlslTranslator.Output f = GlslTranslator.translate(fragCode, false, frag.version, gbuffers, flipZ, entity);
+		boolean multiDraw = this.terrainMultiDraw && gbuffers && !entity;
+		GlslTranslator.Output v = GlslTranslator.translate(vertCode, true, vert.version, gbuffers, flipZ, entity, multiDraw);
+		GlslTranslator.Output f = GlslTranslator.translate(fragCode, false, frag.version, gbuffers, flipZ, entity, false);
 		p.notes.addAll(v.notes);
 		p.notes.addAll(f.notes);
 		p.vertex = matchVaryings(v.source, f.source);
 		p.fragment = f.source;
 		p.outputs = f.outputsByLocation;
 		p.outputTypes = f.outputTypesByLocation;
+		p.mipmapMask = this.propertiesMipmapMask
+			| ShaderPack.programMipmapMask(frag)
+			| ShaderPack.programMipmapMask(vert)
+			| scanTextureLodMipmapMask(f.source)
+			| scanTextureLodMipmapMask(v.source);
 		if (draw == null) {
 			draw = new int[] {0};
 		}
@@ -1142,7 +1323,7 @@ public final class PackPrograms {
 	}
 
 	/**
-	 * Finds a safe insertion point after #version/precision and global const/struct declarations,
+	 * Finds a safe insertion point after #version/#extension/precision and global const/struct declarations,
 	 * right before the first function definition (so const array sizes & struct types are in scope).
 	 */
 	private static int findSafeInsertOffset(final String vertex) {
@@ -1153,7 +1334,7 @@ public final class PackPrograms {
 			int nl = vertex.indexOf('\n', pos);
 			int lineEnd = nl < 0 ? n : nl + 1;
 			String t = vertex.substring(pos, lineEnd).trim();
-			if (t.isEmpty() || t.startsWith("#version") || t.startsWith("precision")) {
+			if (t.isEmpty() || t.startsWith("#version") || t.startsWith("#extension") || t.startsWith("precision")) {
 				afterHeader = lineEnd;
 				pos = lineEnd;
 			} else {
@@ -1189,5 +1370,140 @@ public final class PackPrograms {
 			}
 		}
 		return afterHeader;
+	}
+
+	private static final Pattern TEX_LOD_CALL = Pattern.compile(
+		"\\b(textureLod|textureLodOffset|textureProjLod|textureProjLodOffset|textureGrad|textureGradOffset|textureProjGrad|textureProjGradOffset|texture|textureProj)\\s*\\(");
+	private static final Pattern HELPER_SAMPLER_FN = Pattern.compile(
+		"\\b(?:void|float|int|uint|bool|[iub]?vec[234]|mat[234](?:x[234])?)\\s+(\\w+)\\s*\\(([^)]*\\bsampler2D\\b[^)]*)\\)\\s*\\{");
+
+	/**
+	 * Fallback mipmap detector: sets bit {@code 1 << idx} for any colortex sampler passed to
+	 * {@code textureLod*} / {@code textureGrad*} / 3-arg {@code texture(..., bias)} with a non-zero
+	 * LOD/bias (directly or through a 1-hop helper function accepting a {@code sampler2D} parameter).
+	 */
+	static int scanTextureLodMipmapMask(final String src) {
+		if (src == null || !src.contains("texture")) {
+			return 0;
+		}
+		int mask = 0;
+		Set<String> mipParamNames = null;
+		Matcher m = TEX_LOD_CALL.matcher(src);
+		while (m.find()) {
+			String fn = m.group(1);
+			int open = m.end() - 1;
+			int close = GlslTranslator.matchParen(src, open);
+			if (close < 0) {
+				continue;
+			}
+			List<String> args = GlslTranslator.splitTopLevel(src.substring(open + 1, close), ',');
+			if (args.size() < 2) {
+				continue;
+			}
+			boolean needsMip;
+			if (fn.startsWith("textureGrad") || fn.startsWith("textureProjGrad")) {
+				needsMip = true;
+			} else if (fn.equals("texture") || fn.equals("textureProj")) {
+				needsMip = args.size() >= 3 && !isLiteralZero(args.get(2));
+			} else {
+				// textureLod, textureLodOffset, textureProjLod, textureProjLodOffset
+				needsMip = args.size() >= 3 && !isLiteralZero(args.get(2));
+			}
+			if (!needsMip) {
+				continue;
+			}
+			String samplerArg = args.get(0).trim();
+			int idx = ShaderPack.colorTargetIndex(samplerArg);
+			if (idx >= 0) {
+				mask |= 1 << idx;
+			} else if (isPlainIdent(samplerArg)) {
+				if (mipParamNames == null) {
+					mipParamNames = new HashSet<>();
+				}
+				mipParamNames.add(samplerArg);
+			}
+		}
+		// 1-hop helper propagation: if helper(sampler2D param, ...) uses param in a non-zero LOD call,
+		// propagate to any colortexN passed at that argument position.
+		if (mipParamNames != null && src.contains("sampler2D")) {
+			Matcher hm = HELPER_SAMPLER_FN.matcher(src);
+			while (hm.find()) {
+				String helperName = hm.group(1);
+				List<String> params = GlslTranslator.splitTopLevel(hm.group(2), ',');
+				for (int pi = 0; pi < params.size(); pi++) {
+					String pt = params.get(pi).trim();
+					if (!pt.contains("sampler2D")) {
+						continue;
+					}
+					String[] toks = pt.split("\\s+");
+					String pname = toks.length > 0 ? toks[toks.length - 1] : "";
+					if (!mipParamNames.contains(pname)) {
+						continue;
+					}
+					// Scan calls to helperName(...)
+					int from = 0;
+					while ((from = src.indexOf(helperName, from)) >= 0) {
+						boolean leftOk = from == 0 || !GlslPreprocessor.isIdentPart(src.charAt(from - 1));
+						int after = from + helperName.length();
+						if (leftOk && (after >= src.length() || !GlslPreprocessor.isIdentPart(src.charAt(after)))) {
+							int k = after;
+							while (k < src.length() && src.charAt(k) <= ' ') {
+								k++;
+							}
+							if (k < src.length() && src.charAt(k) == '(' && from != hm.start(1)) {
+								int close = GlslTranslator.matchParen(src, k);
+								if (close > k) {
+									List<String> callArgs = GlslTranslator.splitTopLevel(src.substring(k + 1, close), ',');
+									if (pi < callArgs.size()) {
+										int idx = ShaderPack.colorTargetIndex(callArgs.get(pi).trim());
+										if (idx >= 0) {
+											mask |= 1 << idx;
+										}
+									}
+								}
+							}
+						}
+						from = after;
+					}
+				}
+			}
+		}
+		return mask;
+	}
+
+	private static boolean isPlainIdent(final String s) {
+		if (s.isEmpty() || !GlslPreprocessor.isIdentStart(s.charAt(0))) {
+			return false;
+		}
+		for (int i = 1; i < s.length(); i++) {
+			if (!GlslPreprocessor.isIdentPart(s.charAt(i))) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private static boolean isLiteralZero(final String raw) {
+		String s = raw.trim();
+		while (s.length() >= 2 && s.charAt(0) == '(' && s.charAt(s.length() - 1) == ')') {
+			s = s.substring(1, s.length() - 1).trim();
+		}
+		if (s.isEmpty()) {
+			return false;
+		}
+		if (s.endsWith("f") || s.endsWith("F")) {
+			s = s.substring(0, s.length() - 1).trim();
+		}
+		for (int i = 0; i < s.length(); i++) {
+			char c = s.charAt(i);
+			if (!((c >= '0' && c <= '9') || c == '.' || c == '+' || c == '-' || c == 'e' || c == 'E')) {
+				return false;
+			}
+		}
+		try {
+			return Float.parseFloat(s) == 0.0F;
+		} catch (NumberFormatException e) {
+			return false;
+		}
 	}
 }

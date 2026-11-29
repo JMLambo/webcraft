@@ -58,6 +58,9 @@ public final class WebServerPump implements MinecraftServer.ServerLoopHost {
 
 	public static void install() {
 		MinecraftServer.loopHost = new WebServerPump();
+		if (net.minecraft.world.level.levelgen.structure.templatesystem.loader.TemplateSource.gzipInflater == null) {
+			net.minecraft.world.level.levelgen.structure.templatesystem.loader.TemplateSource.gzipInflater = WebInflate::gzip;
+		}
 	}
 
 	@Override
@@ -121,13 +124,14 @@ public final class WebServerPump implements MinecraftServer.ServerLoopHost {
 		}
 	}
 
-	// Candidate (server tune "tickHold", default off). A tick or an inbound packet that reads a player's
-	// own chunk before it is loaded waits inside that read, and while it waits nothing can arrive from
-	// the worldgen workers, so the chunk's whole dependency pyramid is generated on this thread. With
-	// the switch on the server does not start a tick, and leaves inbound packets queued, while such a
-	// chunk is missing; it keeps running chunk tasks and worker results instead. The simulation reads
-	// the same chunk and runs the same ticks: the pause only moves to the tick boundary.
-	public static boolean tickHold;
+	// Server tune "tickHold" (default on; ?tickhold=0 disables). A tick or an inbound packet that reads
+	// a player's chunk before it is loaded waits inside that read, and while it waits nothing can arrive
+	// from the worldgen workers, so the chunk's whole dependency pyramid is generated on this thread.
+	// With the switch on the server does not start a tick, and leaves inbound packets queued, while a
+	// chunk in the player's 3x3 neighborhood is missing; it keeps running chunk tasks and worker results
+	// instead. The simulation reads the same chunks and runs the same ticks: the pause only moves to the
+	// tick boundary, capped by MAX_HOLD_NANOS so it never deadlocks.
+	public static boolean tickHold = true;
 	public static int holds;
 	public static long holdNanos;
 	private static final long MAX_HOLD_NANOS = 10_000L * 1_000_000L;
@@ -139,8 +143,10 @@ public final class WebServerPump implements MinecraftServer.ServerLoopHost {
 			return false;
 		}
 		MinecraftServer current = server;
-		// Not with LAN guests: their reads of chunks that are not full already skip (Web263Lan.strictLoaded).
-		boolean waiting = current != null && current.isRunning() && net.minecraft.server.Web263Lan.remoteGuests == 0
+		// Not with LAN guests or multiple online players: never block other active multiplayer players.
+		boolean waiting = current != null && current.isRunning()
+			&& net.minecraft.server.Web263Lan.remoteGuests == 0
+			&& current.getPlayerList().getPlayerCount() <= 1
 			&& playerChunkMissing(current);
 		long now = System.nanoTime();
 		if (!waiting) {
@@ -167,8 +173,8 @@ public final class WebServerPump implements MinecraftServer.ServerLoopHost {
 		return true;
 	}
 
-	// The chunks a player's tick and its movement packets read: the ones under its bounding box, one
-	// block wider. A missing one is requested the way the blocking read would request it.
+	// The 3x3 chunk neighborhood around the player (expanded to cover its bounding box +/- 1 block).
+	// A missing chunk is requested the way the blocking read would request it, without blocking.
 	private static boolean playerChunkMissing(final MinecraftServer current) {
 		boolean missing = false;
 		try {
@@ -178,10 +184,14 @@ public final class WebServerPump implements MinecraftServer.ServerLoopHost {
 				}
 				AABB box = player.getBoundingBox();
 				ServerChunkCache chunks = player.level().getChunkSource();
-				int x1 = SectionPos.blockToSectionCoord(Mth.floor(box.maxX + 1.0));
-				int z1 = SectionPos.blockToSectionCoord(Mth.floor(box.maxZ + 1.0));
-				for (int x = SectionPos.blockToSectionCoord(Mth.floor(box.minX - 1.0)); x <= x1; x++) {
-					for (int z = SectionPos.blockToSectionCoord(Mth.floor(box.minZ - 1.0)); z <= z1; z++) {
+				int cx = SectionPos.blockToSectionCoord(Mth.floor(player.getX()));
+				int cz = SectionPos.blockToSectionCoord(Mth.floor(player.getZ()));
+				int x0 = Math.min(cx - 1, SectionPos.blockToSectionCoord(Mth.floor(box.minX - 1.0)));
+				int x1 = Math.max(cx + 1, SectionPos.blockToSectionCoord(Mth.floor(box.maxX + 1.0)));
+				int z0 = Math.min(cz - 1, SectionPos.blockToSectionCoord(Mth.floor(box.minZ - 1.0)));
+				int z1 = Math.max(cz + 1, SectionPos.blockToSectionCoord(Mth.floor(box.maxZ + 1.0)));
+				for (int x = x0; x <= x1; x++) {
+					for (int z = z0; z <= z1; z++) {
 						if (!chunks.web263FullOrRequest(x, z)) {
 							missing = true;
 						}

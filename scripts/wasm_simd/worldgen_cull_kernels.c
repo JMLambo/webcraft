@@ -17,14 +17,19 @@
  *   using a single unified SIMD implementation across all 7 kernels.
  *
  * Exported Kernels:
- *   1. simd_improved_noise_batch   - Exact Minecraft ImprovedNoise (f64x2)
- *   2. simd_aquifer_voronoi_batch  - Exact Aquifer 12-neighbor top-4 Voronoi (i32x4)
- *   3. simd_beardifier_volume      - Exact Beardifier rigids + junctions (f32x4 + f64x2)
- *   4. simd_biome_fiddle_batch     - Exact BiomeManager 8-corner LCG + Voronoi (i64x2 + f64x2)
- *   5. simd_cull_aabb_frustum_fog  - 4-wide AABB 6-plane frustum + sph/cyl fog cull (f32x4)
- *   6. simd_sort_translucent_quads - 4-wide 28B BLOCK quad centroid distSq + stable in-place
- *                                    back-to-front sort + 6-index quad expansion (f32x4)
- *   7. simd_mat4_mul_batch         - Column-major JOML Matrix4f batch multiply (f32x4)
+ *   1. simd_improved_noise_batch        - Exact Minecraft ImprovedNoise (f64x2)
+ *   2. simd_aquifer_voronoi_batch       - Exact Aquifer 12-neighbor top-4 Voronoi (i32x4)
+ *   3. simd_beardifier_volume           - Exact Beardifier rigids + junctions (f32x4 + f64x2)
+ *   4. simd_biome_fiddle_batch          - Exact BiomeManager 8-corner LCG + Voronoi (i64x2 + f64x2)
+ *   5. simd_cull_aabb_frustum_fog       - 4-wide AABB 6-plane frustum + sph/cyl fog cull (f32x4)
+ *   6. simd_sort_translucent_quads      - 4-wide 28B BLOCK quad centroid distSq + stable in-place
+ *                                         back-to-front sort + 6-index quad expansion (f32x4)
+ *   7. simd_mat4_mul_batch              - Column-major JOML Matrix4f batch multiply (f32x4)
+ *   8. simd_perlin_add_to_volume        - Exact MC 26.3 PerlinNoise.addToVolume (f32x4 + f64x2)
+ *   9. simd_smeared_perlin_add_to_volume- Exact MC 26.3 SmearedPerlinNoise.addToVolume (f32x4 + f64x2)
+ *  10. wasm_xxhash32                    - Exact XXHash32 with 16B i32x4 stripe loop
+ *  11. wasm_lz4_compress_block          - Spec-compliant LZ4 block compressor (caller hash table)
+ *  12. wasm_lz4_decompress_block        - Bounds-checked LZ4 block decompressor (v128 copy/RLE)
  */
 
 #pragma STDC FP_CONTRACT OFF
@@ -34,6 +39,8 @@
 
 #if defined(__wasm__)
 #define KERNEL_EXPORT(name) __attribute__((export_name(#name), used))
+#elif defined(_WIN32)
+#define KERNEL_EXPORT(name) __declspec(dllexport)
 #else
 #define KERNEL_EXPORT(name) __attribute__((visibility("default")))
 #endif
@@ -53,10 +60,14 @@ typedef v128_t k_v128_t;
 
 static inline k_v128_t k_v128_load(const void *p) { return wasm_v128_load(p); }
 static inline void k_v128_store(void *p, k_v128_t v) { wasm_v128_store(p, v); }
+static inline k_v128_t k_v128_load_u(const void *p) { return wasm_v128_load(p); }
+static inline void k_v128_store_u(void *p, k_v128_t v) { wasm_v128_store(p, v); }
 static inline k_v128_t k_v128_and(k_v128_t a, k_v128_t b) { return wasm_v128_and(a, b); }
+static inline k_v128_t k_v128_or(k_v128_t a, k_v128_t b) { return wasm_v128_or(a, b); }
 static inline k_v128_t k_v128_bitselect(k_v128_t a, k_v128_t b, k_v128_t mask) {
     return wasm_v128_bitselect(a, b, mask);
 }
+static inline k_v128_t k_i8x16_splat(int8_t x) { return wasm_i8x16_splat(x); }
 
 /* f32x4 */
 static inline k_v128_t k_f32x4_splat(float x) { return wasm_f32x4_splat(x); }
@@ -86,8 +97,10 @@ static inline k_v128_t k_f64x2_make(double a, double b) { return wasm_f64x2_make
 static inline k_v128_t k_f64x2_add(k_v128_t a, k_v128_t b) { return wasm_f64x2_add(a, b); }
 static inline k_v128_t k_f64x2_sub(k_v128_t a, k_v128_t b) { return wasm_f64x2_sub(a, b); }
 static inline k_v128_t k_f64x2_mul(k_v128_t a, k_v128_t b) { return wasm_f64x2_mul(a, b); }
+static inline k_v128_t k_f64x2_div(k_v128_t a, k_v128_t b) { return wasm_f64x2_div(a, b); }
 static inline k_v128_t k_f64x2_floor(k_v128_t a) { return wasm_f64x2_floor(a); }
 static inline k_v128_t k_f64x2_lt(k_v128_t a, k_v128_t b) { return wasm_f64x2_lt(a, b); }
+static inline k_v128_t k_f64x2_ge(k_v128_t a, k_v128_t b) { return wasm_f64x2_ge(a, b); }
 static inline k_v128_t k_f64x2_convert_i32_pair(int32_t a, int32_t b) {
     return wasm_f64x2_convert_low_i32x4(wasm_i32x4_make(a, b, 0, 0));
 }
@@ -112,6 +125,8 @@ static inline k_v128_t k_i32x4_add(k_v128_t a, k_v128_t b) { return wasm_i32x4_a
 static inline k_v128_t k_i32x4_sub(k_v128_t a, k_v128_t b) { return wasm_i32x4_sub(a, b); }
 static inline k_v128_t k_i32x4_mul(k_v128_t a, k_v128_t b) { return wasm_i32x4_mul(a, b); }
 static inline k_v128_t k_i32x4_max(k_v128_t a, k_v128_t b) { return wasm_i32x4_max(a, b); }
+static inline k_v128_t k_i32x4_shl(k_v128_t a, uint32_t s) { return wasm_i32x4_shl(a, s); }
+static inline k_v128_t k_u32x4_shr(k_v128_t a, uint32_t s) { return wasm_u32x4_shr(a, s); }
 static inline int32_t k_i32x4_bitmask(k_v128_t a) { return wasm_i32x4_bitmask(a); }
 static inline int32_t k_i32x4_lane0(k_v128_t a) { return wasm_i32x4_extract_lane(a, 0); }
 static inline int32_t k_i32x4_lane1(k_v128_t a) { return wasm_i32x4_extract_lane(a, 1); }
@@ -133,6 +148,7 @@ static inline int64_t k_i64x2_lane1(k_v128_t a) { return wasm_i64x2_extract_lane
 #else /* Native host build (x86_64 / aarch64) - bit-exact mirror of WASM SIMD128 */
 
 typedef union {
+    uint8_t u8[16];
     float f32[4];
     double f64[2];
     int32_t i32[4];
@@ -151,16 +167,38 @@ static inline void k_v128_store(void *p, k_v128_t v) {
     uint32_t *d = (uint32_t *)p;
     d[0] = v.u32[0]; d[1] = v.u32[1]; d[2] = v.u32[2]; d[3] = v.u32[3];
 }
+static inline k_v128_t k_v128_load_u(const void *p) {
+    k_v128_t r;
+    const uint8_t *s = (const uint8_t *)p;
+    for (int i = 0; i < 16; i++) r.u8[i] = s[i];
+    return r;
+}
+static inline void k_v128_store_u(void *p, k_v128_t v) {
+    uint8_t *d = (uint8_t *)p;
+    for (int i = 0; i < 16; i++) d[i] = v.u8[i];
+}
 static inline k_v128_t k_v128_and(k_v128_t a, k_v128_t b) {
     k_v128_t r;
     r.u64[0] = a.u64[0] & b.u64[0];
     r.u64[1] = a.u64[1] & b.u64[1];
     return r;
 }
+static inline k_v128_t k_v128_or(k_v128_t a, k_v128_t b) {
+    k_v128_t r;
+    r.u64[0] = a.u64[0] | b.u64[0];
+    r.u64[1] = a.u64[1] | b.u64[1];
+    return r;
+}
 static inline k_v128_t k_v128_bitselect(k_v128_t a, k_v128_t b, k_v128_t mask) {
     k_v128_t r;
     r.u64[0] = (a.u64[0] & mask.u64[0]) | (b.u64[0] & ~mask.u64[0]);
     r.u64[1] = (a.u64[1] & mask.u64[1]) | (b.u64[1] & ~mask.u64[1]);
+    return r;
+}
+static inline k_v128_t k_i8x16_splat(int8_t x) {
+    k_v128_t r;
+    uint8_t b = (uint8_t)x;
+    for (int i = 0; i < 16; i++) r.u8[i] = b;
     return r;
 }
 
@@ -231,6 +269,9 @@ static inline k_v128_t k_f64x2_sub(k_v128_t a, k_v128_t b) {
 static inline k_v128_t k_f64x2_mul(k_v128_t a, k_v128_t b) {
     return k_f64x2_make(a.f64[0] * b.f64[0], a.f64[1] * b.f64[1]);
 }
+static inline k_v128_t k_f64x2_div(k_v128_t a, k_v128_t b) {
+    return k_f64x2_make(a.f64[0] / b.f64[0], a.f64[1] / b.f64[1]);
+}
 static inline k_v128_t k_f64x2_floor(k_v128_t a) {
     return k_f64x2_make(__builtin_floor(a.f64[0]), __builtin_floor(a.f64[1]));
 }
@@ -238,6 +279,12 @@ static inline k_v128_t k_f64x2_lt(k_v128_t a, k_v128_t b) {
     k_v128_t r;
     r.u64[0] = (a.f64[0] < b.f64[0]) ? 0xFFFFFFFFFFFFFFFFULL : 0ULL;
     r.u64[1] = (a.f64[1] < b.f64[1]) ? 0xFFFFFFFFFFFFFFFFULL : 0ULL;
+    return r;
+}
+static inline k_v128_t k_f64x2_ge(k_v128_t a, k_v128_t b) {
+    k_v128_t r;
+    r.u64[0] = (a.f64[0] >= b.f64[0]) ? 0xFFFFFFFFFFFFFFFFULL : 0ULL;
+    r.u64[1] = (a.f64[1] >= b.f64[1]) ? 0xFFFFFFFFFFFFFFFFULL : 0ULL;
     return r;
 }
 static inline k_v128_t k_f64x2_convert_i32_pair(int32_t a, int32_t b) {
@@ -280,6 +327,18 @@ static inline k_v128_t k_i32x4_mul(k_v128_t a, k_v128_t b) {
 static inline k_v128_t k_i32x4_max(k_v128_t a, k_v128_t b) {
     k_v128_t r;
     for (int i = 0; i < 4; i++) r.i32[i] = (a.i32[i] > b.i32[i]) ? a.i32[i] : b.i32[i];
+    return r;
+}
+static inline k_v128_t k_i32x4_shl(k_v128_t a, uint32_t s) {
+    k_v128_t r;
+    uint32_t sh = s & 31u;
+    for (int i = 0; i < 4; i++) r.u32[i] = a.u32[i] << sh;
+    return r;
+}
+static inline k_v128_t k_u32x4_shr(k_v128_t a, uint32_t s) {
+    k_v128_t r;
+    uint32_t sh = s & 31u;
+    for (int i = 0; i < 4; i++) r.u32[i] = a.u32[i] >> sh;
     return r;
 }
 static inline int32_t k_i32x4_bitmask(k_v128_t a) {
@@ -1527,4 +1586,961 @@ void simd_mat4_mul_batch(const float *a, const float *b, float *out, int count) 
         k_v128_store(po + 8,  c2);
         k_v128_store(po + 12, c3);
     }
+}
+
+
+/* ============================================================================
+ * KERNELS 8 & 9: simd_perlin_add_to_volume & simd_smeared_perlin_add_to_volume
+ * Exact Minecraft 26.3 PerlinNoise.addToVolume & SmearedPerlinNoise.addToVolume
+ * over a (z, x, y) DensityVolume grid.
+ *
+ * Output indexing matches Minecraft 26.3 DensityVolume:
+ *   out[(iz * nx + ix) * ny + iy]
+ *
+ * Math parity guarantees:
+ *   - Exact double precision for GradientNoise.wrap(block * scale) + offset,
+ *     Mth.floor, relative = coord - floor, and SmearedPerlinNoise.computeFudgeY.
+ *   - Exact IEEE-754 float32 (f32x4 WASM SIMD128) for smoothstep, gradDot
+ *     `(gx*rx + gz*rz) + gy*ry`, Mth.lerp3, amplitude multiply, and accumulate.
+ *   - Both 2D slice (ny == 1, 4-wide along contiguous X) and 3D volume
+ *     (ny > 1, 4-wide along contiguous Y with cell-gradient caching) paths.
+ * ============================================================================ */
+
+#define MC_ROUND_OFF      33554432.0
+#define MC_INV_ROUND_OFF  (1.0 / 33554432.0)
+#define MC_HALF_ROUND_OFF 0x1.fffffffffffffp+23 /* exact Math.nextDown(16777216.0) */
+
+static inline double mc_wrap_f64(double v) {
+    if (v >= -MC_HALF_ROUND_OFF && v < MC_HALF_ROUND_OFF) {
+        return v;
+    }
+    double q = v * MC_INV_ROUND_OFF + 0.5;
+    double fl = k_f64x2_lane0(k_f64x2_floor(k_f64x2_splat(q)));
+    return v - fl * MC_ROUND_OFF;
+}
+
+static inline int mc_need_wrap_range(int32_t minB, int32_t stepB, int32_t n, double scale) {
+    int64_t endB = (int64_t)minB + (int64_t)(n - 1) * (int64_t)stepB;
+    if (endB < (int64_t)INT32_MIN || endB > (int64_t)INT32_MAX) return 1;
+    double v0 = (double)minB * scale;
+    double v1 = (double)(int32_t)endB * scale;
+    if (!(v0 >= -MC_HALF_ROUND_OFF && v0 < MC_HALF_ROUND_OFF)) return 1;
+    if (!(v1 >= -MC_HALF_ROUND_OFF && v1 < MC_HALF_ROUND_OFF)) return 1;
+    return 0;
+}
+
+static inline float mc_smoothstep_f32(float t) {
+    return t * t * t * (t * (t * 6.0f - 15.0f) + 10.0f);
+}
+
+static inline k_v128_t mc_smoothstep_f32x4(k_v128_t t) {
+    k_v128_t t2 = k_f32x4_mul(t, t);
+    k_v128_t t3 = k_f32x4_mul(t2, t);
+    k_v128_t poly = k_f32x4_add(
+        k_f32x4_mul(t, k_f32x4_sub(k_f32x4_mul(t, k_f32x4_splat(6.0f)), k_f32x4_splat(15.0f))),
+        k_f32x4_splat(10.0f)
+    );
+    return k_f32x4_mul(t3, poly);
+}
+
+static inline float mc_lerp_f32(float a, float p0, float p1) {
+    return p0 + a * (p1 - p0);
+}
+
+static inline float mc_lerp3_f32(
+    float ax, float ay, float az,
+    float c000, float c100, float c010, float c110,
+    float c001, float c101, float c011, float c111
+) {
+    float ly0 = mc_lerp_f32(ay, mc_lerp_f32(ax, c000, c100), mc_lerp_f32(ax, c010, c110));
+    float ly1 = mc_lerp_f32(ay, mc_lerp_f32(ax, c001, c101), mc_lerp_f32(ax, c011, c111));
+    return mc_lerp_f32(az, ly0, ly1);
+}
+
+static inline k_v128_t mc_lerp_f32x4(k_v128_t a, k_v128_t p0, k_v128_t p1) {
+    return k_f32x4_add(p0, k_f32x4_mul(a, k_f32x4_sub(p1, p0)));
+}
+
+static inline k_v128_t mc_lerp3_f32x4(
+    k_v128_t ax, k_v128_t ay, k_v128_t az,
+    k_v128_t c000, k_v128_t c100, k_v128_t c010, k_v128_t c110,
+    k_v128_t c001, k_v128_t c101, k_v128_t c011, k_v128_t c111
+) {
+    k_v128_t ly0 = mc_lerp_f32x4(ay, mc_lerp_f32x4(ax, c000, c100), mc_lerp_f32x4(ax, c010, c110));
+    k_v128_t ly1 = mc_lerp_f32x4(ay, mc_lerp_f32x4(ax, c001, c101), mc_lerp_f32x4(ax, c011, c111));
+    return mc_lerp_f32x4(az, ly0, ly1);
+}
+
+static inline void mc_grad_xz_y(uint32_t hash, float rx, float rz, float *outDotXz, float *outGy) {
+    uint32_t h = hash & 15u;
+    int32_t gx = (int32_t)((MC_GX_POS >> h) & 1u) - (int32_t)((MC_GX_NEG >> h) & 1u);
+    int32_t gy = (int32_t)((MC_GY_POS >> h) & 1u) - (int32_t)((MC_GY_NEG >> h) & 1u);
+    int32_t gz = (int32_t)((MC_GZ_POS >> h) & 1u) - (int32_t)((MC_GZ_NEG >> h) & 1u);
+    *outDotXz = (float)gx * rx + (float)gz * rz;
+    *outGy = (float)gy;
+}
+
+static inline k_v128_t mc_grad_dot_xz_plus_y_f32x4(
+    uint32_t h0, uint32_t h1, uint32_t h2, uint32_t h3,
+    k_v128_t v_rx, k_v128_t v_ry, k_v128_t v_rz
+) {
+    h0 &= 15u; h1 &= 15u; h2 &= 15u; h3 &= 15u;
+    int32_t gx0 = (int32_t)((MC_GX_POS >> h0) & 1u) - (int32_t)((MC_GX_NEG >> h0) & 1u);
+    int32_t gx1 = (int32_t)((MC_GX_POS >> h1) & 1u) - (int32_t)((MC_GX_NEG >> h1) & 1u);
+    int32_t gx2 = (int32_t)((MC_GX_POS >> h2) & 1u) - (int32_t)((MC_GX_NEG >> h2) & 1u);
+    int32_t gx3 = (int32_t)((MC_GX_POS >> h3) & 1u) - (int32_t)((MC_GX_NEG >> h3) & 1u);
+    int32_t gy0 = (int32_t)((MC_GY_POS >> h0) & 1u) - (int32_t)((MC_GY_NEG >> h0) & 1u);
+    int32_t gy1 = (int32_t)((MC_GY_POS >> h1) & 1u) - (int32_t)((MC_GY_NEG >> h1) & 1u);
+    int32_t gy2 = (int32_t)((MC_GY_POS >> h2) & 1u) - (int32_t)((MC_GY_NEG >> h2) & 1u);
+    int32_t gy3 = (int32_t)((MC_GY_POS >> h3) & 1u) - (int32_t)((MC_GY_NEG >> h3) & 1u);
+    int32_t gz0 = (int32_t)((MC_GZ_POS >> h0) & 1u) - (int32_t)((MC_GZ_NEG >> h0) & 1u);
+    int32_t gz1 = (int32_t)((MC_GZ_POS >> h1) & 1u) - (int32_t)((MC_GZ_NEG >> h1) & 1u);
+    int32_t gz2 = (int32_t)((MC_GZ_POS >> h2) & 1u) - (int32_t)((MC_GZ_NEG >> h2) & 1u);
+    int32_t gz3 = (int32_t)((MC_GZ_POS >> h3) & 1u) - (int32_t)((MC_GZ_NEG >> h3) & 1u);
+    k_v128_t v_gx = k_f32x4_convert_i32x4(k_i32x4_make(gx0, gx1, gx2, gx3));
+    k_v128_t v_gy = k_f32x4_convert_i32x4(k_i32x4_make(gy0, gy1, gy2, gy3));
+    k_v128_t v_gz = k_f32x4_convert_i32x4(k_i32x4_make(gz0, gz1, gz2, gz3));
+    k_v128_t dotXz = k_f32x4_add(k_f32x4_mul(v_gx, v_rx), k_f32x4_mul(v_gz, v_rz));
+    return k_f32x4_add(dotXz, k_f32x4_mul(v_gy, v_ry));
+}
+
+static inline double mc_compute_fudge_y_scalar(double origY, double relY, double fudgeYScale) {
+    double limit = (origY >= 0.0 && origY < relY) ? origY : relY;
+    double q = limit / fudgeYScale + (double)1.0e-7f;
+    return (double)mc_floor_f64_i32(q) * fudgeYScale;
+}
+
+static inline k_v128_t mc_compute_fudge_y_f64x2(k_v128_t origY, k_v128_t relY, k_v128_t v_fudgeYScale) {
+    const k_v128_t v_zero = k_f64x2_splat(0.0);
+    const k_v128_t v_eps  = k_f64x2_splat((double)1.0e-7f);
+    k_v128_t cond = k_v128_and(k_f64x2_ge(origY, v_zero), k_f64x2_lt(origY, relY));
+    k_v128_t limit = k_v128_bitselect(origY, relY, cond);
+    k_v128_t q = k_f64x2_add(k_f64x2_div(limit, v_fudgeYScale), v_eps);
+    return k_f64x2_mul(k_f64x2_floor(q), v_fudgeYScale);
+}
+
+#define PERLIN_LOAD_Y_CELL(FY_) \
+    do { \
+        uint32_t _uy0 = (uint32_t)(FY_); \
+        uint32_t _uy1 = _uy0 + 1u; \
+        uint32_t _xy00 = perm[(px0 + _uy0) & 255u]; \
+        uint32_t _xy01 = perm[(px0 + _uy1) & 255u]; \
+        uint32_t _xy10 = perm[(px1 + _uy0) & 255u]; \
+        uint32_t _xy11 = perm[(px1 + _uy1) & 255u]; \
+        mc_grad_xz_y(perm[(_xy00 + uz0) & 255u], rx,  rz,  &d000xz, &g000y); \
+        mc_grad_xz_y(perm[(_xy10 + uz0) & 255u], rx1, rz,  &d100xz, &g100y); \
+        mc_grad_xz_y(perm[(_xy01 + uz0) & 255u], rx,  rz,  &d010xz, &g010y); \
+        mc_grad_xz_y(perm[(_xy11 + uz0) & 255u], rx1, rz,  &d110xz, &g110y); \
+        mc_grad_xz_y(perm[(_xy00 + uz1) & 255u], rx,  rz1, &d001xz, &g001y); \
+        mc_grad_xz_y(perm[(_xy10 + uz1) & 255u], rx1, rz1, &d101xz, &g101y); \
+        mc_grad_xz_y(perm[(_xy01 + uz1) & 255u], rx,  rz1, &d011xz, &g011y); \
+        mc_grad_xz_y(perm[(_xy11 + uz1) & 255u], rx1, rz1, &d111xz, &g111y); \
+        lastFloorY = (FY_); \
+        hasCell = 1; \
+    } while (0)
+
+static inline __attribute__((always_inline)) void perlin_add_to_volume_impl(
+    const uint8_t *perm,
+    double offsetX, double offsetY, double offsetZ,
+    int32_t minX, int32_t minY, int32_t minZ,
+    int32_t stepX, int32_t stepY, int32_t stepZ,
+    int32_t nx, int32_t ny, int32_t nz,
+    double xzScale, double yScale,
+    float amplitude,
+    float *out,
+    int32_t accumulate,
+    int smeared,
+    double fudgeYScale
+) {
+    if (nx <= 0 || ny <= 0 || nz <= 0) return;
+
+    const k_v128_t v_one_f = k_f32x4_splat(1.0f);
+    const k_v128_t v_amp   = k_f32x4_splat(amplitude);
+
+    /* Fast 2D-slice path (ny == 1): vectorize 4-wide f32x4 along contiguous X axis */
+    if (ny == 1) {
+        double origY = (double)minY * yScale;
+        double sy = mc_wrap_f64(origY) + offsetY;
+        int32_t floorY = mc_floor_f64_i32(sy);
+        double relY_d = sy - (double)floorY;
+        float alphaY = mc_smoothstep_f32((float)relY_d);
+        float fry = smeared
+            ? (float)(relY_d - mc_compute_fudge_y_scalar(origY, relY_d, fudgeYScale))
+            : (float)relY_d;
+        float fry1 = fry - 1.0f;
+
+        const uint32_t uy0 = (uint32_t)floorY;
+        const uint32_t uy1 = uy0 + 1u;
+        const k_v128_t v_fry    = k_f32x4_splat(fry);
+        const k_v128_t v_fry1   = k_f32x4_splat(fry1);
+        const k_v128_t v_alphaY = k_f32x4_splat(alphaY);
+        const k_v128_t v_xzScale = k_f64x2_splat(xzScale);
+        const k_v128_t v_xo      = k_f64x2_splat(offsetX);
+        const int needWrapX = mc_need_wrap_range(minX, stepX, nx, xzScale);
+
+        for (int32_t iz = 0; iz < nz; iz++) {
+            double sz = mc_wrap_f64((double)(minZ + iz * stepZ) * xzScale) + offsetZ;
+            int32_t floorZ = mc_floor_f64_i32(sz);
+            float rz = (float)(sz - (double)floorZ);
+            float rz1 = rz - 1.0f;
+            float alphaZ = mc_smoothstep_f32(rz);
+            uint32_t uz0 = (uint32_t)floorZ;
+            uint32_t uz1 = uz0 + 1u;
+
+            k_v128_t v_rz     = k_f32x4_splat(rz);
+            k_v128_t v_rz1    = k_f32x4_splat(rz1);
+            k_v128_t v_alphaZ = k_f32x4_splat(alphaZ);
+
+            float *row = out + iz * nx;
+            int32_t ix = 0;
+            for (; ix + 4 <= nx; ix += 4) {
+                int32_t bx0 = minX + (ix + 0) * stepX;
+                int32_t bx1 = minX + (ix + 1) * stepX;
+                int32_t bx2 = minX + (ix + 2) * stepX;
+                int32_t bx3 = minX + (ix + 3) * stepX;
+
+                int32_t fx0, fx1, fx2, fx3;
+                k_v128_t v_rx;
+                if (!needWrapX) {
+                    k_v128_t x01 = k_f64x2_add(k_f64x2_mul(k_f64x2_convert_i32_pair(bx0, bx1), v_xzScale), v_xo);
+                    k_v128_t x23 = k_f64x2_add(k_f64x2_mul(k_f64x2_convert_i32_pair(bx2, bx3), v_xzScale), v_xo);
+                    k_v128_t f01 = k_f64x2_floor(x01);
+                    k_v128_t f23 = k_f64x2_floor(x23);
+                    fx0 = (int32_t)k_f64x2_lane0(f01);
+                    fx1 = (int32_t)k_f64x2_lane1(f01);
+                    fx2 = (int32_t)k_f64x2_lane0(f23);
+                    fx3 = (int32_t)k_f64x2_lane1(f23);
+                    v_rx = k_f32x4_demote_pair(k_f64x2_sub(x01, f01), k_f64x2_sub(x23, f23));
+                } else {
+                    double sx0 = mc_wrap_f64((double)bx0 * xzScale) + offsetX;
+                    double sx1 = mc_wrap_f64((double)bx1 * xzScale) + offsetX;
+                    double sx2 = mc_wrap_f64((double)bx2 * xzScale) + offsetX;
+                    double sx3 = mc_wrap_f64((double)bx3 * xzScale) + offsetX;
+                    fx0 = mc_floor_f64_i32(sx0);
+                    fx1 = mc_floor_f64_i32(sx1);
+                    fx2 = mc_floor_f64_i32(sx2);
+                    fx3 = mc_floor_f64_i32(sx3);
+                    v_rx = k_f32x4_make(
+                        (float)(sx0 - (double)fx0),
+                        (float)(sx1 - (double)fx1),
+                        (float)(sx2 - (double)fx2),
+                        (float)(sx3 - (double)fx3)
+                    );
+                }
+
+                k_v128_t v_rx1 = k_f32x4_sub(v_rx, v_one_f);
+                k_v128_t v_alphaX = mc_smoothstep_f32x4(v_rx);
+
+                uint32_t p0_0 = perm[(uint32_t)fx0 & 255u], p1_0 = perm[(uint32_t)(fx0 + 1) & 255u];
+                uint32_t p0_1 = perm[(uint32_t)fx1 & 255u], p1_1 = perm[(uint32_t)(fx1 + 1) & 255u];
+                uint32_t p0_2 = perm[(uint32_t)fx2 & 255u], p1_2 = perm[(uint32_t)(fx2 + 1) & 255u];
+                uint32_t p0_3 = perm[(uint32_t)fx3 & 255u], p1_3 = perm[(uint32_t)(fx3 + 1) & 255u];
+
+                uint32_t xy00_0 = perm[(p0_0 + uy0) & 255u], xy01_0 = perm[(p0_0 + uy1) & 255u];
+                uint32_t xy10_0 = perm[(p1_0 + uy0) & 255u], xy11_0 = perm[(p1_0 + uy1) & 255u];
+                uint32_t xy00_1 = perm[(p0_1 + uy0) & 255u], xy01_1 = perm[(p0_1 + uy1) & 255u];
+                uint32_t xy10_1 = perm[(p1_1 + uy0) & 255u], xy11_1 = perm[(p1_1 + uy1) & 255u];
+                uint32_t xy00_2 = perm[(p0_2 + uy0) & 255u], xy01_2 = perm[(p0_2 + uy1) & 255u];
+                uint32_t xy10_2 = perm[(p1_2 + uy0) & 255u], xy11_2 = perm[(p1_2 + uy1) & 255u];
+                uint32_t xy00_3 = perm[(p0_3 + uy0) & 255u], xy01_3 = perm[(p0_3 + uy1) & 255u];
+                uint32_t xy10_3 = perm[(p1_3 + uy0) & 255u], xy11_3 = perm[(p1_3 + uy1) & 255u];
+
+                k_v128_t c000 = mc_grad_dot_xz_plus_y_f32x4(
+                    perm[(xy00_0 + uz0) & 255u], perm[(xy00_1 + uz0) & 255u],
+                    perm[(xy00_2 + uz0) & 255u], perm[(xy00_3 + uz0) & 255u],
+                    v_rx, v_fry, v_rz);
+                k_v128_t c100 = mc_grad_dot_xz_plus_y_f32x4(
+                    perm[(xy10_0 + uz0) & 255u], perm[(xy10_1 + uz0) & 255u],
+                    perm[(xy10_2 + uz0) & 255u], perm[(xy10_3 + uz0) & 255u],
+                    v_rx1, v_fry, v_rz);
+                k_v128_t c010 = mc_grad_dot_xz_plus_y_f32x4(
+                    perm[(xy01_0 + uz0) & 255u], perm[(xy01_1 + uz0) & 255u],
+                    perm[(xy01_2 + uz0) & 255u], perm[(xy01_3 + uz0) & 255u],
+                    v_rx, v_fry1, v_rz);
+                k_v128_t c110 = mc_grad_dot_xz_plus_y_f32x4(
+                    perm[(xy11_0 + uz0) & 255u], perm[(xy11_1 + uz0) & 255u],
+                    perm[(xy11_2 + uz0) & 255u], perm[(xy11_3 + uz0) & 255u],
+                    v_rx1, v_fry1, v_rz);
+                k_v128_t c001 = mc_grad_dot_xz_plus_y_f32x4(
+                    perm[(xy00_0 + uz1) & 255u], perm[(xy00_1 + uz1) & 255u],
+                    perm[(xy00_2 + uz1) & 255u], perm[(xy00_3 + uz1) & 255u],
+                    v_rx, v_fry, v_rz1);
+                k_v128_t c101 = mc_grad_dot_xz_plus_y_f32x4(
+                    perm[(xy10_0 + uz1) & 255u], perm[(xy10_1 + uz1) & 255u],
+                    perm[(xy10_2 + uz1) & 255u], perm[(xy10_3 + uz1) & 255u],
+                    v_rx1, v_fry, v_rz1);
+                k_v128_t c011 = mc_grad_dot_xz_plus_y_f32x4(
+                    perm[(xy01_0 + uz1) & 255u], perm[(xy01_1 + uz1) & 255u],
+                    perm[(xy01_2 + uz1) & 255u], perm[(xy01_3 + uz1) & 255u],
+                    v_rx, v_fry1, v_rz1);
+                k_v128_t c111 = mc_grad_dot_xz_plus_y_f32x4(
+                    perm[(xy11_0 + uz1) & 255u], perm[(xy11_1 + uz1) & 255u],
+                    perm[(xy11_2 + uz1) & 255u], perm[(xy11_3 + uz1) & 255u],
+                    v_rx1, v_fry1, v_rz1);
+
+                k_v128_t val = k_f32x4_mul(v_amp, mc_lerp3_f32x4(
+                    v_alphaX, v_alphaY, v_alphaZ,
+                    c000, c100, c010, c110, c001, c101, c011, c111));
+                if (accumulate) {
+                    k_v128_store(row + ix, k_f32x4_add(k_v128_load(row + ix), val));
+                } else {
+                    k_v128_store(row + ix, val);
+                }
+            }
+            for (; ix < nx; ix++) {
+                double sx = mc_wrap_f64((double)(minX + ix * stepX) * xzScale) + offsetX;
+                int32_t floorX = mc_floor_f64_i32(sx);
+                float rx = (float)(sx - (double)floorX);
+                float rx1 = rx - 1.0f;
+                float alphaX = mc_smoothstep_f32(rx);
+                uint32_t px0 = perm[(uint32_t)floorX & 255u];
+                uint32_t px1 = perm[(uint32_t)(floorX + 1) & 255u];
+                uint32_t xy00 = perm[(px0 + uy0) & 255u];
+                uint32_t xy01 = perm[(px0 + uy1) & 255u];
+                uint32_t xy10 = perm[(px1 + uy0) & 255u];
+                uint32_t xy11 = perm[(px1 + uy1) & 255u];
+                float d000xz, g000y, d100xz, g100y, d010xz, g010y, d110xz, g110y;
+                float d001xz, g001y, d101xz, g101y, d011xz, g011y, d111xz, g111y;
+                mc_grad_xz_y(perm[(xy00 + uz0) & 255u], rx,  rz,  &d000xz, &g000y);
+                mc_grad_xz_y(perm[(xy10 + uz0) & 255u], rx1, rz,  &d100xz, &g100y);
+                mc_grad_xz_y(perm[(xy01 + uz0) & 255u], rx,  rz,  &d010xz, &g010y);
+                mc_grad_xz_y(perm[(xy11 + uz0) & 255u], rx1, rz,  &d110xz, &g110y);
+                mc_grad_xz_y(perm[(xy00 + uz1) & 255u], rx,  rz1, &d001xz, &g001y);
+                mc_grad_xz_y(perm[(xy10 + uz1) & 255u], rx1, rz1, &d101xz, &g101y);
+                mc_grad_xz_y(perm[(xy01 + uz1) & 255u], rx,  rz1, &d011xz, &g011y);
+                mc_grad_xz_y(perm[(xy11 + uz1) & 255u], rx1, rz1, &d111xz, &g111y);
+                float val = amplitude * mc_lerp3_f32(
+                    alphaX, alphaY, alphaZ,
+                    d000xz + g000y * fry,  d100xz + g100y * fry,
+                    d010xz + g010y * fry1, d110xz + g110y * fry1,
+                    d001xz + g001y * fry,  d101xz + g101y * fry,
+                    d011xz + g011y * fry1, d111xz + g111y * fry1);
+                if (accumulate) row[ix] += val;
+                else row[ix] = val;
+            }
+        }
+        return;
+    }
+
+    /* Standard 3D DensityVolume path: (z, x, y) with 4-wide f32x4 along contiguous Y */
+    const k_v128_t v_yScale = k_f64x2_splat(yScale);
+    const k_v128_t v_yo     = k_f64x2_splat(offsetY);
+    const k_v128_t v_fudgeS = k_f64x2_splat(fudgeYScale);
+    const int needWrapY = mc_need_wrap_range(minY, stepY, ny, yScale);
+
+    for (int32_t iz = 0; iz < nz; iz++) {
+        double sz = mc_wrap_f64((double)(minZ + iz * stepZ) * xzScale) + offsetZ;
+        int32_t floorZ = mc_floor_f64_i32(sz);
+        float rz = (float)(sz - (double)floorZ);
+        float rz1 = rz - 1.0f;
+        float alphaZ = mc_smoothstep_f32(rz);
+        k_v128_t v_alphaZ = k_f32x4_splat(alphaZ);
+        uint32_t uz0 = (uint32_t)floorZ;
+        uint32_t uz1 = uz0 + 1u;
+
+        for (int32_t ix = 0; ix < nx; ix++) {
+            double sx = mc_wrap_f64((double)(minX + ix * stepX) * xzScale) + offsetX;
+            int32_t floorX = mc_floor_f64_i32(sx);
+            float rx = (float)(sx - (double)floorX);
+            float rx1 = rx - 1.0f;
+            float alphaX = mc_smoothstep_f32(rx);
+            k_v128_t v_rx     = k_f32x4_splat(rx);
+            k_v128_t v_rx1    = k_f32x4_splat(rx1);
+            k_v128_t v_rz     = k_f32x4_splat(rz);
+            k_v128_t v_rz1    = k_f32x4_splat(rz1);
+            k_v128_t v_alphaX = k_f32x4_splat(alphaX);
+            uint32_t px0 = perm[(uint32_t)floorX & 255u];
+            uint32_t px1 = perm[(uint32_t)(floorX + 1) & 255u];
+
+            float d000xz = 0.0f, d100xz = 0.0f, d010xz = 0.0f, d110xz = 0.0f;
+            float d001xz = 0.0f, d101xz = 0.0f, d011xz = 0.0f, d111xz = 0.0f;
+            float g000y = 0.0f, g100y = 0.0f, g010y = 0.0f, g110y = 0.0f;
+            float g001y = 0.0f, g101y = 0.0f, g011y = 0.0f, g111y = 0.0f;
+            k_v128_t vd000xz = v_one_f, vd100xz = v_one_f, vd010xz = v_one_f, vd110xz = v_one_f;
+            k_v128_t vd001xz = v_one_f, vd101xz = v_one_f, vd011xz = v_one_f, vd111xz = v_one_f;
+            k_v128_t vg000y  = v_one_f, vg100y  = v_one_f, vg010y  = v_one_f, vg110y  = v_one_f;
+            k_v128_t vg001y  = v_one_f, vg101y  = v_one_f, vg011y  = v_one_f, vg111y  = v_one_f;
+            int hasCell = 0;
+            int32_t lastFloorY = 0;
+            int hasSplat = 0;
+            int32_t lastSplatFloorY = 0;
+
+            float *col = out + (iz * nx + ix) * ny;
+            int32_t iy = 0;
+            for (; iy + 4 <= ny; iy += 4) {
+                int32_t by0 = minY + (iy + 0) * stepY;
+                int32_t by1 = minY + (iy + 1) * stepY;
+                int32_t by2 = minY + (iy + 2) * stepY;
+                int32_t by3 = minY + (iy + 3) * stepY;
+
+                int32_t fy0, fy1, fy2, fy3;
+                k_v128_t v_ry_raw, v_fry;
+                if (!needWrapY) {
+                    k_v128_t orig01 = k_f64x2_mul(k_f64x2_convert_i32_pair(by0, by1), v_yScale);
+                    k_v128_t orig23 = k_f64x2_mul(k_f64x2_convert_i32_pair(by2, by3), v_yScale);
+                    k_v128_t y01 = k_f64x2_add(orig01, v_yo);
+                    k_v128_t y23 = k_f64x2_add(orig23, v_yo);
+                    k_v128_t f01 = k_f64x2_floor(y01);
+                    k_v128_t f23 = k_f64x2_floor(y23);
+                    fy0 = (int32_t)k_f64x2_lane0(f01);
+                    fy1 = (int32_t)k_f64x2_lane1(f01);
+                    fy2 = (int32_t)k_f64x2_lane0(f23);
+                    fy3 = (int32_t)k_f64x2_lane1(f23);
+                    k_v128_t ry01_d = k_f64x2_sub(y01, f01);
+                    k_v128_t ry23_d = k_f64x2_sub(y23, f23);
+                    v_ry_raw = k_f32x4_demote_pair(ry01_d, ry23_d);
+                    if (smeared) {
+                        k_v128_t fu01 = mc_compute_fudge_y_f64x2(orig01, ry01_d, v_fudgeS);
+                        k_v128_t fu23 = mc_compute_fudge_y_f64x2(orig23, ry23_d, v_fudgeS);
+                        v_fry = k_f32x4_demote_pair(k_f64x2_sub(ry01_d, fu01), k_f64x2_sub(ry23_d, fu23));
+                    } else {
+                        v_fry = v_ry_raw;
+                    }
+                } else {
+                    double o0 = (double)by0 * yScale;
+                    double o1 = (double)by1 * yScale;
+                    double o2 = (double)by2 * yScale;
+                    double o3 = (double)by3 * yScale;
+                    double sy0 = mc_wrap_f64(o0) + offsetY;
+                    double sy1 = mc_wrap_f64(o1) + offsetY;
+                    double sy2 = mc_wrap_f64(o2) + offsetY;
+                    double sy3 = mc_wrap_f64(o3) + offsetY;
+                    fy0 = mc_floor_f64_i32(sy0);
+                    fy1 = mc_floor_f64_i32(sy1);
+                    fy2 = mc_floor_f64_i32(sy2);
+                    fy3 = mc_floor_f64_i32(sy3);
+                    double r0 = sy0 - (double)fy0;
+                    double r1 = sy1 - (double)fy1;
+                    double r2 = sy2 - (double)fy2;
+                    double r3 = sy3 - (double)fy3;
+                    v_ry_raw = k_f32x4_make((float)r0, (float)r1, (float)r2, (float)r3);
+                    if (smeared) {
+                        v_fry = k_f32x4_make(
+                            (float)(r0 - mc_compute_fudge_y_scalar(o0, r0, fudgeYScale)),
+                            (float)(r1 - mc_compute_fudge_y_scalar(o1, r1, fudgeYScale)),
+                            (float)(r2 - mc_compute_fudge_y_scalar(o2, r2, fudgeYScale)),
+                            (float)(r3 - mc_compute_fudge_y_scalar(o3, r3, fudgeYScale))
+                        );
+                    } else {
+                        v_fry = v_ry_raw;
+                    }
+                }
+
+                k_v128_t v_fry1   = k_f32x4_sub(v_fry, v_one_f);
+                k_v128_t v_alphaY = mc_smoothstep_f32x4(v_ry_raw);
+
+                k_v128_t c000, c100, c010, c110, c001, c101, c011, c111;
+
+                if (fy0 == fy1 && fy0 == fy2 && fy0 == fy3) {
+                    if (!hasCell || lastFloorY != fy0) {
+                        PERLIN_LOAD_Y_CELL(fy0);
+                    }
+                    if (!hasSplat || lastSplatFloorY != fy0) {
+                        vd000xz = k_f32x4_splat(d000xz); vg000y = k_f32x4_splat(g000y);
+                        vd100xz = k_f32x4_splat(d100xz); vg100y = k_f32x4_splat(g100y);
+                        vd010xz = k_f32x4_splat(d010xz); vg010y = k_f32x4_splat(g010y);
+                        vd110xz = k_f32x4_splat(d110xz); vg110y = k_f32x4_splat(g110y);
+                        vd001xz = k_f32x4_splat(d001xz); vg001y = k_f32x4_splat(g001y);
+                        vd101xz = k_f32x4_splat(d101xz); vg101y = k_f32x4_splat(g101y);
+                        vd011xz = k_f32x4_splat(d011xz); vg011y = k_f32x4_splat(g011y);
+                        vd111xz = k_f32x4_splat(d111xz); vg111y = k_f32x4_splat(g111y);
+                        lastSplatFloorY = fy0;
+                        hasSplat = 1;
+                    }
+                    c000 = k_f32x4_add(vd000xz, k_f32x4_mul(vg000y, v_fry));
+                    c100 = k_f32x4_add(vd100xz, k_f32x4_mul(vg100y, v_fry));
+                    c010 = k_f32x4_add(vd010xz, k_f32x4_mul(vg010y, v_fry1));
+                    c110 = k_f32x4_add(vd110xz, k_f32x4_mul(vg110y, v_fry1));
+                    c001 = k_f32x4_add(vd001xz, k_f32x4_mul(vg001y, v_fry));
+                    c101 = k_f32x4_add(vd101xz, k_f32x4_mul(vg101y, v_fry));
+                    c011 = k_f32x4_add(vd011xz, k_f32x4_mul(vg011y, v_fry1));
+                    c111 = k_f32x4_add(vd111xz, k_f32x4_mul(vg111y, v_fry1));
+                } else {
+                    uint32_t u0 = (uint32_t)fy0, u1 = (uint32_t)fy1;
+                    uint32_t u2 = (uint32_t)fy2, u3 = (uint32_t)fy3;
+                    uint32_t xy00_0 = perm[(px0 + u0) & 255u], xy01_0 = perm[(px0 + u0 + 1u) & 255u];
+                    uint32_t xy10_0 = perm[(px1 + u0) & 255u], xy11_0 = perm[(px1 + u0 + 1u) & 255u];
+                    uint32_t xy00_1 = perm[(px0 + u1) & 255u], xy01_1 = perm[(px0 + u1 + 1u) & 255u];
+                    uint32_t xy10_1 = perm[(px1 + u1) & 255u], xy11_1 = perm[(px1 + u1 + 1u) & 255u];
+                    uint32_t xy00_2 = perm[(px0 + u2) & 255u], xy01_2 = perm[(px0 + u2 + 1u) & 255u];
+                    uint32_t xy10_2 = perm[(px1 + u2) & 255u], xy11_2 = perm[(px1 + u2 + 1u) & 255u];
+                    uint32_t xy00_3 = perm[(px0 + u3) & 255u], xy01_3 = perm[(px0 + u3 + 1u) & 255u];
+                    uint32_t xy10_3 = perm[(px1 + u3) & 255u], xy11_3 = perm[(px1 + u3 + 1u) & 255u];
+
+                    c000 = mc_grad_dot_xz_plus_y_f32x4(
+                        perm[(xy00_0 + uz0) & 255u], perm[(xy00_1 + uz0) & 255u],
+                        perm[(xy00_2 + uz0) & 255u], perm[(xy00_3 + uz0) & 255u],
+                        v_rx, v_fry, v_rz);
+                    c100 = mc_grad_dot_xz_plus_y_f32x4(
+                        perm[(xy10_0 + uz0) & 255u], perm[(xy10_1 + uz0) & 255u],
+                        perm[(xy10_2 + uz0) & 255u], perm[(xy10_3 + uz0) & 255u],
+                        v_rx1, v_fry, v_rz);
+                    c010 = mc_grad_dot_xz_plus_y_f32x4(
+                        perm[(xy01_0 + uz0) & 255u], perm[(xy01_1 + uz0) & 255u],
+                        perm[(xy01_2 + uz0) & 255u], perm[(xy01_3 + uz0) & 255u],
+                        v_rx, v_fry1, v_rz);
+                    c110 = mc_grad_dot_xz_plus_y_f32x4(
+                        perm[(xy11_0 + uz0) & 255u], perm[(xy11_1 + uz0) & 255u],
+                        perm[(xy11_2 + uz0) & 255u], perm[(xy11_3 + uz0) & 255u],
+                        v_rx1, v_fry1, v_rz);
+                    c001 = mc_grad_dot_xz_plus_y_f32x4(
+                        perm[(xy00_0 + uz1) & 255u], perm[(xy00_1 + uz1) & 255u],
+                        perm[(xy00_2 + uz1) & 255u], perm[(xy00_3 + uz1) & 255u],
+                        v_rx, v_fry, v_rz1);
+                    c101 = mc_grad_dot_xz_plus_y_f32x4(
+                        perm[(xy10_0 + uz1) & 255u], perm[(xy10_1 + uz1) & 255u],
+                        perm[(xy10_2 + uz1) & 255u], perm[(xy10_3 + uz1) & 255u],
+                        v_rx1, v_fry, v_rz1);
+                    c011 = mc_grad_dot_xz_plus_y_f32x4(
+                        perm[(xy01_0 + uz1) & 255u], perm[(xy01_1 + uz1) & 255u],
+                        perm[(xy01_2 + uz1) & 255u], perm[(xy01_3 + uz1) & 255u],
+                        v_rx, v_fry1, v_rz1);
+                    c111 = mc_grad_dot_xz_plus_y_f32x4(
+                        perm[(xy11_0 + uz1) & 255u], perm[(xy11_1 + uz1) & 255u],
+                        perm[(xy11_2 + uz1) & 255u], perm[(xy11_3 + uz1) & 255u],
+                        v_rx1, v_fry1, v_rz1);
+                }
+
+                k_v128_t val = k_f32x4_mul(v_amp, mc_lerp3_f32x4(
+                    v_alphaX, v_alphaY, v_alphaZ,
+                    c000, c100, c010, c110, c001, c101, c011, c111));
+                if (accumulate) {
+                    k_v128_store(col + iy, k_f32x4_add(k_v128_load(col + iy), val));
+                } else {
+                    k_v128_store(col + iy, val);
+                }
+            }
+
+            /* Scalar tail for remaining 0..3 Y entries */
+            for (; iy < ny; iy++) {
+                double origY = (double)(minY + iy * stepY) * yScale;
+                double sy = mc_wrap_f64(origY) + offsetY;
+                int32_t floorY = mc_floor_f64_i32(sy);
+                double relY_d = sy - (double)floorY;
+                float alphaY = mc_smoothstep_f32((float)relY_d);
+                if (!hasCell || lastFloorY != floorY) {
+                    PERLIN_LOAD_Y_CELL(floorY);
+                }
+                float fry = smeared
+                    ? (float)(relY_d - mc_compute_fudge_y_scalar(origY, relY_d, fudgeYScale))
+                    : (float)relY_d;
+                float fry1 = fry - 1.0f;
+                float val = amplitude * mc_lerp3_f32(
+                    alphaX, alphaY, alphaZ,
+                    d000xz + g000y * fry,  d100xz + g100y * fry,
+                    d010xz + g010y * fry1, d110xz + g110y * fry1,
+                    d001xz + g001y * fry,  d101xz + g101y * fry,
+                    d011xz + g011y * fry1, d111xz + g111y * fry1);
+                if (accumulate) col[iy] += val;
+                else col[iy] = val;
+            }
+        }
+    }
+}
+
+#undef PERLIN_LOAD_Y_CELL
+
+KERNEL_EXPORT(simd_perlin_add_to_volume)
+void simd_perlin_add_to_volume(
+    const uint8_t *perm,
+    double offsetX, double offsetY, double offsetZ,
+    int32_t minX, int32_t minY, int32_t minZ,
+    int32_t stepX, int32_t stepY, int32_t stepZ,
+    int32_t nx, int32_t ny, int32_t nz,
+    double xzScale, double yScale,
+    float amplitude,
+    float *out,
+    int32_t accumulate
+) {
+    perlin_add_to_volume_impl(
+        perm, offsetX, offsetY, offsetZ,
+        minX, minY, minZ, stepX, stepY, stepZ,
+        nx, ny, nz, xzScale, yScale, amplitude, out, accumulate,
+        0, 1.0
+    );
+}
+
+KERNEL_EXPORT(simd_smeared_perlin_add_to_volume)
+void simd_smeared_perlin_add_to_volume(
+    const uint8_t *perm,
+    double offsetX, double offsetY, double offsetZ,
+    double fudgeYScale,
+    int32_t minX, int32_t minY, int32_t minZ,
+    int32_t stepX, int32_t stepY, int32_t stepZ,
+    int32_t nx, int32_t ny, int32_t nz,
+    double xzScale, double yScale,
+    float amplitude,
+    float *out,
+    int32_t accumulate
+) {
+    perlin_add_to_volume_impl(
+        perm, offsetX, offsetY, offsetZ,
+        minX, minY, minZ, stepX, stepY, stepZ,
+        nx, ny, nz, xzScale, yScale, amplitude, out, accumulate,
+        1, fudgeYScale
+    );
+}
+
+
+/* ============================================================================
+ * KERNEL 10: wasm_xxhash32
+ * Exact standard XXHash32 (used by net.jpountz.lz4.LZ4Block* with seed
+ * 0x9747b28c and 28-bit mask `& 0x0FFFFFFF`).
+ * Uses i32x4 WASM SIMD128 for the 16-byte parallel accumulator stripe loop.
+ * ============================================================================ */
+
+#define XXH_PRIME32_1 2654435761U
+#define XXH_PRIME32_2 2246822519U
+#define XXH_PRIME32_3 3266489917U
+#define XXH_PRIME32_4  668265263U
+#define XXH_PRIME32_5  374761393U
+
+static inline uint32_t xxh_rotl32(uint32_t x, uint32_t r) {
+    return (x << r) | (x >> (32u - r));
+}
+
+static inline uint32_t lz4_read_u32_le(const uint8_t *p) {
+    return (uint32_t)p[0]
+         | ((uint32_t)p[1] << 8)
+         | ((uint32_t)p[2] << 16)
+         | ((uint32_t)p[3] << 24);
+}
+
+KERNEL_EXPORT(wasm_xxhash32)
+uint32_t wasm_xxhash32(const uint8_t *src, int32_t len, uint32_t seed) {
+    if (len < 0) len = 0;
+    const uint8_t *p = src;
+    const uint8_t *end = src + (size_t)len;
+    uint32_t h32;
+
+    if (len >= 16) {
+        const uint8_t *limit = end - 16;
+        k_v128_t v = k_i32x4_make(
+            (int32_t)(seed + XXH_PRIME32_1 + XXH_PRIME32_2),
+            (int32_t)(seed + XXH_PRIME32_2),
+            (int32_t)seed,
+            (int32_t)(seed - XXH_PRIME32_1)
+        );
+        const k_v128_t v_p1 = k_i32x4_splat((int32_t)XXH_PRIME32_1);
+        const k_v128_t v_p2 = k_i32x4_splat((int32_t)XXH_PRIME32_2);
+
+        do {
+            k_v128_t lanes = k_v128_load_u(p);
+            v = k_i32x4_add(v, k_i32x4_mul(lanes, v_p2));
+            v = k_v128_or(k_i32x4_shl(v, 13), k_u32x4_shr(v, 19));
+            v = k_i32x4_mul(v, v_p1);
+            p += 16;
+        } while (p <= limit);
+
+        h32 = xxh_rotl32((uint32_t)k_i32x4_lane0(v), 1)
+            + xxh_rotl32((uint32_t)k_i32x4_lane1(v), 7)
+            + xxh_rotl32((uint32_t)k_i32x4_lane2(v), 12)
+            + xxh_rotl32((uint32_t)k_i32x4_lane3(v), 18);
+    } else {
+        h32 = seed + XXH_PRIME32_5;
+    }
+
+    h32 += (uint32_t)len;
+
+    while (p + 4 <= end) {
+        h32 += lz4_read_u32_le(p) * XXH_PRIME32_3;
+        h32 = xxh_rotl32(h32, 17) * XXH_PRIME32_4;
+        p += 4;
+    }
+    while (p < end) {
+        h32 += (uint32_t)(*p++) * XXH_PRIME32_5;
+        h32 = xxh_rotl32(h32, 11) * XXH_PRIME32_1;
+    }
+
+    h32 ^= h32 >> 15;
+    h32 *= XXH_PRIME32_2;
+    h32 ^= h32 >> 13;
+    h32 *= XXH_PRIME32_3;
+    h32 ^= h32 >> 16;
+    return h32;
+}
+
+
+/* ============================================================================
+ * KERNEL 11: wasm_lz4_compress_block
+ * Spec-compliant LZ4 block compressor with strict output bounds checking and
+ * caller-supplied 4096-entry int32 hash table (zero WASM stack spill!).
+ *
+ * Returns:
+ *   > 0 : compressed byte count written to dst
+ *     0 : srcLen == 0, or compressed output did not fit within dstCap
+ *   < 0 : invalid arguments
+ * ============================================================================ */
+
+#define LZ4_HASH_LOG      12
+#define LZ4_HASH_SIZE     (1 << LZ4_HASH_LOG) /* 4096 entries = 16 KB */
+#define LZ4_MIN_MATCH     4
+#define LZ4_LAST_LITERALS 5
+#define LZ4_MF_LIMIT      12
+#define LZ4_MAX_DISTANCE  65535
+
+static inline void lz4_copy_no_overlap(uint8_t *dst, const uint8_t *src, uint32_t n) {
+    uint32_t i = 0;
+    for (; i + 16u <= n; i += 16u) {
+        k_v128_store_u(dst + i, k_v128_load_u(src + i));
+    }
+    for (; i < n; i++) {
+        dst[i] = src[i];
+    }
+}
+
+static inline uint32_t lz4_hash4(uint32_t seq) {
+    return (seq * 2654435761U) >> (32 - LZ4_HASH_LOG);
+}
+
+KERNEL_EXPORT(wasm_lz4_compress_block)
+int32_t wasm_lz4_compress_block(
+    const uint8_t *src, int32_t srcLen,
+    uint8_t *dst, int32_t dstCap,
+    int32_t *hashTable4096
+) {
+    if (srcLen < 0 || dstCap < 0) return -1;
+    if (srcLen == 0) return 0;
+
+    int32_t op = 0;
+    int32_t anchor = 0;
+
+    if (srcLen >= LZ4_MF_LIMIT + 1) {
+        /* Clear caller-supplied 4096-entry hash table to -1 via SIMD stores */
+        k_v128_t v_neg1 = k_i32x4_splat(-1);
+        for (int32_t i = 0; i < LZ4_HASH_SIZE; i += 4) {
+            k_v128_store(hashTable4096 + i, v_neg1);
+        }
+
+        const int32_t mfLimit = srcLen - LZ4_MF_LIMIT;
+        const int32_t matchLimit = srcLen - LZ4_LAST_LITERALS;
+
+        hashTable4096[lz4_hash4(lz4_read_u32_le(src))] = 0;
+        int32_t ip = 1;
+
+        for (;;) {
+            int32_t ref = -1;
+            uint32_t miss = 0;
+            /* Search for next match with adaptive step acceleration */
+            for (;;) {
+                if (ip > mfLimit) goto emit_last_literals;
+                uint32_t seq = lz4_read_u32_le(src + ip);
+                uint32_t h = lz4_hash4(seq);
+                int32_t cand = hashTable4096[h];
+                hashTable4096[h] = ip;
+                if (cand >= 0 && (ip - cand) <= LZ4_MAX_DISTANCE && lz4_read_u32_le(src + cand) == seq) {
+                    ref = cand;
+                    break;
+                }
+                int32_t step = 1 + (int32_t)(miss >> 6);
+                miss++;
+                ip += step;
+            }
+
+            /* Extend match backwards up to anchor */
+            while (ip > anchor && ref > 0 && src[ip - 1] == src[ref - 1]) {
+                ip--;
+                ref--;
+            }
+
+            int32_t matchStart = ip;
+            int32_t offset = ip - ref;
+
+            /* Extend match forwards up to matchLimit */
+            int32_t ip2 = ip + LZ4_MIN_MATCH;
+            int32_t ref2 = ref + LZ4_MIN_MATCH;
+            while (ip2 + 4 <= matchLimit && lz4_read_u32_le(src + ip2) == lz4_read_u32_le(src + ref2)) {
+                ip2 += 4;
+                ref2 += 4;
+            }
+            while (ip2 < matchLimit && src[ip2] == src[ref2]) {
+                ip2++;
+                ref2++;
+            }
+            int32_t matchLen = ip2 - matchStart;
+
+            /* Exact bounds check before writing sequence */
+            int32_t litLen = matchStart - anchor;
+            int32_t litExtra = (litLen >= 15) ? ((litLen - 15) / 255 + 1) : 0;
+            int32_t mlCode = matchLen - LZ4_MIN_MATCH;
+            int32_t mlExtra = (mlCode >= 15) ? ((mlCode - 15) / 255 + 1) : 0;
+            int32_t seqBytes = 1 + litExtra + litLen + 2 + mlExtra;
+            if (op > dstCap - seqBytes) {
+                return 0;
+            }
+
+            /* Emit token */
+            uint8_t litNib = (uint8_t)((litLen >= 15) ? 15 : litLen);
+            uint8_t mlNib  = (uint8_t)((mlCode >= 15) ? 15 : mlCode);
+            dst[op++] = (uint8_t)((litNib << 4) | mlNib);
+
+            /* Emit extended literal length */
+            if (litLen >= 15) {
+                int32_t rem = litLen - 15;
+                while (rem >= 255) {
+                    dst[op++] = 255u;
+                    rem -= 255;
+                }
+                dst[op++] = (uint8_t)rem;
+            }
+
+            /* Emit literals */
+            if (litLen > 0) {
+                lz4_copy_no_overlap(dst + op, src + anchor, (uint32_t)litLen);
+                op += litLen;
+            }
+
+            /* Emit 16-bit LE match offset */
+            dst[op++] = (uint8_t)(offset & 0xFF);
+            dst[op++] = (uint8_t)((offset >> 8) & 0xFF);
+
+            /* Emit extended match length */
+            if (mlCode >= 15) {
+                int32_t rem = mlCode - 15;
+                while (rem >= 255) {
+                    dst[op++] = 255u;
+                    rem -= 255;
+                }
+                dst[op++] = (uint8_t)rem;
+            }
+
+            ip = ip2;
+            anchor = ip;
+            if (ip > mfLimit) {
+                break;
+            }
+            /* Seed hash table slightly before end of match for better ratio */
+            hashTable4096[lz4_hash4(lz4_read_u32_le(src + ip - 2))] = ip - 2;
+        }
+    }
+
+emit_last_literals:
+    {
+        int32_t lastLit = srcLen - anchor;
+        int32_t lastExtra = (lastLit >= 15) ? ((lastLit - 15) / 255 + 1) : 0;
+        int32_t tailBytes = 1 + lastExtra + lastLit;
+        if (op > dstCap - tailBytes) {
+            return 0;
+        }
+        uint8_t litNib = (uint8_t)((lastLit >= 15) ? 15 : lastLit);
+        dst[op++] = (uint8_t)(litNib << 4);
+        if (lastLit >= 15) {
+            int32_t rem = lastLit - 15;
+            while (rem >= 255) {
+                dst[op++] = 255u;
+                rem -= 255;
+            }
+            dst[op++] = (uint8_t)rem;
+        }
+        if (lastLit > 0) {
+            lz4_copy_no_overlap(dst + op, src + anchor, (uint32_t)lastLit);
+            op += lastLit;
+        }
+    }
+    return op;
+}
+
+
+/* ============================================================================
+ * KERNEL 12: wasm_lz4_decompress_block
+ * Safe, strictly bounds-checked LZ4 block decompressor with v128 non-overlap
+ * copy and i8x16.splat RLE fast path (common for air/stone chunk sections).
+ *
+ * Returns:
+ *   >= 0 : exact decompressed byte count written to dst (entire src consumed)
+ *     -1 : corrupt, truncated, or dstCap overflow
+ * ============================================================================ */
+
+KERNEL_EXPORT(wasm_lz4_decompress_block)
+int32_t wasm_lz4_decompress_block(
+    const uint8_t *src, int32_t srcLen,
+    uint8_t *dst, int32_t dstCap
+) {
+    if (srcLen < 0 || dstCap < 0) return -1;
+    if (srcLen == 0) return 0;
+
+    const uint8_t *ip = src;
+    const uint8_t *const srcEnd = src + (size_t)srcLen;
+    uint8_t *op = dst;
+    uint8_t *const dstEnd = dst + (size_t)dstCap;
+
+    while (ip < srcEnd) {
+        uint32_t token = *ip++;
+        uint32_t litLen = token >> 4;
+        if (litLen == 15u) {
+            uint32_t s;
+            do {
+                if (ip >= srcEnd) return -1;
+                s = *ip++;
+                litLen += s;
+                if (litLen > (uint32_t)dstCap) return -1;
+            } while (s == 255u);
+        }
+
+        if ((size_t)(srcEnd - ip) < (size_t)litLen || (size_t)(dstEnd - op) < (size_t)litLen) {
+            return -1;
+        }
+        if (litLen > 0u) {
+            lz4_copy_no_overlap(op, ip, litLen);
+            ip += litLen;
+            op += litLen;
+        }
+
+        /* End of block: last sequence contains literals only */
+        if (ip >= srcEnd) {
+            break;
+        }
+
+        if ((size_t)(srcEnd - ip) < 2u) {
+            return -1;
+        }
+        uint32_t offset = (uint32_t)ip[0] | ((uint32_t)ip[1] << 8);
+        ip += 2;
+        if (offset == 0u || (size_t)offset > (size_t)(op - dst)) {
+            return -1;
+        }
+
+        uint32_t matchLen = (token & 15u) + LZ4_MIN_MATCH;
+        if ((token & 15u) == 15u) {
+            uint32_t s;
+            do {
+                if (ip >= srcEnd) return -1;
+                s = *ip++;
+                matchLen += s;
+                if (matchLen > (uint32_t)dstCap) return -1;
+            } while (s == 255u);
+        }
+
+        if ((size_t)(dstEnd - op) < (size_t)matchLen) {
+            return -1;
+        }
+
+        const uint8_t *match = op - offset;
+        if (offset >= 16u) {
+            uint32_t k = 0;
+            for (; k + 16u <= matchLen; k += 16u) {
+                k_v128_store_u(op + k, k_v128_load_u(match + k));
+            }
+            for (; k < matchLen; k++) {
+                op[k] = match[k];
+            }
+        } else if (offset == 1u) {
+            uint8_t b = *match;
+            k_v128_t vb = k_i8x16_splat((int8_t)b);
+            uint32_t k = 0;
+            for (; k + 16u <= matchLen; k += 16u) {
+                k_v128_store_u(op + k, vb);
+            }
+            for (; k < matchLen; k++) {
+                op[k] = b;
+            }
+        } else {
+            for (uint32_t k = 0; k < matchLen; k++) {
+                op[k] = match[k];
+            }
+        }
+        op += matchLen;
+    }
+
+    return (int32_t)(op - dst);
 }

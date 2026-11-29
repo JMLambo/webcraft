@@ -6,10 +6,15 @@ Uses native Linux clang-21, llvm-objdump-21, llvm-readobj-21, and python3 only.
 """
 from __future__ import annotations
 
+import argparse
 import ctypes
+import json
 import math
+import os
 import random
 import re
+import shlex
+import shutil
 import struct
 import subprocess
 import sys
@@ -29,9 +34,14 @@ EXPECTED_EXPORTS = [
     "simd_cull_aabb_frustum_fog",
     "simd_sort_translucent_quads",
     "simd_mat4_mul_batch",
+    "simd_perlin_add_to_volume",
+    "simd_smeared_perlin_add_to_volume",
+    "wasm_xxhash32",
+    "wasm_lz4_compress_block",
+    "wasm_lz4_decompress_block",
 ]
 
-# Expected SIMD128 instruction families per kernel in wasm32 disassembly
+# Expected SIMD128 instruction families per kernel in wasm32 disassembly / bytecode audit
 PER_KERNEL_SIMD_EXPECT = {
     "simd_improved_noise_batch": ("f64x2.",),
     "simd_aquifer_voronoi_batch": ("i32x4.",),
@@ -40,7 +50,193 @@ PER_KERNEL_SIMD_EXPECT = {
     "simd_cull_aabb_frustum_fog": ("f32x4.", "i32x4.bitmask"),
     "simd_sort_translucent_quads": ("f32x4.", "v128.store"),
     "simd_mat4_mul_batch": ("f32x4.mul", "f32x4.add"),
+    "simd_perlin_add_to_volume": ("f32x4.", "f64x2.", "v128.store"),
+    "simd_smeared_perlin_add_to_volume": ("f32x4.", "f64x2.", "v128.store"),
+    "wasm_xxhash32": ("i32x4.", "v128.load"),
+    "wasm_lz4_compress_block": ("v128.store",),
+    "wasm_lz4_decompress_block": ("v128.store",),
 }
+
+
+def resolve_cc(clang_arg: str | None = None) -> tuple[list[str], str, bool]:
+    """Return (cc_argv, wasm_target_flag, is_zig)."""
+    candidates: list[str] = []
+    if clang_arg:
+        candidates.append(clang_arg)
+    else:
+        env_zig = os.environ.get("ZIG")
+        if env_zig and Path(env_zig).is_file():
+            candidates.append(env_zig)
+        for name in ("clang-21", "zig", "clang"):
+            found = shutil.which(name)
+            if found:
+                candidates.append(found)
+    for cand in candidates:
+        p = Path(cand)
+        if p.name.lower() in ("zig", "zig.exe"):
+            return [cand, "cc"], "--target=wasm32-freestanding", True
+        if not p.is_file() and " " in cand:
+            parts = shlex.split(cand)
+            if parts and Path(parts[0]).name.lower() in ("zig", "zig.exe"):
+                if len(parts) == 1 or parts[1] != "cc":
+                    parts = [parts[0], "cc", *parts[1:]]
+                return parts, "--target=wasm32-freestanding", True
+            return parts, "--target=wasm32", False
+        if p.is_file() or shutil.which(cand):
+            return [cand], "--target=wasm32", False
+    return ["clang-21"], "--target=wasm32", False
+
+
+def audit_wasm_code_section(wasm_bytes: bytes) -> dict[str, dict[str, int]]:
+    """Lightweight binary audit of linked .wasm CODE section for SIMD128 opcodes,
+    zero call instructions, and zero stack-pointer global accesses."""
+    sections = parse_wasm_sections(wasm_bytes)
+    exports: dict[int, str] = {}
+    code_body = b""
+    for sid, _, body in sections:
+        if sid == 7:
+            for name, kind, idx in parse_exports(body):
+                if kind == 0:
+                    exports[idx] = name
+        elif sid == 10:
+            code_body = body
+
+    # Subset of WASM SIMD128 sub-opcodes after 0xFD prefix
+    def classify_simd(sub: int) -> str:
+        if sub in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 92, 93):
+            return "v128.load"
+        if sub == 11:
+            return "v128.store"
+        if sub == 12:
+            return "v128.const"
+        if sub == 13:
+            return "i8x16.shuffle"
+        if sub == 15:
+            return "i8x16.splat"
+        if sub == 17:
+            return "i32x4.splat"
+        if sub in (19, 20):
+            return "f32x4." if sub == 19 else "f64x2."
+        if 77 <= sub <= 83:
+            return "v128."
+        if sub == 164:
+            return "i32x4.bitmask"
+        if sub in (160, 161, 163, 167, 168, 169, 170, 171, 174, 177, 181, 182, 184, 185, 186, 187):
+            return "i32x4."
+        if 192 <= sub <= 223:
+            return "i64x2."
+        if sub == 227:
+            return "f32x4.sqrt"
+        if sub == 228:
+            return "f32x4.add"
+        if sub == 230:
+            return "f32x4.mul"
+        if 224 <= sub <= 239 or sub in (65, 66, 67, 68, 69, 70, 94, 248, 250):
+            return "f32x4."
+        if 240 <= sub <= 255 or sub in (71, 72, 73, 74, 75, 76, 116, 117, 254, 255):
+            return "f64x2."
+        if sub in (27, 28, 30, 31, 32, 33, 34):
+            return "i32x4." if sub in (27, 28) else ("i64x2." if sub in (29, 30) else ("f32x4." if sub in (31, 32) else "f64x2."))
+        return "v128."
+
+    cnt, pos = read_uleb(code_body, 0)
+    results: dict[str, dict[str, int]] = {}
+    for fi in range(cnt):
+        blen, pos = read_uleb(code_body, pos)
+        end = pos + blen
+        body = code_body[pos:end]
+        pos = end
+        name = exports.get(fi, f"func_{fi}")
+        counts: dict[str, int] = {
+            "f32x4": 0, "f64x2": 0, "i32x4": 0, "i64x2": 0, "v128": 0,
+            "v128.load": 0, "v128.store": 0, "f32x4.sqrt": 0, "f32x4.add": 0,
+            "f32x4.mul": 0, "i32x4.bitmask": 0, "stack_use": 0, "calls": 0,
+        }
+        # Skip local declarations
+        p = 0
+        n_loc_groups, p = read_uleb(body, p)
+        for _ in range(n_loc_groups):
+            _, p = read_uleb(body, p)
+            p += 1
+        # Scan instructions properly (tracking immediates so data bytes don't alias opcodes)
+        while p < len(body):
+            op = body[p]
+            p += 1
+            if op in (0x02, 0x03, 0x04):  # block, loop, if
+                bt = body[p]
+                if bt == 0x40 or bt in (0x7F, 0x7E, 0x7D, 0x7C, 0x7B):
+                    p += 1
+                else:
+                    _, p = read_uleb(body, p)
+            elif op in (0x0C, 0x0D, 0x20, 0x21, 0x22, 0x24):
+                _, p = read_uleb(body, p)
+            elif op == 0x23:  # global.get
+                gidx, p = read_uleb(body, p)
+                if gidx == 0:
+                    counts["stack_use"] += 1
+            elif op == 0x0E:  # br_table
+                n_t, p = read_uleb(body, p)
+                for _ in range(n_t + 1):
+                    _, p = read_uleb(body, p)
+            elif op == 0x10:  # call
+                counts["calls"] += 1
+                _, p = read_uleb(body, p)
+            elif op == 0x11:  # call_indirect
+                counts["calls"] += 1
+                _, p = read_uleb(body, p)
+                _, p = read_uleb(body, p)
+            elif op == 0x1C:  # select t*
+                n_t, p = read_uleb(body, p)
+                p += n_t
+            elif 0x28 <= op <= 0x3E:  # memory load/store
+                _, p = read_uleb(body, p)
+                _, p = read_uleb(body, p)
+            elif op in (0x3F, 0x40):  # memory.size / memory.grow
+                _, p = read_uleb(body, p)
+            elif op in (0x41, 0x42):  # i32.const / i64.const (SLEB)
+                while body[p] & 0x80:
+                    p += 1
+                p += 1
+            elif op == 0x43:  # f32.const
+                p += 4
+            elif op == 0x44:  # f64.const
+                p += 8
+            elif op == 0xFC:  # misc prefix
+                sub, p = read_uleb(body, p)
+                if sub in (8, 10):
+                    _, p = read_uleb(body, p)
+                    _, p = read_uleb(body, p)
+                elif sub in (9, 11):
+                    _, p = read_uleb(body, p)
+            elif op == 0xFD:  # SIMD128 prefix
+                sub, p = read_uleb(body, p)
+                cat = classify_simd(sub)
+                if cat in counts:
+                    counts[cat] += 1
+                if cat.startswith("f32x4"):
+                    counts["f32x4"] += 1
+                elif cat.startswith("f64x2"):
+                    counts["f64x2"] += 1
+                elif cat.startswith("i32x4"):
+                    counts["i32x4"] += 1
+                elif cat.startswith("i64x2"):
+                    counts["i64x2"] += 1
+                else:
+                    counts["v128"] += 1
+                # Skip SIMD immediates
+                if (0 <= sub <= 11) or sub in (92, 93):  # memarg
+                    _, p = read_uleb(body, p)
+                    _, p = read_uleb(body, p)
+                elif sub in (84, 85, 86, 87, 88, 89, 90, 91):  # load/store lane: memarg + lane
+                    _, p = read_uleb(body, p)
+                    _, p = read_uleb(body, p)
+                    p += 1
+                elif sub in (12, 13):  # v128.const / i8x16.shuffle (16 bytes)
+                    p += 16
+                elif 21 <= sub <= 34:  # extract_lane / replace_lane (1 byte)
+                    p += 1
+        results[name] = counts
+    return results
 
 
 # ---------------------------------------------------------------------------
@@ -170,11 +366,12 @@ def link_zero_reloc_obj_to_wasm(obj_bytes: bytes) -> bytes:
     return bytes(out)
 
 
-def verify_wasm_build(tmp: Path) -> tuple[int, dict[str, int]]:
+def verify_wasm_build(tmp: Path, clang_arg: str | None = None) -> tuple[Path, int, dict[str, int]]:
+    cc_cmd, target_flag, _ = resolve_cc(clang_arg)
     obj_path = tmp / "worldgen_cull_kernels.o"
     cmd = [
-        "clang-21",
-        "--target=wasm32",
+        *cc_cmd,
+        target_flag,
         "-msimd128",
         "-O3",
         "-ffreestanding",
@@ -268,60 +465,67 @@ def verify_wasm_build(tmp: Path) -> tuple[int, dict[str, int]]:
         f"Unexpected extra exports in linked .wasm: {set(wasm_func_exports) - set(EXPECTED_EXPORTS)}"
     )
 
-    # Verify llvm-objdump-21 -d disassembly on BOTH .o and linked .wasm
-    dis_obj = subprocess.run(
-        ["llvm-objdump-21", "-d", str(obj_path)],
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout
-    dis_wasm = subprocess.run(
-        ["llvm-objdump-21", "-d", str(linked_wasm_path)],
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout
-    assert "f32x4." in dis_wasm and "f64x2." in dis_wasm and "i32x4." in dis_wasm, (
-        "Linked .wasm disassembly missing expected SIMD128 instruction families!"
-    )
-
-    # Split disassembly by function and verify each kernel uses SIMD128
-    fn_blocks: dict[str, str] = {}
-    cur_fn = None
-    buf_lines: list[str] = []
-    for line in dis_obj.splitlines():
-        m = re.match(r"^[0-9a-f]+\s+<([^>]+)>:", line)
-        if m:
-            if cur_fn is not None:
-                fn_blocks[cur_fn] = "\n".join(buf_lines)
-            cur_fn = m.group(1)
-            buf_lines = []
-        elif cur_fn is not None:
-            buf_lines.append(line)
-    if cur_fn is not None:
-        fn_blocks[cur_fn] = "\n".join(buf_lines)
-
+    # Always run built-in WASM bytecode SIMD128 + zero-call + zero-stack audit
+    bc_audit = audit_wasm_code_section(wasm_bytes)
     for fn, reqs in PER_KERNEL_SIMD_EXPECT.items():
-        assert fn in fn_blocks, f"Missing function {fn} in llvm-objdump-21 disassembly!"
-        body_txt = fn_blocks[fn]
+        assert fn in bc_audit, f"Missing function {fn} in linked .wasm CODE section!"
+        info = bc_audit[fn]
+        assert info["calls"] == 0, f"Kernel {fn} contains {info['calls']} call instruction(s)!"
+        assert info["stack_use"] == 0, f"Kernel {fn} touches __stack_pointer ({info['stack_use']}x)!"
         for token in reqs:
-            assert token in body_txt, f"Kernel {fn} missing expected SIMD128 instruction '{token}'!"
-        assert "\tcall\t" not in body_txt and "\tcall " not in body_txt, (
-            f"Kernel {fn} contains unexpected external/internal call instruction!"
+            key = token.rstrip(".")
+            assert info.get(key, 0) > 0, f"Kernel {fn} missing expected SIMD128 instruction '{token}' (counts={info})!"
+
+    # Also run llvm-objdump-21 if available on host (Linux CI)
+    objdump = shutil.which("llvm-objdump-21")
+    if objdump:
+        dis_obj = subprocess.run(
+            [objdump, "-d", str(obj_path)],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        dis_wasm = subprocess.run(
+            [objdump, "-d", str(linked_wasm_path)],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        assert "f32x4." in dis_wasm and "f64x2." in dis_wasm and "i32x4." in dis_wasm, (
+            "Linked .wasm disassembly missing expected SIMD128 instruction families!"
         )
+        fn_blocks: dict[str, str] = {}
+        cur_fn = None
+        buf_lines: list[str] = []
+        for line in dis_obj.splitlines():
+            m = re.match(r"^[0-9a-f]+\s+<([^>]+)>:", line)
+            if m:
+                if cur_fn is not None:
+                    fn_blocks[cur_fn] = "\n".join(buf_lines)
+                cur_fn = m.group(1)
+                buf_lines = []
+            elif cur_fn is not None:
+                buf_lines.append(line)
+        if cur_fn is not None:
+            fn_blocks[cur_fn] = "\n".join(buf_lines)
+        for fn, reqs in PER_KERNEL_SIMD_EXPECT.items():
+            assert fn in fn_blocks, f"Missing function {fn} in llvm-objdump-21 disassembly!"
+            body_txt = fn_blocks[fn]
+            for token in reqs:
+                assert token in body_txt, f"Kernel {fn} missing expected SIMD128 instruction '{token}'!"
+            assert "\tcall\t" not in body_txt and "\tcall " not in body_txt, (
+                f"Kernel {fn} contains unexpected external/internal call instruction!"
+            )
 
     simd_counts = {
-        "f32x4": len(re.findall(r"\bf32x4\.[a-z0-9_]+", dis_obj)),
-        "f64x2": len(re.findall(r"\bf64x2\.[a-z0-9_]+", dis_obj)),
-        "i32x4": len(re.findall(r"\bi32x4\.[a-z0-9_]+", dis_obj)),
-        "i64x2": len(re.findall(r"\bi64x2\.[a-z0-9_]+", dis_obj)),
-        "v128": len(re.findall(r"\bv128\.[a-z0-9_]+", dis_obj)),
+        fam: sum(fn_c[fam] for fn_c in bc_audit.values())
+        for fam in ("f32x4", "f64x2", "i32x4", "i64x2", "v128")
     }
     print(f"[WASM-SIMD128 AUDIT] PASS ({link_mode})")
     print(f"  .o size: {len(obj_bytes):,} B | linked .wasm size: {len(wasm_bytes):,} B")
-    print(f"  data segments: 0 | mutable globals: {len(global_imports)} | external func imports: 0 | custom sections in .o: {custom_names}")
+    print(f"  data segments: 0 | mutable globals: {len(global_imports)} | external func imports: 0 | stack spills: 0")
     print(f"  SIMD128 instruction counts: {simd_counts}")
-    return len(wasm_bytes), simd_counts
+    return linked_wasm_path, len(wasm_bytes), simd_counts
 
 
 # ---------------------------------------------------------------------------
@@ -620,27 +824,278 @@ def ref_mat4_mul_batch(a, b, count) -> list[float]:
     return out
 
 
+HALF_ROUND_OFF = math.nextafter(16777216.0, 0.0)
+
+
+def ref_gradient_wrap(v: float) -> float:
+    if -HALF_ROUND_OFF <= v < HALF_ROUND_OFF:
+        return v
+    return v - math.floor(v / 33554432.0 + 0.5) * 33554432.0
+
+
+def ref_smoothstep_f32(t: float) -> float:
+    t = f32(t)
+    t2 = f32(t * t)
+    t3 = f32(t2 * t)
+    inner = f32(f32(t * f32(f32(t * f32(6.0)) - f32(15.0))) + f32(10.0))
+    return f32(t3 * inner)
+
+
+def ref_lerp_f32(a: float, p0: float, p1: float) -> float:
+    return f32(p0 + f32(a * f32(p1 - p0)))
+
+
+def ref_lerp3_f32(ax, ay, az, c000, c100, c010, c110, c001, c101, c011, c111) -> float:
+    ly0 = ref_lerp_f32(ay, ref_lerp_f32(ax, c000, c100), ref_lerp_f32(ax, c010, c110))
+    ly1 = ref_lerp_f32(ay, ref_lerp_f32(ax, c001, c101), ref_lerp_f32(ax, c011, c111))
+    return ref_lerp_f32(az, ly0, ly1)
+
+
+def ref_perlin_add_to_volume(
+    perm: bytes,
+    ox: float, oy: float, oz: float,
+    min_x: int, min_y: int, min_z: int,
+    step_x: int, step_y: int, step_z: int,
+    nx: int, ny: int, nz: int,
+    xz_scale: float, y_scale: float,
+    amplitude: float,
+    buf: list[float],
+    accumulate: bool,
+    smeared: bool = False,
+    fudge_y_scale: float = 1.0,
+) -> list[float]:
+    amp = f32(amplitude)
+    eps = f32(1.0e-7)
+    p = lambda i: perm[i & 0xFF]
+
+    def gxz(h: int, rx: float, rz: float):
+        g = SIMPLEX_GRADIENT[h & 15]
+        return f32(f32(float(g[0]) * rx) + f32(float(g[2]) * rz)), f32(float(g[1]))
+
+    idx = 0
+    for iz in range(nz):
+        z = ref_gradient_wrap((min_z + iz * step_z) * xz_scale) + oz
+        fz = math.floor(z)
+        rz = f32(z - fz)
+        az = ref_smoothstep_f32(rz)
+        for ix in range(nx):
+            x = ref_gradient_wrap((min_x + ix * step_x) * xz_scale) + ox
+            fx = math.floor(x)
+            rx = f32(x - fx)
+            x0 = p(fx)
+            x1 = p(fx + 1)
+            ax = ref_smoothstep_f32(rx)
+            last_fy = None
+            d000 = d100 = d010 = d110 = d001 = d101 = d011 = d111 = 0.0
+            g000 = g100 = g010 = g110 = g001 = g101 = g011 = g111 = 0.0
+            for iy in range(ny):
+                orig_y = (min_y + iy * step_y) * y_scale
+                y = ref_gradient_wrap(orig_y) + oy
+                fy = math.floor(y)
+                ry_d = y - fy
+                ay = ref_smoothstep_f32(f32(ry_d))
+                if last_fy != fy:
+                    xy00 = p(x0 + fy)
+                    xy01 = p(x0 + fy + 1)
+                    xy10 = p(x1 + fy)
+                    xy11 = p(x1 + fy + 1)
+                    d000, g000 = gxz(p(xy00 + fz), rx, rz)
+                    d100, g100 = gxz(p(xy10 + fz), f32(rx - 1.0), rz)
+                    d010, g010 = gxz(p(xy01 + fz), rx, rz)
+                    d110, g110 = gxz(p(xy11 + fz), f32(rx - 1.0), rz)
+                    d001, g001 = gxz(p(xy00 + fz + 1), rx, f32(rz - 1.0))
+                    d101, g101 = gxz(p(xy10 + fz + 1), f32(rx - 1.0), f32(rz - 1.0))
+                    d011, g011 = gxz(p(xy01 + fz + 1), rx, f32(rz - 1.0))
+                    d111, g111 = gxz(p(xy11 + fz + 1), f32(rx - 1.0), f32(rz - 1.0))
+                    last_fy = fy
+                if smeared:
+                    flim = orig_y if (orig_y >= 0.0 and orig_y < ry_d) else ry_d
+                    fudge = math.floor(flim / fudge_y_scale + eps) * fudge_y_scale
+                    fry = f32(ry_d - fudge)
+                else:
+                    fry = f32(ry_d)
+                fry1 = f32(fry - 1.0)
+                val = f32(
+                    amp
+                    * ref_lerp3_f32(
+                        ax, ay, az,
+                        f32(d000 + f32(g000 * fry)),
+                        f32(d100 + f32(g100 * fry)),
+                        f32(d010 + f32(g010 * fry1)),
+                        f32(d110 + f32(g110 * fry1)),
+                        f32(d001 + f32(g001 * fry)),
+                        f32(d101 + f32(g101 * fry)),
+                        f32(d011 + f32(g011 * fry1)),
+                        f32(d111 + f32(g111 * fry1)),
+                    )
+                )
+                buf[idx] = f32(buf[idx] + val) if accumulate else val
+                idx += 1
+    return buf
+
+
+def ref_xxhash32(data: bytes, seed: int) -> int:
+    P1 = 2654435761
+    P2 = 2246822519
+    P3 = 3266489917
+    P4 = 668265263
+    P5 = 374761393
+    M = 0xFFFFFFFF
+
+    def rotl(x: int, r: int) -> int:
+        return ((x << r) | (x >> (32 - r))) & M
+
+    n = len(data)
+    p = 0
+    if n >= 16:
+        v1 = (seed + P1 + P2) & M
+        v2 = (seed + P2) & M
+        v3 = seed & M
+        v4 = (seed - P1) & M
+        while p <= n - 16:
+            w0, w1, w2, w3 = struct.unpack_from("<IIII", data, p)
+            v1 = (rotl((v1 + (w0 * P2)) & M, 13) * P1) & M
+            v2 = (rotl((v2 + (w1 * P2)) & M, 13) * P1) & M
+            v3 = (rotl((v3 + (w2 * P2)) & M, 13) * P1) & M
+            v4 = (rotl((v4 + (w3 * P2)) & M, 13) * P1) & M
+            p += 16
+        h32 = (rotl(v1, 1) + rotl(v2, 7) + rotl(v3, 12) + rotl(v4, 18)) & M
+    else:
+        h32 = (seed + P5) & M
+
+    h32 = (h32 + n) & M
+    while p <= n - 4:
+        w = struct.unpack_from("<I", data, p)[0]
+        h32 = (rotl((h32 + (w * P3)) & M, 17) * P4) & M
+        p += 4
+    while p < n:
+        h32 = (rotl((h32 + (data[p] * P5)) & M, 11) * P1) & M
+        p += 1
+
+    h32 ^= h32 >> 15
+    h32 = (h32 * P2) & M
+    h32 ^= h32 >> 13
+    h32 = (h32 * P3) & M
+    h32 ^= h32 >> 16
+    return h32
+
+
+def ref_lz4_decompress_block(src: bytes) -> bytes:
+    """Independent pure-Python LZ4 block decoder per official LZ4 block spec."""
+    out = bytearray()
+    ip = 0
+    n = len(src)
+    while ip < n:
+        token = src[ip]
+        ip += 1
+        lit_len = token >> 4
+        if lit_len == 15:
+            while True:
+                s = src[ip]
+                ip += 1
+                lit_len += s
+                if s != 255:
+                    break
+        out.extend(src[ip : ip + lit_len])
+        ip += lit_len
+        if ip >= n:
+            break
+        offset = src[ip] | (src[ip + 1] << 8)
+        ip += 2
+        assert 1 <= offset <= len(out), f"Invalid LZ4 offset {offset} at out len {len(out)}"
+        match_len = (token & 15) + 4
+        if (token & 15) == 15:
+            while True:
+                s = src[ip]
+                ip += 1
+                match_len += s
+                if s != 255:
+                    break
+        match_start = len(out) - offset
+        for i in range(match_len):
+            out.append(out[match_start + i])
+    return bytes(out)
+
+
+def encode_lz4_block_stream(lib: ctypes.CDLL, payload: bytes, block_size: int = 65536) -> bytes:
+    """Encode a full net.jpountz.lz4.LZ4Block framed stream using C kernels."""
+    SEED = 0x9747B28C
+    level = max(0, (block_size - 1).bit_length() - 10)
+    ht = (ctypes.c_int32 * 4096)()
+    out = bytearray()
+    pos = 0
+    while pos < len(payload):
+        chunk = payload[pos : pos + block_size]
+        pos += len(chunk)
+        n = len(chunk)
+        src_arr = (ctypes.c_uint8 * max(1, n)).from_buffer_copy(chunk if n else b"\x00")
+        chk = lib.wasm_xxhash32(src_arr, n, SEED) & 0x0FFFFFFF
+        dst_arr = (ctypes.c_uint8 * max(1, n))()
+        comp_len = lib.wasm_lz4_compress_block(src_arr, n, dst_arr, n - 1, ht) if n > 1 else 0
+        if 0 < comp_len < n:
+            token = 0x20 | level
+            body = bytes(dst_arr[:comp_len])
+        else:
+            token = 0x10 | level
+            comp_len = n
+            body = chunk
+        out += b"LZ4Block"
+        out += struct.pack("<BIII", token, comp_len, n, chk)
+        out += body
+    out += b"LZ4Block"
+    out += struct.pack("<BIII", 0x10 | level, 0, 0, 0)
+    return bytes(out)
+
+
+def decode_lz4_block_stream(lib: ctypes.CDLL, framed: bytes) -> bytes:
+    """Decode a full net.jpountz.lz4.LZ4Block framed stream using C kernels."""
+    SEED = 0x9747B28C
+    out = bytearray()
+    pos = 0
+    while True:
+        assert pos + 21 <= len(framed), "Truncated LZ4Block header"
+        assert framed[pos : pos + 8] == b"LZ4Block", "Bad LZ4Block magic"
+        token, comp_len, orig_len, chk = struct.unpack_from("<BIII", framed, pos + 8)
+        pos += 21
+        method = token & 0xF0
+        max_blk = 1 << ((token & 0x0F) + 10)
+        assert method in (0x10, 0x20), f"Bad method {method:#x}"
+        assert 0 <= orig_len <= max_blk and comp_len >= 0
+        if orig_len == 0 and comp_len == 0:
+            assert chk == 0
+            break
+        block_bytes = framed[pos : pos + comp_len]
+        assert len(block_bytes) == comp_len
+        pos += comp_len
+        if method == 0x10:
+            assert comp_len == orig_len
+            raw = block_bytes
+            raw_arr = (ctypes.c_uint8 * orig_len).from_buffer_copy(raw)
+        else:
+            src_arr = (ctypes.c_uint8 * comp_len).from_buffer_copy(block_bytes)
+            raw_arr = (ctypes.c_uint8 * orig_len)()
+            dec = lib.wasm_lz4_decompress_block(src_arr, comp_len, raw_arr, orig_len)
+            assert dec == orig_len, f"LZ4 decompress mismatch {dec} != {orig_len}"
+            raw = bytes(raw_arr)
+        actual_chk = lib.wasm_xxhash32(raw_arr, orig_len, SEED) & 0x0FFFFFFF
+        assert actual_chk == chk, f"Checksum mismatch {actual_chk:#x} != {chk:#x}"
+        out.extend(raw)
+    return bytes(out)
+
+
 # ---------------------------------------------------------------------------
 # Native x86_64 .so compilation, ctypes bindings, parity tests & benchmarks
 # ---------------------------------------------------------------------------
 
-def build_and_load_native(tmp: Path) -> ctypes.CDLL:
-    so_path = tmp / "libworldgen_cull_kernels.so"
-    subprocess.run(
-        [
-            "clang-21",
-            "-O3",
-            "-shared",
-            "-fPIC",
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-            str(C_SRC),
-            "-o",
-            str(so_path),
-        ],
-        check=True,
-    )
+def build_and_load_native(tmp: Path, clang_arg: str | None = None) -> ctypes.CDLL:
+    cc_cmd, _, _ = resolve_cc(clang_arg)
+    is_win = sys.platform == "win32"
+    so_path = tmp / ("worldgen_cull_kernels.dll" if is_win else "libworldgen_cull_kernels.so")
+    cmd = [*cc_cmd, "-O3", "-shared"]
+    if not is_win:
+        cmd.append("-fPIC")
+    cmd += ["-Wall", "-Wextra", "-Werror", str(C_SRC), "-o", str(so_path)]
+    subprocess.run(cmd, check=True)
     lib = ctypes.CDLL(str(so_path))
 
     c_f32_p = ctypes.POINTER(ctypes.c_float)
@@ -684,6 +1139,33 @@ def build_and_load_native(tmp: Path) -> ctypes.CDLL:
     lib.simd_mat4_mul_batch.argtypes = [
         c_f32_p, c_f32_p, c_f32_p, ctypes.c_int,
     ]
+    lib.simd_perlin_add_to_volume.argtypes = [
+        c_u8_p,
+        ctypes.c_double, ctypes.c_double, ctypes.c_double,
+        ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,
+        ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,
+        ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,
+        ctypes.c_double, ctypes.c_double,
+        ctypes.c_float,
+        c_f32_p, ctypes.c_int32,
+    ]
+    lib.simd_smeared_perlin_add_to_volume.argtypes = [
+        c_u8_p,
+        ctypes.c_double, ctypes.c_double, ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,
+        ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,
+        ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,
+        ctypes.c_double, ctypes.c_double,
+        ctypes.c_float,
+        c_f32_p, ctypes.c_int32,
+    ]
+    lib.wasm_xxhash32.argtypes = [c_u8_p, ctypes.c_int32, ctypes.c_uint32]
+    lib.wasm_xxhash32.restype = ctypes.c_uint32
+    lib.wasm_lz4_compress_block.argtypes = [c_u8_p, ctypes.c_int32, c_u8_p, ctypes.c_int32, c_i32_p]
+    lib.wasm_lz4_compress_block.restype = ctypes.c_int32
+    lib.wasm_lz4_decompress_block.argtypes = [c_u8_p, ctypes.c_int32, c_u8_p, ctypes.c_int32]
+    lib.wasm_lz4_decompress_block.restype = ctypes.c_int32
     return lib
 
 
@@ -739,7 +1221,7 @@ def run_parity_tests(lib: ctypes.CDLL) -> None:
             max_ulp_noise = max(max_ulp_noise, ulp)
             max_abs_noise = max(max_abs_noise, abs(out_arr[k] - ref[k]))
             assert ulp <= 1, f"ImprovedNoise mismatch at {k}: got={out_arr[k]} ref={ref[k]} ulp={ulp}"
-    print(f"[PARITY 1/7] simd_improved_noise_batch   PASS (max_ulp={max_ulp_noise}, max_abs={max_abs_noise:.2e})")
+    print(f"[PARITY 1/12] simd_improved_noise_batch        PASS (max_ulp={max_ulp_noise}, max_abs={max_abs_noise:.2e})")
 
     # 2. simd_aquifer_voronoi_batch (12-cell fast path + ties + general cellCount)
     for cell_count in (12, 1, 3, 7, 15, 29):
@@ -760,7 +1242,7 @@ def run_parity_tests(lib: ctypes.CDLL) -> None:
         ref_i, ref_d = ref_aquifer_voronoi(cells, queries)
         assert list(out_i) == ref_i, f"Aquifer idx mismatch (cellCount={cell_count})"
         assert list(out_d) == ref_d, f"Aquifer dist mismatch (cellCount={cell_count})"
-    print("[PARITY 2/7] simd_aquifer_voronoi_batch  PASS (bit-exact across 12-cell fast path, ties & tails)")
+    print("[PARITY 2/12] simd_aquifer_voronoi_batch       PASS (bit-exact across 12-cell fast path, ties & tails)")
 
     # 3. simd_beardifier_volume (all 5 TerrainAdjustment modes + JigsawJunctions)
     beard_kernel = build_beard_kernel()
@@ -800,7 +1282,7 @@ def run_parity_tests(lib: ctypes.CDLL) -> None:
         max_abs_b = max(max_abs_b, abs(out_b[k] - ref_b[k]))
         assert ulp <= 1, f"Beardifier mismatch at {k}: got={out_b[k]} ref={ref_b[k]} ulp={ulp}"
     assert nonzero_b > 1000
-    print(f"[PARITY 3/7] simd_beardifier_volume      PASS (max_ulp={max_ulp_b}, max_abs={max_abs_b:.2e}, nonzero={nonzero_b})")
+    print(f"[PARITY 3/12] simd_beardifier_volume           PASS (max_ulp={max_ulp_b}, max_abs={max_abs_b:.2e}, nonzero={nonzero_b})")
 
     # 4. simd_biome_fiddle_batch (multiple signed 64-bit seeds + negative/boundary coords)
     coords = [
@@ -813,7 +1295,7 @@ def run_parity_tests(lib: ctypes.CDLL) -> None:
         lib.simd_biome_fiddle_batch(seed, c_arr, len(coords), out_q)
         ref_q = ref_biome_fiddle_batch(seed, coords)
         assert list(out_q) == ref_q, f"BiomeManager fiddle mismatch for seed={seed}"
-    print(f"[PARITY 4/7] simd_biome_fiddle_batch     PASS (bit-exact across 5 seeds x {len(coords)} coords)")
+    print(f"[PARITY 4/12] simd_biome_fiddle_batch          PASS (bit-exact across 5 seeds x {len(coords)} coords)")
 
     # 5. simd_cull_aabb_frustum_fog (real perspective frustum + sph/cyl fog + odd counts)
     # Construct a realistic 6-plane frustum (looking down -Z, ~90 deg FOV, near=0.05, far=256)
@@ -855,7 +1337,7 @@ def run_parity_tests(lib: ctypes.CDLL) -> None:
                 (min_xs, min_ys, min_zs), (max_xs, max_ys, max_zs)
             )
             assert list(out_m) == ref_m, f"Cull mask mismatch count={count} sph={sph_sq} cyl={cyl_sq}"
-    print("[PARITY 5/7] simd_cull_aabb_frustum_fog  PASS (bit-exact across 6 planes, sph/cyl fog & odd tails)")
+    print("[PARITY 5/12] simd_cull_aabb_frustum_fog       PASS (bit-exact across 6 planes, sph/cyl fog & odd tails)")
 
     # 6. simd_sort_translucent_quads (insertion + heapsort paths + heavy ties)
     for qcount in (1, 5, 17, 32, 33, 257, 1025):
@@ -881,7 +1363,7 @@ def run_parity_tests(lib: ctypes.CDLL) -> None:
             assert float_ulp_diff(s_dist[q], ref_d[q]) == 0
         assert list(s_ord) == ref_o, f"Quad sort order mismatch (qcount={qcount})"
         assert list(out_idx) == ref_idx, f"Quad sort index mismatch (qcount={qcount})"
-    print("[PARITY 6/7] simd_sort_translucent_quads PASS (bit-exact stable order & 6-index expansion, N=1..1025)")
+    print("[PARITY 6/12] simd_sort_translucent_quads      PASS (bit-exact stable order & 6-index expansion, N=1..1025)")
 
     # 7. simd_mat4_mul_batch (out-of-place + in-place aliasing out==a & out==b)
     mcount = 64
@@ -904,7 +1386,167 @@ def run_parity_tests(lib: ctypes.CDLL) -> None:
     b_alias = (ctypes.c_float * (mcount * 16))(*b_list)
     lib.simd_mat4_mul_batch(a_arr, b_alias, b_alias, mcount)
     assert list(b_alias) == ref_m4, "Mat4 in-place aliasing (out==b) failed!"
-    print(f"[PARITY 7/7] simd_mat4_mul_batch         PASS (max_ulp={max_ulp_m4}, in-place aliasing verified)")
+    print(f"[PARITY 7/12] simd_mat4_mul_batch              PASS (max_ulp={max_ulp_m4}, in-place aliasing verified)")
+
+    # 8. simd_perlin_add_to_volume (3D uniform+mixed cells, non-unit steps, 2D ny==1, negative & wrapped >16.7M coords)
+    max_ulp_p = 0
+    max_abs_p = 0.0
+    perlin_cases = [
+        # (minX, minY, minZ, stepX, stepY, stepZ, nx, ny, nz, octaves)
+        (-64, -64, -128, 4, 8, 4, 5, 49, 5, [(0.0078125, 0.0078125, 1.0, 0), (0.0625, 0.0625, 0.5, 1), (0.37, 0.63, 0.25, 1)]),
+        (-19, -31, 47, 1, 1, 1, 7, 19, 5, [(0.05, 0.08, 0.75, 0), (0.85, 1.35, -0.4, 1)]),
+        (-512, 64, 256, 1, 1, 1, 13, 1, 7, [(0.0625, 0.0625, 1.0, 0), (0.45, 0.25, 0.5, 1)]),
+        (0, 0, 0, 4, 1, 4, 16, 1, 8, [(0.015625, 0.015625, 1.25, 0), (0.5, 0.5, 0.3, 1)]),
+        # Huge coordinates triggering GradientNoise.wrap (> HALF_ROUND_OFF = 16,777,216)
+        (20_000_000, -18_000_000, -25_000_000, 3, 5, 7, 5, 11, 3, [(1.25, 1.5, 0.9, 0), (2.1, 0.75, 0.35, 1)]),
+        (20_000_000, 0, 20_000_000, 5, 1, 5, 9, 1, 4, [(1.25, 1.0, 0.8, 0)]),
+    ]
+    for min_x, min_y, min_z, sx, sy, sz, nx, ny, nz, octaves in perlin_cases:
+        n_tot = nx * ny * nz
+        out_p = (ctypes.c_float * n_tot)()
+        ref_p = [0.0] * n_tot
+        for xz_sc, y_sc, amp, accum in octaves:
+            ox, oy, oz = rng.uniform(0.0, 256.0), rng.uniform(0.0, 256.0), rng.uniform(0.0, 256.0)
+            lib.simd_perlin_add_to_volume(
+                perm_arr, ox, oy, oz, min_x, min_y, min_z, sx, sy, sz, nx, ny, nz, xz_sc, y_sc, f32(amp), out_p, accum
+            )
+            ref_perlin_add_to_volume(
+                perm_bytes, ox, oy, oz, min_x, min_y, min_z, sx, sy, sz, nx, ny, nz, xz_sc, y_sc, f32(amp), ref_p, bool(accum)
+            )
+        for k in range(n_tot):
+            ulp = float_ulp_diff(out_p[k], ref_p[k])
+            max_ulp_p = max(max_ulp_p, ulp)
+            max_abs_p = max(max_abs_p, abs(out_p[k] - ref_p[k]))
+            assert ulp <= 1 and abs(out_p[k] - ref_p[k]) < 1e-6, (
+                f"Perlin mismatch at {k}: got={out_p[k]} ref={ref_p[k]} ulp={ulp}"
+            )
+    print(f"[PARITY 8/12] simd_perlin_add_to_volume        PASS (max_ulp={max_ulp_p}, max_abs={max_abs_p:.2e})")
+
+    # 9. simd_smeared_perlin_add_to_volume (crossing Y=0, multiple fudgeYScale, 3D + 2D ny==1 + wrapped)
+    max_ulp_sp = 0
+    max_abs_sp = 0.0
+    smeared_cases = [
+        (-32, -64, -48, 4, 8, 4, 5, 49, 5, 0.5, [(0.015625, 0.03125, 1.0, 0), (0.33, 0.55, 0.45, 1)]),
+        (-7, -11, 13, 1, 1, 1, 6, 23, 4, 0.125, [(0.07, 0.19, 0.8, 0), (0.77, 1.15, -0.35, 1)]),
+        (-12, 5, 19, 1, 1, 1, 11, 1, 5, 0.25, [(0.11, 0.13, 1.0, 0)]),
+        (-12, -5, 19, 2, 1, 2, 9, 1, 4, 2.75, [(0.11, 0.13, 0.65, 0)]),
+        (19_000_000, -19_000_000, 21_000_000, 3, 5, 3, 5, 9, 3, 0.375, [(1.3, 1.1, 0.9, 0)]),
+    ]
+    for min_x, min_y, min_z, sx, sy, sz, nx, ny, nz, fudge_s, octaves in smeared_cases:
+        n_tot = nx * ny * nz
+        out_sp = (ctypes.c_float * n_tot)()
+        ref_sp = [0.0] * n_tot
+        for xz_sc, y_sc, amp, accum in octaves:
+            ox, oy, oz = rng.uniform(0.0, 256.0), rng.uniform(0.0, 256.0), rng.uniform(0.0, 256.0)
+            lib.simd_smeared_perlin_add_to_volume(
+                perm_arr, ox, oy, oz, fudge_s, min_x, min_y, min_z, sx, sy, sz, nx, ny, nz, xz_sc, y_sc, f32(amp), out_sp, accum
+            )
+            ref_perlin_add_to_volume(
+                perm_bytes, ox, oy, oz, min_x, min_y, min_z, sx, sy, sz, nx, ny, nz, xz_sc, y_sc, f32(amp), ref_sp, bool(accum),
+                smeared=True, fudge_y_scale=fudge_s,
+            )
+        for k in range(n_tot):
+            ulp = float_ulp_diff(out_sp[k], ref_sp[k])
+            max_ulp_sp = max(max_ulp_sp, ulp)
+            max_abs_sp = max(max_abs_sp, abs(out_sp[k] - ref_sp[k]))
+            assert ulp <= 1 and abs(out_sp[k] - ref_sp[k]) < 1e-6, (
+                f"SmearedPerlin mismatch at {k}: got={out_sp[k]} ref={ref_sp[k]} ulp={ulp}"
+            )
+    print(f"[PARITY 9/12] simd_smeared_perlin_add_to_vol   PASS (max_ulp={max_ulp_sp}, max_abs={max_abs_sp:.2e})")
+
+    # 10. wasm_xxhash32 (official vectors + all edge lengths + lz4-java seed 0x9747b28c)
+    empty_buf = (ctypes.c_uint8 * 1)(0)
+    assert lib.wasm_xxhash32(empty_buf, 0, 0) == 0x02CC5D05
+    abc_buf = (ctypes.c_uint8 * 3)(*b"abc")
+    assert lib.wasm_xxhash32(abc_buf, 3, 0) == 0x32D153FF
+    for length in (0, 1, 2, 3, 4, 7, 14, 15, 16, 17, 31, 32, 33, 63, 64, 100, 1024, 65536):
+        data = bytes(rng.getrandbits(8) for _ in range(length))
+        buf = (ctypes.c_uint8 * max(1, length)).from_buffer_copy(data if length else b"\x00")
+        for seed in (0, 0x9747B28C, 0xDEADBEEF):
+            got = lib.wasm_xxhash32(buf, length, seed)
+            exp = ref_xxhash32(data, seed)
+            assert got == exp, f"XXHash32 mismatch len={length} seed={seed:#x}: got={got:#x} exp={exp:#x}"
+    print("[PARITY 10/12] wasm_xxhash32                   PASS (bit-exact across lengths 0..65536 & seed 0x9747b28c)")
+
+    # 11 & 12. wasm_lz4_compress_block + wasm_lz4_decompress_block + LZ4Block wire framing
+    ht = (ctypes.c_int32 * 4096)()
+    chunk_like = bytearray()
+    for s in range(24):
+        chunk_like += b"\x0a\x00\x0bBlockStates\x07\x00\x00\x00\x20"
+        chunk_like += bytes([s & 15]) * 256 if s % 3 == 0 else (b"minecraft:stone\x00minecraft:deepslate\x00" * 16)
+        chunk_like += bytes((i * 17 + s) & 255 for i in range(64))
+    lz4_payloads = [
+        ("empty", b""),
+        ("1B", b"A"),
+        ("5B", b"Hello"),
+        ("12B", b"0123456789AB"),
+        ("13B", b"0123456789ABC"),
+        ("all_zeros_64K", b"\x00" * 65536),
+        ("rle_off1_5K", b"Z" * 5000),
+        ("rle_off2_4K", b"AB" * 2048),
+        ("rle_off3_4K", b"XYZ" * 1500),
+        ("rle_off7_4K", b"1234567" * 600),
+        ("rle_off15_4K", b"0123456789ABCDE" * 300),
+        ("rle_off16_4K", b"0123456789ABCDEF" * 300),
+        ("long_literals_1K", bytes((i * 131 + 7) & 255 for i in range(1024))),
+        ("long_match_20K", b"minecraft:overworld_chunk_section_palette_" + (b"Q" * 10000) + b"tail_bytes"),
+        ("dist_65535_edge", b"ABCD1234EFGH5678" + bytes(rng.getrandbits(8) for _ in range(65519)) + b"ABCD1234EFGH5678tail9"),
+        ("chunk_nbt_like", bytes(chunk_like)),
+        ("random_incompressible_8K", bytes(rng.getrandbits(8) for _ in range(8192))),
+    ]
+    for label, data in lz4_payloads:
+        n = len(data)
+        src_arr = (ctypes.c_uint8 * max(1, n)).from_buffer_copy(data if n else b"\x00")
+        max_out = n + (n // 255) + 32
+        dst_arr = (ctypes.c_uint8 * max_out)()
+        clen = lib.wasm_lz4_compress_block(src_arr, n, dst_arr, max_out, ht)
+        if n == 0:
+            assert clen == 0
+        else:
+            assert 0 < clen <= max_out, f"LZ4 compress failed for {label}: clen={clen}"
+            comp_bytes = bytes(dst_arr[:clen])
+            # Cross-check with independent pure-Python LZ4 block decoder!
+            assert ref_lz4_decompress_block(comp_bytes) == data, f"Spec decoder mismatch on {label}"
+            # Cross-check with C/WASM decoder!
+            dec_arr = (ctypes.c_uint8 * n)()
+            dlen = lib.wasm_lz4_decompress_block(dst_arr, clen, dec_arr, n)
+            assert dlen == n and bytes(dec_arr) == data, f"C LZ4 decode mismatch on {label}"
+
+    # Verify strict dstCap canary (zero write past dstCap on incompressible data)
+    incomp = bytes(rng.getrandbits(8) for _ in range(4096))
+    src_incomp = (ctypes.c_uint8 * 4096).from_buffer_copy(incomp)
+    canary_dst = (ctypes.c_uint8 * 4128)(*([0xA5] * 4128))
+    clen_cap = lib.wasm_lz4_compress_block(src_incomp, 4096, canary_dst, 4095, ht)
+    assert clen_cap == 0, f"Expected 0 on incompressible dstCap=n-1, got {clen_cap}"
+    assert all(canary_dst[i] == 0xA5 for i in range(4095, 4128)), "LZ4 compress wrote past dstCap!"
+
+    # Verify corrupt/truncated streams cleanly return -1 in wasm_lz4_decompress_block
+    bad_streams = [
+        b"\xF0",                          # truncated literal length ext
+        b"\x50abc",                       # truncated literals
+        b"\x10A\x00\x00",                 # zero match offset
+        b"\x10A\x05\x00",                 # offset past start of dst
+        b"\x10A\x01\x00",                 # valid match of len 4, but dstCap=2
+        b"\x1FA\x01\x00",                 # truncated match length ext
+    ]
+    for bad in bad_streams:
+        b_arr = (ctypes.c_uint8 * len(bad)).from_buffer_copy(bad)
+        o_arr = (ctypes.c_uint8 * 2)()
+        rc = lib.wasm_lz4_decompress_block(b_arr, len(bad), o_arr, 2)
+        assert rc == -1, f"Corrupt stream {bad!r} should return -1, got {rc}"
+
+    # Verify multi-block LZ4Block 21-byte wire framing (empty, 1B, multi-64KB mixed LZ4+RAW)
+    framed_tests = [
+        b"",
+        b"X",
+        bytes(chunk_like),
+        bytes(chunk_like) * 8 + bytes(rng.getrandbits(8) for _ in range(70000)) + (b"\x00" * 50000),
+    ]
+    for ft in framed_tests:
+        encoded = encode_lz4_block_stream(lib, ft, block_size=65536)
+        decoded = decode_lz4_block_stream(lib, encoded)
+        assert decoded == ft, f"LZ4Block framing round-trip failed (len={len(ft)})"
+    print(f"[PARITY 11-12/12] wasm_lz4_compress/decompress PASS (17 payloads + canary + corrupt + multi-block LZ4Block framing)")
 
 
 def run_benchmarks(lib: ctypes.CDLL) -> None:
@@ -1010,16 +1652,227 @@ def run_benchmarks(lib: ctypes.CDLL) -> None:
     dt = time.perf_counter() - t0
     print(f"  7. simd_mat4_mul_batch         (4K mat4s) : {dt / iters * 1e6:6.1f} us/batch  ({n_m * iters / dt / 1e6:6.1f} M mat4/s)")
 
+    # 8. PerlinNoise.addToVolume: 5x49x5 noise cell grid (1,225) & 16x384x16 chunk (98,304)
+    n_p_cell = 5 * 49 * 5
+    out_pc = (ctypes.c_float * n_p_cell)()
+    iters = 500
+    t0 = time.perf_counter()
+    for _ in range(iters):
+        lib.simd_perlin_add_to_volume(
+            perm_arr, 13.7, 42.3, 91.1, 0, -64, 0, 4, 8, 4, 5, 49, 5, 0.015625, 0.015625, f32(0.5), out_pc, 0
+        )
+    dt = time.perf_counter() - t0
+    print(f"  8a. simd_perlin_add_to_volume  (5x49x5)   : {dt / iters * 1e6:6.1f} us/oct    ({n_p_cell * iters / dt / 1e6:6.1f} M samples/s)")
 
-def main() -> int:
+    out_pfull = (ctypes.c_float * n_noise)()
+    iters = 40
+    t0 = time.perf_counter()
+    for _ in range(iters):
+        lib.simd_perlin_add_to_volume(
+            perm_arr, 13.7, 42.3, 91.1, 0, -64, 0, 1, 1, 1, 16, 384, 16, 0.0625, 0.0625, f32(0.5), out_pfull, 0
+        )
+    dt = time.perf_counter() - t0
+    print(f"  8b. simd_perlin_add_to_volume  (16x384x16): {dt / iters * 1e3:6.3f} ms/chunk  ({n_noise * iters / dt / 1e6:6.1f} M samples/s)")
+
+    # 9. SmearedPerlinNoise.addToVolume: 5x49x5
+    iters = 500
+    t0 = time.perf_counter()
+    for _ in range(iters):
+        lib.simd_smeared_perlin_add_to_volume(
+            perm_arr, 13.7, 42.3, 91.1, 0.5, 0, -64, 0, 4, 8, 4, 5, 49, 5, 0.015625, 0.015625, f32(0.5), out_pc, 0
+        )
+    dt = time.perf_counter() - t0
+    print(f"  9. simd_smeared_perlin_vol     (5x49x5)   : {dt / iters * 1e6:6.1f} us/oct    ({n_p_cell * iters / dt / 1e6:6.1f} M samples/s)")
+
+    # 10-12. XXHash32 + LZ4 compress/decompress on 64 KB chunk-like NBT payload
+    chunk_64k = bytearray()
+    while len(chunk_64k) < 65536:
+        chunk_64k += b"\x0a\x00\x0cblock_states\x09\x00\x07palette\x00\x00\x00\x04minecraft:air\x00minecraft:stone\x00"
+        chunk_64k += b"\x00" * 192
+        chunk_64k += b"minecraft:deepslate\x00" * 6
+        chunk_64k += bytes((i * 29 + len(chunk_64k)) & 255 for i in range(48))
+    chunk_64k = bytes(chunk_64k[:65536])
+    src_64k = (ctypes.c_uint8 * 65536).from_buffer_copy(chunk_64k)
+    dst_64k = (ctypes.c_uint8 * 70000)()
+    dec_64k = (ctypes.c_uint8 * 65536)()
+    ht = (ctypes.c_int32 * 4096)()
+
+    iters = 2000
+    t0 = time.perf_counter()
+    for _ in range(iters):
+        lib.wasm_xxhash32(src_64k, 65536, 0x9747B28C)
+    dt = time.perf_counter() - t0
+    print(f" 10. wasm_xxhash32               (64 KB)    : {dt / iters * 1e6:6.1f} us/blk    ({65536 * iters / dt / 1e6:6.1f} MB/s)")
+
+    iters = 500
+    t0 = time.perf_counter()
+    clen = 0
+    for _ in range(iters):
+        clen = lib.wasm_lz4_compress_block(src_64k, 65536, dst_64k, 65535, ht)
+    dt = time.perf_counter() - t0
+    print(f" 11. wasm_lz4_compress_block     (64 KB->{clen:,}B): {dt / iters * 1e6:6.1f} us/blk    ({65536 * iters / dt / 1e6:6.1f} MB/s)")
+
+    iters = 1000
+    t0 = time.perf_counter()
+    for _ in range(iters):
+        dlen = lib.wasm_lz4_decompress_block(dst_64k, clen, dec_64k, 65536)
+    dt = time.perf_counter() - t0
+    assert dlen == 65536 and bytes(dec_64k) == chunk_64k
+    print(f" 12. wasm_lz4_decompress_block   (64 KB)    : {dt / iters * 1e6:6.1f} us/blk    ({65536 * iters / dt / 1e6:6.1f} MB/s)")
+
+
+def run_node_wasm_check(wasm_path: Path, lib: ctypes.CDLL) -> None:
+    node = shutil.which("node")
+    if not node:
+        print("\n[NODE V8 WASM-SIMD128 CHECK] skipped (node not on PATH)")
+        return
+    # Prepare deterministic test vectors from native C to cross-check live V8 WASM execution
+    rng = random.Random(998877)
+    perm_list = list(range(256))
+    rng.shuffle(perm_list)
+    perm_arr = (ctypes.c_uint8 * 256)(*perm_list)
+
+    nx, ny, nz = 5, 49, 5
+    ntot = nx * ny * nz
+    nat_perlin = (ctypes.c_float * ntot)()
+    lib.simd_perlin_add_to_volume(
+        perm_arr, 17.25, 88.5, 193.75, -32, -64, 48, 4, 8, 4, nx, ny, nz, 0.03125, 0.0625, f32(0.75), nat_perlin, 0
+    )
+    nat_smeared = (ctypes.c_float * ntot)()
+    lib.simd_smeared_perlin_add_to_volume(
+        perm_arr, 17.25, 88.5, 193.75, 0.5, -32, -64, 48, 4, 8, 4, nx, ny, nz, 0.03125, 0.0625, f32(0.75), nat_smeared, 0
+    )
+    chunk_64k = bytearray()
+    while len(chunk_64k) < 65536:
+        chunk_64k += b"\x0a\x00\x0cblock_states\x09\x00\x07palette\x00\x00\x00\x04minecraft:air\x00minecraft:stone\x00"
+        chunk_64k += b"\x00" * 192
+        chunk_64k += b"minecraft:deepslate\x00" * 6
+        chunk_64k += bytes((i * 29 + len(chunk_64k)) & 255 for i in range(48))
+    chunk_64k = bytes(chunk_64k[:65536])
+    src_64k = (ctypes.c_uint8 * 65536).from_buffer_copy(chunk_64k)
+    nat_hash = lib.wasm_xxhash32(src_64k, 65536, 0x9747B28C)
+
+    js_script = r"""
+const fs = require('fs');
+const { performance } = require('perf_hooks');
+const wasmBytes = fs.readFileSync(process.argv[2]);
+const expected = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
+const mem = new WebAssembly.Memory({ initial: 64 });
+const inst = new WebAssembly.Instance(new WebAssembly.Module(wasmBytes), { env: { memory: mem } });
+const ex = inst.exports;
+ex.simd_set_scratch(4096);
+
+const u8 = new Uint8Array(mem.buffer);
+const f32v = new Float32Array(mem.buffer);
+
+const permPtr = 8192;
+const outPtr = 16384;
+for (let i = 0; i < 256; i++) u8[permPtr + i] = expected.perm[i];
+
+// 1. Perlin parity + bench
+ex.simd_perlin_add_to_volume(permPtr, 17.25, 88.5, 193.75, -32, -64, 48, 4, 8, 4, 5, 49, 5, 0.03125, 0.0625, 0.75, outPtr, 0);
+let maxDiffP = 0;
+for (let i = 0; i < expected.perlin.length; i++) {
+  const d = Math.abs(f32v[(outPtr >> 2) + i] - expected.perlin[i]);
+  if (d > maxDiffP) maxDiffP = d;
+}
+if (maxDiffP !== 0) throw new Error('WASM Perlin != native: maxDiff=' + maxDiffP);
+
+// 2. SmearedPerlin parity
+ex.simd_smeared_perlin_add_to_volume(permPtr, 17.25, 88.5, 193.75, 0.5, -32, -64, 48, 4, 8, 4, 5, 49, 5, 0.03125, 0.0625, 0.75, outPtr, 0);
+let maxDiffSP = 0;
+for (let i = 0; i < expected.smeared.length; i++) {
+  const d = Math.abs(f32v[(outPtr >> 2) + i] - expected.smeared[i]);
+  if (d > maxDiffSP) maxDiffSP = d;
+}
+if (maxDiffSP !== 0) throw new Error('WASM SmearedPerlin != native: maxDiff=' + maxDiffSP);
+
+// 3. XXHash32 + LZ4 parity
+const srcPtr = 65536 * 8;
+const dstPtr = 65536 * 10;
+const decPtr = 65536 * 12;
+const htPtr  = 65536 * 14;
+const chunkBytes = Buffer.from(expected.chunkB64, 'base64');
+u8.set(chunkBytes, srcPtr);
+const h = ex.wasm_xxhash32(srcPtr, chunkBytes.length, 0x9747b28c) >>> 0;
+if (h !== expected.hash) throw new Error('WASM XXHash32 != native: ' + h + ' != ' + expected.hash);
+const clen = ex.wasm_lz4_compress_block(srcPtr, chunkBytes.length, dstPtr, chunkBytes.length - 1, htPtr);
+if (clen <= 0 || clen >= chunkBytes.length) throw new Error('WASM LZ4 compress bad len: ' + clen);
+const dlen = ex.wasm_lz4_decompress_block(dstPtr, clen, decPtr, chunkBytes.length);
+if (dlen !== chunkBytes.length) throw new Error('WASM LZ4 decompress bad len: ' + dlen);
+for (let i = 0; i < chunkBytes.length; i++) {
+  if (u8[decPtr + i] !== chunkBytes[i]) throw new Error('WASM LZ4 mismatch at ' + i);
+}
+
+// Benchmarks inside real V8 WASM-SIMD128
+let t0 = performance.now();
+for (let i = 0; i < 40; i++) {
+  ex.simd_perlin_add_to_volume(permPtr, 13.7, 42.3, 91.1, 0, -64, 0, 1, 1, 1, 16, 384, 16, 0.0625, 0.0625, 0.5, outPtr, 0);
+}
+const dtPerlinChunk = (performance.now() - t0) / 40;
+
+t0 = performance.now();
+for (let i = 0; i < 500; i++) {
+  ex.simd_perlin_add_to_volume(permPtr, 13.7, 42.3, 91.1, 0, -64, 0, 4, 8, 4, 5, 49, 5, 0.015625, 0.015625, 0.5, outPtr, 0);
+}
+const dtPerlinCell = (performance.now() - t0) * 1000 / 500;
+
+t0 = performance.now();
+for (let i = 0; i < 1000; i++) ex.wasm_xxhash32(srcPtr, 65536, 0x9747b28c);
+const dtXxh = (performance.now() - t0) * 1000 / 1000;
+
+t0 = performance.now();
+for (let i = 0; i < 300; i++) ex.wasm_lz4_compress_block(srcPtr, 65536, dstPtr, 65535, htPtr);
+const dtComp = (performance.now() - t0) * 1000 / 300;
+
+t0 = performance.now();
+for (let i = 0; i < 600; i++) ex.wasm_lz4_decompress_block(dstPtr, clen, decPtr, 65536);
+const dtDec = (performance.now() - t0) * 1000 / 600;
+
+console.log('[NODE V8 WASM-SIMD128 CHECK] PASS (bit-exact parity with native C across Perlin, SmearedPerlin, XXHash32, LZ4)');
+console.log(`  V8 simd_perlin_add_to_volume (5x49x5)    : ${dtPerlinCell.toFixed(1)} us/oct  (${(1225 / (dtPerlinCell * 1e-6) / 1e6).toFixed(1)} M samples/s)`);
+console.log(`  V8 simd_perlin_add_to_volume (16x384x16) : ${dtPerlinChunk.toFixed(3)} ms/chunk (${(98304 / (dtPerlinChunk * 1e-3) / 1e6).toFixed(1)} M samples/s)`);
+console.log(`  V8 wasm_xxhash32             (64 KB)     : ${dtXxh.toFixed(1)} us/blk  (${(65536 / (dtXxh * 1e-6) / 1e6).toFixed(1)} MB/s)`);
+console.log(`  V8 wasm_lz4_compress_block   (64KB->${clen}B): ${dtComp.toFixed(1)} us/blk  (${(65536 / (dtComp * 1e-6) / 1e6).toFixed(1)} MB/s)`);
+console.log(`  V8 wasm_lz4_decompress_block (64 KB)     : ${dtDec.toFixed(1)} us/blk  (${(65536 / (dtDec * 1e-6) / 1e6).toFixed(1)} MB/s)`);
+"""
+    import base64
+    payload_path = wasm_path.parent / "node_expected.json"
+    script_path = wasm_path.parent / "node_check.js"
+    payload_path.write_text(json.dumps({
+        "perm": perm_list,
+        "perlin": [nat_perlin[i] for i in range(ntot)],
+        "smeared": [nat_smeared[i] for i in range(ntot)],
+        "chunkB64": base64.b64encode(chunk_64k).decode("ascii"),
+        "hash": nat_hash,
+    }), encoding="utf-8")
+    script_path.write_text(js_script, encoding="utf-8")
+    print()
+    subprocess.run([node, str(script_path), str(wasm_path), str(payload_path)], check=True)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--clang", default=None, help="Compiler binary (clang-21, clang, or zig)")
+    args = parser.parse_args(argv)
     assert C_SRC.is_file(), f"Missing {C_SRC}"
-    with tempfile.TemporaryDirectory(prefix="simd-kernels-check-") as tmpdir:
+    with tempfile.TemporaryDirectory(prefix="simd-kernels-check-", ignore_cleanup_errors=True) as tmpdir:
         tmp = Path(tmpdir)
-        wasm_size, _ = verify_wasm_build(tmp)
-        lib = build_and_load_native(tmp)
-        run_parity_tests(lib)
-        run_benchmarks(lib)
-    print(f"\nALL_7_WASM_SIMD_KERNELS_PASS wasm_bytes={wasm_size}")
+        wasm_path, wasm_size, _ = verify_wasm_build(tmp, clang_arg=args.clang)
+        lib = build_and_load_native(tmp, clang_arg=args.clang)
+        try:
+            run_parity_tests(lib)
+            run_benchmarks(lib)
+            run_node_wasm_check(wasm_path, lib)
+        finally:
+            if sys.platform == "win32":
+                try:
+                    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+                    kernel32.FreeLibrary.argtypes = [ctypes.c_void_p]
+                    kernel32.FreeLibrary(ctypes.c_void_p(lib._handle))
+                except Exception:
+                    pass
+    print(f"\nALL_12_WASM_SIMD_KERNELS_PASS wasm_bytes={wasm_size}")
     return 0
 
 

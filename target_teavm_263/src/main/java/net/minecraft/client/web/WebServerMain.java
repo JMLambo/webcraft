@@ -16,6 +16,7 @@ public final class WebServerMain {
 
 	private static final int MAX_POLL_MS = 8;
 	private static final long IDLE_DRAIN_NANOS = 40L * 1_000_000L;
+	private static final long PREWARM_SLICE_NANOS = 12L * 1_000_000L;
 	private static final long INLINE_BUDGET_NANOS = 18L * 1_000_000L;
 	private static long genCreditNanos;
 	private static long genCreditStamp;
@@ -58,6 +59,11 @@ public final class WebServerMain {
 		net.minecraft.world.level.chunk.ChunkGeneratorStructureState.ringBiomeSearchRadius = 8;
 		net.minecraft.world.level.chunk.status.Web263GenOffload.dispatcherExecutor =
 			org.teavm.classlib.impl.Trampoline::defer;
+		WebServerPump.tickHold = WebWorkerTransport.queryInt("tickhold", 1) != 0;
+		net.minecraft.server.Web263ServerLoad.eagerSaveDelayMs =
+			Math.max(0, Math.min(60_000, WebWorkerTransport.queryInt("eagersavedelayms", 10_000)));
+		net.minecraft.server.Web263ServerLoad.externalBacklog = WebGenLane::inflightCount;
+		net.minecraft.world.level.levelgen.structure.templatesystem.loader.TemplateSource.gzipInflater = WebInflate::gzip;
 		if (WebWorkerTransport.chunkTransportDebugEnabled()) {
 			System.setProperty("web263.chunkTransportDebug", "true");
 		}
@@ -83,6 +89,8 @@ public final class WebServerMain {
 			WebWorkerNet.announceWorkerReady();
 			System.out.println("[26.3-server] worker realm READY; /saves restored, channels live");
 			pushWorldList();
+			WebWorkerServer.startPrewarm();
+			wake();
 		} catch (Throwable e) {
 			WebWorkerNet.announceWorkerFailed(e);
 		}
@@ -104,12 +112,7 @@ public final class WebServerMain {
 			org.teavm.classlib.impl.Trampoline.setInlineDeadline(deadline);
 			hold = WebServerPump.holdForPlayerChunks();
 			if (!hold) {
-				net.minecraft.server.Web263ServerLoad.inConnectionTick++;
-				try {
-					WebWorkerNet.drainMessages();
-				} finally {
-					net.minecraft.server.Web263ServerLoad.inConnectionTick--;
-				}
+				WebWorkerNet.drainMessages();
 				WebWorkerServer.drainLan();
 				// a packet handled just now may have moved a player into a chunk that is not loaded
 				hold = WebServerPump.holdForPlayerChunks();
@@ -138,6 +141,9 @@ public final class WebServerMain {
 				org.teavm.classlib.impl.Trampoline.drainUntil(Math.max(deadline, afterPump + 2_000_000L));
 			}
 			more = hold ? WebServerPump.drainHeld(IDLE_DRAIN_NANOS) : WebServerPump.drainIdle(IDLE_DRAIN_NANOS);
+			if (!more && WebWorkerServer.current() == null) {
+				more = WebWorkerServer.tickPrewarm(PREWARM_SLICE_NANOS);
+			}
 			if (share > 0) {
 				genCreditNanos = Math.max(GEN_CREDIT_MIN_NANOS, genCreditNanos - (System.nanoTime() - afterPump));
 			}

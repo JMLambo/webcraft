@@ -7,7 +7,11 @@
 	if (!bind || bind.__std140) return;
 	var sizes = new WeakMap();
 	var fixed = function (target, index, buffer, offset, size) {
-		if (!this.__engineStd140 && target === 0x8A11 && buffer && (size & 15)) {
+		if (this.__engineStd140) {
+			this.bindBufferRange = bind;
+			return bind.call(this, target, index, buffer, offset, size);
+		}
+		if (target === 0x8A11 && buffer && (size & 15)) {
 			var padded = (size + 15) & ~15;
 			var total = sizes.get(buffer);
 			if (total !== undefined) {
@@ -24,6 +28,8 @@
 		return bind.call(this, target, index, buffer, offset, size);
 	};
 	fixed.__std140 = true;
+	fixed.__rawBindBufferRange = bind;
+	P.__rawBindBufferRange = bind;
 	P.bindBufferRange = fixed;
 	function allocBytes(src, srcOffset, length) {
 		if (typeof src === "number") return src;
@@ -35,8 +41,10 @@
 		return -1;
 	}
 	if (data) {
+		P.__rawBufferData = data;
 		P.bufferData = function (target, src, usage, srcOffset, length) {
 			if (this.__engineStd140) {
+				this.bufferData = data;
 				return arguments.length === 3 ? data.call(this, target, src, usage) : data.apply(this, arguments);
 			}
 			if (target !== 0x8892 && target !== 0x8893) {

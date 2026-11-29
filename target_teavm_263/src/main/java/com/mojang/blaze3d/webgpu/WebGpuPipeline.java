@@ -2,6 +2,7 @@
 
 package com.mojang.blaze3d.webgpu;
 
+import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.pipeline.BindGroupLayout;
 import com.mojang.renderpearl.api.pipeline.BlendEquation;
 import com.mojang.renderpearl.api.pipeline.BlendFactor;
@@ -34,7 +35,9 @@ final class WebGpuPipeline implements BackendRenderPipeline {
 	final PrimitiveTopology topology;
 	final String[] uniformNames;
 	final int[] uniformBindings;
+	final int[] tex2dUniformIndices;
 	final int vertexSlots;
+	final int slotMask;
 	final boolean[] slotUsed = new boolean[16];
 	private final WebGpuDevice device;
 	private final JSObject vert;
@@ -109,12 +112,31 @@ final class WebGpuPipeline implements BackendRenderPipeline {
 				WebGpuDevice.warnOnce("uniform '" + uniformNames[i] + "' of " + label + " has no WGSL binding");
 			}
 		}
+		int tex2dCount = 0;
+		for (Integer k : kinds.values()) {
+			if (k == KIND_TEXTURE_2D) {
+				tex2dCount++;
+			}
+		}
+		tex2dUniformIndices = new int[tex2dCount];
+		int ti = 0;
+		for (Map.Entry<Integer, Integer> e : kinds.entrySet()) {
+			if (e.getValue() == KIND_TEXTURE_2D) {
+				tex2dUniformIndices[ti++] = uniformIndexFor(e.getKey(), KIND_TEXTURE_2D);
+			}
+		}
 		int slots = 0;
+		int sMask = 0;
 		for (BackendRenderPipeline.CreateInfo.VertexBuffer vb : info.vertexBuffers()) {
-			slotUsed[vb.bufferSlot()] = true;
-			slots = Math.max(slots, vb.bufferSlot() + 1);
+			int slot = vb.bufferSlot();
+			if (slot >= 0 && slot < 16) {
+				slotUsed[slot] = true;
+				sMask |= 1 << slot;
+			}
+			slots = Math.max(slots, slot + 1);
 		}
 		vertexSlots = slots;
+		slotMask = sMask;
 		Set<Integer> provided = new HashSet<>();
 		for (BackendRenderPipeline.CreateInfo.AttribBinding a : info.attribBindings()) {
 			provided.add(a.location());
@@ -124,6 +146,7 @@ final class WebGpuPipeline implements BackendRenderPipeline {
 				WebGpuDevice.warnOnce(label + ": WGSL vertex input " + e.getKey() + "@" + e.getValue() + " has no vertex attribute");
 			}
 		}
+		precompileDefault();
 	}
 
 	static int kindCode(String kind) {
@@ -200,7 +223,25 @@ final class WebGpuPipeline implements BackendRenderPipeline {
 		return true;
 	}
 
-	private Variant variantSlow(String depthFormat, String[] colorFormats, long depthTextureMask, IndexType stripIndex) {
+	private static final class LayoutSpec {
+		final String layoutJson;
+		final int[] bindings;
+		final int[] kindOf;
+		final boolean[] depth;
+		final int[] uniformIndex;
+		final int dynamicCount;
+
+		LayoutSpec(String layoutJson, int[] bindings, int[] kindOf, boolean[] depth, int[] uniformIndex, int dynamicCount) {
+			this.layoutJson = layoutJson;
+			this.bindings = bindings;
+			this.kindOf = kindOf;
+			this.depth = depth;
+			this.uniformIndex = uniformIndex;
+			this.dynamicCount = dynamicCount;
+		}
+	}
+
+	private String variantKey(String depthFormat, String[] colorFormats, long depthTextureMask, IndexType stripIndex) {
 		StringBuilder key = new StringBuilder(depthFormat == null ? "-" : depthFormat);
 		for (String f : colorFormats) {
 			key.append('|').append(f == null ? "-" : f);
@@ -209,7 +250,47 @@ final class WebGpuPipeline implements BackendRenderPipeline {
 		if (isStrip()) {
 			key.append('|').append(stripIndex == IndexType.INT ? "uint32" : "uint16");
 		}
-		String k = key.toString();
+		return key.toString();
+	}
+
+	private void precompileDefault() {
+		List<ColorTargetState> states = info.colorTargetStates();
+		String[] colorFormats = new String[states.size()];
+		boolean anyAttachment = false;
+		for (int i = 0; i < states.size(); i++) {
+			ColorTargetState s = states.get(i);
+			if (s != null) {
+				GpuFormat fmt = s.format();
+				colorFormats[i] = WebGpuDevice.wgpuFormat(fmt != null ? fmt : GpuFormat.RGBA8_UNORM);
+				anyAttachment = true;
+			}
+		}
+		String depthFormat = info.depthStencilState() != null ? "depth32float" : null;
+		if (depthFormat != null) {
+			anyAttachment = true;
+		}
+		if (!anyAttachment) {
+			return;
+		}
+		IndexType defaultStrip = IndexType.SHORT;
+		String key = variantKey(depthFormat, colorFormats, 0L, defaultStrip);
+		if (variants.containsKey(key)) {
+			return;
+		}
+		LayoutSpec spec = buildLayoutSpec(0L);
+		JSObject layoutObj = WebGpuNatives.createLayout(spec.layoutJson, label);
+		String descJson = descriptor(depthFormat, colorFormats, defaultStrip);
+		WebGpuNatives.createPipelineAsync(vert, frag, layoutObj, descJson, label, p -> {
+			if (closed || variants.containsKey(key)) {
+				return;
+			}
+			Variant v = new Variant(layoutObj, p, spec.bindings, spec.kindOf, spec.depth, spec.uniformIndex, spec.dynamicCount);
+			variants.put(key, v);
+		});
+	}
+
+	private Variant variantSlow(String depthFormat, String[] colorFormats, long depthTextureMask, IndexType stripIndex) {
+		String k = variantKey(depthFormat, colorFormats, depthTextureMask, stripIndex);
 		Variant v = variants.get(k);
 		if (v == null) {
 			v = build(depthFormat, colorFormats, depthTextureMask, stripIndex);
@@ -218,7 +299,7 @@ final class WebGpuPipeline implements BackendRenderPipeline {
 		return v;
 	}
 
-	private Variant build(String depthFormat, String[] colorFormats, long depthTextureMask, IndexType stripIndex) {
+	private LayoutSpec buildLayoutSpec(long depthTextureMask) {
 		int n = kinds.size();
 		int[] bindings = new int[n];
 		int[] kindOf = new int[n];
@@ -254,9 +335,14 @@ final class WebGpuPipeline implements BackendRenderPipeline {
 			i++;
 		}
 		layout.append(']');
-		JSObject layoutObj = WebGpuNatives.createLayout(layout.toString(), label);
+		return new LayoutSpec(layout.toString(), bindings, kindOf, depth, uniformIndex, dynamicCount);
+	}
+
+	private Variant build(String depthFormat, String[] colorFormats, long depthTextureMask, IndexType stripIndex) {
+		LayoutSpec spec = buildLayoutSpec(depthTextureMask);
+		JSObject layoutObj = WebGpuNatives.createLayout(spec.layoutJson, label);
 		JSObject pipeline = WebGpuNatives.createPipeline(vert, frag, layoutObj, descriptor(depthFormat, colorFormats, stripIndex), label);
-		return new Variant(layoutObj, pipeline, bindings, kindOf, depth, uniformIndex, dynamicCount);
+		return new Variant(layoutObj, pipeline, spec.bindings, spec.kindOf, spec.depth, spec.uniformIndex, spec.dynamicCount);
 	}
 
 	private static String kindName(int kind) {

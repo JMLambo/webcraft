@@ -79,6 +79,9 @@ public final class Web263SceneScale {
 			return;
 		}
 		exchange(main);
+		if (main.colorTextureView == null || spare == null || spare.colorTextureView == null) {
+			return;
+		}
 		try (RenderPass pass = RenderSystem.getDevice().createCommandEncoder()
 			.createRenderPass(() -> "Scene scale", main.colorTextureView, Optional.empty(), null, OptionalDouble.empty())) {
 			pass.setPipeline(RenderSystem.getCompiledPipeline(RenderPipelines.TRACY_BLIT));
@@ -88,7 +91,18 @@ public final class Web263SceneScale {
 		}
 	}
 
+	/** Restores the main target's full-size attachments without blitting, for exception unwind or shutdown. */
+	public static void restore(final RenderTarget main) {
+		if (active) {
+			exchange(main);
+		}
+	}
+
 	private static void exchange(final RenderTarget main) {
+		if (spare == null) {
+			active = false;
+			return;
+		}
 		GpuTexture color = main.colorTexture;
 		GpuTextureView colorView = main.colorTextureView;
 		GpuTexture depth = main.depthTexture;

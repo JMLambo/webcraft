@@ -5,7 +5,6 @@ package net.minecraft.client.web;
 import com.mojang.serialization.DynamicOps;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -33,7 +32,6 @@ import net.minecraft.world.level.chunk.status.ChunkStep;
 import net.minecraft.world.level.chunk.status.Web263GenOffload;
 import net.minecraft.world.level.chunk.status.WorldGenContext;
 import net.minecraft.world.level.levelgen.Beardifier;
-import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
 import net.minecraft.world.level.levelgen.blending.Blender;
 import org.teavm.jso.JSBody;
@@ -42,12 +40,8 @@ import org.teavm.jso.JSObject;
 import org.teavm.jso.typedarrays.Int8Array;
 
 public final class WebGenLane implements Web263GenOffload.Handler {
-	private static final EnumSet<Heightmap.Types> TERRAIN_HEIGHTMAPS = EnumSet.of(
-		Heightmap.Types.MOTION_BLOCKING,
-		Heightmap.Types.MOTION_BLOCKING_NO_LEAVES,
-		Heightmap.Types.OCEAN_FLOOR,
-		Heightmap.Types.WORLD_SURFACE
-	);
+	private static final long IDLE_SCALE_DOWN_MILLIS = 25_000L;
+	private static final long RESPAWN_COOLDOWN_MILLIS = 1_000L;
 	private static WebGenLane instance;
 
 	private final List<GenWorker> workers = new ArrayList<>();
@@ -56,46 +50,73 @@ public final class WebGenLane implements Web263GenOffload.Handler {
 	private final ArrayDeque<byte[]> results = new ArrayDeque<>();
 	private final Map<ResourceKey<Level>, byte[]> dimensionInits = new HashMap<>();
 	private final Set<ResourceKey<Level>> dimensionsDeclined = new HashSet<>();
+	private final int maxWorkers;
+	private int nextWorkerIndex;
 	private int nextId = 1;
 	private boolean disabled;
 	private int completed;
 	private int fallbacks;
 	private int blockedFailovers;
 	private long lastReportMillis;
+	private long idleSinceMillis;
+	private long lastRespawnAttemptMillis;
 
-	private WebGenLane() {
+	private WebGenLane(final int maxWorkers) {
+		this.maxWorkers = maxWorkers;
 	}
 
-	public static void start() {
+	public static boolean preSpawn() {
 		if (instance != null && !instance.disabled) {
-			return;
+			return false;
 		}
 		Web263GenOffload.debugState = () -> stats() + " deferred=" + org.teavm.classlib.impl.Trampoline.hasDeferred();
 		int n = requestedWorkers();
 		if (n <= 0) {
 			System.out.println("[26.3-server] gen lane off (genworkers=" + n + ")");
-			return;
+			return false;
 		}
-		WebGenLane lane = new WebGenLane();
+		WebGenLane lane = new WebGenLane(n);
 		for (int i = 0; i < n; i++) {
-			GenWorker w = lane.new GenWorker(i);
-			try {
-				w.spawn();
-			} catch (Throwable e) {
-				System.out.println("[26.3-server] gen worker " + i + " failed to spawn: " + e);
+			if (!lane.spawnOne()) {
 				break;
 			}
-			lane.workers.add(w);
 		}
 		if (lane.workers.isEmpty()) {
-			return;
+			return false;
 		}
 		if (instance != null) {
 			instance.disable();
 		}
 		instance = lane;
-		Web263GenOffload.handler = lane;
 		System.out.println("[26.3-server] gen lane: " + lane.workers.size() + " worker(s) spawned (shared Wasm module)");
+		return true;
+	}
+
+	public static void activate() {
+		WebGenLane lane = instance;
+		if (lane != null && !lane.disabled) {
+			Web263GenOffload.handler = lane;
+		}
+	}
+
+	public static void start() {
+		if (instance == null || instance.disabled) {
+			preSpawn();
+		}
+		activate();
+	}
+
+	private boolean spawnOne() {
+		int idx = nextWorkerIndex++;
+		GenWorker w = new GenWorker(idx);
+		try {
+			w.spawn();
+		} catch (Throwable e) {
+			System.out.println("[26.3-server] gen worker " + idx + " failed to spawn: " + e);
+			return false;
+		}
+		workers.add(w);
+		return true;
 	}
 
 	public static void stop() {
@@ -106,12 +127,17 @@ public final class WebGenLane implements Web263GenOffload.Handler {
 		}
 	}
 
+	public static int inflightCount() {
+		WebGenLane lane = instance;
+		return lane == null || lane.disabled ? 0 : lane.pending.size();
+	}
+
 	private static int requestedWorkers() {
 		int override = WebWorkerTransport.pageGenWorkersRequested();
 		if (override >= 0) {
 			return Math.min(override, 8);
 		}
-		return defaultWorkers();
+		return Math.min(3, defaultWorkers());
 	}
 
 	@JSBody(script = "var n = typeof navigator !== 'undefined' ? navigator : {};"
@@ -119,8 +145,8 @@ public final class WebGenLane implements Web263GenOffload.Handler {
 		+ "var isCrOS = /\\bCrOS\\b/.test(n.userAgent || '');"
 		+ "if (cores <= 2 || memory <= 4 || (isCrOS && cores <= 4)) return 0;"
 		+ "if (cores <= 4 || memory < 6) return 1;"
-		+ "if (cores <= 7 || memory < 8) return 2;"
-		+ "return cores >= 12 ? 4 : 3;")
+		+ "if (cores <= 7 || memory <= 8) return 2;"
+		+ "return 3;")
 	private static native int defaultWorkers();
 
 	public static void drainResults() {
@@ -171,8 +197,10 @@ public final class WebGenLane implements Web263GenOffload.Handler {
 		}
 		GenWorker worker = leastLoaded();
 		if (worker == null) {
+			maybeRespawnForBacklog();
 			return null;
 		}
+		idleSinceMillis = 0L;
 		int id = nextId++;
 		FriendlyByteBuf buf = WebGenCodec.buf();
 		buf.writeByte(WebGenCodec.JOB);
@@ -203,7 +231,25 @@ public final class WebGenLane implements Web263GenOffload.Handler {
 			worker.post(init);
 		}
 		worker.post(job);
+		maybeRespawnForBacklog();
 		return p.future;
+	}
+
+	private void maybeRespawnForBacklog() {
+		if (disabled || workers.size() >= maxWorkers) {
+			return;
+		}
+		if (pending.size() < workers.size() * 2) {
+			return;
+		}
+		long now = System.currentTimeMillis();
+		if (now - lastRespawnAttemptMillis < RESPAWN_COOLDOWN_MILLIS) {
+			return;
+		}
+		lastRespawnAttemptMillis = now;
+		if (spawnOne()) {
+			System.out.println("[26.3-server] gen lane: respawned worker on backlog (workers=" + workers.size() + "/" + maxWorkers + ")");
+		}
 	}
 
 	private GenWorker leastLoaded() {
@@ -250,8 +296,36 @@ public final class WebGenLane implements Web263GenOffload.Handler {
 				disable();
 			}
 		}
-		if (completed > 0 && System.currentTimeMillis() - lastReportMillis > 10_000L) {
-			lastReportMillis = System.currentTimeMillis();
+		long now = System.currentTimeMillis();
+		if (!disabled && workers.size() > 1) {
+			if (pending.isEmpty()) {
+				if (idleSinceMillis == 0L) {
+					idleSinceMillis = now;
+				} else if (now - idleSinceMillis >= IDLE_SCALE_DOWN_MILLIS) {
+					int terminated = 0;
+					for (int i = workers.size() - 1; i >= 1; i--) {
+						GenWorker w = workers.get(i);
+						if (w.inflight == 0) {
+							w.terminated = true;
+							w.terminate();
+							workers.remove(i);
+							terminated++;
+						}
+					}
+					if (terminated > 0) {
+						System.out.println("[26.3-server] gen lane: scaled down " + terminated
+							+ " idle worker(s) (keeping " + workers.size() + " warm)");
+					}
+					idleSinceMillis = 0L;
+				}
+			} else {
+				idleSinceMillis = 0L;
+			}
+		} else {
+			idleSinceMillis = 0L;
+		}
+		if (completed > 0 && now - lastReportMillis > 10_000L) {
+			lastReportMillis = now;
 			System.out.println("[26.3-server] gen lane: " + stats());
 		}
 	}
@@ -293,7 +367,6 @@ public final class WebGenLane implements Web263GenOffload.Handler {
 			WebGenCodec.readBiomes(buf, p.chunk);
 		} else {
 			WebGenCodec.readTerrain(buf, p.chunk);
-			Heightmap.primeHeightmaps(p.chunk, TERRAIN_HEIGHTMAPS);
 		}
 		completed++;
 		p.future.complete(p.chunk);
@@ -339,9 +412,13 @@ public final class WebGenLane implements Web263GenOffload.Handler {
 			return;
 		}
 		disabled = true;
+		if (Web263GenOffload.handler == this) {
+			Web263GenOffload.handler = null;
+		}
 		List<Pending> orphans = new ArrayList<>(pending.values());
 		pending.clear();
 		for (GenWorker w : workers) {
+			w.terminated = true;
 			w.terminate();
 		}
 		System.out.println("[26.3-server] gen lane disabled; " + orphans.size() + " stage(s) run inline");
@@ -372,6 +449,7 @@ public final class WebGenLane implements Web263GenOffload.Handler {
 		JSObject handle;
 		int inflight;
 		boolean ready;
+		boolean terminated;
 
 		GenWorker(final int index) {
 			this.index = index;
@@ -380,9 +458,17 @@ public final class WebGenLane implements Web263GenOffload.Handler {
 		void spawn() {
 			handle = WebWorkerTransport.startGeneration();
 			attach(handle, data -> {
+				if (this.terminated) {
+					return;
+				}
 				results.add(data.copyToJavaArray());
 				WebServerMain.wake();
-			}, reason -> onWorkerFailed(this, reason));
+			}, reason -> {
+				if (this.terminated) {
+					return;
+				}
+				onWorkerFailed(this, reason);
+			});
 			if (!sendInit(handle, index)) {
 				throw new IllegalStateException("compiled server module/URL unavailable for gen worker");
 			}
@@ -416,6 +502,36 @@ public final class WebGenLane implements Web263GenOffload.Handler {
 		+ "    rt = gen ? self.__minecraftGenRuntimeSource : (self.__minecraftServerRuntimeSource || null),"
 		+ "    url = self.__minecraftServerModuleUrl || null;"
 		+ "if (!(mod || url)) return false;"
+		+ "if (!self.__minecraftGenSliced && self.__minecraftGenAssets && self.__minecraftGenIndex) {"
+		+ "  try {"
+		+ "    var raw = self.__minecraftGenAssets;"
+		+ "    var u8 = raw instanceof Uint8Array ? raw : new Uint8Array(raw.buffer, raw.byteOffset || 0, raw.byteLength);"
+		+ "    var parsed = typeof self.__minecraftGenIndex === 'string' ? JSON.parse(self.__minecraftGenIndex) : self.__minecraftGenIndex;"
+		+ "    var keys = Object.keys(parsed), kept = [], total = 0;"
+		+ "    for (var i = 0; i < keys.length; i++) {"
+		+ "      var k = keys[i];"
+		+ "      if (k.indexOf('data/minecraft/worldgen/') === 0"
+		+ "          || k.indexOf('data/minecraft/dimension') === 0"
+		+ "          || k.indexOf('data/minecraft/tags/') === 0"
+		+ "          || k.indexOf('data/minecraft/datapacks/') === 0"
+		+ "          || k === 'version.json'"
+		+ "          || k === 'pack.mcmeta') {"
+		+ "        kept.push(k);"
+		+ "        total += parsed[k][1];"
+		+ "      }"
+		+ "    }"
+		+ "    var compact = new Uint8Array(total), outIdx = {}, pos = 0;"
+		+ "    for (var j = 0; j < kept.length; j++) {"
+		+ "      var k2 = kept[j], span = parsed[k2], off = span[0], len = span[1];"
+		+ "      compact.set(u8.subarray(off, off + len), pos);"
+		+ "      outIdx[k2] = [pos, len];"
+		+ "      pos += len;"
+		+ "    }"
+		+ "    self.__minecraftGenAssets = compact;"
+		+ "    self.__minecraftGenIndex = outIdx;"
+		+ "  } catch (e) {}"
+		+ "  self.__minecraftGenSliced = true;"
+		+ "}"
 		+ "w.postMessage({__minecraftGenInit: true, index: self.__minecraftGenIndex || null, assets: self.__minecraftGenAssets || null,"
 		+ "  workerIndex: index, module: mod, runtime: rt, moduleUrl: url});"
 		+ "return true;")

@@ -5,16 +5,21 @@ package net.minecraft.client.web.shaderpack;
 import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.renderpearl.backend.opengl.GlApi;
 import com.mojang.renderpearl.backend.opengl.GlTexture;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import net.minecraft.client.Minecraft;
@@ -74,6 +79,12 @@ public final class ShaderPacks {
 		ShaderPackRuntime.derivativeHoist = queryInt("packhoist", 1) != 0;
 		// ?packpar=1: programs the driver rejected are repaired and relinked together, not one after another
 		ShaderPackRuntime.parallelRepair = queryInt("packpar", 1) != 0;
+		// ?packmultidraw=0: disable GL_ANGLE_multi_draw + Web263SectionTable in pack terrain/water/shadow shaders
+		GlslTranslator.terrainMultiDraw = queryInt("packmultidraw", 1) != 0;
+		// ?packcoerce=0: disable upfront conservative int->float coercion (fall back to GlslFixer)
+		GlslTranslator.upfrontIntCoercion = queryInt("packcoerce", 1) != 0;
+		// ?noshadercache: bypass IndexedDB & in-memory translated shader-pack cache (default ON)
+		shaderCacheEnabled = !queryFlag("noshadercache");
 		ShaderPackRuntime.prepassMinChars = Math.max(0, queryInt("packprepassmin", ShaderPackRuntime.prepassMinChars));
 		// test and support hooks: window.__shaderPack("name.zip" | null), window.__shaderPackStatus()
 		// window.__shaderPackDebug(passes, colortex): run only the first passes and show one buffer; (-1, -1) = normal
@@ -90,6 +101,11 @@ public final class ShaderPacks {
 	@JSBody(params = {"name", "fallback"}, script = "try { var m = new RegExp('[?&]' + name + '=(-?[0-9]+)').exec(location.search || '');"
 		+ " return m ? parseInt(m[1], 10) : fallback; } catch (e) { return fallback; }")
 	private static native int queryInt(String name, int fallback);
+
+	@JSBody(params = {"name"}, script = "try { var s = location.search || '';"
+		+ " return new RegExp('[?&]' + name + '(?:=(?!0(?:&|$)|false(?:&|$))[^&]*|&|$)', 'i').test(s);"
+		+ " } catch (e) { return false; }")
+	private static native boolean queryFlag(String name);
 	@JSFunctor
 	private interface DebugHook extends JSObject {
 		void debug(int passes, int show);
@@ -195,6 +211,7 @@ public final class ShaderPacks {
 		new File(DIR + "/" + name).delete();
 		new File(optionsFile(name)).delete();
 		optionsCache.remove(name);
+		evictRamCache(name);
 	}
 
 	// ---- per-pack options ----
@@ -245,6 +262,7 @@ public final class ShaderPacks {
 		} catch (Throwable e) {
 			System.out.println("[shaderpack] could not save the options of " + name + ": " + e);
 		}
+		evictRamCache(name);
 		if (name.equals(selected())) {
 			unload();
 			status = "Reloads with the new options when the world is drawn";
@@ -281,6 +299,7 @@ public final class ShaderPacks {
 		}
 		String name = sanitize(filename);
 		optionsCache.remove(name); // a new version of the pack may have different options
+		evictRamCache(name);
 		try {
 			WebSaves.mkdirs(DIR);
 			WebSaves.writeFile(DIR + "/" + name, bytes);
@@ -330,9 +349,31 @@ public final class ShaderPacks {
 		return isActive();
 	}
 
+	/**
+	 * True when an active shader pack's current world/shadow/prepass terrain program supports
+	 * {@code Web263SectionTable} + {@code GL_ANGLE_multi_draw} and the GL backend supports multi-draw.
+	 */
+	public static boolean isCurrentWorldProgramMultiDrawReady() {
+		ShaderPackRuntime rt = runtime;
+		return rt != null && rt.isCurrentWorldProgramMultiDrawReady();
+	}
+
+	/** True while the active shader pack is drawing its shadow map pass. */
+	public static boolean isShadowPass() {
+		ShaderPackRuntime rt = runtime;
+		return rt != null && rt.isShadowMode();
+	}
+
+	/** Current active shader pack's configured {@code shadowDistance} in blocks (0 if inactive). */
+	public static float shadowDistance() {
+		ShaderPackRuntime rt = runtime;
+		return rt != null ? rt.shadowDistance() : 0.0F;
+	}
+
 	/** Unloads the active shader pack runtime and releases all GPU resources cleanly. */
 	public static void unload() {
 		setTagging(false);
+		nextIdbToken++;
 		boolean closedAny = false;
 		if (job != null) {
 			if (job.runtime != null) {
@@ -581,13 +622,25 @@ public final class ShaderPacks {
 		String name;
 		String dimension;
 		long startedMs;
+		byte[] zipBytes;
+		String cacheKey;
+		boolean cacheHit;
+		String cacheSource = "cold";
+		int idbToken;
+		volatile boolean idbDone;
+		byte[] idbBytes;
+		ShaderPack pack;
+		Map<String, byte[]> ramCustomImages;
+		Map<String, Integer> ramCustomFlags;
 		PackPrograms programs;
 		ShaderPackRuntime runtime;
-		/** 0 translating, 1 compiling, 2 waiting for links, 3 warming up 1x1 PSO draws. */
+		/** -1 async IDB cache lookup, 0 translating (+ pipelined compile/link), 1 compiling (cached/fallback), 2 waiting for links, 3 warming up 1x1 PSO draws. */
 		int phase;
 		String shown = "";
 		boolean repaired;
 		boolean repairing;
+		boolean streamingStarted;
+		boolean userSetShadowRes;
 	}
 
 	private static Job job;
@@ -597,22 +650,131 @@ public final class ShaderPacks {
 		return job != null;
 	}
 
+	/** Opt-out via {@code ?noshadercache}; default ON. */
+	public static boolean shaderCacheEnabled = true;
+	private static final String SHADER_CACHE_DB = "minecraft-web-shader-cache";
+	private static final int SHADER_CACHE_DB_VERSION = 1;
+	private static final String TRANSLATOR_SCHEMA_VERSION = "mw-sp-v2";
+	private static final int SHADER_CACHE_MAGIC = 0x4D575343;
+	private static final int SHADER_CACHE_FORMAT = 1;
+	private static final int RAM_CACHE_MAX_ENTRIES = 3;
+	private static final int IDB_MAX_ENTRIES = 12;
+	private static final long IDB_LOOKUP_TIMEOUT_MS = 1500L;
+	private static int nextIdbToken;
+
+	/** Small in-memory LRU cache (Overworld/Nether/End) so dimension switches hit RAM in ~1 ms. */
+	private static final LinkedHashMap<String, CachedPackData> ramCache = new LinkedHashMap<String, CachedPackData>(4, 0.75F, true) {
+		@Override
+		protected boolean removeEldestEntry(final Map.Entry<String, CachedPackData> eldest) {
+			return this.size() > RAM_CACHE_MAX_ENTRIES;
+		}
+	};
+
+	private static void evictRamCache(final String packName) {
+		if (packName == null || ramCache.isEmpty()) {
+			return;
+		}
+		Iterator<Map.Entry<String, CachedPackData>> it = ramCache.entrySet().iterator();
+		while (it.hasNext()) {
+			CachedPackData d = it.next().getValue();
+			if (d != null && packName.equals(d.packName)) {
+				it.remove();
+			}
+		}
+	}
+
 	private static Job begin(final String name, final String dimension) {
 		lastLog.clear();
 		byte[] zip = WebSaves.readFile(DIR + "/" + name);
-		Map<String, byte[]> entries = zip == null ? null : WebZipPack.unzip(zip);
-		ShaderPack pack = entries == null ? null : ShaderPack.fromZipEntries(name, entries);
-		if (pack == null) {
+		if (zip == null) {
 			fail(name, "could not read the pack");
 			return null;
 		}
+		byte[] optBytes = WebSaves.readFile(optionsFile(name));
+		boolean userSetShadowRes = false;
+		if (optBytes != null && optBytes.length > 0) {
+			try {
+				Map<String, String> saved = PackOptions.readValues(new String(optBytes, StandardCharsets.UTF_8));
+				for (String k : saved.keySet()) {
+					if (k.equalsIgnoreCase("shadowMapResolution") || k.equalsIgnoreCase("SHADOW_QUALITY")
+						|| k.equalsIgnoreCase("SHADOW_RES") || k.equalsIgnoreCase("shadowResolution")) {
+						userSetShadowRes = true;
+						break;
+					}
+				}
+			} catch (RuntimeException ignored) {
+				// handled during cold parse if needed
+			}
+		}
+
+		Job j = new Job();
+		j.name = name;
+		j.dimension = dimension;
+		j.startedMs = System.currentTimeMillis();
+		j.zipBytes = zip;
+		j.userSetShadowRes = userSetShadowRes;
+
+		if (shaderCacheEnabled) {
+			j.cacheKey = buildCacheKey(name, zip, optBytes, dimension, userSetShadowRes);
+			CachedPackData ramHit = ramCache.get(j.cacheKey);
+			if (ramHit != null) {
+				j.cacheHit = true;
+				j.cacheSource = "ram";
+				if (startCompileFromCache(j, ramHit)) {
+					progress(j, "Loading: compiling cached shaders");
+					return j;
+				}
+				ramCache.remove(j.cacheKey);
+				j.cacheHit = false;
+				j.cacheSource = "cold";
+				return beginColdTranslation(j) ? j : null;
+			}
+			final int token = ++nextIdbToken;
+			j.idbToken = token;
+			j.phase = -1;
+			progress(j, "Loading: checking shader cache");
+			idbGet(SHADER_CACHE_DB, SHADER_CACHE_DB_VERSION, j.cacheKey, data -> {
+				Job cur = job;
+				if (cur != null && cur.idbToken == token) {
+					cur.idbBytes = data == null ? null : data.copyToJavaArray();
+					cur.idbDone = true;
+				}
+			});
+			return j;
+		}
+
+		j.cacheSource = "disabled";
+		return beginColdTranslation(j) ? j : null;
+	}
+
+	private static boolean beginColdTranslation(final Job j) {
+		byte[] zip = j.zipBytes;
+		j.zipBytes = null;
+		Map<String, byte[]> entries = zip == null ? null : WebZipPack.unzip(zip);
+		ShaderPack pack = entries == null ? null : ShaderPack.fromZipEntries(j.name, entries);
+		if (pack == null) {
+			job = null;
+			fail(j.name, "could not read the pack");
+			return false;
+		}
+		j.pack = pack;
 		Map<String, String> overrides;
 		Map<String, String> optionMacros = new HashMap<>();
 		PackOptions packOptions = null;
 		Set<String> disabledPrograms = Collections.emptySet();
+		boolean userSetShadowRes = false;
 		try {
-			packOptions = packOptions(name, pack);
-			Map<String, String> saved = optionValues(name);
+			packOptions = packOptions(j.name, pack);
+			Map<String, String> saved = optionValues(j.name);
+			if (saved != null) {
+				for (String k : saved.keySet()) {
+					if (k.equalsIgnoreCase("shadowMapResolution") || k.equalsIgnoreCase("SHADOW_QUALITY")
+						|| k.equalsIgnoreCase("SHADOW_RES") || k.equalsIgnoreCase("shadowResolution")) {
+						userSetShadowRes = true;
+						break;
+					}
+				}
+			}
 			overrides = packOptions.effective(saved);
 			optionMacros = packOptions.macros(saved);
 			disabledPrograms = packOptions.disabledPrograms(packOptions.values(saved));
@@ -627,46 +789,166 @@ public final class ShaderPacks {
 			lastLog.add("could not read the pack's options, using its defaults: " + e);
 			overrides = null;
 		}
-		PackPrograms programs = new PackPrograms(pack, dimension, overrides);
+		PackPrograms programs = new PackPrograms(pack, j.dimension, overrides);
 		programs.packOptions = packOptions;
 		programs.optionMacros.putAll(optionMacros);
 		programs.disabledPrograms.addAll(disabledPrograms);
+		programs.terrainMultiDraw = GlslTranslator.terrainMultiDraw && GlApi.terrainMultiDrawAvailable();
+		programs.maxShadowResolution = (!userSetShadowRes && ShaderPackRuntime.isWeakGpu()) ? 1024 : 0;
 		// Iris's BIOME_* macros, numbered like the biome uniform
 		programs.macros.putAll(ShaderUniforms.biomeMacros(Minecraft.getInstance().level));
 		try {
 			programs.loadBegin();
 		} catch (RuntimeException e) {
-			fail(name, "could not preprocess: " + e);
-			return null;
+			job = null;
+			fail(j.name, "could not preprocess: " + e);
+			return false;
 		}
-		Job j = new Job();
-		j.name = name;
-		j.dimension = dimension;
-		j.startedMs = System.currentTimeMillis();
 		j.programs = programs;
+		j.userSetShadowRes = userSetShadowRes;
+		j.phase = 0;
 		progress(j, "Loading: reading the pack");
-		return j;
+		return true;
+	}
+
+	private static boolean startCompileFromCache(final Job j, final CachedPackData cached) {
+		try {
+			ShaderPack pack = cached.ramPack;
+			if (pack == null) {
+				byte[] zip = j.zipBytes;
+				Map<String, byte[]> entries = zip == null ? null : WebZipPack.unzip(zip);
+				pack = entries == null ? null : ShaderPack.fromZipEntries(j.name, entries);
+				if (pack == null) {
+					return false;
+				}
+				cached.ramPack = pack;
+			}
+			j.pack = pack;
+			PackPrograms programs = cached.toPackPrograms(pack, j.dimension);
+			if (programs == null) {
+				return false;
+			}
+			Map<String, Integer> textureFlags = cached.ramCustomFlags;
+			Map<String, byte[]> images = cached.ramCustomImages;
+			if (images == null || textureFlags == null) {
+				textureFlags = new HashMap<>();
+				images = customTextures(pack, programs, textureFlags);
+				cached.ramCustomImages = images;
+				cached.ramCustomFlags = textureFlags;
+			}
+			j.ramCustomImages = images;
+			j.ramCustomFlags = textureFlags;
+			try {
+				ShaderBlockIds.build(programs.blockProperties, lastLog);
+			} catch (RuntimeException e) {
+				ShaderBlockIds.clear();
+				lastLog.add("block.properties not understood: " + e);
+			}
+			ShaderPackRuntime rt = new ShaderPackRuntime(programs.directives);
+			rt.customShadowResolution = j.userSetShadowRes;
+			rt.setCachedPassSources(cached.finalPasses);
+			boolean ok = rt.buildBegin(programs, images, textureFlags, ShaderPacks::uploadPng);
+			ShaderPackRuntime.resyncGlState();
+			if (!ok) {
+				rt.close();
+				ShaderPackRuntime.resyncGlState();
+				return false;
+			}
+			j.programs = programs;
+			j.runtime = rt;
+			j.zipBytes = null;
+			j.phase = 1;
+			long hitMs = System.currentTimeMillis() - j.startedMs;
+			System.out.println("[shaderpack] cache hit (" + j.cacheSource + ") for " + j.name + " [" + j.dimension
+				+ "] in " + hitMs + "ms (" + programs.programs.size() + " post passes, "
+				+ cached.finalPasses.size() + " cached shaders)");
+			return true;
+		} catch (Throwable e) {
+			System.out.println("[shaderpack] shader cache restore failed, falling back to cold translate: " + e);
+			return false;
+		}
 	}
 
 	/** One piece of the build; ends the job when the pack is ready or has failed. */
 	private static void step() {
 		Job j = job;
 		try {
-			if (j.phase == 0) {
-				boolean more;
-				try {
-					more = j.programs.loadStep();
-				} catch (RuntimeException e) {
-					job = null;
-					fail(j.name, "could not preprocess: " + e);
+			if (j.phase == -1) {
+				boolean timedOut = !j.idbDone && System.currentTimeMillis() - j.startedMs >= IDB_LOOKUP_TIMEOUT_MS;
+				if (!j.idbDone && !timedOut) {
 					return;
+				}
+				byte[] payload = j.idbBytes;
+				j.idbBytes = null;
+				if (payload != null && payload.length > 0) {
+					CachedPackData cached = CachedPackData.deserialize(payload, j.name);
+					if (cached != null) {
+						j.cacheHit = true;
+						j.cacheSource = "idb";
+						if (startCompileFromCache(j, cached)) {
+							ramCache.put(j.cacheKey, cached);
+							progress(j, "Loading: compiling cached shaders");
+							return;
+						}
+						j.cacheHit = false;
+						j.cacheSource = "cold";
+					}
+				}
+				if (timedOut) {
+					System.out.println("[shaderpack] IndexedDB cache lookup timed out; translating cold");
+				}
+				beginColdTranslation(j);
+			} else if (j.phase == 0) {
+				long until = System.currentTimeMillis() + 8L;
+				boolean more = true;
+				while (more) {
+					try {
+						more = j.programs.loadStep();
+					} catch (RuntimeException e) {
+						job = null;
+						if (j.runtime != null) {
+							j.runtime.close();
+							ShaderPackRuntime.resyncGlState();
+						}
+						fail(j.name, "could not preprocess: " + e);
+						return;
+					}
+					if (!j.streamingStarted && j.programs.directivesReady()) {
+						if (!startCompileStreaming(j)) {
+							return;
+						}
+					} else if (j.streamingStarted) {
+						for (PackPrograms.BuiltEntry entry : j.programs.drainStreamed()) {
+							j.runtime.submitBuiltEntry(entry);
+						}
+					}
+					if (!more || System.currentTimeMillis() >= until) {
+						break;
+					}
 				}
 				progress(j, "Loading: translated " + j.programs.stepsDone() + " of " + j.programs.stepsTotal() + " programs");
 				if (!more) {
-					startCompile(j);
+					if (j.streamingStarted) {
+						for (PackPrograms.BuiltEntry entry : j.programs.drainStreamed()) {
+							j.runtime.submitBuiltEntry(entry);
+						}
+						j.runtime.submitRemainingPrelinkLayouts();
+						lastLog.addAll(j.programs.log);
+						j.phase = 2;
+					} else {
+						startCompile(j);
+					}
 				}
 			} else if (j.phase == 1) {
-				boolean more = j.runtime.buildStep();
+				// Time-budgeted submission (8 ms/frame) so cached/pre-translated packs kick off all parallel ANGLE links in 1-2 frames
+				long until = System.currentTimeMillis() + 8L;
+				boolean more = true;
+				while (more) {
+					more = j.runtime.buildStep();
+					if (!more || System.currentTimeMillis() >= until) {
+						break;
+					}
+				}
 				progress(j, "Loading: compiled " + j.runtime.buildStepsDone() + " of " + j.runtime.buildStepsTotal() + " programs");
 				if (!more) {
 					j.phase = 2;
@@ -686,8 +968,9 @@ public final class ShaderPacks {
 				}
 			} else {
 				boolean more = j.runtime.warmupStep();
-				progress(j, "Warming up: " + j.runtime.warmupDone() + " of " + j.runtime.warmupTotal() + " passes");
-				if (!more) {
+				if (more) {
+					progress(j, "Warming up: " + j.runtime.warmupDone() + " of " + j.runtime.warmupTotal() + " passes");
+				} else {
 					finish(j);
 				}
 			}
@@ -705,12 +988,16 @@ public final class ShaderPacks {
 		}
 	}
 
-	/** Everything is translated: the runtime's own GL objects, then one program per frame. */
-	private static void startCompile(final Job j) {
+	/**
+	 * Initializes the runtime as soon as buffer Format directives and gbuffers_terrain are translated,
+	 * submitting already-translated programs immediately so ANGLE compiles them while remaining passes translate.
+	 */
+	private static boolean startCompileStreaming(final Job j) {
 		PackPrograms programs = j.programs;
-		lastLog.addAll(programs.log);
 		Map<String, Integer> textureFlags = new HashMap<>();
 		Map<String, byte[]> images = customTextures(programs.pack, programs, textureFlags);
+		j.ramCustomImages = images;
+		j.ramCustomFlags = textureFlags;
 		try {
 			ShaderBlockIds.build(programs.blockProperties, lastLog);
 		} catch (RuntimeException e) {
@@ -718,6 +1005,42 @@ public final class ShaderPacks {
 			lastLog.add("block.properties not understood: " + e);
 		}
 		ShaderPackRuntime rt = new ShaderPackRuntime(programs.directives);
+		rt.customShadowResolution = j.userSetShadowRes;
+		j.runtime = rt;
+		boolean ok = rt.buildBeginStreaming(programs, images, textureFlags, ShaderPacks::uploadPng);
+		ShaderPackRuntime.resyncGlState();
+		if (!ok) {
+			job = null;
+			lastLog.addAll(programs.log);
+			lastLog.addAll(rt.log);
+			rt.close();
+			ShaderPackRuntime.resyncGlState();
+			fail(j.name, rt.log.isEmpty() ? "no program compiled" : rt.log.get(rt.log.size() - 1));
+			return false;
+		}
+		j.streamingStarted = true;
+		for (PackPrograms.BuiltEntry entry : programs.drainStreamed()) {
+			rt.submitBuiltEntry(entry);
+		}
+		return true;
+	}
+
+	/** Fallback non-streaming compile entry point. */
+	private static void startCompile(final Job j) {
+		PackPrograms programs = j.programs;
+		lastLog.addAll(programs.log);
+		Map<String, Integer> textureFlags = new HashMap<>();
+		Map<String, byte[]> images = customTextures(programs.pack, programs, textureFlags);
+		j.ramCustomImages = images;
+		j.ramCustomFlags = textureFlags;
+		try {
+			ShaderBlockIds.build(programs.blockProperties, lastLog);
+		} catch (RuntimeException e) {
+			ShaderBlockIds.clear();
+			lastLog.add("block.properties not understood: " + e);
+		}
+		ShaderPackRuntime rt = new ShaderPackRuntime(programs.directives);
+		rt.customShadowResolution = j.userSetShadowRes;
 		j.runtime = rt;
 		boolean ok = rt.buildBegin(programs, images, textureFlags, ShaderPacks::uploadPng);
 		ShaderPackRuntime.resyncGlState();
@@ -768,8 +1091,23 @@ public final class ShaderPacks {
 		PackPrograms programs = j.programs;
 		runtime = rt;
 		uniforms = new ShaderUniforms(programs);
+		uniforms.configureActiveUniforms(rt.collectActiveUniformNames(), rt.hasShadowPass());
 		targetBytesLogged = false;
 		setTagging(rt.hasWorldProgram());
+		if (!j.cacheHit && shaderCacheEnabled && j.cacheKey != null) {
+			try {
+				CachedPackData cached = CachedPackData.from(j.name, programs, rt.exportFinalPassSources(),
+					j.pack, j.ramCustomImages, j.ramCustomFlags);
+				ramCache.put(j.cacheKey, cached);
+				byte[] payload = cached.serialize();
+				if (payload != null && payload.length > 0) {
+					idbPut(SHADER_CACHE_DB, SHADER_CACHE_DB_VERSION, j.cacheKey,
+						Int8Array.copyFromJavaArray(payload), IDB_MAX_ENTRIES);
+				}
+			} catch (Throwable e) {
+				System.out.println("[shaderpack] could not store shader cache: " + e);
+			}
+		}
 		long ms = System.currentTimeMillis() - j.startedMs;
 		StringBuilder s = new StringBuilder();
 		s.append(programs.programs.size()).append(" passes ready in ").append(ms).append(" ms");
@@ -780,7 +1118,7 @@ public final class ShaderPacks {
 		}
 		s.append(rt.hasWorldProgram() ? "; pack shades terrain" : "; world shading is vanilla");
 		status = s.toString();
-		System.out.println("[shaderpack] " + j.name + " for " + j.dimension + ": " + status);
+		System.out.println("[shaderpack] " + j.name + " for " + j.dimension + ": " + status + " (cache=" + j.cacheSource + ")");
 		if (ms > 3000) {
 			toast("Shader pack ready", shortName(j.name));
 		}
@@ -789,7 +1127,7 @@ public final class ShaderPacks {
 	/** The status line while loading, and a toast when the stage changes (not every frame). */
 	private static void progress(final Job j, final String text) {
 		status = text;
-		String stage = text.indexOf(':') < 0 ? text : j.phase == 0 ? "translating" : j.phase == 1 ? "compiling" : j.phase == 2 ? "linking" : "warming";
+		String stage = text.indexOf(':') < 0 ? text : j.phase <= 0 ? "translating" : j.phase == 1 ? "compiling" : j.phase == 2 ? "linking" : "warming";
 		if (!stage.equals(j.shown) && System.currentTimeMillis() - j.startedMs > 1500) {
 			j.shown = stage;
 			toast("Loading shader pack", shortName(j.name) + (j.phase == 3 ? ": warming up passes" : ""));
@@ -902,6 +1240,821 @@ public final class ShaderPacks {
 			return 0;
 		}
 	}
+
+	// ---- translated shader-pack IndexedDB + RAM LRU cache ----
+
+	private static String buildCacheKey(final String name, final byte[] zip, final byte[] optBytes,
+		final String dimension, final boolean userSetShadowRes) {
+		StringBuilder sb = new StringBuilder(192);
+		sb.append(TRANSLATOR_SCHEMA_VERSION).append('|')
+			.append(name).append('|')
+			.append(zip.length).append(':').append(hashBytes128(zip)).append('|')
+			.append(optBytes == null ? 0 : optBytes.length).append(':').append(hashBytes128(optBytes)).append('|')
+			.append(dimension).append('|');
+		Map<String, String> biomes = ShaderUniforms.biomeMacros(Minecraft.getInstance().level);
+		sb.append("bm=").append(hashStringMap(biomes)).append('|');
+		boolean md = GlslTranslator.terrainMultiDraw && GlApi.terrainMultiDrawAvailable();
+		boolean ft = GlApi.hasColorBufferFloat();
+		boolean f32 = GlApi.hasFloatBlend() && GlApi.hasFloatLinear();
+		int maxDb = Math.min(8, Math.max(4, GlApi.glGetInteger(34852)));
+		sb.append("md=").append(md ? 1 : 0)
+			.append(",co=").append(GlslTranslator.upfrontIntCoercion ? 1 : 0)
+			.append(",ho=").append(ShaderPackRuntime.derivativeHoist ? 1 : 0)
+			.append(",dp=").append(ShaderPackRuntime.depthPrepass ? 1 : 0).append(':').append(ShaderPackRuntime.prepassMinChars)
+			.append(",nn=").append(ShaderPackRuntime.nativeNorm ? 1 : 0).append(':').append(ShaderPackRuntime.normExtensionFlags())
+			.append(",ft=").append(ft ? 1 : 0).append(':').append(f32 ? 1 : 0)
+			.append(",db=").append(maxDb)
+			.append(",wg=").append(ShaderPackRuntime.isWeakGpu() ? 1 : 0).append(':').append(userSetShadowRes ? 1 : 0);
+		return sb.toString();
+	}
+
+	/** Fast deterministic 128-bit two-lane hash over raw bytes (no JCA overhead in WasmGC). */
+	private static String hashBytes128(final byte[] data) {
+		if (data == null || data.length == 0) {
+			return "0";
+		}
+		long h1 = 0xcbf29ce484222325L ^ data.length;
+		long h2 = 0x9e3779b97f4a7c15L ^ ((long) data.length << 32);
+		for (int i = 0; i < data.length; i++) {
+			long b = data[i] & 0xFFL;
+			h1 = (h1 ^ b) * 0x100000001b3L;
+			h2 = Long.rotateLeft(h2 ^ (b * 0xbf58476d1ce4e5b9L), 13) * 0x94d049bb133111ebL;
+		}
+		h1 ^= h1 >>> 33;
+		h1 *= 0xff51afd7ed558ccdL;
+		h1 ^= h1 >>> 33;
+		h2 ^= h2 >>> 30;
+		h2 *= 0xbf58476d1ce4e5b9L;
+		h2 ^= h2 >>> 27;
+		return Long.toHexString(h1) + "_" + Long.toHexString(h2);
+	}
+
+	private static String hashStringMap(final Map<String, String> map) {
+		if (map == null || map.isEmpty()) {
+			return "0";
+		}
+		TreeMap<String, String> sorted = new TreeMap<>(map);
+		StringBuilder sb = new StringBuilder(sorted.size() * 24);
+		for (Map.Entry<String, String> e : sorted.entrySet()) {
+			sb.append(e.getKey()).append('=').append(e.getValue()).append('\n');
+		}
+		return hashBytes128(sb.toString().getBytes(StandardCharsets.UTF_8));
+	}
+
+	private static final class BinWriter {
+		private final ByteArrayOutputStream out = new ByteArrayOutputStream(65536);
+		private final List<String> pool = new ArrayList<>(128);
+		private final Map<String, Integer> poolIndex = new HashMap<>(256);
+
+		void writeByte(final int v) {
+			this.out.write(v & 0xFF);
+		}
+
+		void writeBool(final boolean v) {
+			this.out.write(v ? 1 : 0);
+		}
+
+		void writeTriBool(final Boolean v) {
+			this.out.write(v == null ? 0 : (v ? 2 : 1));
+		}
+
+		void writeInt(final int v) {
+			this.out.write((v >>> 24) & 0xFF);
+			this.out.write((v >>> 16) & 0xFF);
+			this.out.write((v >>> 8) & 0xFF);
+			this.out.write(v & 0xFF);
+		}
+
+		void writeFloat(final float v) {
+			this.writeInt(Float.floatToRawIntBits(v));
+		}
+
+		void writeRawString(final String s) {
+			if (s == null) {
+				this.writeInt(-1);
+				return;
+			}
+			byte[] b = s.getBytes(StandardCharsets.UTF_8);
+			this.writeInt(b.length);
+			this.out.write(b, 0, b.length);
+		}
+
+		void writePooled(final String s) {
+			if (s == null) {
+				this.writeInt(-1);
+				return;
+			}
+			Integer idx = this.poolIndex.get(s);
+			if (idx == null) {
+				idx = this.pool.size();
+				this.pool.add(s);
+				this.poolIndex.put(s, idx);
+			}
+			this.writeInt(idx);
+		}
+
+		byte[] finishWithPool(final int magic, final int format, final String schema) {
+			ByteArrayOutputStream full = new ByteArrayOutputStream(this.out.size() + this.pool.size() * 32 + 64);
+			writeIntTo(full, magic);
+			writeIntTo(full, format);
+			byte[] schemaBytes = schema.getBytes(StandardCharsets.UTF_8);
+			writeIntTo(full, schemaBytes.length);
+			full.write(schemaBytes, 0, schemaBytes.length);
+			writeIntTo(full, this.pool.size());
+			for (int i = 0, n = this.pool.size(); i < n; i++) {
+				byte[] sb = this.pool.get(i).getBytes(StandardCharsets.UTF_8);
+				writeIntTo(full, sb.length);
+				full.write(sb, 0, sb.length);
+			}
+			byte[] body = this.out.toByteArray();
+			full.write(body, 0, body.length);
+			return full.toByteArray();
+		}
+
+		private static void writeIntTo(final ByteArrayOutputStream dst, final int v) {
+			dst.write((v >>> 24) & 0xFF);
+			dst.write((v >>> 16) & 0xFF);
+			dst.write((v >>> 8) & 0xFF);
+			dst.write(v & 0xFF);
+		}
+	}
+
+	private static final class BinReader {
+		private final byte[] buf;
+		private int pos;
+		private String[] pool;
+
+		BinReader(final byte[] buf) {
+			this.buf = buf;
+		}
+
+		private void need(final int n) {
+			if (n < 0 || this.pos + n > this.buf.length) {
+				throw new IllegalArgumentException("truncated shader cache entry");
+			}
+		}
+
+		int readByte() {
+			this.need(1);
+			return this.buf[this.pos++] & 0xFF;
+		}
+
+		boolean readBool() {
+			return this.readByte() != 0;
+		}
+
+		Boolean readTriBool() {
+			int v = this.readByte();
+			return v == 0 ? null : (v == 2 ? Boolean.TRUE : Boolean.FALSE);
+		}
+
+		int readInt() {
+			this.need(4);
+			int p = this.pos;
+			this.pos = p + 4;
+			return ((this.buf[p] & 0xFF) << 24)
+				| ((this.buf[p + 1] & 0xFF) << 16)
+				| ((this.buf[p + 2] & 0xFF) << 8)
+				| (this.buf[p + 3] & 0xFF);
+		}
+
+		float readFloat() {
+			return Float.intBitsToFloat(this.readInt());
+		}
+
+		String readRawString() {
+			int len = this.readInt();
+			if (len < 0) {
+				return null;
+			}
+			this.need(len);
+			String s = new String(this.buf, this.pos, len, StandardCharsets.UTF_8);
+			this.pos += len;
+			return s;
+		}
+
+		void readPool() {
+			int count = this.readInt();
+			if (count < 0 || count > 262144) {
+				throw new IllegalArgumentException("invalid string pool size");
+			}
+			this.pool = new String[count];
+			for (int i = 0; i < count; i++) {
+				this.pool[i] = this.readRawString();
+			}
+		}
+
+		String readPooled() {
+			int idx = this.readInt();
+			if (idx < 0) {
+				return null;
+			}
+			if (this.pool == null || idx >= this.pool.length) {
+				throw new IllegalArgumentException("invalid string pool index");
+			}
+			return this.pool[idx];
+		}
+	}
+
+	private static final class CachedProgram {
+		String name;
+		String vertex;
+		String fragment;
+		int[] drawBuffers;
+		Map<Integer, String> outputs = new LinkedHashMap<>();
+		Map<Integer, String> outputTypes = new LinkedHashMap<>();
+		List<String> errors = new ArrayList<>();
+		Map<Integer, Boolean> flips = new LinkedHashMap<>();
+		float scale = 1.0F;
+		float scaleX = 1.0F;
+		float scaleY = 1.0F;
+		String blend;
+		Map<Integer, String> bufferBlends = new LinkedHashMap<>();
+		String alphaTest;
+		String enabledExprText;
+		int mipmapMask;
+		int postOrderIndex = -1;
+
+		static CachedProgram from(final PackPrograms.Program p) {
+			CachedProgram cp = new CachedProgram();
+			cp.name = p.name;
+			cp.vertex = p.vertex;
+			cp.fragment = p.fragment;
+			cp.drawBuffers = p.drawBuffers == null ? null : p.drawBuffers.clone();
+			if (p.outputs != null) {
+				cp.outputs.putAll(p.outputs);
+			}
+			if (p.outputTypes != null) {
+				cp.outputTypes.putAll(p.outputTypes);
+			}
+			cp.errors.addAll(p.errors);
+			cp.flips.putAll(p.flips);
+			cp.scale = p.scale;
+			cp.scaleX = p.scaleX;
+			cp.scaleY = p.scaleY;
+			cp.blend = p.blend;
+			cp.bufferBlends.putAll(p.bufferBlends);
+			cp.alphaTest = p.alphaTest;
+			cp.enabledExprText = p.enabledExpr == null ? null : p.enabledExpr.text();
+			cp.mipmapMask = p.mipmapMask;
+			cp.postOrderIndex = p.postOrderIndex;
+			return cp;
+		}
+
+		PackPrograms.Program toProgram() {
+			PackPrograms.Program p = new PackPrograms.Program(this.name);
+			p.vertex = this.vertex;
+			p.fragment = this.fragment;
+			p.drawBuffers = this.drawBuffers == null ? null : this.drawBuffers.clone();
+			p.outputs = new LinkedHashMap<>(this.outputs);
+			p.outputTypes = new LinkedHashMap<>(this.outputTypes);
+			p.errors.addAll(this.errors);
+			p.flips.putAll(this.flips);
+			p.scale = this.scale;
+			p.scaleX = this.scaleX;
+			p.scaleY = this.scaleY;
+			p.blend = this.blend;
+			p.bufferBlends.putAll(this.bufferBlends);
+			p.alphaTest = this.alphaTest;
+			if (this.enabledExprText != null && !this.enabledExprText.isEmpty()) {
+				try {
+					p.enabledExpr = PackExpression.parse(this.enabledExprText);
+				} catch (RuntimeException ignored) {
+					p.enabledExpr = null;
+				}
+			}
+			p.mipmapMask = this.mipmapMask;
+			p.postOrderIndex = this.postOrderIndex;
+			return p;
+		}
+	}
+
+	/** Complete translated shader-pack snapshot stored in RAM LRU and IndexedDB. */
+	private static final class CachedPackData {
+		String packName;
+		int sceneTarget;
+		boolean terrainMultiDraw;
+		int maxShadowResolution;
+		ShaderPack.Directives directives = new ShaderPack.Directives();
+		Map<String, String> properties = new LinkedHashMap<>();
+		Map<String, String> blockProperties = new LinkedHashMap<>();
+		List<String> unsupported = new ArrayList<>();
+		List<CachedProgram> programPool = new ArrayList<>();
+		int terrainIdx = -1;
+		int waterIdx = -1;
+		int entitiesIdx = -1;
+		int shadowIdx = -1;
+		Map<String, Integer> worldRoleToIdx = new LinkedHashMap<>();
+		int[] postPassIndices = new int[0];
+		Map<String, ShaderPackRuntime.CachedPassSource> finalPasses = new LinkedHashMap<>();
+		// RAM-only helpers (not serialized to IDB) for <1 ms dimension switch hits
+		ShaderPack ramPack;
+		Map<String, byte[]> ramCustomImages;
+		Map<String, Integer> ramCustomFlags;
+
+		static CachedPackData from(final String packName, final PackPrograms src,
+			final Map<String, ShaderPackRuntime.CachedPassSource> finalPasses,
+			final ShaderPack ramPack, final Map<String, byte[]> ramImages, final Map<String, Integer> ramFlags) {
+			CachedPackData d = new CachedPackData();
+			d.packName = packName;
+			d.sceneTarget = src.sceneTarget;
+			d.terrainMultiDraw = src.terrainMultiDraw;
+			d.maxShadowResolution = src.maxShadowResolution;
+			copyDirectives(src.directives, d.directives);
+			d.properties.putAll(src.properties.asMap());
+			d.blockProperties.putAll(src.blockProperties);
+			d.unsupported.addAll(src.unsupported);
+			IdentityHashMap<PackPrograms.Program, Integer> ids = new IdentityHashMap<>();
+			d.terrainIdx = internProgram(src.terrain, ids, d.programPool);
+			d.waterIdx = internProgram(src.water, ids, d.programPool);
+			d.entitiesIdx = internProgram(src.entities, ids, d.programPool);
+			d.shadowIdx = internProgram(src.shadow, ids, d.programPool);
+			for (Map.Entry<String, PackPrograms.Program> e : src.worldPrograms.entrySet()) {
+				int idx = internProgram(e.getValue(), ids, d.programPool);
+				if (idx >= 0) {
+					d.worldRoleToIdx.put(e.getKey(), idx);
+				}
+			}
+			d.postPassIndices = new int[src.programs.size()];
+			for (int i = 0; i < src.programs.size(); i++) {
+				d.postPassIndices[i] = internProgram(src.programs.get(i), ids, d.programPool);
+			}
+			if (finalPasses != null) {
+				d.finalPasses.putAll(finalPasses);
+			}
+			d.ramPack = ramPack;
+			d.ramCustomImages = ramImages;
+			d.ramCustomFlags = ramFlags;
+			return d;
+		}
+
+		private static int internProgram(final PackPrograms.Program prog,
+			final IdentityHashMap<PackPrograms.Program, Integer> ids, final List<CachedProgram> pool) {
+			if (prog == null) {
+				return -1;
+			}
+			Integer existing = ids.get(prog);
+			if (existing != null) {
+				return existing;
+			}
+			int idx = pool.size();
+			ids.put(prog, idx);
+			pool.add(CachedProgram.from(prog));
+			return idx;
+		}
+
+		private static void copyDirectives(final ShaderPack.Directives src, final ShaderPack.Directives dst) {
+			for (int i = 0; i < ShaderPack.MAX_COLOR_TARGETS; i++) {
+				dst.formats[i] = src.formats[i];
+				dst.clear[i] = src.clear[i];
+				dst.clearColor[i] = src.clearColor[i] == null ? null : src.clearColor[i].clone();
+				dst.mipmap[i] = src.mipmap[i];
+				dst.nearest[i] = src.nearest[i];
+				dst.bufferSizes[i] = src.bufferSizes[i];
+			}
+			for (int i = 0; i < ShaderPack.MAX_SHADOW_COLOR_TARGETS; i++) {
+				dst.shadowColorFormats[i] = src.shadowColorFormats[i];
+				dst.shadowColorClear[i] = src.shadowColorClear[i];
+				dst.shadowColorClearColor[i] = src.shadowColorClearColor[i] == null ? null : src.shadowColorClearColor[i].clone();
+				dst.shadowColorMipmap[i] = src.shadowColorMipmap[i];
+				dst.shadowColorNearest[i] = src.shadowColorNearest[i];
+			}
+			for (int i = 0; i < 2; i++) {
+				dst.shadowHardwareFiltering[i] = src.shadowHardwareFiltering[i];
+				dst.shadowTexNearest[i] = src.shadowTexNearest[i];
+				dst.shadowTexMipmap[i] = src.shadowTexMipmap[i];
+			}
+			dst.separateAo = src.separateAo;
+			dst.oldLighting = src.oldLighting;
+			dst.oldHandLight = src.oldHandLight;
+			dst.shadowFrustumCulling = src.shadowFrustumCulling;
+			dst.particlesBeforeDeferred = src.particlesBeforeDeferred;
+			dst.separateHardwareSamplers = src.separateHardwareSamplers;
+			dst.consts.clear();
+			dst.consts.putAll(src.consts);
+		}
+
+		PackPrograms toPackPrograms(final ShaderPack pack, final String dimension) {
+			PackPrograms out = new PackPrograms(pack, dimension, null);
+			out.sceneTarget = this.sceneTarget;
+			out.terrainMultiDraw = this.terrainMultiDraw;
+			out.maxShadowResolution = this.maxShadowResolution;
+			copyDirectives(this.directives, out.directives);
+			out.properties.asMap().putAll(this.properties);
+			out.blockProperties.putAll(this.blockProperties);
+			out.unsupported.addAll(this.unsupported);
+			List<PackPrograms.Program> rebuilt = new ArrayList<>(this.programPool.size());
+			for (int i = 0, n = this.programPool.size(); i < n; i++) {
+				rebuilt.add(this.programPool.get(i).toProgram());
+			}
+			out.terrain = this.terrainIdx >= 0 && this.terrainIdx < rebuilt.size() ? rebuilt.get(this.terrainIdx) : null;
+			out.water = this.waterIdx >= 0 && this.waterIdx < rebuilt.size() ? rebuilt.get(this.waterIdx) : null;
+			out.entities = this.entitiesIdx >= 0 && this.entitiesIdx < rebuilt.size() ? rebuilt.get(this.entitiesIdx) : null;
+			out.shadow = this.shadowIdx >= 0 && this.shadowIdx < rebuilt.size() ? rebuilt.get(this.shadowIdx) : null;
+			for (Map.Entry<String, Integer> e : this.worldRoleToIdx.entrySet()) {
+				int idx = e.getValue();
+				if (idx >= 0 && idx < rebuilt.size()) {
+					out.worldPrograms.put(e.getKey(), rebuilt.get(idx));
+				}
+			}
+			for (int idx : this.postPassIndices) {
+				if (idx >= 0 && idx < rebuilt.size()) {
+					out.programs.add(rebuilt.get(idx));
+				}
+			}
+			return out;
+		}
+
+		byte[] serialize() {
+			BinWriter w = new BinWriter();
+			w.writeInt(this.sceneTarget);
+			w.writeBool(this.terrainMultiDraw);
+			w.writeInt(this.maxShadowResolution);
+
+			ShaderPack.Directives d = this.directives;
+			for (int i = 0; i < ShaderPack.MAX_COLOR_TARGETS; i++) {
+				w.writePooled(d.formats[i]);
+				w.writeTriBool(d.clear[i]);
+				float[] cc = d.clearColor[i];
+				w.writeBool(cc != null && cc.length >= 4);
+				if (cc != null && cc.length >= 4) {
+					w.writeFloat(cc[0]); w.writeFloat(cc[1]); w.writeFloat(cc[2]); w.writeFloat(cc[3]);
+				}
+				w.writeBool(d.mipmap[i]);
+				w.writeBool(d.nearest[i]);
+				ShaderPack.BufferSize bs = d.bufferSizes[i];
+				w.writeBool(bs != null);
+				if (bs != null) {
+					w.writeBool(bs.relative);
+					w.writeFloat(bs.width);
+					w.writeFloat(bs.height);
+				}
+			}
+			for (int i = 0; i < ShaderPack.MAX_SHADOW_COLOR_TARGETS; i++) {
+				w.writePooled(d.shadowColorFormats[i]);
+				w.writeTriBool(d.shadowColorClear[i]);
+				float[] cc = d.shadowColorClearColor[i];
+				w.writeBool(cc != null && cc.length >= 4);
+				if (cc != null && cc.length >= 4) {
+					w.writeFloat(cc[0]); w.writeFloat(cc[1]); w.writeFloat(cc[2]); w.writeFloat(cc[3]);
+				}
+				w.writeBool(d.shadowColorMipmap[i]);
+				w.writeBool(d.shadowColorNearest[i]);
+			}
+			for (int i = 0; i < 2; i++) {
+				w.writeBool(d.shadowHardwareFiltering[i]);
+				w.writeBool(d.shadowTexNearest[i]);
+				w.writeBool(d.shadowTexMipmap[i]);
+			}
+			w.writeBool(d.separateAo);
+			w.writeTriBool(d.oldLighting);
+			w.writeTriBool(d.oldHandLight);
+			w.writeTriBool(d.shadowFrustumCulling);
+			w.writeTriBool(d.particlesBeforeDeferred);
+			w.writeTriBool(d.separateHardwareSamplers);
+			writeStringMap(w, d.consts);
+			writeStringMap(w, this.properties);
+			writeStringMap(w, this.blockProperties);
+			w.writeInt(this.unsupported.size());
+			for (String s : this.unsupported) {
+				w.writePooled(s);
+			}
+
+			w.writeInt(this.programPool.size());
+			for (CachedProgram cp : this.programPool) {
+				w.writePooled(cp.name);
+				w.writePooled(cp.vertex);
+				w.writePooled(cp.fragment);
+				if (cp.drawBuffers == null) {
+					w.writeInt(-1);
+				} else {
+					w.writeInt(cp.drawBuffers.length);
+					for (int db : cp.drawBuffers) {
+						w.writeInt(db);
+					}
+				}
+				w.writeInt(cp.outputs.size());
+				for (Map.Entry<Integer, String> e : cp.outputs.entrySet()) {
+					w.writeInt(e.getKey());
+					w.writePooled(e.getValue());
+				}
+				w.writeInt(cp.outputTypes.size());
+				for (Map.Entry<Integer, String> e : cp.outputTypes.entrySet()) {
+					w.writeInt(e.getKey());
+					w.writePooled(e.getValue());
+				}
+				w.writeInt(cp.errors.size());
+				for (String err : cp.errors) {
+					w.writePooled(err);
+				}
+				w.writeInt(cp.flips.size());
+				for (Map.Entry<Integer, Boolean> e : cp.flips.entrySet()) {
+					w.writeInt(e.getKey());
+					w.writeBool(Boolean.TRUE.equals(e.getValue()));
+				}
+				w.writeFloat(cp.scale);
+				w.writeFloat(cp.scaleX);
+				w.writeFloat(cp.scaleY);
+				w.writePooled(cp.blend);
+				w.writeInt(cp.bufferBlends.size());
+				for (Map.Entry<Integer, String> e : cp.bufferBlends.entrySet()) {
+					w.writeInt(e.getKey());
+					w.writePooled(e.getValue());
+				}
+				w.writePooled(cp.alphaTest);
+				w.writePooled(cp.enabledExprText);
+				w.writeInt(cp.mipmapMask);
+				w.writeInt(cp.postOrderIndex);
+			}
+
+			w.writeInt(this.terrainIdx);
+			w.writeInt(this.waterIdx);
+			w.writeInt(this.entitiesIdx);
+			w.writeInt(this.shadowIdx);
+			w.writeInt(this.worldRoleToIdx.size());
+			for (Map.Entry<String, Integer> e : this.worldRoleToIdx.entrySet()) {
+				w.writePooled(e.getKey());
+				w.writeInt(e.getValue());
+			}
+			w.writeInt(this.postPassIndices.length);
+			for (int idx : this.postPassIndices) {
+				w.writeInt(idx);
+			}
+			w.writeInt(this.finalPasses.size());
+			for (Map.Entry<String, ShaderPackRuntime.CachedPassSource> e : this.finalPasses.entrySet()) {
+				ShaderPackRuntime.CachedPassSource cs = e.getValue();
+				w.writePooled(e.getKey());
+				w.writePooled(cs.vertex);
+				w.writePooled(cs.fragment);
+				w.writeBool(cs.hasCustomAlphaTest);
+				w.writeBool(cs.marksScene);
+			}
+			return w.finishWithPool(SHADER_CACHE_MAGIC, SHADER_CACHE_FORMAT, TRANSLATOR_SCHEMA_VERSION);
+		}
+
+		static CachedPackData deserialize(final byte[] bytes, final String packName) {
+			try {
+				BinReader r = new BinReader(bytes);
+				if (r.readInt() != SHADER_CACHE_MAGIC || r.readInt() != SHADER_CACHE_FORMAT) {
+					return null;
+				}
+				String schema = r.readRawString();
+				if (!TRANSLATOR_SCHEMA_VERSION.equals(schema)) {
+					return null;
+				}
+				r.readPool();
+
+				CachedPackData out = new CachedPackData();
+				out.packName = packName;
+				out.sceneTarget = r.readInt();
+				out.terrainMultiDraw = r.readBool();
+				out.maxShadowResolution = r.readInt();
+
+				ShaderPack.Directives d = out.directives;
+				for (int i = 0; i < ShaderPack.MAX_COLOR_TARGETS; i++) {
+					d.formats[i] = r.readPooled();
+					d.clear[i] = r.readTriBool();
+					if (r.readBool()) {
+						d.clearColor[i] = new float[] {r.readFloat(), r.readFloat(), r.readFloat(), r.readFloat()};
+					}
+					d.mipmap[i] = r.readBool();
+					d.nearest[i] = r.readBool();
+					if (r.readBool()) {
+						d.bufferSizes[i] = new ShaderPack.BufferSize(r.readBool(), r.readFloat(), r.readFloat());
+					}
+				}
+				for (int i = 0; i < ShaderPack.MAX_SHADOW_COLOR_TARGETS; i++) {
+					d.shadowColorFormats[i] = r.readPooled();
+					d.shadowColorClear[i] = r.readTriBool();
+					if (r.readBool()) {
+						d.shadowColorClearColor[i] = new float[] {r.readFloat(), r.readFloat(), r.readFloat(), r.readFloat()};
+					}
+					d.shadowColorMipmap[i] = r.readBool();
+					d.shadowColorNearest[i] = r.readBool();
+				}
+				for (int i = 0; i < 2; i++) {
+					d.shadowHardwareFiltering[i] = r.readBool();
+					d.shadowTexNearest[i] = r.readBool();
+					d.shadowTexMipmap[i] = r.readBool();
+				}
+				d.separateAo = r.readBool();
+				d.oldLighting = r.readTriBool();
+				d.oldHandLight = r.readTriBool();
+				d.shadowFrustumCulling = r.readTriBool();
+				d.particlesBeforeDeferred = r.readTriBool();
+				d.separateHardwareSamplers = r.readTriBool();
+				readStringMap(r, d.consts);
+				readStringMap(r, out.properties);
+				readStringMap(r, out.blockProperties);
+				int unsupN = r.readInt();
+				for (int i = 0; i < unsupN; i++) {
+					out.unsupported.add(r.readPooled());
+				}
+
+				int poolN = r.readInt();
+				for (int i = 0; i < poolN; i++) {
+					CachedProgram cp = new CachedProgram();
+					cp.name = r.readPooled();
+					cp.vertex = r.readPooled();
+					cp.fragment = r.readPooled();
+					int dbLen = r.readInt();
+					if (dbLen >= 0) {
+						cp.drawBuffers = new int[dbLen];
+						for (int k = 0; k < dbLen; k++) {
+							cp.drawBuffers[k] = r.readInt();
+						}
+					}
+					int outN = r.readInt();
+					for (int k = 0; k < outN; k++) {
+						cp.outputs.put(r.readInt(), r.readPooled());
+					}
+					int otN = r.readInt();
+					for (int k = 0; k < otN; k++) {
+						cp.outputTypes.put(r.readInt(), r.readPooled());
+					}
+					int errN = r.readInt();
+					for (int k = 0; k < errN; k++) {
+						cp.errors.add(r.readPooled());
+					}
+					int flipN = r.readInt();
+					for (int k = 0; k < flipN; k++) {
+						cp.flips.put(r.readInt(), r.readBool());
+					}
+					cp.scale = r.readFloat();
+					cp.scaleX = r.readFloat();
+					cp.scaleY = r.readFloat();
+					cp.blend = r.readPooled();
+					int bbN = r.readInt();
+					for (int k = 0; k < bbN; k++) {
+						cp.bufferBlends.put(r.readInt(), r.readPooled());
+					}
+					cp.alphaTest = r.readPooled();
+					cp.enabledExprText = r.readPooled();
+					cp.mipmapMask = r.readInt();
+					cp.postOrderIndex = r.readInt();
+					out.programPool.add(cp);
+				}
+
+				out.terrainIdx = r.readInt();
+				out.waterIdx = r.readInt();
+				out.entitiesIdx = r.readInt();
+				out.shadowIdx = r.readInt();
+				int wrN = r.readInt();
+				for (int i = 0; i < wrN; i++) {
+					out.worldRoleToIdx.put(r.readPooled(), r.readInt());
+				}
+				int postN = r.readInt();
+				out.postPassIndices = new int[postN];
+				for (int i = 0; i < postN; i++) {
+					out.postPassIndices[i] = r.readInt();
+				}
+				int fpN = r.readInt();
+				for (int i = 0; i < fpN; i++) {
+					String key = r.readPooled();
+					String vs = r.readPooled();
+					String fs = r.readPooled();
+					boolean customAlpha = r.readBool();
+					boolean marksScene = r.readBool();
+					out.finalPasses.put(key, new ShaderPackRuntime.CachedPassSource(vs, fs, customAlpha, marksScene));
+				}
+				return out;
+			} catch (Throwable e) {
+				return null;
+			}
+		}
+
+		private static void writeStringMap(final BinWriter w, final Map<String, String> map) {
+			w.writeInt(map.size());
+			for (Map.Entry<String, String> e : map.entrySet()) {
+				w.writePooled(e.getKey());
+				w.writePooled(e.getValue());
+			}
+		}
+
+		private static void readStringMap(final BinReader r, final Map<String, String> dst) {
+			int n = r.readInt();
+			for (int i = 0; i < n; i++) {
+				String k = r.readPooled();
+				String v = r.readPooled();
+				if (k != null && v != null) {
+					dst.put(k, v);
+				}
+			}
+		}
+	}
+
+	@JSFunctor
+	private interface CacheReadCallback extends JSObject {
+		void onResult(Int8Array data);
+	}
+
+	@JSBody(params = {"dbName", "version", "key", "cb"}, script = ""
+		+ "var settled = false;"
+		+ "var done = function(val) {"
+		+ "  if (settled) { return; }"
+		+ "  settled = true;"
+		+ "  try { cb(val); } catch (e) {}"
+		+ "};"
+		+ "try {"
+		+ "  if (!globalThis.indexedDB) { done(null); return; }"
+		+ "  var readFrom = function(db) {"
+		+ "    try {"
+		+ "      var tx = db.transaction('entries', 'readonly');"
+		+ "      var req = tx.objectStore('entries').get(key);"
+		+ "      req.onsuccess = function() {"
+		+ "        var rec = req.result;"
+		+ "        var buf = rec && rec.data ? rec.data : (rec instanceof ArrayBuffer ? rec : null);"
+		+ "        done(buf ? new Int8Array(buf) : null);"
+		+ "      };"
+		+ "      req.onerror = function() { done(null); };"
+		+ "      tx.onabort = function() { done(null); };"
+		+ "    } catch (e) {"
+		+ "      if (globalThis.__minecraftShaderCacheDb === db) { globalThis.__minecraftShaderCacheDb = null; }"
+		+ "      done(null);"
+		+ "    }"
+		+ "  };"
+		+ "  var cached = globalThis.__minecraftShaderCacheDb;"
+		+ "  if (cached) { readFrom(cached); return; }"
+		+ "  var rq = globalThis.indexedDB.open(dbName, version);"
+		+ "  rq.onupgradeneeded = function() {"
+		+ "    var db = rq.result;"
+		+ "    if (!db.objectStoreNames.contains('entries')) { db.createObjectStore('entries'); }"
+		+ "  };"
+		+ "  rq.onerror = function() { done(null); };"
+		+ "  rq.onblocked = function() { done(null); };"
+		+ "  rq.onsuccess = function() {"
+		+ "    var db = rq.result;"
+		+ "    db.onversionchange = function() {"
+		+ "      try { db.close(); } catch (e) {}"
+		+ "      if (globalThis.__minecraftShaderCacheDb === db) { globalThis.__minecraftShaderCacheDb = null; }"
+		+ "    };"
+		+ "    db.onclose = function() {"
+		+ "      if (globalThis.__minecraftShaderCacheDb === db) { globalThis.__minecraftShaderCacheDb = null; }"
+		+ "    };"
+		+ "    globalThis.__minecraftShaderCacheDb = db;"
+		+ "    readFrom(db);"
+		+ "  };"
+		+ "} catch (e) { done(null); }")
+	private static native void idbGet(String dbName, int version, String key, CacheReadCallback cb);
+
+	@JSBody(params = {"dbName", "version", "key", "data", "maxEntries"}, script = ""
+		+ "try {"
+		+ "  if (!globalThis.indexedDB || !data) { return; }"
+		+ "  var buf = data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength);"
+		+ "  var writeTo = function(db) {"
+		+ "    try {"
+		+ "      var tx = db.transaction('entries', 'readwrite');"
+		+ "      tx.onerror = function(e) { if (e && e.preventDefault) { e.preventDefault(); } };"
+		+ "      tx.onabort = function(e) { if (e && e.preventDefault) { e.preventDefault(); } };"
+		+ "      var store = tx.objectStore('entries');"
+		+ "      store.put({ ts: Date.now(), data: buf }, key);"
+		+ "      if (maxEntries > 0) {"
+		+ "        var items = [];"
+		+ "        var cur = store.openCursor();"
+		+ "        cur.onsuccess = function() {"
+		+ "          var c = cur.result;"
+		+ "          if (c) {"
+		+ "            var v = c.value;"
+		+ "            items.push({ k: c.key, ts: (v && typeof v.ts === 'number') ? v.ts : 0 });"
+		+ "            c.continue();"
+		+ "          } else if (items.length > maxEntries) {"
+		+ "            items.sort(function(a, b) { return a.ts - b.ts; });"
+		+ "            var drop = items.length - maxEntries;"
+		+ "            for (var i = 0; i < drop; i++) {"
+		+ "              if (items[i].k !== key) {"
+		+ "                try { store.delete(items[i].k); } catch (e) {}"
+		+ "              }"
+		+ "            }"
+		+ "          }"
+		+ "        };"
+		+ "      }"
+		+ "    } catch (e) {"
+		+ "      if (globalThis.__minecraftShaderCacheDb === db) { globalThis.__minecraftShaderCacheDb = null; }"
+		+ "    }"
+		+ "  };"
+		+ "  var cached = globalThis.__minecraftShaderCacheDb;"
+		+ "  if (cached) { writeTo(cached); return; }"
+		+ "  var rq = globalThis.indexedDB.open(dbName, version);"
+		+ "  rq.onupgradeneeded = function() {"
+		+ "    var db = rq.result;"
+		+ "    if (!db.objectStoreNames.contains('entries')) { db.createObjectStore('entries'); }"
+		+ "  };"
+		+ "  rq.onerror = function() {};"
+		+ "  rq.onblocked = function() {};"
+		+ "  rq.onsuccess = function() {"
+		+ "    var db = rq.result;"
+		+ "    db.onversionchange = function() {"
+		+ "      try { db.close(); } catch (e) {}"
+		+ "      if (globalThis.__minecraftShaderCacheDb === db) { globalThis.__minecraftShaderCacheDb = null; }"
+		+ "    };"
+		+ "    db.onclose = function() {"
+		+ "      if (globalThis.__minecraftShaderCacheDb === db) { globalThis.__minecraftShaderCacheDb = null; }"
+		+ "    };"
+		+ "    globalThis.__minecraftShaderCacheDb = db;"
+		+ "    writeTo(db);"
+		+ "  };"
+		+ "} catch (e) {}")
+	private static native void idbPut(String dbName, int version, String key, Int8Array data, int maxEntries);
 
 	// ---- file picker ----
 

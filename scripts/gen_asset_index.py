@@ -27,6 +27,11 @@ KEPT_LANG = ("en_us.json", "deprecated.json")
 
 KEPT_ROOT_FILES = ("version.json",)
 
+LAZY_UNIFONT_ASSETS = (
+    "assets/minecraft/font/unifont.zip",
+    "assets/minecraft/font/unifont_jp.zip",
+)
+
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 def default_paths():
@@ -132,6 +137,22 @@ def object_overlay(jar: zipfile.ZipFile, index_path, object_dir) -> dict:
 
     return overlay
 
+def extract_lazy_assets(files: dict, names=LAZY_UNIFONT_ASSETS) -> tuple:
+    """Remove lazy-loaded asset paths from `files` and return (sha_map, blobs).
+
+    `sha_map` maps asset_path -> sha1 hex digest; `blobs` maps asset_path -> (sha1, bytes).
+    """
+    sha_map = {}
+    blobs = {}
+    for name in names:
+        data = files.pop(name, None)
+        if data is None:
+            continue
+        digest = hashlib.sha1(data).hexdigest()
+        sha_map[name] = digest
+        blobs[name] = (digest, data)
+    return sha_map, blobs
+
 def _unifont_selfcheck() -> None:
     tmp = tempfile.mkdtemp(prefix="unifont-selfcheck-")
     try:
@@ -183,6 +204,16 @@ def _unifont_selfcheck() -> None:
         for font_name, source in (("unifont.zip", zip_a), ("unifont_jp.zip", zip_b)):
             shipped = overlay.get("assets/minecraft/font/" + font_name)
             assert shipped == source, font_name + " not pulled into overlay whole"
+
+        lazy_copy = dict(overlay)
+        lazy_map, lazy_blobs = extract_lazy_assets(lazy_copy)
+        assert m in lazy_copy, "unifont manifest must remain bundled when unifont zips are lazy"
+        assert set(lazy_map) == set(LAZY_UNIFONT_ASSETS), f"unexpected lazy assets: {lazy_map}"
+        for font_name, source in (("unifont.zip", zip_a), ("unifont_jp.zip", zip_b)):
+            full = "assets/minecraft/font/" + font_name
+            assert full not in lazy_copy, font_name + " should be removed from bundled files"
+            assert lazy_map[full] == objects["minecraft/font/" + font_name]["hash"]
+            assert lazy_blobs[full] == (lazy_map[full], source)
 
         h_a = objects["minecraft/font/unifont.zip"]["hash"]
         os.remove(os.path.join(obj_dir, h_a[:2], h_a))

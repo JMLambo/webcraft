@@ -20,7 +20,7 @@
 	var memGb = Number(nav && nav.deviceMemory) || 8;
 	var isCrOS = !!(nav && /\bCrOS\b/.test(nav.userAgent || ""));
 	var lowEnd = cores <= 4 || memGb <= 4 || isCrOS;
-	var defaultMeshWorkers = lowEnd ? 1 : Math.max(2, Math.min(8, memGb <= 4 ? 3 : Math.floor((cores - 2) / 2)));
+	var defaultMeshWorkers = lowEnd ? 1 : Math.min(4, Math.max(1, Math.floor((cores - 2) / 2)));
 	var workerCount = Math.max(1, Math.min(12, parseInt(param("meshworkers") || String(defaultMeshWorkers), 10) || defaultMeshWorkers));
 	var defaultMaxInflight = Math.max(10, workerCount * 4);
 	var maxInflight = Math.max(1, parseInt(param("meshinflight") || String(defaultMaxInflight), 10) || defaultMaxInflight);
@@ -102,13 +102,26 @@
 		return slot;
 	}
 	var spawned = false;
+	var bootDeferred = !!(typeof window !== "undefined" && window.MinecraftWeb && typeof window.MinecraftWeb.on === "function");
 	function ensureWorkers() {
+		bootDeferred = false;
 		if (spawned) { return; }
 		spawned = true;
 		for (var i = 0; i < workerCount; i++) { workers.push(start(i)); }
 	}
-	if (typeof window !== "undefined" && window.MinecraftWeb && typeof window.MinecraftWeb.on === "function") {
-		window.MinecraftWeb.on("ready", ensureWorkers);
+	if (bootDeferred) {
+		var T = window.MinecraftWeb;
+		if (T.titleSeen || T.inWorld) {
+			ensureWorkers();
+		} else {
+			T.on("title", ensureWorkers);
+			T.on("reloaded", function () { setTimeout(ensureWorkers, 50); });
+			T.on("status", function () {
+				if (T.inWorld || T.screen === "LevelLoadingScreen" || T.screen === "ReceivingLevelScreen") {
+					ensureWorkers();
+				}
+			});
+		}
 	}
 
 	var LAYER_NAMES = ["solid", "cutout", "translucent"];
@@ -185,7 +198,7 @@
 		stats: stats,
 		ensureWorkers: ensureWorkers,
 		caps: function () {
-			ensureWorkers();
+			if (!bootDeferred) { ensureWorkers(); }
 			if (ready === 0) { return 0; }
 			var caps = kernelCaps & NEED_MASK & capMask;
 			if (engineHalo >= 20 && capMask !== 0) { caps |= kernelCapsHalo2 & CAP_AO; }
@@ -193,7 +206,6 @@
 		},
 		canTag: function () { return ready > 0 && kernelTags; },
 		setTags: function (bytes) {
-			ensureWorkers();
 			if (!bytes || !bytes.byteLength) { lastTagBuf = null; return; }
 			var buf = bytes.slice().buffer;
 			var h = buf.byteLength >= 8 ? new Int32Array(buf, 0, 2) : null;
@@ -203,7 +215,7 @@
 			}
 		},
 		capacity: function () {
-			ensureWorkers();
+			if (!bootDeferred) { ensureWorkers(); }
 			if (verify) { return 1 << 20; }
 			var free = 0;
 			for (var i = 0; i < workers.length; i++) {

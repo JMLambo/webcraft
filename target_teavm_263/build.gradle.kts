@@ -152,6 +152,288 @@ val patchGuava = tasks.register<Zip>("patchGuava") {
 	}
 }
 
+val dfuSource = configurations.detachedConfiguration(
+	dependencies.create("com.mojang:datafixerupper:10.0.21")
+).apply { isTransitive = false }
+
+val dfuPatchAsm = configurations.detachedConfiguration(
+	dependencies.create("org.ow2.asm:asm:9.10.1")
+).apply { isTransitive = false }
+
+// DFU Codec.of(Encoder, Decoder), xmap, comapFlatMap, flatComapMap, and flatXmap eagerly build
+// recursive toString() names at codec construction time (unlike MapCodec which uses a lazy Supplier).
+// Patch Codec.class to delegate those five factories to LazyNamedCodec so names are only formatted
+// if toString() is actually called.
+val prepareDfuPatch = tasks.register("prepareDfuPatch") {
+	inputs.property("patchRev", 1)
+	val outDir = layout.buildDirectory.dir("dfu-patch-source")
+	outputs.dir(outDir)
+	doLast {
+		val root = outDir.get().asFile
+		root.resolve("com/mojang/serialization/LazyNamedCodec.java").apply {
+			parentFile.mkdirs()
+			writeText("""
+				package com.mojang.serialization;
+
+				import com.mojang.datafixers.util.Pair;
+
+				public final class LazyNamedCodec<A> implements Codec<A> {
+				    private final Encoder<A> encoder;
+				    private final Decoder<A> decoder;
+				    private final Object source;
+				    private final String suffix;
+
+				    private LazyNamedCodec(Encoder<A> encoder, Decoder<A> decoder, Object source, String suffix) {
+				        this.encoder = encoder;
+				        this.decoder = decoder;
+				        this.source = source;
+				        this.suffix = suffix;
+				    }
+
+				    public static <A> Codec<A> of(Encoder<A> encoder, Decoder<A> decoder) {
+				        return new LazyNamedCodec<>(encoder, decoder, null, null);
+				    }
+
+				    public static <A> Codec<A> of(Encoder<A> encoder, Decoder<A> decoder, Object source, String suffix) {
+				        return new LazyNamedCodec<>(encoder, decoder, source, suffix);
+				    }
+
+				    @Override
+				    public <T> DataResult<Pair<A, T>> decode(DynamicOps<T> ops, T input) {
+				        return decoder.decode(ops, input);
+				    }
+
+				    @Override
+				    public <T> DataResult<T> encode(A input, DynamicOps<T> ops, T prefix) {
+				        return encoder.encode(input, ops, prefix);
+				    }
+
+				    @Override
+				    public String toString() {
+				        if (suffix != null) {
+				            return source.toString() + suffix;
+				        }
+				        return "Codec[" + encoder + " " + decoder + "]";
+				    }
+				}
+			""".trimIndent() + "\n")
+		}
+		root.resolve("PatchDfuCodec.java").apply {
+			parentFile.mkdirs()
+			writeText("""
+				import java.io.IOException;
+				import java.io.InputStream;
+				import java.nio.file.Files;
+				import java.nio.file.Path;
+				import java.nio.file.Paths;
+				import java.nio.file.StandardCopyOption;
+				import java.util.zip.ZipEntry;
+				import java.util.zip.ZipFile;
+				import org.objectweb.asm.AnnotationVisitor;
+				import org.objectweb.asm.Attribute;
+				import org.objectweb.asm.ClassReader;
+				import org.objectweb.asm.ClassVisitor;
+				import org.objectweb.asm.ClassWriter;
+				import org.objectweb.asm.MethodVisitor;
+				import org.objectweb.asm.Opcodes;
+				import org.objectweb.asm.TypePath;
+
+				public final class PatchDfuCodec {
+				    private static final String CODEC = "com/mojang/serialization/Codec";
+				    private static final String LAZY_CODEC = "com/mojang/serialization/LazyNamedCodec";
+				    private static final String OF_DESC =
+				        "(Lcom/mojang/serialization/Encoder;Lcom/mojang/serialization/Decoder;)Lcom/mojang/serialization/Codec;";
+				    private static final String LAZY_SUFFIX_DESC =
+				        "(Lcom/mojang/serialization/Encoder;Lcom/mojang/serialization/Decoder;Ljava/lang/Object;Ljava/lang/String;)Lcom/mojang/serialization/Codec;";
+				    private static final String MAP_DESC =
+				        "(Ljava/util/function/Function;Ljava/util/function/Function;)Lcom/mojang/serialization/Codec;";
+				    private static final String ENCODER_MAP_DESC =
+				        "(Ljava/util/function/Function;)Lcom/mojang/serialization/Encoder;";
+				    private static final String DECODER_MAP_DESC =
+				        "(Ljava/util/function/Function;)Lcom/mojang/serialization/Decoder;";
+
+				    public static void main(String[] args) throws IOException {
+				        Path dfuJar = Paths.get(args[0]);
+				        Path compiledDir = Paths.get(args[1]);
+				        Path outDir = Paths.get(args[2]);
+
+				        byte[] original;
+				        try (ZipFile zip = new ZipFile(dfuJar.toFile())) {
+				            ZipEntry entry = zip.getEntry(CODEC + ".class");
+				            if (entry == null) {
+				                throw new IllegalStateException("Missing " + CODEC + ".class in " + dfuJar);
+				            }
+				            try (InputStream in = zip.getInputStream(entry)) {
+				                original = in.readAllBytes();
+				            }
+				        }
+
+				        ClassReader reader = new ClassReader(original);
+				        ClassWriter writer = new ClassWriter(0);
+				        int[] patched = new int[1];
+
+				        reader.accept(new ClassVisitor(Opcodes.ASM9, writer) {
+				            @Override
+				            public MethodVisitor visitMethod(int access, String name, String descriptor,
+				                    String signature, String[] exceptions) {
+				                MethodVisitor out = super.visitMethod(access, name, descriptor, signature, exceptions);
+				                if ("of".equals(name) && OF_DESC.equals(descriptor) && (access & Opcodes.ACC_STATIC) != 0) {
+				                    patched[0]++;
+				                    return replaceBody(out, mv -> {
+				                        mv.visitVarInsn(Opcodes.ALOAD, 0);
+				                        mv.visitVarInsn(Opcodes.ALOAD, 1);
+				                        mv.visitMethodInsn(Opcodes.INVOKESTATIC, LAZY_CODEC, "of", OF_DESC, false);
+				                        mv.visitInsn(Opcodes.ARETURN);
+				                        mv.visitMaxs(2, 2);
+				                    });
+				                }
+				                if (MAP_DESC.equals(descriptor) && (access & Opcodes.ACC_STATIC) == 0) {
+				                    if ("xmap".equals(name)) {
+				                        patched[0]++;
+				                        return replaceMappedBody(out, "comap", "map", "[xmapped]");
+				                    }
+				                    if ("comapFlatMap".equals(name)) {
+				                        patched[0]++;
+				                        return replaceMappedBody(out, "comap", "flatMap", "[comapFlatMapped]");
+				                    }
+				                    if ("flatComapMap".equals(name)) {
+				                        patched[0]++;
+				                        return replaceMappedBody(out, "flatComap", "map", "[flatComapMapped]");
+				                    }
+				                    if ("flatXmap".equals(name)) {
+				                        patched[0]++;
+				                        return replaceMappedBody(out, "flatComap", "flatMap", "[flatXmapped]");
+				                    }
+				                }
+				                return out;
+				            }
+				        }, 0);
+
+				        if (patched[0] != 5) {
+				            throw new IllegalStateException("Expected to patch 5 DFU Codec methods, patched " + patched[0]);
+				        }
+
+				        Path codecOut = outDir.resolve(CODEC + ".class");
+				        Files.createDirectories(codecOut.getParent());
+				        Files.write(codecOut, writer.toByteArray());
+
+				        Path helperSrc = compiledDir.resolve(LAZY_CODEC + ".class");
+				        Path helperDst = outDir.resolve(LAZY_CODEC + ".class");
+				        Files.copy(helperSrc, helperDst, StandardCopyOption.REPLACE_EXISTING);
+				    }
+
+				    private static MethodVisitor replaceMappedBody(MethodVisitor out,
+				            String encoderMethod, String decoderMethod, String suffix) {
+				        return replaceBody(out, mv -> {
+				            mv.visitVarInsn(Opcodes.ALOAD, 0);
+				            mv.visitVarInsn(Opcodes.ALOAD, 2);
+				            mv.visitMethodInsn(Opcodes.INVOKEINTERFACE, CODEC, encoderMethod, ENCODER_MAP_DESC, true);
+				            mv.visitVarInsn(Opcodes.ALOAD, 0);
+				            mv.visitVarInsn(Opcodes.ALOAD, 1);
+				            mv.visitMethodInsn(Opcodes.INVOKEINTERFACE, CODEC, decoderMethod, DECODER_MAP_DESC, true);
+				            mv.visitVarInsn(Opcodes.ALOAD, 0);
+				            mv.visitLdcInsn(suffix);
+				            mv.visitMethodInsn(Opcodes.INVOKESTATIC, LAZY_CODEC, "of", LAZY_SUFFIX_DESC, false);
+				            mv.visitInsn(Opcodes.ARETURN);
+				            mv.visitMaxs(4, 3);
+				        });
+				    }
+
+				    private interface BodyEmitter {
+				        void emit(MethodVisitor mv);
+				    }
+
+				    private static MethodVisitor replaceBody(MethodVisitor out, BodyEmitter emitter) {
+				        return new MethodVisitor(Opcodes.ASM9) {
+				            @Override
+				            public void visitParameter(String name, int access) {
+				                out.visitParameter(name, access);
+				            }
+
+				            @Override
+				            public AnnotationVisitor visitAnnotationDefault() {
+				                return out.visitAnnotationDefault();
+				            }
+
+				            @Override
+				            public AnnotationVisitor visitAnnotation(String descriptor, boolean visible) {
+				                return out.visitAnnotation(descriptor, visible);
+				            }
+
+				            @Override
+				            public AnnotationVisitor visitTypeAnnotation(int typeRef, TypePath typePath,
+				                    String descriptor, boolean visible) {
+				                return out.visitTypeAnnotation(typeRef, typePath, descriptor, visible);
+				            }
+
+				            @Override
+				            public void visitAnnotableParameterCount(int parameterCount, boolean visible) {
+				                out.visitAnnotableParameterCount(parameterCount, visible);
+				            }
+
+				            @Override
+				            public AnnotationVisitor visitParameterAnnotation(int parameter, String descriptor, boolean visible) {
+				                return out.visitParameterAnnotation(parameter, descriptor, visible);
+				            }
+
+				            @Override
+				            public void visitAttribute(Attribute attribute) {
+				                out.visitAttribute(attribute);
+				            }
+
+				            @Override
+				            public void visitCode() {
+				                out.visitCode();
+				                emitter.emit(out);
+				            }
+
+				            @Override
+				            public void visitEnd() {
+				                out.visitEnd();
+				            }
+				        };
+				    }
+				}
+			""".trimIndent() + "\n")
+		}
+	}
+}
+
+val compileDfuPatch = tasks.register<JavaCompile>("compileDfuPatch") {
+	source(prepareDfuPatch)
+	classpath = dfuSource + dfuPatchAsm
+	destinationDirectory.set(layout.buildDirectory.dir("dfu-patch-tool-classes"))
+	options.release.set(17)
+}
+
+val applyDfuPatch = tasks.register<JavaExec>("applyDfuPatch") {
+	dependsOn(compileDfuPatch)
+	inputs.files(dfuSource)
+	inputs.files(compileDfuPatch)
+	val outDir = layout.buildDirectory.dir("dfu-patched-classes")
+	outputs.dir(outDir)
+	classpath(compileDfuPatch, dfuPatchAsm)
+	mainClass.set("PatchDfuCodec")
+	doFirst {
+		setArgs(listOf(
+			dfuSource.singleFile.absolutePath,
+			compileDfuPatch.get().destinationDirectory.get().asFile.absolutePath,
+			outDir.get().asFile.absolutePath
+		))
+	}
+}
+
+val patchDfu = tasks.register<Zip>("patchDfu") {
+	archiveFileName.set("datafixerupper-10.0.21-patched.jar")
+	inputs.property("patchRev", 1)
+	destinationDirectory.set(layout.buildDirectory.dir("patched-dfu"))
+	entryCompression = ZipEntryCompression.STORED
+	from(provider { zipTree(dfuSource.singleFile) }) {
+		exclude("com/mojang/serialization/Codec.class")
+	}
+	from(applyDfuPatch)
+}
+
 val classlibSource = configurations.detachedConfiguration(
 	dependencies.create("org.teavm:teavm-classlib:$teaVMVersion")
 ).apply { isTransitive = false }
@@ -687,6 +969,9 @@ configurations.configureEach {
 		if (name != gsonSource.name) {
 			exclude(group = "com.google.code.gson", module = "gson")
 		}
+		if (name != dfuSource.name) {
+			exclude(group = "com.mojang", module = "datafixerupper")
+		}
 	}
 }
 
@@ -719,9 +1004,9 @@ dependencies {
 	})
 	implementation(files(patchGson.map { it.archiveFile }))
 	implementation(files(patchGuava.map { it.archiveFile }))
+	implementation(files(patchDfu.map { it.archiveFile }))
 	implementation("com.google.guava:failureaccess:1.0.3")
 	implementation("com.mojang:brigadier:1.3.11")
-	implementation("com.mojang:datafixerupper:10.0.21")
 	implementation("com.mojang:logging:1.7.12")
 	implementation("commons-codec:commons-codec:1.22.0")
 	implementation("commons-io:commons-io:2.20.0")
@@ -790,8 +1075,17 @@ teavm.wasmGC {
 	debugInfoLocation = WasmDebugInfoLocation.EXTERNAL
 	debugInfoLevel = WasmDebugInfoLevel.DEOBFUSCATION
 	disassembly = false
-	minDirectBuffersSize = 32
+	minDirectBuffersSize = 1
 	maxDirectBuffersSize = 512
+	val minimalMetadata = (findProperty("web263.minimalMetadata") as String?)?.lowercase() != "false"
+	if (minimalMetadata) {
+		properties.put("teavm.minimalMetadata", "true")
+		val allowlist = providers.gradleProperty("web263.minimalGenericAllowlist")
+			.getOrElse("net.minecraft.client.Options\$1")
+		if (allowlist.isNotBlank()) {
+			properties.put("teavm.minimalGenericAllowlist", allowlist)
+		}
+	}
 }
 
 val checkCompilerHost = tasks.register("checkCompilerHost") {

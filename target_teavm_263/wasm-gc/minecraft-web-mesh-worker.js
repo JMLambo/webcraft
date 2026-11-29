@@ -45,17 +45,16 @@ var OPPOSITE = [1, 0, 3, 2, 5, 4];
 
 var epoch = 0;
 var MAX_STATES = 65536;
-var sKnown = new Uint8Array(MAX_STATES), sFlags = new Int32Array(MAX_STATES), sNeed = new Int32Array(MAX_STATES),
-	sEmission = new Uint8Array(MAX_STATES), sShade = new Float32Array(MAX_STATES), sSkipRule = new Uint8Array(MAX_STATES),
-	sSkipKey = new Uint16Array(MAX_STATES), sBlock = new Uint16Array(MAX_STATES), sOcc = new Uint16Array(MAX_STATES * 6),
-	sTints = new Uint8Array(MAX_STATES), sModel = new Uint16Array(MAX_STATES), sFluidGroup = new Uint8Array(MAX_STATES),
-	sFluidModel = new Uint16Array(MAX_STATES), sAmount = new Uint8Array(MAX_STATES), sOwnHeight = new Float32Array(MAX_STATES),
-	sSturdy = new Uint8Array(MAX_STATES), sExtra = new Uint8Array(MAX_STATES);
+var stateCap = 0;
+var lastResetStateCount = 0;
+var sKnown = null, sFlags = null, sNeed = null, sEmission = null, sShade = null, sSkipRule = null,
+	sSkipKey = null, sBlock = null, sOcc = null, sTints = null, sModel = null, sFluidGroup = null,
+	sFluidModel = null, sAmount = null, sOwnHeight = null, sSturdy = null, sExtra = null;
 var sNames = [];
 var shapeRows = [null, null]; // id -> Uint16Array(16); 0 = empty, 1 = full block (handled by id)
 var FULL_ROWS = new Uint16Array(16).fill(65535);
 // Quads: 20 floats (12 position, 8 uv), 6 bounds floats, 8 ints of metadata.
-var quadCount = 0, QF = new Float32Array(20 * 4096), QB = new Float32Array(6 * 4096), QM = new Int32Array(8 * 4096);
+var quadCount = 0, QF = null, QB = null, QM = null;
 var QM_DIR = 0, QM_LAYER = 1, QM_TINT = 2, QM_SHADE = 3, QM_EMISSION = 4, QM_SPRITE = 5, QM_FLAGS = 6;
 var QFLAG_PARTIAL = 1, QFLAG_PLANAR = 2, QFLAG_BOUNDARY = 4;
 var partAO = [], partStart = [], partCount = []; // start/count: 7 buckets per part
@@ -63,7 +62,47 @@ var modelKind = [], modelData = []; // kind 0: part id; 1: {total, weights[], ch
 var fluidModels = [];
 var E4 = fr(1.0E-4), N4 = fr(0.9999);
 
-function resetDefs() {
+function nextStateCap(count) {
+	var target = count > 32768 ? count : 32768;
+	var p = 32768;
+	while (p < target && p < MAX_STATES) { p <<= 1; }
+	return p < MAX_STATES ? p : MAX_STATES;
+}
+
+function ensureStateTables(minCount, preserve) {
+	var need = nextStateCap(minCount || 32768);
+	if (sKnown !== null && stateCap >= need) { return; }
+	var nKnown = new Uint8Array(need), nFlags = new Int32Array(need), nNeed = new Int32Array(need),
+		nEmission = new Uint8Array(need), nShade = new Float32Array(need), nSkipRule = new Uint8Array(need),
+		nSkipKey = new Uint16Array(need), nBlock = new Uint16Array(need), nOcc = new Uint16Array(need * 6),
+		nTints = new Uint8Array(need), nModel = new Uint16Array(need), nFluidGroup = new Uint8Array(need),
+		nFluidModel = new Uint16Array(need), nAmount = new Uint8Array(need), nOwnHeight = new Float32Array(need),
+		nSturdy = new Uint8Array(need), nExtra = new Uint8Array(need);
+	if (preserve && sKnown !== null) {
+		nKnown.set(sKnown); nFlags.set(sFlags); nNeed.set(sNeed);
+		nEmission.set(sEmission); nShade.set(sShade); nSkipRule.set(sSkipRule);
+		nSkipKey.set(sSkipKey); nBlock.set(sBlock); nOcc.set(sOcc);
+		nTints.set(sTints); nModel.set(sModel); nFluidGroup.set(sFluidGroup);
+		nFluidModel.set(sFluidModel); nAmount.set(sAmount); nOwnHeight.set(sOwnHeight);
+		nSturdy.set(sSturdy); nExtra.set(sExtra);
+	}
+	sKnown = nKnown; sFlags = nFlags; sNeed = nNeed; sEmission = nEmission; sShade = nShade;
+	sSkipRule = nSkipRule; sSkipKey = nSkipKey; sBlock = nBlock; sOcc = nOcc; sTints = nTints;
+	sModel = nModel; sFluidGroup = nFluidGroup; sFluidModel = nFluidModel; sAmount = nAmount;
+	sOwnHeight = nOwnHeight; sSturdy = nSturdy; sExtra = nExtra;
+	stateCap = need;
+}
+
+function ensureQuadTables() {
+	if (QF !== null) { return; }
+	QF = new Float32Array(20 * 4096);
+	QB = new Float32Array(6 * 4096);
+	QM = new Int32Array(8 * 4096);
+}
+
+function resetDefs(stateCount) {
+	ensureStateTables(stateCount || lastResetStateCount || 32768, false);
+	ensureQuadTables();
 	sKnown.fill(0);
 	sNames = [];
 	shapeRows = [null, null];
@@ -81,6 +120,8 @@ function growQuads() {
 }
 
 function readDefs(buf) {
+	if (sKnown === null) { ensureStateTables(lastResetStateCount || 32768, false); }
+	if (QF === null) { ensureQuadTables(); }
 	var dv = new DataView(buf), p = 8, end = buf.byteLength, named = [];
 	while (p < end) {
 		var rec = dv.getUint8(p); p += 1;
@@ -161,6 +202,7 @@ function readDefs(buf) {
 			fluidModels[fid] = fm;
 		} else if (rec === 5) { // state
 			var id = dv.getUint16(p, true); p += 2;
+			if (id >= stateCap) { ensureStateTables(id + 1, true); }
 			sFlags[id] = dv.getInt32(p, true); sNeed[id] = dv.getInt32(p + 4, true); p += 8;
 			sEmission[id] = dv.getUint8(p); p += 1;
 			sShade[id] = dv.getFloat32(p, true); p += 4;
@@ -1008,13 +1050,14 @@ function runJob(buf) {
 	sprites.clear();
 	visBits.fill(0);
 	var opaque = 0;
+	if (!declined && sKnown === null) { declined = "no definitions loaded"; }
 	if (!declined) {
 		for (var z = 0; z < 16 && !declined; z++) {
 			for (var y = 0; y < 16 && !declined; y++) {
 				var cell = ((y + PAD) * H + (z + PAD)) * H + PAD;
 				for (var x = 0; x < 16; x++, cell++) {
 					var sid = states[cell];
-					if (!sKnown[sid]) { declined = "undefined state " + sid; break; }
+					if (sid >= stateCap || !sKnown[sid]) { declined = "undefined state " + sid; break; }
 					var fl = sFlags[sid];
 					if (fl & F_AIR) { continue; }
 					if (fl & F_SOLID_RENDER) { visBits[x | y << 8 | z << 4] = 1; opaque++; }
@@ -1152,7 +1195,7 @@ function initWasmMesh() {
 function disableWasmToJs() {
 	wasmMesh = null;
 	if (SIN === null) { initTrig(); }
-	resetDefs();
+	resetDefs(lastResetStateCount);
 	if (wasmLastTags !== null) {
 		try { readTags(wasmLastTags); } catch (e) { /* ignore */ }
 		wasmLastTags = null;
@@ -1349,6 +1392,7 @@ if (typeof self !== "undefined" && typeof postMessage === "function" && typeof i
 			}
 		} else if (kind[0] === 3) {
 			epoch = kind[1];
+			lastResetStateCount = buf.byteLength >= 16 ? (new Int32Array(buf, 0, 4)[3] | 0) : 0;
 			if (wasmMesh !== null) {
 				wasmDefsSeen = 0;
 				wasmLastTags = null;
@@ -1359,7 +1403,7 @@ if (typeof self !== "undefined" && typeof postMessage === "function" && typeof i
 					disableWasmToJs();
 				}
 			} else {
-				resetDefs();
+				resetDefs(lastResetStateCount);
 			}
 		} else if (kind[0] === 4) {
 			if (wasmMesh !== null) {

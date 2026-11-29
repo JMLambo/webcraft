@@ -18,6 +18,7 @@ Nothing here downloads Minecraft. The jar, its libraries and its assets are read
 launcher's folder, so start 26.3 once in the official launcher first.
 """
 import argparse
+import gzip
 import hashlib
 import json
 import os
@@ -71,6 +72,51 @@ def java(home, tool="java"):
     if not os.path.isfile(path):
         fail("no %s in %s" % (tool, home))
     return path
+
+def find_naga(explicit=None):
+    home = os.path.expanduser("~")
+    exe = "naga.exe" if os.name == "nt" else "naga"
+    cargo_home = os.environ.get("CARGO_HOME")
+    candidates = [
+        explicit,
+        os.environ.get("NAGA"),
+        shutil.which("naga"),
+        os.path.join(cargo_home, "bin", exe) if cargo_home else None,
+        os.path.join(home, "Tools", "cargo", "bin", exe),
+        os.path.join(home, ".cargo", "bin", exe),
+        os.path.join(home, ".cargo", "bin", "naga"),
+    ]
+    for cand in candidates:
+        if not cand:
+            continue
+        resolved = shutil.which(cand) or cand
+        if os.path.isfile(resolved):
+            return os.path.abspath(resolved)
+    return None
+
+def _site_baked_sha256(site_dir):
+    meta_path = os.path.join(site_dir, "shard_meta.json")
+    if os.path.isfile(meta_path):
+        try:
+            meta = json.loads(read_text(meta_path))
+            if meta.get("bakedSha256"):
+                return meta["bakedSha256"]
+        except (OSError, json.JSONDecodeError):
+            pass
+    idx_path = os.path.join(site_dir, "assets_index.json.gz")
+    bin_path = os.path.join(site_dir, "assets.bin.gz")
+    if os.path.isfile(idx_path) and os.path.isfile(bin_path):
+        try:
+            with open(idx_path, "rb") as f:
+                idx = json.loads(gzip.decompress(f.read()).decode("utf-8"))
+            span = idx.get("assets/minecraft/shaders/baked263.bin")
+            if span and len(span) == 2:
+                with open(bin_path, "rb") as f:
+                    raw = gzip.decompress(f.read())
+                return hashlib.sha256(raw[span[0]:span[0] + span[1]]).hexdigest()
+        except (OSError, EOFError, json.JSONDecodeError, ValueError):
+            pass
+    return None
 
 class Inputs:
 
@@ -171,12 +217,35 @@ def step_sources(inputs):
 
 def step_jar(inputs):
     inputs.check_jar()
+    sources_root = os.path.join(ROOT, "port263", "java")
     sources = []
-    for folder, _, names in os.walk(os.path.join(ROOT, "port263", "java")):
+    for folder, _, names in os.walk(sources_root):
         sources += [os.path.join(folder, name) for name in names if name.endswith(".java")]
+    sources.sort()
     expected = inputs.manifest["jar_sources"]
     if len(sources) != expected:
         fail("port263/java has %d sources, expected %d: run the sources step first" % (len(sources), expected))
+    stamp_hasher = hashlib.sha256()
+    stamp_hasher.update(inputs.manifest["minecraft"]["sha1"].encode("ascii"))
+    stamp_hasher.update(b"\0")
+    for spec in inputs.manifest.get("compile_only", []):
+        stamp_hasher.update(spec.get("sha256", "").encode("ascii"))
+        stamp_hasher.update(b"\0")
+    for path in sources:
+        rel = os.path.relpath(path, sources_root).replace(os.sep, "/")
+        stamp_hasher.update(rel.encode("utf-8"))
+        stamp_hasher.update(b"\0")
+        with open(path, "rb") as handle:
+            stamp_hasher.update(handle.read())
+        stamp_hasher.update(b"\0")
+    jar_stamp = stamp_hasher.hexdigest()
+    stamp_path = inputs.patched_jar + ".stamp"
+    if (not getattr(inputs, "force", False)
+            and os.path.isfile(inputs.patched_jar)
+            and os.path.isfile(stamp_path)
+            and read_text(stamp_path).strip() == jar_stamp):
+        print("patched jar up to date (%s)" % os.path.relpath(inputs.patched_jar, ROOT))
+        return
     classes = os.path.join(BUILD, "patched-classes")
     shutil.rmtree(classes, ignore_errors=True)
     os.makedirs(classes)
@@ -186,7 +255,7 @@ def step_jar(inputs):
     with open(argfile, "w", encoding="utf-8") as f:
         f.write("-g\n-nowarn\n-proc:none\n-encoding\nUTF-8\n-d\n\"%s\"\n-cp\n\"%s\"\n"
                 % (classes.replace("\\", "/"), classpath.replace("\\", "/")))
-        f.writelines('"%s"\n' % path.replace("\\", "/") for path in sorted(sources))
+        f.writelines('"%s"\n' % path.replace("\\", "/") for path in sources)
     run([java(inputs.need("jdk25"), "javac"), "@" + argfile])
     replaced = {}
     for folder, _, names in os.walk(classes):
@@ -204,6 +273,7 @@ def step_jar(inputs):
         for name in sorted(replaced):
             target.write(replaced[name], name)
     os.replace(inputs.patched_jar + ".part", inputs.patched_jar)
+    write_text(stamp_path, jar_stamp + "\n")
     print("wrote %s (%d classes replaced or added)" % (os.path.relpath(inputs.patched_jar, ROOT), len(replaced)))
 
 def step_compiler(inputs):
@@ -238,12 +308,17 @@ def step_link(inputs):
         fail("run the jar step first")
     env = dict(os.environ, JAVA_HOME=inputs.need("jdk17"), JAVA_TOOL_OPTIONS="-Xss32m")
     wrapper = os.path.join(ROOT, "gradlew.bat" if os.name == "nt" else "gradlew")
-    run([wrapper, "--no-daemon", "--console=plain",
-         "-Dmaven.repo.local=" + inputs.maven,
-         "-Porg.gradle.java.installations.paths=%s,%s" % (inputs.jdk17, inputs.need("jdk25")),
-         "-Pgame263.reconstructedJar=" + inputs.patched_jar,
-         "-Pweb263.linkMemoryMb=%d" % inputs.link_memory_mb,
-         ":target_teavm_263:buildWasmGC"], env=env, cwd=ROOT)
+    gradle_cmd = [
+        wrapper, "--no-daemon", "--console=plain",
+        "-Dmaven.repo.local=" + inputs.maven,
+        "-Porg.gradle.java.installations.paths=%s,%s" % (inputs.jdk17, inputs.need("jdk25")),
+        "-Pgame263.reconstructedJar=" + inputs.patched_jar,
+        "-Pweb263.linkMemoryMb=%d" % inputs.link_memory_mb,
+    ]
+    if not getattr(inputs, "minimal_metadata", True):
+        gradle_cmd.append("-Pweb263.minimalMetadata=false")
+    gradle_cmd.append(":target_teavm_263:buildWasmGC")
+    run(gradle_cmd, env=env, cwd=ROOT)
     linked = os.path.join(ROOT, "target_teavm_263", "javascript-wasm-gc", "wasm-gc")
     engine = os.path.join(BUILD, "engine")
     shutil.rmtree(engine, ignore_errors=True)
@@ -252,10 +327,13 @@ def step_link(inputs):
     run([sys.executable, os.path.join(ROOT, "port263", "split_huge_wasm.py"),
          os.path.join(linked, "classes263.wasm"), os.path.join(engine, "classes263.wasm")])
     if inputs.wasm_opt:
-        # Measured: 13% less page CPU per frame, 11% less server tick time, a 12% smaller download.
-        # Without wasm-opt, or when its output fails a check, the engine stays as linked.
-        run([sys.executable, os.path.join(ROOT, "scripts", "optimize_engine.py"),
-             os.path.join(engine, "classes263.wasm"), os.path.join(engine, "classes263.wasm")])
+        # Makes the engine download smaller. Without wasm-opt, or when its output fails a check,
+        # the engine stays as linked.
+        opt_cmd = [sys.executable, os.path.join(ROOT, "scripts", "optimize_engine.py"),
+                   os.path.join(engine, "classes263.wasm"), os.path.join(engine, "classes263.wasm")]
+        if getattr(inputs, "size", False):
+            opt_cmd.append("--size")
+        run(opt_cmd)
     shutil.copyfile(os.path.join(linked, "classes263.wasm-runtime.js"),
                     os.path.join(engine, "classes263.wasm-runtime.js"))
     print("engine in " + os.path.relpath(engine, ROOT))
@@ -263,11 +341,36 @@ def step_link(inputs):
 def step_site(inputs):
     inputs.check_jar()
     out = os.path.join(ROOT, "site")
+    saved_warm = None
+    old_baked_sha = None
+    warm_path = os.path.join(out, "shader-warm.json")
+    if os.path.isfile(warm_path):
+        try:
+            with open(warm_path, "rb") as handle:
+                saved_warm = handle.read()
+            old_baked_sha = _site_baked_sha256(out)
+        except OSError:
+            saved_warm = None
+            old_baked_sha = None
     shutil.rmtree(out, ignore_errors=True)
-    run([sys.executable, os.path.join(ROOT, "scripts", "stage_site.py"), "--jar", inputs.jar,
-         "--assets", os.path.join(inputs.minecraft_dir, "assets"),
-         "--engine", os.path.join(BUILD, "engine"), "--out", out,
-         "--java", java(inputs.need("jdk25")), "--brotli-quality", str(inputs.brotli_quality)])
+    cmd = [sys.executable, os.path.join(ROOT, "scripts", "stage_site.py"), "--jar", inputs.jar,
+           "--assets", os.path.join(inputs.minecraft_dir, "assets"),
+           "--engine", os.path.join(BUILD, "engine"), "--out", out,
+           "--java", java(inputs.need("jdk25")), "--brotli-quality", str(inputs.brotli_quality)]
+    naga = getattr(inputs, "naga", None) or find_naga()
+    if naga:
+        cmd += ["--naga", naga]
+    if getattr(inputs, "force", False):
+        cmd += ["--no-cache"]
+    run(cmd)
+    if saved_warm and old_baked_sha:
+        new_baked_sha = _site_baked_sha256(out)
+        if new_baked_sha and new_baked_sha == old_baked_sha:
+            with open(warm_path, "wb") as handle:
+                handle.write(saved_warm)
+            from serve_minecraft_web import precompress
+            precompress(out, inputs.brotli_quality)
+            print("preserved site/shader-warm.json (baked shaders unchanged)")
     print("done: python scripts/serve_minecraft_web.py --web site")
 
 STEPS = {"sources": step_sources, "jar": step_jar, "compiler": step_compiler, "link": step_link, "site": step_site}
@@ -279,9 +382,17 @@ def main():
     parser.add_argument("--minecraft-dir", help="the launcher's game folder (default: the standard location)")
     parser.add_argument("--jdk17", default=os.environ.get("JDK17_HOME"), help="a JDK 17 home (or JDK17_HOME)")
     parser.add_argument("--jdk25", default=os.environ.get("JDK25_HOME"), help="a JDK 25 home (or JDK25_HOME)")
+    parser.add_argument("--naga", default=None,
+                        help="site: naga binary for WebGPU shaders (default: auto-detected from NAGA, PATH, or cargo bin)")
     parser.add_argument("--link-memory-mb", type=int, default=12288)
     parser.add_argument("--no-wasm-opt", action="store_true",
                         help="link: leave the engine as TeaVM wrote it (skips Binaryen's wasm-opt)")
+    parser.add_argument("--no-minimal-metadata", action="store_true",
+                        help="link: disable TeaVM minimal reflection/generic metadata stripping (default: enabled)")
+    parser.add_argument("--size", action="store_true",
+                        help="link: optimize the linked wasm engine for minimal size (-Oz) instead of speed (-O3)")
+    parser.add_argument("--force", action="store_true",
+                        help="rebuild even when cached outputs match current inputs")
     parser.add_argument("--brotli-quality", type=int, default=9, choices=range(12), metavar="0-11",
                         help="site: Brotli quality of the .br files (default 9; 11 makes the engine "
                              "download about 14%% smaller and takes about 4 more minutes)")
@@ -289,7 +400,11 @@ def main():
     inputs = Inputs(args)
     inputs.link_memory_mb = args.link_memory_mb
     inputs.wasm_opt = not args.no_wasm_opt
+    inputs.minimal_metadata = not args.no_minimal_metadata
+    inputs.size = args.size
     inputs.brotli_quality = args.brotli_quality
+    inputs.naga = find_naga(args.naga)
+    inputs.force = args.force
     for name in (STEPS if args.step == "all" else [args.step]):
         print("== " + name, flush=True)
         STEPS[name](inputs)

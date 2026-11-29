@@ -6,3 +6,7 @@
 #            through java.lang.Thread and may really suspend (Thread.sleep in a watchdog).
 gate:8
 gate-allow:java.lang.Thread
+# Guava DirectExecutorService executes tasks synchronously on the calling thread; in single-threaded
+# web execution, shutdown() followed by awaitTermination() always sees shutdown && runningTasks == 0
+# and returns immediately without ever reaching TimeUnit.timedWait / Object.wait.
+com.google.common.util.concurrent.DirectExecutorService.awaitTermination

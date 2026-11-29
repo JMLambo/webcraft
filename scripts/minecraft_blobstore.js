@@ -139,6 +139,7 @@
   function idbBackendMulti(idb, dbName, storeName) {
     var withDb = cachedDb(idb, dbName, storeName);
     return {
+      _hintKey: dbName ? (dbName + ".shards_v1") : null,
       get: function (key) {
         return withDb(function (db) {
           var tx = db.transaction(storeName, "readonly");
@@ -209,16 +210,74 @@
       .then(done);
   }
 
+  function readHints(hintKey) {
+    if (!hintKey || typeof localStorage === "undefined" || !localStorage) { return null; }
+    var raw;
+    try { raw = localStorage.getItem(hintKey); } catch (e) { return null; }
+    if (!raw) { return {}; }
+    try {
+      var parsed = JSON.parse(raw);
+      return (parsed && typeof parsed === "object" && !Array.isArray(parsed)) ? parsed : {};
+    } catch (e) {
+      return {};
+    }
+  }
+
+  function writeHints(hintKey, map) {
+    if (!hintKey || typeof localStorage === "undefined" || !localStorage) { return; }
+    try { localStorage.setItem(hintKey, JSON.stringify(map)); } catch (e) {}
+  }
+
+  function addHint(hintKey, key) {
+    var h = readHints(hintKey);
+    if (h === null || h[key] === 1) { return; }
+    h[key] = 1;
+    writeHints(hintKey, h);
+  }
+
+  function removeHint(hintKey, key) {
+    var h = readHints(hintKey);
+    if (h === null || !Object.prototype.hasOwnProperty.call(h, key)) { return; }
+    delete h[key];
+    writeHints(hintKey, h);
+  }
+
+  function pruneHints(hintKey, keepSet) {
+    var h = readHints(hintKey);
+    if (h === null) { return; }
+    var changed = false;
+    var keys = Object.keys(h);
+    for (var i = 0; i < keys.length; i++) {
+      if (!keepSet[keys[i]]) { delete h[keys[i]]; changed = true; }
+    }
+    if (changed) { writeHints(hintKey, h); }
+  }
+
   function fetchThenCache(store, key, urls, opts) {
     opts = opts || {};
+    var hintKey = (store && store._hintKey) ? store._hintKey : null;
+    var hints = hintKey ? readHints(hintKey) : null;
+    function downloadAndStore() {
+      return fetchFirst(urls, 0, !!opts.decompress).then(function (bytes) {
+        if (store) {
+          try {
+            Promise.resolve(store.put(key, bytes)).then(function () {
+              if (hintKey) { addHint(hintKey, key); }
+            }, function () {});
+          } catch (e) {}
+        }
+        return bytes;
+      });
+    }
+    if (hints !== null && !hints[key]) {
+      return downloadAndStore();
+    }
     return Promise.resolve(store ? store.get(key) : null)
       .catch(function () { return null; })
       .then(function (cached) {
         if (cached && cached.length) { return cached; }
-        return fetchFirst(urls, 0, !!opts.decompress).then(function (bytes) {
-          if (store) { try { Promise.resolve(store.put(key, bytes)).catch(function () {}); } catch (e) {} }
-          return bytes;
-        });
+        if (hintKey) { removeHint(hintKey, key); }
+        return downloadAndStore();
       });
   }
 
@@ -254,6 +313,7 @@
     if (!store || !store.keys || !store.del) { return Promise.resolve(); }
     var set = {};
     for (var i = 0; i < keep.length; i++) { set[keep[i]] = true; }
+    if (store._hintKey) { pruneHints(store._hintKey, set); }
     return Promise.resolve(store.keys()).then(function (ks) {
       var dels = [];
       for (var j = 0; j < ks.length; j++) {

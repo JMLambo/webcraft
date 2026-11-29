@@ -55,6 +55,7 @@ final class WebGpuDevice implements GpuDeviceBackend {
 	final int uniformAlignment;
 	final boolean indirectEnabled;
 	final boolean useNativeIndirect;
+	final boolean useMultiDrawIndirect;
 	final WebGpuBuffer dummyUniform;
 	final WebGpuTextureView dummyView;
 	final WebGpuTextureView dummyCubeView;
@@ -79,15 +80,20 @@ final class WebGpuDevice implements GpuDeviceBackend {
 		int maxColor = (int) WebGpuNatives.limit("maxColorAttachments", 8);
 		String indirectOverride = WebGpuNatives.indirectModeOverride();
 		boolean indirectOff = "off".equals(indirectOverride) || "0".equals(indirectOverride) || "false".equals(indirectOverride);
-		boolean indirectCore = "core".equals(indirectOverride);
+		boolean indirectCore = "core".equals(indirectOverride) || "cpu".equals(indirectOverride);
+		boolean indirectNative = "native".equals(indirectOverride);
 		indirectEnabled = !indirectOff;
-		useNativeIndirect = indirectEnabled && !indirectCore && WebGpuNatives.hasIndirectFirstInstance();
+		boolean hasFirstInstance = WebGpuNatives.hasIndirectFirstInstance();
+		boolean hasMdi = hasFirstInstance && WebGpuNatives.hasMultiDrawIndirect();
+		useMultiDrawIndirect = indirectEnabled && !indirectCore && hasMdi;
+		useNativeIndirect = indirectEnabled && !indirectCore && (useMultiDrawIndirect || (indirectNative && hasFirstInstance));
 		String vendor = parts.length > 0 && !parts[0].isEmpty() ? parts[0] : "unknown";
 		String name = parts.length > 1 && !parts[1].isEmpty() ? parts[1] : "WebGPU";
+		String arch = parts.length > 2 ? parts[2] : "";
 		info = new DeviceInfo(
 			name,
 			vendor,
-			"WebGPU " + (parts.length > 2 ? parts[2] : ""),
+			"WebGPU " + arch,
 			true,
 			"WebGPU",
 			1.0f,
@@ -95,7 +101,7 @@ final class WebGpuDevice implements GpuDeviceBackend {
 			new DeviceFeatures(true, false, false, false, indirectEnabled, indirectEnabled, indirectEnabled, false),
 			Set.of(),
 			new HintsAndWorkarounds(false, false, false, false),
-			name.toLowerCase().contains("swiftshader") ? DeviceType.CPU : DeviceType.INTEGRATED
+			classifyDeviceType(vendor, name, arch)
 		);
 		current = this;
 		dummyUniform = (WebGpuBuffer) createBuffer(() -> "dummy uniform", GpuBuffer.USAGE_UNIFORM | GpuBuffer.USAGE_COPY_DST, 65536);
@@ -107,10 +113,41 @@ final class WebGpuDevice implements GpuDeviceBackend {
 		dummyCubeView = new WebGpuTextureView(cube, 0, 1);
 		dummySampler = new WebGpuSampler(AddressMode.CLAMP_TO_EDGE, AddressMode.CLAMP_TO_EDGE, FilterMode.NEAREST, FilterMode.NEAREST, 1, OptionalDouble.empty());
 		encoder = new WebGpuCommandEncoder(this);
-		System.out.println("[26.3-web] webgpu: device up - " + info.name() + " (" + info.vendorName() + "), uniform align " + uniformAlignment
+		System.out.println("[26.3-web] webgpu: device up - " + info.name() + " (" + info.vendorName() + ", " + info.type() + "), uniform align " + uniformAlignment
 			+ ", max texture " + maxTex + ", max buffer " + (maxAlloc >> 20) + "MB, indirect "
-			+ (!indirectEnabled ? "off" : (useNativeIndirect ? "native" : "core"))
+			+ (!indirectEnabled ? "off" : (useMultiDrawIndirect ? "mdi" : (useNativeIndirect ? "native" : "core")))
 			+ ", WGSL pipelines in bundle: " + (m == null ? 0 : m.getAsJsonObject("pipelines").size()));
+	}
+
+	private static DeviceType classifyDeviceType(String vendor, String name, String arch) {
+		String v = vendor == null ? "" : vendor.toLowerCase();
+		String d = (v + " " + (name == null ? "" : name) + " " + (arch == null ? "" : arch)).toLowerCase();
+		if (d.contains("swiftshader") || d.contains("llvmpipe") || d.contains("software")
+			|| d.contains("microsoft basic render") || d.contains("warp")) {
+			return DeviceType.CPU;
+		}
+		if (v.equals("nvidia") || d.contains("nvidia") || d.contains("geforce") || d.contains("rtx") || d.contains("gtx")
+			|| d.contains("quadro") || d.contains("tesla") || d.contains("titan")
+			|| d.contains("radeon rx") || d.contains("radeon pro") || d.contains("firepro")
+			|| d.contains("arc a") || d.contains("arc b") || d.contains("xe-hpg") || d.contains("battlemage") || d.contains("alchemist")) {
+			return DeviceType.DISCRETE;
+		}
+		if (v.equals("intel") || v.equals("apple") || v.equals("arm") || v.equals("qualcomm")
+			|| d.contains("intel") || d.contains("apple") || d.contains("uhd") || d.contains("iris")
+			|| d.contains("integrated") || d.contains("mali") || d.contains("adreno") || d.contains("powervr")
+			|| d.contains("radeon(tm) graphics") || d.contains("vega")) {
+			return DeviceType.INTEGRATED;
+		}
+		if (v.equals("amd") || d.contains("amd") || d.contains("radeon")) {
+			return DeviceType.DISCRETE;
+		}
+		return DeviceType.INTEGRATED;
+	}
+
+	void flushPendingClears() {
+		if (encoder != null) {
+			encoder.flushPendingClears();
+		}
 	}
 
 	private static boolean manifestLoaded;
@@ -180,9 +217,19 @@ final class WebGpuDevice implements GpuDeviceBackend {
 	public GpuBuffer createBuffer(@Nullable Supplier<String> label, int usage, long size) {
 		int bytes = (int) Math.min(Math.max(4, size), Integer.MAX_VALUE);
 		bytes = (usage & GpuBuffer.USAGE_UNIFORM) != 0 ? (bytes + 15) & ~15 : (bytes + 3) & ~3;
-		JSObject handle = WebGpuNatives.createBuffer(bytes, bufUsage(usage), label == null ? "" : label.get());
-		boolean mirrored = (usage & (GpuBuffer.USAGE_COPY_SRC | GpuBuffer.USAGE_MAP_READ | GpuBuffer.USAGE_INDIRECT_PARAMETERS)) != 0;
-		WebGpuBuffer buf = new WebGpuBuffer(usage, size, handle, true, mirrored && !MemoryUtil.LINEAR ? new byte[bytes] : null);
+		boolean isIndirect = (usage & GpuBuffer.USAGE_INDIRECT_PARAMETERS) != 0;
+		boolean isVertexOrIndex = (usage & (GpuBuffer.USAGE_VERTEX | GpuBuffer.USAGE_INDEX)) != 0;
+		boolean cpuOnlyIndirect = isIndirect && !useNativeIndirect
+			&& (usage & (GpuBuffer.USAGE_VERTEX | GpuBuffer.USAGE_INDEX | GpuBuffer.USAGE_UNIFORM | GpuBuffer.USAGE_UNIFORM_TEXEL_BUFFER)) == 0;
+		boolean mirrorMapWrite = (usage & GpuBuffer.USAGE_MAP_WRITE) != 0 && !isIndirect && bytes <= (8 << 20);
+		boolean mirrorCopySrc = (usage & GpuBuffer.USAGE_COPY_SRC) != 0 && !isVertexOrIndex;
+		boolean mirrored = cpuOnlyIndirect
+			|| (usage & GpuBuffer.USAGE_MAP_READ) != 0
+			|| mirrorCopySrc
+			|| mirrorMapWrite;
+		JSObject handle = cpuOnlyIndirect ? null : WebGpuNatives.createBuffer(bytes, bufUsage(usage), label == null ? "" : label.get());
+		boolean coalesceWrites = handle != null && mirrorMapWrite;
+		WebGpuBuffer buf = new WebGpuBuffer(usage, size, handle, true, mirrored && !MemoryUtil.LINEAR ? new byte[bytes] : null, coalesceWrites);
 		if (mirrored && MemoryUtil.LINEAR) {
 			buf.cpu = MemoryUtil.nmemCalloc(bytes, 1);
 		}
@@ -200,7 +247,9 @@ final class WebGpuDevice implements GpuDeviceBackend {
 			} else if (buf.shadow != null) {
 				MemoryUtil.copyOut(addr, buf.shadow, 0, len);
 			}
-			WebGpuNatives.writeBufferMem(buf.handle, 0, (int) addr, len);
+			if (buf.handle != null) {
+				WebGpuNatives.writeBufferMem(buf.handle, 0, (int) addr, len);
+			}
 			return buf;
 		}
 		byte[] bytes = new byte[(len + 3) & ~3];
@@ -210,7 +259,9 @@ final class WebGpuDevice implements GpuDeviceBackend {
 		} else if (buf.shadow != null) {
 			System.arraycopy(bytes, 0, buf.shadow, 0, len);
 		}
-		WebGpuNatives.writeBuffer(buf.handle, 0, toJs(bytes, 0, bytes.length));
+		if (buf.handle != null) {
+			WebGpuNatives.writeBuffer(buf.handle, 0, toJs(bytes, 0, bytes.length));
+		}
 		return buf;
 	}
 
@@ -361,12 +412,85 @@ final class WebGpuDevice implements GpuDeviceBackend {
 		}
 	}
 
+	static boolean prepareMapWrite(WebGpuBuffer buf, int start, int end) {
+		if (end <= start || buf.handle == null) {
+			return false;
+		}
+		WebGpuCommandEncoder enc = current == null ? null : current.encoder;
+		if (enc == null) {
+			return false;
+		}
+		int frame = enc.frameIndex;
+		if (buf.stagedFrame == frame) {
+			return true;
+		}
+		boolean alreadyReadThisFrame = buf.lastReadFrame == frame;
+		boolean overlap = buf.overlapsDirty(start, end);
+		if ((alreadyReadThisFrame && (!buf.isDirty() || overlap)) || (enc.frameHasGpuWork() && overlap)) {
+			if (buf.isDirty()) {
+				buf.flushDirtyNow();
+			}
+			buf.stagedFrame = frame;
+			return true;
+		}
+		return false;
+	}
+
+	static void finishMapWrite(WebGpuBuffer buf, int start, int end, boolean stage) {
+		if (end <= start || buf.handle == null) {
+			return;
+		}
+		WebGpuCommandEncoder enc = current == null ? null : current.encoder;
+		int len = end - start;
+		if (stage) {
+			if (buf.cpu != 0) {
+				if (enc != null && !enc.passOpen() && buf.owned) {
+					enc.stagedWriteLinear(buf, start, buf.cpu + start, len);
+				} else {
+					WebGpuNatives.writeBufferMem(buf.handle, start, (int) (buf.cpu + start), len);
+				}
+			} else if (buf.shadow != null) {
+				if (enc != null && !enc.passOpen() && buf.owned) {
+					enc.stagedWrite(buf, start, buf.shadow, start, len);
+				} else {
+					WebGpuNatives.writeBuffer(buf.handle, start, toJs(buf.shadow, start, len));
+				}
+			}
+			return;
+		}
+		if (enc != null) {
+			enc.markDirty(buf, start, end);
+		} else if (buf.cpu != 0) {
+			WebGpuNatives.writeBufferMem(buf.handle, start, (int) (buf.cpu + start), len);
+		} else if (buf.shadow != null) {
+			WebGpuNatives.writeBuffer(buf.handle, start, toJs(buf.shadow, start, len));
+		}
+	}
+
 	static void upload(WebGpuBuffer buf, int offset, byte[] src, int srcOff, int len) {
 		if (len <= 0) {
 			return;
 		}
 		int start = offset & ~3;
 		int end = (offset + len + 3) & ~3;
+		if (buf.handle == null) {
+			if (buf.cpu != 0) {
+				MemoryUtil.copyIn(src, srcOff, buf.cpu + offset, len);
+			} else if (buf.shadow != null && !(src == buf.shadow && srcOff == offset)) {
+				System.arraycopy(src, srcOff, buf.shadow, offset, len);
+			}
+			return;
+		}
+		if (buf.coalesceWrites) {
+			boolean stage = prepareMapWrite(buf, start, end);
+			if (buf.cpu != 0) {
+				MemoryUtil.copyIn(src, srcOff, buf.cpu + offset, len);
+			} else if (buf.shadow != null && !(src == buf.shadow && srcOff == offset)) {
+				System.arraycopy(src, srcOff, buf.shadow, offset, len);
+			}
+			finishMapWrite(buf, start, end, stage);
+			return;
+		}
 		if (buf.cpu != 0) {
 			MemoryUtil.copyIn(src, srcOff, buf.cpu + offset, len);
 			pushLinear(buf, start, buf.cpu + start, end - start);
@@ -391,7 +515,7 @@ final class WebGpuDevice implements GpuDeviceBackend {
 		}
 		int n = end - start;
 		WebGpuCommandEncoder enc = current == null ? null : current.encoder;
-		if (enc != null && enc.frameHasDraws() && !enc.passOpen() && buf.owned) {
+		if (enc != null && enc.frameHasGpuWork() && !enc.passOpen() && buf.owned) {
 			enc.stagedWrite(buf, start, bytes, off, n);
 		} else {
 			WebGpuNatives.writeBuffer(buf.handle, start, toJs(bytes, off, n));
@@ -404,6 +528,28 @@ final class WebGpuDevice implements GpuDeviceBackend {
 		}
 		int start = offset & ~3;
 		int end = (offset + len + 3) & ~3;
+		if (buf.handle == null) {
+			if (buf.cpu != 0) {
+				if (addr != buf.cpu + offset) {
+					MemoryUtil.memCopy(addr, buf.cpu + offset, len);
+				}
+			} else if (buf.shadow != null) {
+				MemoryUtil.copyOut(addr, buf.shadow, offset, len);
+			}
+			return;
+		}
+		if (buf.coalesceWrites) {
+			boolean stage = prepareMapWrite(buf, start, end);
+			if (buf.cpu != 0) {
+				if (addr != buf.cpu + offset) {
+					MemoryUtil.memCopy(addr, buf.cpu + offset, len);
+				}
+			} else if (buf.shadow != null) {
+				MemoryUtil.copyOut(addr, buf.shadow, offset, len);
+			}
+			finishMapWrite(buf, start, end, stage);
+			return;
+		}
 		if (buf.cpu != 0) {
 			if (addr != buf.cpu + offset) {
 				MemoryUtil.memCopy(addr, buf.cpu + offset, len);
@@ -424,11 +570,11 @@ final class WebGpuDevice implements GpuDeviceBackend {
 	}
 
 	static void pushLinear(WebGpuBuffer buf, int start, long addr, int len) {
-		if (len <= 0) {
+		if (len <= 0 || buf.handle == null) {
 			return;
 		}
 		WebGpuCommandEncoder enc = current == null ? null : current.encoder;
-		if (enc != null && enc.frameHasDraws() && !enc.passOpen() && buf.owned) {
+		if (enc != null && enc.frameHasGpuWork() && !enc.passOpen() && buf.owned) {
 			enc.stagedWriteLinear(buf, start, addr, len);
 		} else {
 			WebGpuNatives.writeBufferMem(buf.handle, start, (int) addr, len);

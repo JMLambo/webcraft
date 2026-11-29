@@ -2,16 +2,18 @@
 # minecraft-web by chiikabu (https://github.com/chiikabu)
 """Pack the staged 26.3 WASM-GC game into single offline files that open from disk.
 
-Reads what target_teavm_263/javascript-wasm-gc serves (the page scripts, the linked client
-engine, the asset shards) and writes self-contained files that run from file:// with no server
-and no network (multiplayer still needs a relay or a ws:// server):
+Reads what site/ serves (the page scripts, the linked client engine, the asset shards)
+and writes self-contained files that run from file:// with no server and no network
+(multiplayer still needs a relay or a ws:// server):
 
   * two parallel XZ archives hold (1) the client WASM module (`p-wasm`) and (2) assets.bin,
     the asset index, the object pack (sounds, languages), small JSON catalogs, the TeaVM
     runtime, and large non-boot page scripts (`p-rest`); a tiny WASM xz decoder unpacks both
     in parallel across 2 inline Web Workers while overlapping WebAssembly.compile;
-  * `html` uses Base122-HTML (+14.29% UTF-8 overhead); `xhtml`, `xml`, and `svg` use
-    XML-UTF8-hybrid (+17.77% UTF-8 overhead, strictly XML 1.0 & expat-safe);
+  * `html` uses Base122-HTML (`--encoding b122`, default, +14.29% UTF-8 HTTP-safe overhead)
+    or Win1252-HTML (`--encoding win1252`, +1.18% overhead, `<meta charset="windows-1252">`
+    for ultra-compact `file://` HTML); `xhtml`, `xml`, and `svg` use XML-UTF8-hybrid
+    (+17.77% UTF-8 overhead, strictly XML 1.0 & expat-safe);
   * the server worker runs the same client module, started via WebWorkerTransport's embedded
     or shared-module path;
   * the chunk mesh worker starts from a blob: URL unpacked from `p-rest`.
@@ -55,6 +57,9 @@ from minecraft_xz import (
     container as xz_container,
     html85,
     unpack_container,
+    win1252_bytes_to_str,
+    win1252_html_decode,
+    win1252_html_encode,
     xml_utf8_decode,
     xml_utf8_encode,
 )
@@ -62,7 +67,7 @@ from build_xz_decoder import build as build_decoder
 from ogvp_v4 import encode_ogg_pack
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SRC = os.path.join(REPO, "target_teavm_263", "javascript-wasm-gc")
+SRC = os.path.join(REPO, "site")
 MC_OBJECTS = os.path.join(os.path.expanduser("~"), "AppData", "Roaming", ".minecraft", "assets", "objects")
 DEFAULT_ZIG = os.environ.get("ZIG", "")
 MESH_WORKER_SPAWN = 'new Worker(new URL("minecraft-web-mesh-worker.js", location.href))'
@@ -213,9 +218,10 @@ def object_pack(sounds_mode, use_ogvp=True, zig="zig"):
     languages = json.loads(text(os.path.join(SRC, "lang_index.json")))
     chunks, sha_map, offset = [], {}, 0
     for sha, (start, length) in served_map.items():
-        chunks.append(served[start:start + length])
-        sha_map[sha] = [offset, length]
-        offset += length
+        raw, _ = _opt_json(served[start:start + length])
+        chunks.append(raw)
+        sha_map[sha] = [offset, len(raw)]
+        offset += len(raw)
     missing = 0
     ogvp_paths = {}
     if sounds_mode != "none":
@@ -251,6 +257,7 @@ def object_pack(sounds_mode, use_ogvp=True, zig="zig"):
     languages["files"] = {name: sha for name, sha in languages["files"].items() if sha in sha_map}
     languages["languages"] = {name: info for name, info in languages["languages"].items()
                               if name == "en_us" or name in languages["files"]}
+    languages.pop("lazy", None)
     return b"".join(chunks), sha_map, sounds, languages, ogvp_meta, ogvp_audio, ogvp_wasm
 
 XML_PRELUDE = r"""(function () {
@@ -276,6 +283,23 @@ XML_PRELUDE = r"""(function () {
 
 BOOT = r""""use strict";
 (function () {
+	window.__minecraftProbeGlRenderer = function () {
+		try {
+			var cached = sessionStorage.getItem("minecraft-web.glRenderer");
+			if (cached !== null) { return cached; }
+		} catch (e) {}
+		var glName = "";
+		try {
+			var probeCanvas = document.createElement("canvas");
+			var probeGl = probeCanvas.getContext("webgl2", { powerPreference: "high-performance" });
+			var dbg = probeGl && probeGl.getExtension("WEBGL_debug_renderer_info");
+			glName = dbg ? String(probeGl.getParameter(dbg.UNMASKED_RENDERER_WEBGL)) : "";
+			var loseP = probeGl && probeGl.getExtension("WEBGL_lose_context");
+			if (loseP) { loseP.loseContext(); }
+		} catch (e) { glName = ""; }
+		try { sessionStorage.setItem("minecraft-web.glRenderer", glName); } catch (e) {}
+		return glName;
+	};
 	var earlyGpuWanted = true;
 	try {
 		var sp = new URLSearchParams(location.search);
@@ -283,78 +307,87 @@ BOOT = r""""use strict";
 		if (sessionStorage.getItem("minecraft-web.webgpuFailed")) { earlyGpuWanted = false; }
 		if (!sp.has("webgpu") && localStorage.getItem("minecraft.shaderpack.selected")) { earlyGpuWanted = false; }
 	} catch (e) {}
+	window.__minecraftEarlyWebGpu = null;
 	if (earlyGpuWanted && typeof navigator !== "undefined" && navigator.gpu && navigator.gpu.requestAdapter && !window.__minecraftWebGpuState) {
 		window.__minecraftWebGpuState = "probing";
 		var gpuT0 = performance.now();
-		window.__minecraftEarlyWebGpu = navigator.gpu.requestAdapter({ powerPreference: "high-performance" }).then(function (adapter) {
-			if (window.__minecraftWebGpuState !== "probing") { return null; }
-			if (!adapter) { window.__minecraftWebGpuState = "no adapter"; return null; }
-			var limits = {};
-			for (var k in adapter.limits) { limits[k] = adapter.limits[k]; }
-			window.__minecraftWebGpuLimits = limits;
-			window.__minecraftWebGpuAdapterInfo = adapter.info || {};
-			if (adapter.isFallbackAdapter) { window.__minecraftWebGpuState = "software fallback adapter"; return null; }
-			var info = window.__minecraftWebGpuAdapterInfo;
-			var gpuDesc = [info.vendor, info.architecture, info.device, info.description].filter(Boolean).join(" ");
-			var isDiscreteRe = /NVIDIA|GeForce|RTX|GTX|Quadro|Radeon\s*(RX|Pro)|Arc\s*A\d|Apple\s*M/i;
-			var isIntegratedRe = /Intel|UHD|HD Graphics|Iris|Radeon\(TM\) Graphics|Vega|Mali|Adreno/i;
-			var forceWebGpu = false;
-			try { var sp2 = new URLSearchParams(location.search); forceWebGpu = sp2.get("webgpu") === "1"; } catch (e) {}
-			if (!forceWebGpu && gpuDesc && isIntegratedRe.test(gpuDesc) && !isDiscreteRe.test(gpuDesc)) {
-				try {
-					var probeCanvas = document.createElement("canvas");
-					var probeGl = probeCanvas.getContext("webgl2", { powerPreference: "high-performance" });
-					var dbg = probeGl && probeGl.getExtension("WEBGL_debug_renderer_info");
-					var glName = dbg ? String(probeGl.getParameter(dbg.UNMASKED_RENDERER_WEBGL)) : "";
-					var loseP = probeGl && probeGl.getExtension("WEBGL_lose_context");
-					if (loseP) { loseP.loseContext(); }
-					if (glName && isDiscreteRe.test(glName)) {
-						console.info("[26.3-gpu] WebGPU selected integrated GPU (" + gpuDesc + ") while discrete GPU (" + glName + ") is available via WebGL2; preferring discrete GPU");
-						window.__minecraftWebGpuState = "discrete-webgl2-preferred: " + glName;
-						return null;
+		window.__minecraftEarlyWebGpu = new Promise(function (resolve) {
+			setTimeout(function () {
+				if (window.__minecraftWebGpuState !== "probing") { resolve(null); return; }
+				navigator.gpu.requestAdapter({ powerPreference: "high-performance" }).then(function (adapter) {
+					if (window.__minecraftWebGpuState !== "probing") { return null; }
+					if (!adapter) { window.__minecraftWebGpuState = "no adapter"; return null; }
+					var limits = {};
+					if (adapter.limits) {
+						for (var k in adapter.limits) { limits[k] = adapter.limits[k]; }
 					}
-				} catch (e) {}
-			}
-			var desc = {};
-			var reqFeatures = [];
-			var wantFeatures = ["indirect-first-instance", "timestamp-query", "float32-filterable", "depth-clip-control", "bgra8unorm-storage"];
-			if (adapter.features && typeof adapter.features.has === "function") {
-				for (var fi = 0; fi < wantFeatures.length; fi++) {
-					if (adapter.features.has(wantFeatures[fi])) { reqFeatures.push(wantFeatures[fi]); }
-				}
-			}
-			if (reqFeatures.length) { desc.requiredFeatures = reqFeatures; }
-			var reqLimits = {}, hasLimits = false;
-			var desired = {
-				maxBufferSize: 536870912, maxStorageBufferBindingSize: 268435456,
-				maxTextureDimension2D: 16384, maxUniformBufferBindingSize: 262144,
-				maxComputeWorkgroupStorageSize: 32768, maxComputeInvocationsPerWorkgroup: 1024,
-				maxColorAttachmentBytesPerSample: 64
-			};
-			if (adapter.limits) {
-				for (var lk in desired) {
-					var av = adapter.limits[lk];
-					if (typeof av === "number" && isFinite(av) && av > 0) {
-						reqLimits[lk] = Math.min(desired[lk], av);
-						hasLimits = true;
+					window.__minecraftWebGpuLimits = limits;
+					window.__minecraftWebGpuAdapterInfo = adapter.info || {};
+					if (adapter.isFallbackAdapter) { window.__minecraftWebGpuState = "software fallback adapter"; return null; }
+					var info = window.__minecraftWebGpuAdapterInfo;
+					var gpuDesc = [info.vendor, info.architecture, info.device, info.description].filter(Boolean).join(" ");
+					var isDiscreteRe = /NVIDIA|GeForce|RTX|GTX|Quadro|Radeon\s*(RX|Pro)|Arc\s*A\d|Apple\s*M/i;
+					var isIntegratedRe = /Intel|UHD|HD Graphics|Iris|Radeon\(TM\) Graphics|Vega|Mali|Adreno/i;
+					var forceWebGpu = false;
+					try { var sp2 = new URLSearchParams(location.search); forceWebGpu = sp2.get("webgpu") === "1"; } catch (e) {}
+					if (!forceWebGpu && gpuDesc && isIntegratedRe.test(gpuDesc) && !isDiscreteRe.test(gpuDesc)) {
+						try {
+							var glName = window.__minecraftProbeGlRenderer();
+							if (glName && isDiscreteRe.test(glName)) {
+								console.info("[26.3-gpu] WebGPU selected integrated GPU (" + gpuDesc + ") while discrete GPU (" + glName + ") is available via WebGL2; preferring discrete GPU");
+								window.__minecraftWebGpuState = "discrete-webgl2-preferred: " + glName;
+								return null;
+							}
+						} catch (e) {}
 					}
-				}
-			}
-			if (hasLimits) { desc.requiredLimits = reqLimits; }
-			return adapter.requestDevice(desc).catch(function () { return adapter.requestDevice(); }).then(function (device) {
-				if (window.__minecraftWebGpuState !== "probing") { try { device.destroy(); } catch (e) {} return null; }
-				window.__minecraftWebGpuDevice = device;
-				window.__minecraftWebGpuState = "ready";
-				window.__minecraftWebGpuProbeMs = Math.round(performance.now() - gpuT0);
-				device.lost.then(function (info) { window.__minecraftWebGpuState = "lost: " + info.reason; });
-				return { adapter: adapter, device: device, info: window.__minecraftWebGpuAdapterInfo };
-			});
-		}).catch(function (e) {
-			if (window.__minecraftWebGpuState === "probing") { window.__minecraftWebGpuState = "error: " + e; }
-			return null;
+					var desc = {};
+					var reqFeatures = [];
+					var wantFeatures = [
+						"indirect-first-instance", "chromium-experimental-multi-draw-indirect",
+						"timestamp-query", "float32-filterable", "float32-blendable",
+						"depth-clip-control", "depth32float-stencil8", "rg11b10ufloat-renderable",
+						"texture-formats-tier1", "bgra8unorm-storage"
+					];
+					if (adapter.features && typeof adapter.features.has === "function") {
+						for (var fi = 0; fi < wantFeatures.length; fi++) {
+							if (adapter.features.has(wantFeatures[fi])) { reqFeatures.push(wantFeatures[fi]); }
+						}
+					}
+					if (reqFeatures.length) { desc.requiredFeatures = reqFeatures; }
+					var reqLimits = {}, hasLimits = false;
+					var desired = {
+						maxBufferSize: 536870912, maxStorageBufferBindingSize: 268435456,
+						maxTextureDimension2D: 16384, maxUniformBufferBindingSize: 262144,
+						maxComputeWorkgroupStorageSize: 32768, maxComputeInvocationsPerWorkgroup: 1024,
+						maxColorAttachmentBytesPerSample: 64, maxDynamicUniformBuffersPerPipelineLayout: 64,
+						maxSampledTexturesPerShaderStage: 64, maxInterStageShaderVariables: 32
+					};
+					if (adapter.limits) {
+						for (var lk in desired) {
+							var av = adapter.limits[lk];
+							if (typeof av === "number" && isFinite(av) && av > 0) {
+								reqLimits[lk] = Math.min(desired[lk], av);
+								hasLimits = true;
+							}
+						}
+					}
+					if (hasLimits) { desc.requiredLimits = reqLimits; }
+					return adapter.requestDevice(desc).catch(function () { return adapter.requestDevice(); }).then(function (device) {
+						if (window.__minecraftWebGpuState !== "probing") { try { device.destroy(); } catch (e) {} return null; }
+						window.__minecraftWebGpuDevice = device;
+						window.__minecraftWebGpuState = "ready";
+						window.__minecraftWebGpuProbeMs = Math.round(performance.now() - gpuT0);
+						if (device.lost && typeof device.lost.then === "function") {
+							device.lost.then(function (info) { window.__minecraftWebGpuState = "lost: " + (info ? info.reason : "unknown"); });
+						}
+						return { adapter: adapter, device: device, info: window.__minecraftWebGpuAdapterInfo };
+					});
+				}).catch(function (e) {
+					if (window.__minecraftWebGpuState === "probing") { window.__minecraftWebGpuState = "error: " + e; }
+					return null;
+				}).then(resolve);
+			}, 0);
 		});
-	} else {
-		window.__minecraftEarlyWebGpu = null;
 	}
 })();
 (function () {
@@ -388,6 +421,17 @@ BOOT = r""""use strict";
 	var WEAK_GPU_PIXEL_BUDGET = 921600;
 	var WEAK_GPU_RE = /Intel.*\b(U?HD|Iris\(R\) Graphics [56]|GMA)\b|Intel\(R\) Graphics\b|Mesa Intel|Mali|PowerVR|Adreno \(TM\) ([1-5]\d\d|61\d)|Panfrost|Freedreno|Turnip|virgl|V3D|AMD.*(Stoney|Radeon\(TM\) R[2-5]|Vega [1-3]|610M)|SwiftShader|llvmpipe/i;
 	var forcedScale = parseFloat((/[?&]scale=([0-9.]+)/.exec(location.search) || [])[1]);
+	// ?renderscale=0.5 .. 1: the 3D scene is drawn at that fraction of the canvas and stretched, the interface is not
+	var sceneScale = parseFloat((/[?&]renderscale=([0-9.]+)/.exec(location.search) || [])[1]);
+	if (!(sceneScale >= 0.5 && sceneScale < 1)) { sceneScale = 1; }
+	// A weak GPU with a pack selected draws the scene at the pixel count the old whole-canvas 0.5 gave, keeping the interface sharp.
+	window.__minecraftWebSceneScale = function () {
+		if (sceneScale < 1) { return sceneScale; }
+		if (forcedScale >= 0.25 || !isWeakGpu() || !shaderPackSelected()) { return 1; }
+		var c = document.getElementById("game_frame");
+		var r = c ? window.__minecraftWebPixelRatio(c) : 1;
+		return r > 0.5 ? Math.max(0.5, 0.5 / r) : 1;
+	};
 	// Same as index.html: laptops with weak integrated GPUs stay within WEAK_GPU_PIXEL_BUDGET (~720p)
 	// and avoid HiDPI over-rendering. Avoid blocking cold unpack with a throwaway WebGL2 context.
 	var weakGpu = null;
@@ -395,8 +439,16 @@ BOOT = r""""use strict";
 	function isWeakGpu() {
 		if (weakGpu !== null) { return weakGpu; }
 		try {
+			var cachedWeak = sessionStorage.getItem("minecraft-web.weakGpu");
+			if (cachedWeak === "1" || cachedWeak === "0") {
+				weakGpu = cachedWeak === "1";
+				return weakGpu;
+			}
+		} catch (e) {}
+		try {
 			if (typeof navigator !== "undefined" && (/\bCrOS\b/.test(navigator.userAgent || "") || (navigator.deviceMemory > 0 && navigator.deviceMemory <= 4))) {
 				weakGpu = true;
+				try { sessionStorage.setItem("minecraft-web.weakGpu", "1"); } catch (e2) {}
 				return weakGpu;
 			}
 			var gpuInfo = window.__minecraftWebGpuAdapterInfo;
@@ -404,17 +456,14 @@ BOOT = r""""use strict";
 				var desc = [gpuInfo.vendor, gpuInfo.architecture, gpuInfo.device, gpuInfo.description].filter(Boolean).join(" ");
 				if (desc) {
 					weakGpu = WEAK_GPU_RE.test(desc);
+					try { sessionStorage.setItem("minecraft-web.weakGpu", weakGpu ? "1" : "0"); } catch (e2) {}
 					return weakGpu;
 				}
 			}
 			if (!glProbeReady) { return false; }
-			weakGpu = false;
-			var gl = document.createElement("canvas").getContext("webgl2", { powerPreference: "high-performance" });
-			var ext = gl && gl.getExtension("WEBGL_debug_renderer_info");
-			var name = ext ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : "";
+			var name = window.__minecraftProbeGlRenderer ? window.__minecraftProbeGlRenderer() : "";
 			weakGpu = WEAK_GPU_RE.test(name);
-			var lose = gl && gl.getExtension("WEBGL_lose_context");
-			if (lose) { lose.loseContext(); }
+			try { sessionStorage.setItem("minecraft-web.weakGpu", weakGpu ? "1" : "0"); } catch (e2) {}
 		} catch (e) { weakGpu = false; }
 		return !!weakGpu;
 	}
@@ -439,9 +488,6 @@ BOOT = r""""use strict";
 				r = Math.min(r, Math.max(0.65, Math.sqrt(WEAK_GPU_PIXEL_BUDGET / css)));
 			}
 		}
-		// Shader packs draw several full-screen passes per frame, so a weak GPU is fill-rate
-		// bound: render at half resolution (a quarter of the pixels) while a pack is selected.
-		if (shaderPackSelected() && weak) { r = Math.min(r, 0.5); }
 		return r;
 	};
 	function fitCanvas() {
@@ -466,6 +512,110 @@ BOOT = r""""use strict";
 	document.addEventListener("fullscreenchange", fitCanvas);
 	if (window.visualViewport) { window.visualViewport.addEventListener("resize", fitCanvas); }
 	fitCanvas();
+
+	var shaderWarmStarted = false;
+	function startShaderWarm(warmBytes) {
+		if (shaderWarmStarted || !warmBytes || !warmBytes.length) { return; }
+		if (/[?&]noshaderwarm(?:[=&]|$)/.test(location.search)) { return; }
+		if (window.__minecraftWebGpuState === "ready") { return; }
+		if (typeof OffscreenCanvas === "undefined" || typeof Worker === "undefined") { return; }
+		shaderWarmStarted = true;
+		try {
+			var src = "onmessage = function (e) {\n"
+				+ "  var t0 = performance.now();\n"
+				+ "  try {\n"
+				+ "    var w = JSON.parse(new TextDecoder().decode(new Uint8Array(e.data.buf)));\n"
+				+ "    if (!w || w.v !== 1 || !w.programs || !w.programs.length) { postMessage({ n: 0 }); return; }\n"
+				+ "    var gl = new OffscreenCanvas(1, 1).getContext('webgl2', { alpha: false, antialias: false, depth: false, stencil: false, powerPreference: 'high-performance' });\n"
+				+ "    if (!gl) { postMessage({ n: 0 }); return; }\n"
+				+ "    (w.exts || []).forEach(function (x) { try { gl.getExtension(x); } catch (err) {} });\n"
+				+ "    var par = gl.getExtension('KHR_parallel_shader_compile');\n"
+				+ "    var sh = [];\n"
+				+ "    var shader = function (i, type) { if (!sh[i]) { var s = gl.createShader(type); gl.shaderSource(s, w.sources[i]); gl.compileShader(s); sh[i] = s; } return sh[i]; };\n"
+				+ "    var progs = w.programs.map(function (p) {\n"
+				+ "      var pr = gl.createProgram();\n"
+				+ "      gl.attachShader(pr, shader(p.vs, gl.VERTEX_SHADER)); gl.attachShader(pr, shader(p.fs, gl.FRAGMENT_SHADER));\n"
+				+ "      (p.attribs || []).forEach(function (a) { gl.bindAttribLocation(pr, a[0], a[1]); });\n"
+				+ "      if (p.tf) { gl.transformFeedbackVaryings(pr, p.tf[0], p.tf[1]); }\n"
+				+ "      gl.linkProgram(pr); return pr;\n"
+				+ "    });\n"
+				+ "    gl.flush();\n"
+				+ "    var next = 0;\n"
+				+ "    var poll = function () {\n"
+				+ "      if (par) {\n"
+				+ "        while (next < progs.length) {\n"
+				+ "          if (!gl.getProgramParameter(progs[next], 0x91B1)) { setTimeout(poll, 25); return; }\n"
+				+ "          next++;\n"
+				+ "        }\n"
+				+ "      }\n"
+				+ "      var ok = 0; for (var j = 0; j < progs.length; j++) { if (gl.getProgramParameter(progs[j], gl.LINK_STATUS)) { ok++; } }\n"
+				+ "      postMessage({ n: progs.length, ok: ok, id: w.id, ms: Math.round(performance.now() - t0) });\n"
+				+ "      var l = gl.getExtension('WEBGL_lose_context'); if (l) { l.loseContext(); }\n"
+				+ "    };\n"
+				+ "    if (par) { setTimeout(poll, 25); } else { poll(); }\n"
+				+ "  } catch (err) { postMessage({ n: 0, error: String(err) }); }\n"
+				+ "};\n";
+			var url = URL.createObjectURL(new Blob([src], { type: "text/javascript" }));
+			var worker = new Worker(url);
+			var finish = function () { try { worker.terminate(); } catch (e) {} URL.revokeObjectURL(url); };
+			worker.onmessage = function (e) {
+				var d = e.data || {};
+				window.__minecraftShaderWarm = { programs: d.n, linked: d.ok, workerMs: d.ms, doneAt: Math.round(performance.now()) };
+				finish();
+			};
+			worker.onerror = finish;
+			var copy = warmBytes.slice();
+			worker.postMessage({ buf: copy.buffer }, [copy.buffer]);
+		} catch (e) {}
+	}
+
+	function predecodePanorama(indexText, assetsBin) {
+		if (typeof createImageBitmap !== "function" || !indexText || !assetsBin || !assetsBin.byteLength) { return; }
+		if (/[?&]nopanoramabitmap(?:[=&]|$)/.test(location.search)) { return; }
+		var suffixOrder = [1, 3, 5, 4, 0, 2];
+		var prefix = '"assets/minecraft/textures/gui/title/background/panorama_';
+		var promises = new Array(6);
+		var opts = { imageOrientation: "flipY", premultiplyAlpha: "none", colorSpaceConversion: "none" };
+		for (var i = 0; i < 6; i++) {
+			var key = prefix + suffixOrder[i] + '.png"';
+			var at = indexText.indexOf(key);
+			if (at < 0) { return; }
+			var m = /^\s*:\s*\[\s*(\d+)\s*,\s*(\d+)\s*\]/.exec(indexText.slice(at + key.length, at + key.length + 48));
+			if (!m) { return; }
+			var off = parseInt(m[1], 10), len = parseInt(m[2], 10);
+			if (!(off >= 0 && len > 0 && off + len <= assetsBin.byteLength)) { return; }
+			var slice = assetsBin.subarray(off, off + len);
+			promises[i] = createImageBitmap(new Blob([slice], { type: "image/png" }), opts);
+		}
+		var state = { promise: null, bitmaps: null, width: 0, height: 0, ready: false, consumed: false };
+		state.promise = Promise.all(promises).then(function (bmps) {
+			if (!bmps || bmps.length !== 6) { return null; }
+			var w = bmps[0] ? (bmps[0].width | 0) : 0;
+			var h = bmps[0] ? (bmps[0].height | 0) : 0;
+			if (!(w > 0 && w === h)) {
+				for (var k = 0; k < bmps.length; k++) { try { if (bmps[k]) { bmps[k].close(); } } catch (e) {} }
+				return null;
+			}
+			for (var j = 1; j < 6; j++) {
+				if (!bmps[j] || (bmps[j].width | 0) !== w || (bmps[j].height | 0) !== h) {
+					for (var k2 = 0; k2 < bmps.length; k2++) { try { if (bmps[k2]) { bmps[k2].close(); } } catch (e) {} }
+					return null;
+				}
+			}
+			if (state.consumed) {
+				for (var k3 = 0; k3 < bmps.length; k3++) { try { if (bmps[k3]) { bmps[k3].close(); } } catch (e) {} }
+				return null;
+			}
+			state.bitmaps = bmps;
+			state.width = w;
+			state.height = h;
+			state.ready = true;
+			return bmps;
+		}, function () {
+			return null;
+		});
+		window.__minecraftPanoramaBitmaps = state;
+	}
 
 	function payload(id) {
 		var el = document.getElementById(id);
@@ -805,11 +955,31 @@ BOOT = r""""use strict";
 			window.__minecraftAssetsIndex = td.decode(rest.index);
 			// Own buffers: subarrays would pin the whole archive buffer for the session.
 			var assets = rest.assets.slice();
+			predecodePanorama(window.__minecraftAssetsIndex, assets);
 			var objects = rest.objects.slice();
 			var shaderPacks = rest.shaderpacks ? rest.shaderpacks.slice() : null;
+			var shaderWarm = rest.shader_warm ? rest.shader_warm.slice() : null;
 			var ogvpWasm = rest.ogvp_wasm ? rest.ogvp_wasm.slice() : null;
 			var ogvpMeta = rest.ogvp_meta ? rest.ogvp_meta.slice() : null;
 			rest = null;
+			var hasWgsl = window.__minecraftAssetsIndex.indexOf("assets/minecraft/shaders/wgsl/manifest.json") >= 0;
+			if (!hasWgsl) {
+				if (window.__minecraftWebGpuDevice) {
+					try { window.__minecraftWebGpuDevice.destroy(); } catch (e) {}
+					window.__minecraftWebGpuDevice = null;
+				}
+				window.__minecraftWebGpuState = "no wgsl";
+				window.__minecraftEarlyWebGpu = null;
+				startShaderWarm(shaderWarm);
+			} else if (!window.__minecraftEarlyWebGpu) {
+				startShaderWarm(shaderWarm);
+			} else if (shaderWarm) {
+				var warmForFallback = shaderWarm;
+				window.__minecraftEarlyWebGpu.then(function (res) {
+					if (!res) { startShaderWarm(warmForFallback); }
+				}, function () { startShaderWarm(warmForFallback); });
+			}
+			shaderWarm = null;
 			var ogvp = null;
 			var sfxEl = document.getElementById("p-sfx");
 			if (sfxEl && ogvpWasm && ogvpMeta) {
@@ -880,6 +1050,7 @@ def shader_pack_bundle(folder):
         data = read(os.path.join(folder, entry["file"]))
         if data[:2] != b"PK":
             raise ValueError("%s is not a zip" % entry["file"])
+        data, _ = _opt_zip(data)
         spans.append({"file": entry["file"], "offset": len(blob), "size": len(data)})
         blob += data
     return bytes(blob), spans
@@ -918,10 +1089,19 @@ def _decode_payload_text(body, enc):
         return base122_html_decode(body)
     if enc == "xutf":
         return xml_utf8_decode(body)
+    if enc == "win1252":
+        return win1252_html_decode(body)
     if enc == "h85":
         cleaned = re.sub(r"[\t\n\f\r ]+", "", body)
         return base64.b85decode(cleaned.replace(".", "<"))
     raise ValueError("unknown payload encoding: %s" % enc)
+
+def _read_bundle_text(path):
+    raw = read(path)
+    head = raw[:2048].lower()
+    if b'charset="windows-1252"' in head or b"charset=windows-1252" in head:
+        return win1252_bytes_to_str(raw)
+    return raw.decode("utf-8")
 
 def _check_container_header(packed, label):
     if len(packed) < 16 or packed[:8] not in (b"MCXC001\x00", b"MCGC001\x00"):
@@ -937,7 +1117,7 @@ def load_prebuilt_decoder(path):
     raw = read(path)
     if raw[:4] == b"\x00asm":
         return raw
-    doc = raw.decode("utf-8")
+    doc = _read_bundle_text(path)
     loader_b64 = _extract_script_payload(doc, "p-loader")
     wasm = base64.b64decode(loader_b64)
     if wasm[:4] != b"\x00asm":
@@ -948,7 +1128,7 @@ def load_archive_from_bundle(path, verify_archive=False):
     """Reuse the verified XZ archive(s) + WASM XZ decoder from an existing offline bundle (<2s rebuild)."""
     started = time.time()
     _check_index_html()
-    doc = text(path)
+    doc = _read_bundle_text(path)
     loader_b64 = _extract_script_payload(doc, "p-loader")
     loader_wasm = base64.b64decode(loader_b64)
     if loader_wasm[:4] != b"\x00asm":
@@ -1040,6 +1220,30 @@ def build_archive(sounds_mode, xz_preset, xz_extreme, zig, shaderpacks_dir=None,
 
     raw_assets = gzip.decompress(read(os.path.join(SRC, "assets.bin.gz")))
     raw_index = gzip.decompress(read(os.path.join(SRC, "assets_index.json.gz")))
+    lazy_path = os.path.join(SRC, "lazy_assets.json")
+    if os.path.isfile(lazy_path):
+        lazy_map = json.loads(text(lazy_path))
+        if lazy_map:
+            idx_obj = json.loads(raw_index.decode("utf-8"))
+            extra = []
+            cursor = len(raw_assets)
+            for asset_path, sha in sorted(lazy_map.items()):
+                if asset_path in idx_obj:
+                    continue
+                obj_path = os.path.join(SRC, "objects", sha[:2], sha)
+                if not os.path.isfile(obj_path):
+                    obj_path = os.path.join(MC_OBJECTS, sha[:2], sha)
+                if not os.path.isfile(obj_path):
+                    raise FileNotFoundError("lazy asset %s (%s) missing from %s" % (asset_path, sha, SRC))
+                blob = read(obj_path)
+                if hashlib.sha1(blob).hexdigest() != sha:
+                    raise ValueError("lazy asset %s does not match its hash" % obj_path)
+                idx_obj[asset_path] = [cursor, len(blob)]
+                extra.append(blob)
+                cursor += len(blob)
+            if extra:
+                raw_assets = raw_assets + b"".join(extra)
+                raw_index = json.dumps(idx_obj, sort_keys=True, separators=(",", ":")).encode("utf-8")
     assets, index, opt_counts = optimize_assets_bundle(raw_assets, raw_index)
     print("[%s] OPT pre-unpack: assets %.1f MB -> %.1f MB (nbt=%d, zip=%d, png=%d, json=%d)" % (
         sounds_mode, len(raw_assets) / 1e6, len(assets) / 1e6,
@@ -1048,12 +1252,13 @@ def build_archive(sounds_mode, xz_preset, xz_extreme, zig, shaderpacks_dir=None,
     objects, sha_map, sounds, languages, ogvp_meta, ogvp_audio, ogvp_wasm = object_pack(
         sounds_mode, use_ogvp=use_ogvp, zig=zig)
     version = json.loads(text(os.path.join(SRC, "version.json")))["id"]
+    pipelines_path = os.path.join(SRC, "pipelines.json")
     files = {
         "sounds_index.json": json.dumps(sounds, separators=(",", ":")),
         "lang_index.json": json.dumps(languages, separators=(",", ":")),
         "version.json": text(os.path.join(SRC, "version.json")),
         "sounds.json": "{}" if sounds_mode == "none" else text(os.path.join(SRC, "sounds.json")),
-        "pipelines.json": text(os.path.join(SRC, "pipelines.json")),
+        "pipelines.json": text(pipelines_path) if os.path.isfile(pipelines_path) else "[]",
     }
     meta = {"version": version, "files": files, "objects": sha_map, "sounds": sounds_mode,
             "wasmSha256": sha256(wasm), "runtimeSha256": sha256(runtime), "assetsSha256": sha256(assets),
@@ -1073,6 +1278,10 @@ def build_archive(sounds_mode, xz_preset, xz_extreme, zig, shaderpacks_dir=None,
         "assets": assets,
         "objects": objects,
     }
+    shader_warm_path = os.path.join(SRC, "shader-warm.json")
+    if os.path.isfile(shader_warm_path):
+        sw_bytes, _ = _opt_json(read(shader_warm_path))
+        rest_entries["shader_warm"] = sw_bytes
     if ogvp_meta and ogvp_wasm:
         rest_entries["ogvp_wasm"] = ogvp_wasm
         rest_entries["ogvp_meta"] = ogvp_meta
@@ -1098,6 +1307,7 @@ def build_archive(sounds_mode, xz_preset, xz_extreme, zig, shaderpacks_dir=None,
     unpacked_rest = unpack_container(rest_packed)
     if unpacked_wasm["wasm"] != wasm or unpacked_rest["assets"] != assets or unpacked_rest["objects"] != objects \
             or (pack_spans and unpacked_rest["shaderpacks"] != packs) \
+            or ("shader_warm" in rest_entries and unpacked_rest["shader_warm"] != rest_entries["shader_warm"]) \
             or (ogvp_meta and (unpacked_rest["ogvp_meta"] != ogvp_meta or unpacked_rest["ogvp_wasm"] != ogvp_wasm)):
         raise ValueError("archive round trip failed")
     for entry_key, _ in PACKED_SCRIPTS:
@@ -1123,10 +1333,12 @@ def build_archive(sounds_mode, xz_preset, xz_extreme, zig, shaderpacks_dir=None,
 
 def page_parts():
     mesh = text(os.path.join(SRC, "minecraft-web-mesh.js"))
-    if mesh.count(MESH_WORKER_SPAWN) != 1:
+    mesh_re = re.compile(r'new Worker\(\s*new URL\(\s*["\']minecraft-web-mesh-worker\.js["\']\s*,\s*location\.href\s*\)\s*\)')
+    mesh, mesh_subs = mesh_re.subn(
+        'new Worker(window.__minecraftWebMeshWorkerUrl || new URL("minecraft-web-mesh-worker.js", location.href))',
+        mesh)
+    if mesh_subs != 1:
         raise ValueError("minecraft-web-mesh.js no longer spawns its worker the expected way")
-    mesh = mesh.replace(MESH_WORKER_SPAWN,
-                        'new Worker(window.__minecraftWebMeshWorkerUrl || new URL("minecraft-web-mesh-worker.js", location.href))')
     scripts = [("minecraft_xz_loader.js", text(os.path.join(REPO, "scripts", "minecraft_xz_loader.js")))]
     for name in PAGE_SCRIPTS:
         scripts.append((name, mesh if name == "minecraft-web-mesh.js" else text(os.path.join(SRC, name))))
@@ -1145,34 +1357,56 @@ def html_raw(source, name):
         raise ValueError("%s cannot be inlined into HTML: contains </script or <!--" % name)
     return source
 
+def _js_escape_non_ascii(source):
+    def repl(m):
+        cp = ord(m.group(0))
+        if cp <= 0xFFFF:
+            return "\\u%04x" % cp
+        cp -= 0x10000
+        return "\\u%04x\\u%04x" % (0xD800 + (cp >> 10), 0xDC00 + (cp & 0x3FF))
+    return re.sub(r"[^\x00-\x7f]", repl, source)
+
 def cdata(source):
     return "<![CDATA[" + source.replace("]]>", "]]]]><![CDATA[>") + "]]>"
 
-def _encode_stream(archive, key, fmt):
-    enc = "b122" if fmt == "html" else "xutf"
+def _encode_stream(archive, key, fmt, html_encoding="b122"):
+    enc = html_encoding if fmt == "html" else "xutf"
     cache_field = "%s_%s" % (key, enc)
     if cache_field in archive:
         return archive[cache_field], enc
     raw = archive[key + "_packed"]
-    encoded = base122_html_encode(raw) if enc == "b122" else xml_utf8_encode(raw)
+    if enc == "b122":
+        encoded = base122_html_encode(raw)
+    elif enc == "win1252":
+        encoded = win1252_html_encode(raw)
+    else:
+        encoded = xml_utf8_encode(raw)
     archive[cache_field] = encoded
     return encoded, enc
 
-def render(fmt, parts, archive, variant):
+def render(fmt, parts, archive, variant, html_encoding="b122"):
     xml = fmt != "html"
+    use_win1252 = (fmt == "html" and html_encoding == "win1252")
     wasm_sha = archive["meta"]["wasmSha256"]
     rest_sha = sha256(archive["rest_packed"])[:16] if "rest_packed" in archive else ""
     build_tag = "%s offline, engine %s, %s" % (archive["version"], wasm_sha[:12], variant)
     cache_key = "%s_%s_%s" % (wasm_sha[:32], rest_sha, variant) if rest_sha else "%s_%s" % (wasm_sha, variant)
 
     def script(source, name, attrs=""):
+        if use_win1252:
+            source = _js_escape_non_ascii(source)
         body = cdata("\n" + source + "\n") if xml else "\n" + html_raw(source, name) + "\n"
         return "<script%s>%s</script>" % (attrs, body)
 
     def data(sid, payload, enc=None):
+        enc_attr = (' data-enc="%s"' % enc) if enc else ""
+        if isinstance(payload, (bytes, bytearray)):
+            if b"\x00" in payload or b"\x0d" in payload or re.search(rb"</script|<!--", payload, re.I):
+                raise ValueError("binary payload %s contains forbidden HTML sequence" % sid)
+            return (('<script type="application/octet-stream" id="%s"%s>' % (sid, enc_attr)).encode("ascii")
+                    + bytes(payload) + b"</script>")
         if re.search(r"</script|<!--", payload, re.I):
             raise ValueError("payload %s contains </script or <!--" % sid)
-        enc_attr = (' data-enc="%s"' % enc) if enc else ""
         if xml and enc == "xutf":
             if "<" in payload or "&" in payload or "]]>" in payload:
                 raise ValueError("xutf payload %s contains forbidden XML sequence" % sid)
@@ -1184,9 +1418,12 @@ def render(fmt, parts, archive, variant):
     css = parts["css"]
     if "</style" in css:
         raise ValueError("minecraft-web.css contains </style")
+    if use_win1252:
+        css = re.sub(r"[^\x00-\x7f]", lambda m: "\\%x " % ord(m.group(0)), css)
     style = "<style>%s</style>" % (("/*" + cdata("*/\n" + css + "\n/*") + "*/") if xml else "\n" + css + "\n")
+    charset = "windows-1252" if use_win1252 else "UTF-8"
     head = [
-        '<meta charset="UTF-8" />',
+        '<meta charset="%s" />' % charset,
         '<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover" />',
         '<title>Minecraft</title>',
         '<meta name="author" content="chiikabu (github.com/chiikabu)" />',
@@ -1214,18 +1451,31 @@ def render(fmt, parts, archive, variant):
         data("p-loader", archive["loader"]),
     ]
     if "wasm_packed" in archive and "rest_packed" in archive:
-        wasm_text, wasm_enc = _encode_stream(archive, "wasm", fmt)
-        rest_text, rest_enc = _encode_stream(archive, "rest", fmt)
+        wasm_text, wasm_enc = _encode_stream(archive, "wasm", fmt, html_encoding)
+        rest_text, rest_enc = _encode_stream(archive, "rest", fmt, html_encoding)
         body.append(data("p-wasm", wasm_text, wasm_enc))
         body.append(data("p-rest", rest_text, rest_enc))
         if archive.get("sfx_packed"):
-            sfx_text, sfx_enc = _encode_stream(archive, "sfx", fmt)
+            sfx_text, sfx_enc = _encode_stream(archive, "sfx", fmt, html_encoding)
             body.append(data("p-sfx", sfx_text, sfx_enc))
     else:
         body.append(data("p-xz", archive["xz"], archive.get("xz_enc", "h85")))
     body.append(script(BOOT, "boot"))
 
     html_attrs = 'lang="en" style="width:100%%;height:100%%;margin:0;background:%s;"' % BG
+    if use_win1252:
+        out_parts = [
+            ("<!DOCTYPE html>\n<html %s>\n<head>\n" % html_attrs).encode("ascii"),
+            ("\n".join(head)).encode("ascii"),
+            b"\n</head>\n<body>\n",
+        ]
+        for idx, item in enumerate(body):
+            if idx:
+                out_parts.append(b"\n")
+            out_parts.append(item if isinstance(item, bytes) else item.encode("ascii"))
+        out_parts.append(b"\n</body>\n</html>\n")
+        return b"".join(out_parts)
+
     page = "<head>\n%s\n</head>\n<body>\n%s\n</body>" % ("\n".join(head), "\n".join(body))
     if fmt == "html":
         return "<!DOCTYPE html>\n<html %s>\n%s\n</html>\n" % (html_attrs, page)
@@ -1253,12 +1503,14 @@ def check_xml(path):
 def main():
     global SRC
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--web", help="the staged site folder to pack (default: target_teavm_263/javascript-wasm-gc)")
+    parser.add_argument("--web", help="the staged site folder to pack (default: site)")
     parser.add_argument("--out-dir", default=os.path.join(REPO, "dist"))
     parser.add_argument("--out", metavar="FILE",
                         help="write a single output file to this exact path (requires one format and one variant)")
     parser.add_argument("--formats", nargs="+", choices=FORMATS, default=list(FORMATS))
     parser.add_argument("--variants", nargs="+", choices=sorted(VARIANTS), default=None)
+    parser.add_argument("--encoding", choices=("b122", "win1252"), default="b122",
+                        help="HTML payload encoding: b122 (UTF-8 HTTP-safe, default) or win1252 (ultra-compact +1.18%% file:// HTML)")
     parser.add_argument("--xz-preset", type=int, choices=range(0, 10), default=8)
     parser.add_argument("--no-xz-extreme", action="store_true")
     parser.add_argument("--no-ogvp", action="store_true",
@@ -1298,7 +1550,7 @@ def main():
         archive_iter = (
             (variant, build_archive(VARIANTS[variant], args.xz_preset, not args.no_xz_extreme, args.zig,
                                     args.shaderpacks, prebuilt_decoder=args.prebuilt_decoder,
-                                    use_ogvp=(not args.no_ogvp and not args.prebuilt_decoder)))
+                                    use_ogvp=(not args.no_ogvp)))
             for variant in variants
         )
 
@@ -1311,10 +1563,14 @@ def main():
         for fmt in args.formats:
             out = os.path.abspath(args.out) if args.out else os.path.join(
                 args.out_dir, "minecraft-%s-offline-%s.%s" % (archive["version"], variant, fmt))
-            document = render(fmt, parts, archive, variant)
+            document = render(fmt, parts, archive, variant, html_encoding=args.encoding)
             tmp = out + ".tmp"
-            with open(tmp, "w", encoding="utf-8", newline="\n") as handle:
-                handle.write(document)
+            if isinstance(document, bytes):
+                with open(tmp, "wb") as handle:
+                    handle.write(document)
+            else:
+                with open(tmp, "w", encoding="utf-8", newline="\n") as handle:
+                    handle.write(document)
             if fmt != "html":
                 check_xml(tmp)
             os.replace(tmp, out)

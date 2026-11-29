@@ -1,5 +1,6 @@
 # minecraft-web by chiikabu (https://github.com/chiikabu)
 import os
+import shutil
 import sys
 
 LIMIT = 7_000_000
@@ -490,6 +491,8 @@ def rewrite(path, out_path):
     targets = oversized(data, by_id)
     if not targets:
         print(path, "nothing over", LIMIT)
+        if os.path.abspath(path) != os.path.abspath(out_path):
+            shutil.copyfile(path, out_path)
         return False
     print(path, "splitting", targets)
     plans = {}

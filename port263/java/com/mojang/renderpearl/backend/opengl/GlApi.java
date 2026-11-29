@@ -12,6 +12,12 @@ public final class GlApi {
 	public static boolean hasFloatLinear() { throw new UnsupportedOperationException("browser GlApi only"); }
 	public static boolean hasParallelCompile() { throw new UnsupportedOperationException("browser GlApi only"); }
 	public static boolean glProgramDone(int program) { throw new UnsupportedOperationException("browser GlApi only"); }
+	public static boolean terrainMultiDrawAvailable() { throw new UnsupportedOperationException("browser GlApi only"); }
+	public static int sectionTableBinding() { throw new UnsupportedOperationException("browser GlApi only"); }
+	public static void markProgramSectionTableReady(int program) { throw new UnsupportedOperationException("browser GlApi only"); }
+	public static boolean terrainBatchReady(int program) { throw new UnsupportedOperationException("browser GlApi only"); }
+	public static int terrainBatchUnavailable() { throw new UnsupportedOperationException("browser GlApi only"); }
+	public static void uploadTerrainSectionRows(long address, int rows) { throw new UnsupportedOperationException("browser GlApi only"); }
 	public static boolean captureMode = false;
 	public static boolean zeroCopyUploads = false;
 	public static boolean legacyChurn = false;
@@ -81,6 +87,7 @@ public final class GlApi {
 	public static void glDeleteTextures(int texture) { throw new UnsupportedOperationException("browser GlApi only"); }
 	public static void glBindTexture(int target, int texture) { throw new UnsupportedOperationException("browser GlApi only"); }
 	public static void glActiveTexture(int texture) { throw new UnsupportedOperationException("browser GlApi only"); }
+	public static int activeTextureUnit() { throw new UnsupportedOperationException("browser GlApi only"); }
 	public static void glTexParameteri(int target, int pname, int param) { throw new UnsupportedOperationException("browser GlApi only"); }
 	public static void glTexParameterf(int target, int pname, float param) { throw new UnsupportedOperationException("browser GlApi only"); }
 	public static void glTexParameteriv(int target, int pname, int[] values) { throw new UnsupportedOperationException("browser GlApi only"); }
@@ -89,6 +96,7 @@ public final class GlApi {
 	public static void glCopyTexImage2D(int target, int level, int internalformat, int x, int y, int width, int height, int border) { throw new UnsupportedOperationException("browser GlApi only"); }
 	public static void glCopyTexSubImage2D(int target, int level, int xoffset, int yoffset, int x, int y, int width, int height) { throw new UnsupportedOperationException("browser GlApi only"); }
 	public static int glGetTexLevelParameteri(int target, int level, int pname) { throw new UnsupportedOperationException("browser GlApi only"); }
+	public static void glTexStorage2D(int target, int levels, int internalFormat, int width, int height) { throw new UnsupportedOperationException("browser GlApi only"); }
 	public static void glTexImage2D(int target, int level, int internalformat, int width, int height, int border, int format, int type, java.nio.ByteBuffer pixels) { throw new UnsupportedOperationException("browser GlApi only"); }
 	public static void glTexImage2D(int target, int level, int internalformat, int width, int height, int border, int format, int type, java.nio.IntBuffer pixels) { throw new UnsupportedOperationException("browser GlApi only"); }
 	public static void glTexImage3D(int target, int level, int internalformat, int width, int height, int depth, int border, int format, int type, java.nio.ByteBuffer pixels) { throw new UnsupportedOperationException("browser GlApi only"); }
@@ -108,6 +116,7 @@ public final class GlApi {
 	public static int glGenFramebuffers() { throw new UnsupportedOperationException("browser GlApi only"); }
 	public static void glDeleteFramebuffers(int framebuffer) { throw new UnsupportedOperationException("browser GlApi only"); }
 	public static void glBindFramebuffer(int target, int framebuffer) { throw new UnsupportedOperationException("browser GlApi only"); }
+	public static int getFramebufferBinding(int target) { throw new UnsupportedOperationException("browser GlApi only"); }
 	public static int glCheckFramebufferStatus(int target) { throw new UnsupportedOperationException("browser GlApi only"); }
 	public static void glReadBuffer(int mode) { throw new UnsupportedOperationException("browser GlApi only"); }
 	public static void glFramebufferTexture2D(int target, int attachment, int textarget, int texture, int level) { throw new UnsupportedOperationException("browser GlApi only"); }
@@ -166,6 +175,7 @@ public final class GlApi {
 	public static void glBindVertexArray(int array) { throw new UnsupportedOperationException("browser GlApi only"); }
 	public static void glEnableVertexAttribArray(int index) { throw new UnsupportedOperationException("browser GlApi only"); }
 	public static void glVertexAttrib4f(int index, float x, float y, float z, float w) { throw new UnsupportedOperationException("browser GlApi only"); }
+	public static void glVertexAttribI4i(int index, int x, int y, int z, int w) { throw new UnsupportedOperationException("browser GlApi only"); }
 	public static void glVertexAttribPointer(int index, int size, int type, boolean normalized, int stride, long pointer) { throw new UnsupportedOperationException("browser GlApi only"); }
 	public static void glVertexAttribIPointer(int index, int size, int type, int stride, long pointer) { throw new UnsupportedOperationException("browser GlApi only"); }
 	public static void glVertexAttribDivisor(int index, int divisor) { throw new UnsupportedOperationException("browser GlApi only"); }
@@ -190,6 +200,9 @@ public final class GlApi {
 	public static long glFenceSync(int condition, int flags) { throw new UnsupportedOperationException("browser GlApi only"); }
 	public static int glClientWaitSync(long sync, int flags, long timeout) { throw new UnsupportedOperationException("browser GlApi only"); }
 	public static void glDeleteSync(long sync) { throw new UnsupportedOperationException("browser GlApi only"); }
+	public static int glCreateFence() { throw new UnsupportedOperationException("browser GlApi only"); }
+	public static boolean glPollFence(int fence) { throw new UnsupportedOperationException("browser GlApi only"); }
+	public static void glDeleteFence(int fence) { throw new UnsupportedOperationException("browser GlApi only"); }
 	public static int glGenQueries() { throw new UnsupportedOperationException("browser GlApi only"); }
 	public static void glGenQueries(int[] out) { throw new UnsupportedOperationException("browser GlApi only"); }
 	public static void glDeleteQueries(int query) { throw new UnsupportedOperationException("browser GlApi only"); }

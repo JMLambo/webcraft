@@ -3,8 +3,13 @@
 package net.minecraft.client.web;
 
 import com.mojang.datafixers.util.Pair;
+import com.mojang.serialization.Codec;
 import com.mojang.serialization.DynamicOps;
+import com.mojang.serialization.codecs.RecordCodecBuilder;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet;
+import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -12,6 +17,7 @@ import java.util.Set;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.Holder;
 import net.minecraft.core.HolderLookup;
+import net.minecraft.core.HolderSet;
 import net.minecraft.core.LayeredRegistryAccess;
 import net.minecraft.core.QuartPos;
 import net.minecraft.core.Registry;
@@ -22,6 +28,8 @@ import net.minecraft.nbt.Tag;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.resources.RegistryDataLoader;
 import net.minecraft.resources.RegistryOps;
+import net.minecraft.resources.RegistryValidator;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.server.RegistryLayer;
 import net.minecraft.server.WorldLoader;
@@ -29,22 +37,28 @@ import net.minecraft.server.packs.repository.PackRepository;
 import net.minecraft.server.packs.repository.ServerPacksSource;
 import net.minecraft.server.packs.resources.CloseableResourceManager;
 import net.minecraft.tags.TagLoader;
+import net.minecraft.util.Mth;
 import net.minecraft.util.Util;
+import net.minecraft.world.flag.FeatureFlags;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.LevelHeightAccessor;
 import net.minecraft.world.level.WorldDataConfiguration;
 import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.biome.BiomeGenerationSettings;
 import net.minecraft.world.level.biome.BiomeManager;
-import net.minecraft.world.level.chunk.ChunkAccess;
+import net.minecraft.world.level.biome.BiomeSpecialEffects;
 import net.minecraft.world.level.chunk.ChunkGenerator;
+import net.minecraft.world.level.chunk.PalettedContainer;
 import net.minecraft.world.level.chunk.PalettedContainerFactory;
 import net.minecraft.world.level.chunk.ProtoChunk;
 import net.minecraft.world.level.chunk.UpgradeData;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.levelgen.Beardifier;
+import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
 import net.minecraft.world.level.levelgen.RandomState;
 import net.minecraft.world.level.levelgen.blending.Blender;
+import net.minecraft.world.level.levelgen.carver.WorldCarver;
 import org.teavm.jso.JSBody;
 import org.teavm.jso.JSFunctor;
 import org.teavm.jso.JSObject;
@@ -53,8 +67,26 @@ import org.teavm.jso.typedarrays.Int8Array;
 public final class WebGenWorker {
 	private static final Map<String, Dimension> dimensions = new HashMap<>();
 	private static int workerIndex;
+	private static WorldDataConfiguration cachedConfig;
+	private static boolean cachedPruned;
+	private static RegistryAccess.Frozen cachedRegistries;
+	private static EnumSet<Heightmap.Types> terrainHeightmaps;
 
 	private WebGenWorker() {
+	}
+
+	private static EnumSet<Heightmap.Types> terrainHeightmaps() {
+		EnumSet<Heightmap.Types> set = terrainHeightmaps;
+		if (set == null) {
+			set = EnumSet.of(
+				Heightmap.Types.MOTION_BLOCKING,
+				Heightmap.Types.MOTION_BLOCKING_NO_LEAVES,
+				Heightmap.Types.OCEAN_FLOOR,
+				Heightmap.Types.WORLD_SURFACE
+			);
+			terrainHeightmaps = set;
+		}
+		return set;
 	}
 
 	@JSBody(script = "return !!self.__minecraftGenWorker;")
@@ -117,18 +149,40 @@ public final class WebGenWorker {
 		Tag generatorTag = buf.readNbt();
 		long t = System.currentTimeMillis();
 		WorldDataConfiguration config = WorldDataConfiguration.CODEC.parse(NbtOps.INSTANCE, configTag).getOrThrow();
-		RegistryAccess.Frozen access = loadWorldgenRegistries(config);
-		String mine = WebGenCodec.registryFingerprint(WebGenCodec.biomes(access));
+		boolean tryPruned = isVanillaDefault(config);
+		RegistryAccess.Frozen access = null;
+		ChunkGenerator generator = null;
+		if (tryPruned) {
+			try {
+				access = getOrLoadWorldgenRegistries(config, true);
+				String mine = WebGenCodec.registryFingerprint(WebGenCodec.biomes(access));
+				if (!mine.equals(fingerprint)) {
+					throw new IllegalStateException("pruned registry fingerprint " + mine + " != server " + fingerprint);
+				}
+				DynamicOps<Tag> ops = RegistryOps.create(NbtOps.INSTANCE, access);
+				generator = ChunkGenerator.CODEC.parse(ops, generatorTag).getOrThrow();
+			} catch (Throwable e) {
+				log("gen worker " + workerIndex + ": pruned registries fallback (" + e + ")");
+				access = null;
+				generator = null;
+			}
+		}
+		if (access == null) {
+			access = getOrLoadWorldgenRegistries(config, false);
+			String mine = WebGenCodec.registryFingerprint(WebGenCodec.biomes(access));
+			if (!mine.equals(fingerprint)) {
+				Dimension d = new Dimension();
+				d.name = dimension;
+				d.declined = "registry fingerprint " + mine + " != server " + fingerprint;
+				dimensions.put(dimension, d);
+				log("gen worker " + workerIndex + ": " + d.declined);
+				return;
+			}
+			DynamicOps<Tag> ops = RegistryOps.create(NbtOps.INSTANCE, access);
+			generator = ChunkGenerator.CODEC.parse(ops, generatorTag).getOrThrow();
+		}
 		Dimension d = new Dimension();
 		d.name = dimension;
-		if (!mine.equals(fingerprint)) {
-			d.declined = "registry fingerprint " + mine + " != server " + fingerprint;
-			dimensions.put(dimension, d);
-			log("gen worker " + workerIndex + ": " + d.declined);
-			return;
-		}
-		DynamicOps<Tag> ops = RegistryOps.create(NbtOps.INSTANCE, access);
-		ChunkGenerator generator = ChunkGenerator.CODEC.parse(ops, generatorTag).getOrThrow();
 		if (!(generator instanceof NoiseBasedChunkGenerator noise)) {
 			d.declined = "generator " + generator.getClass().getSimpleName();
 			dimensions.put(dimension, d);
@@ -139,22 +193,114 @@ public final class WebGenWorker {
 		d.heights = LevelHeightAccessor.create(minY, height);
 		d.containers = PalettedContainerFactory.create(access);
 		d.biomeSeed = BiomeManager.obfuscateSeed(seed);
+		d.sectionCount = d.heights.getSectionsCount();
+		d.minSectionY = d.heights.getMinSectionY();
+		d.quartMinY = QuartPos.fromBlock(minY);
+		d.quartMaxY = d.quartMinY + QuartPos.fromBlock(height) - 1;
+		@SuppressWarnings("unchecked")
+		PalettedContainer<Holder<Biome>>[] neighborBiomes =
+			(PalettedContainer<Holder<Biome>>[]) new PalettedContainer<?>[9 * d.sectionCount];
+		for (int slot = 0; slot < 9; slot++) {
+			if (slot == 4) {
+				continue;
+			}
+			int base = slot * d.sectionCount;
+			for (int s = 0; s < d.sectionCount; s++) {
+				neighborBiomes[base + s] = d.containers.createForBiomes();
+			}
+		}
+		d.neighborBiomes = neighborBiomes;
+		d.carverBiomeCache = new Long2ObjectOpenHashMap<>(256);
 		dimensions.put(dimension, d);
-		log("gen worker " + workerIndex + ": " + dimension + " ready in " + (System.currentTimeMillis() - t) + "ms");
+		log("gen worker " + workerIndex + ": " + dimension + " ready in " + (System.currentTimeMillis() - t) + "ms"
+			+ (cachedPruned ? " (pruned)" : " (full)"));
 	}
 
-	private static RegistryAccess.Frozen loadWorldgenRegistries(final WorldDataConfiguration config) {
+	private static boolean isVanillaDefault(final WorldDataConfiguration config) {
+		List<String> enabled = config.dataPacks().getEnabled();
+		return enabled.size() == 1 && "vanilla".equals(enabled.get(0))
+			&& FeatureFlags.DEFAULT_FLAGS.equals(config.enabledFeatures());
+	}
+
+	private static RegistryAccess.Frozen getOrLoadWorldgenRegistries(
+		final WorldDataConfiguration config,
+		final boolean pruned
+	) {
+		if (cachedRegistries != null && cachedPruned == pruned && config.equals(cachedConfig)) {
+			return cachedRegistries;
+		}
+		RegistryAccess.Frozen loaded = loadWorldgenRegistries(config, pruned);
+		cachedConfig = config;
+		cachedPruned = pruned;
+		cachedRegistries = loaded;
+		return loaded;
+	}
+
+	private static Codec<Biome> terrainBiomeCodec() {
+		BiomeSpecialEffects dummyEffects = new BiomeSpecialEffects.Builder().waterColor(0).build();
+		return RecordCodecBuilder.create(
+			i -> i.group(
+				Codec.BOOL.fieldOf("has_precipitation").forGetter(Biome::hasPrecipitation),
+				Codec.FLOAT.fieldOf("temperature").forGetter(Biome::getBaseTemperature),
+				Biome.TemperatureModifier.CODEC.optionalFieldOf("temperature_modifier", Biome.TemperatureModifier.NONE)
+					.forGetter(b -> Biome.TemperatureModifier.NONE),
+				Codec.FLOAT.fieldOf("downfall").forGetter(b -> 0.0F),
+				WorldCarver.LIST_CODEC.optionalFieldOf("carvers", HolderSet.empty())
+					.forGetter(b -> HolderSet.empty())
+			).apply(i, (hasPrecipitation, temperature, temperatureModifier, downfall, carvers) -> {
+				BiomeGenerationSettings.PlainBuilder gen = new BiomeGenerationSettings.PlainBuilder();
+				for (Holder<WorldCarver> carver : carvers) {
+					gen.addCarver(carver);
+				}
+				return new Biome.BiomeBuilder()
+					.hasPrecipitation(hasPrecipitation)
+					.temperature(temperature)
+					.temperatureAdjustment(temperatureModifier)
+					.downfall(downfall)
+					.specialEffects(dummyEffects)
+					.generationSettings(gen.build())
+					.build();
+			})
+		);
+	}
+
+	private static List<RegistryDataLoader.RegistryData<?>> prunedWorldRegistries() {
+		List<RegistryDataLoader.RegistryData<?>> pruned = new ArrayList<>(9);
+		for (RegistryDataLoader.RegistryData<?> data : RegistryDataLoader.WORLD_REGISTRIES) {
+			ResourceKey<? extends Registry<?>> key = data.key();
+			if (key.equals(Registries.BIOME)) {
+				pruned.add(new RegistryDataLoader.RegistryData<>(Registries.BIOME, terrainBiomeCodec(), RegistryValidator.none()));
+			} else if (key.equals(Registries.CARVER)
+				|| key.equals(Registries.NOISE_SETTINGS)
+				|| key.equals(Registries.NOISE)
+				|| key.equals(Registries.DENSITY_FUNCTION)
+				|| key.equals(Registries.MATERIAL_RULE)
+				|| key.equals(Registries.MATERIAL_CONDITION)
+				|| key.equals(Registries.MULTI_NOISE_BIOME_SOURCE_PARAMETER_LIST)
+				|| key.equals(Registries.BLOCK_STATE_PROVIDER)) {
+				pruned.add(data);
+			}
+		}
+		return pruned;
+	}
+
+	private static RegistryAccess.Frozen loadWorldgenRegistries(
+		final WorldDataConfiguration config,
+		final boolean pruned
+	) {
 		PackRepository repository = ServerPacksSource.createVanillaTrustedRepository();
 		WorldLoader.PackConfig packConfig = new WorldLoader.PackConfig(repository, config, false, false);
 		Pair<WorldDataConfiguration, CloseableResourceManager> opened = packConfig.createResourceManager();
-		CloseableResourceManager resources = opened.getSecond();
-		LayeredRegistryAccess<RegistryLayer> initial = RegistryLayer.createRegistryAccess();
-		List<Registry.PendingTags<?>> staticTags = TagLoader.loadTagsForExistingRegistries(resources, initial.getLayer(RegistryLayer.STATIC));
-		RegistryAccess.Frozen loadContext = initial.getAccessForLoading(RegistryLayer.WORLD);
-		List<HolderLookup.RegistryLookup<?>> lookups = TagLoader.buildUpdatedLookups(loadContext, staticTags);
-		RegistryAccess.Frozen worldgen = RegistryDataLoader.load(resources, lookups, RegistryDataLoader.WORLD_REGISTRIES, Util.backgroundExecutor()).join();
-		staticTags.forEach(Registry.PendingTags::apply);
-		return initial.replaceFrom(RegistryLayer.WORLD, worldgen).compositeAccess();
+		try (CloseableResourceManager resources = opened.getSecond()) {
+			LayeredRegistryAccess<RegistryLayer> initial = RegistryLayer.createRegistryAccess();
+			List<Registry.PendingTags<?>> staticTags = TagLoader.loadTagsForExistingRegistries(resources, initial.getLayer(RegistryLayer.STATIC));
+			RegistryAccess.Frozen loadContext = initial.getAccessForLoading(RegistryLayer.WORLD);
+			List<HolderLookup.RegistryLookup<?>> lookups = TagLoader.buildUpdatedLookups(loadContext, staticTags);
+			List<RegistryDataLoader.RegistryData<?>> registries = pruned ? prunedWorldRegistries() : RegistryDataLoader.WORLD_REGISTRIES;
+			RegistryAccess.Frozen worldgen = RegistryDataLoader.load(resources, lookups, registries, Util.backgroundExecutor()).join();
+			staticTags.forEach(Registry.PendingTags::apply);
+			return initial.replaceFrom(RegistryLayer.WORLD, worldgen).compositeAccess();
+		}
 	}
 
 	private static void job(final FriendlyByteBuf buf) {
@@ -182,29 +328,43 @@ public final class WebGenWorker {
 				WebGenCodec.writeBiomes(out, chunk);
 			} else {
 				Beardifier beardifier = WebGenCodec.readBeardifier(buf);
-				ChunkAccess[] around = new ChunkAccess[9];
-				for (int dz = -1; dz <= 1; dz++) {
-					for (int dx = -1; dx <= 1; dx++) {
-						ChunkAccess c = dx == 0 && dz == 0 ? chunk : new ProtoChunk(new ChunkPos(x + dx, z + dz), UpgradeData.EMPTY, d.heights, d.containers, null);
-						WebGenCodec.readBiomes(buf, c);
-						((ProtoChunk) c).setPersistedStatus(ChunkStatus.BIOMES);
-						around[(dz + 1) * 3 + (dx + 1)] = c;
+				int sectionCount = d.sectionCount;
+				PalettedContainer<Holder<Biome>>[] neighborBiomes = d.neighborBiomes;
+				for (int slot = 0; slot < 9; slot++) {
+					if (slot == 4) {
+						WebGenCodec.readBiomes(buf, chunk);
+						chunk.setPersistedStatus(ChunkStatus.BIOMES);
+					} else {
+						WebGenCodec.readBiomeContainers(buf, neighborBiomes, slot * sectionCount, sectionCount);
 					}
 				}
+				int quartMinY = d.quartMinY;
+				int quartMaxY = d.quartMaxY;
+				int minSectionY = d.minSectionY;
 				BiomeManager biomes = new BiomeManager((qx, qy, qz) -> {
 					int cx = QuartPos.toSection(qx) - x + 1;
 					int cz = QuartPos.toSection(qz) - z + 1;
-					if (cx < 0 || cx > 2 || cz < 0 || cz > 2) {
-						return around[4].getNoiseBiome(qx, qy, qz);
+					if (cx < 0 || cx > 2 || cz < 0 || cz > 2 || (cx == 1 && cz == 1)) {
+						return chunk.getNoiseBiome(qx, qy, qz);
 					}
-					return around[cz * 3 + cx].getNoiseBiome(qx, qy, qz);
+					int clampedY = Mth.clamp(qy, quartMinY, quartMaxY);
+					int secIdx = (clampedY >> 2) - minSectionY;
+					return neighborBiomes[(cz * 3 + cx) * sectionCount + secIdx].get(qx & 3, clampedY & 3, qz & 3);
 				}, d.biomeSeed);
 				biomes.enablePositionCache();
 				Set<Holder<Biome>> possible = new ReferenceOpenHashSet<>();
-				for (ChunkAccess c : around) {
-					c.collectBiomesInPalette(possible);
+				chunk.collectBiomesInPalette(possible);
+				for (int slot = 0; slot < 9; slot++) {
+					if (slot == 4) {
+						continue;
+					}
+					int base = slot * sectionCount;
+					for (int s = 0; s < sectionCount; s++) {
+						neighborBiomes[base + s].forEachInPalette(possible::add);
+					}
 				}
-				d.generator.web263BuildTerrain(chunk, beardifier, d.randomState, biomes, possible);
+				d.generator.web263BuildTerrain(chunk, beardifier, d.randomState, biomes, possible, d.carverBiomeCache);
+				Heightmap.primeHeightmaps(chunk, terrainHeightmaps());
 				out.writeBoolean(true);
 				WebGenCodec.writeTerrain(out, chunk);
 			}
@@ -227,6 +387,12 @@ public final class WebGenWorker {
 		LevelHeightAccessor heights;
 		PalettedContainerFactory containers;
 		long biomeSeed;
+		int sectionCount;
+		int minSectionY;
+		int quartMinY;
+		int quartMaxY;
+		PalettedContainer<Holder<Biome>>[] neighborBiomes;
+		Long2ObjectOpenHashMap<BiomeGenerationSettings> carverBiomeCache;
 	}
 
 	@JSFunctor

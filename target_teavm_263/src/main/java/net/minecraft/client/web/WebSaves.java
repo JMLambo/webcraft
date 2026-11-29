@@ -4,9 +4,12 @@ package net.minecraft.client.web;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.teavm.classlib.java.nio.file.TVfs;
 import org.teavm.jso.JSBody;
 import org.teavm.jso.JSFunctor;
@@ -41,10 +44,35 @@ public final class WebSaves {
 
 	private static final Map<String, int[]> pieceHashes = new HashMap<>();
 
+	private static final Map<String, Integer> mirroredSizes = new HashMap<>();
+
+	private static final Map<String, BitSet> dirtyPieces = new HashMap<>();
+
+	private static final Set<String> fullDirtyPaths = new HashSet<>();
+
 	private static final Map<String, Integer> restoredPieces = new HashMap<>();
 
 	private static boolean enabled;
 	private static int sinceFlush;
+
+	interface PieceSink {
+		void put(String key, byte[] data, int len);
+
+		void remove(String key);
+	}
+
+	private static final PieceSink IDB_SINK = new PieceSink() {
+		@Override
+		public void put(final String key, final byte[] data, final int len) {
+			byte[] exact = len == data.length ? data : java.util.Arrays.copyOf(data, len);
+			WebSaves.put(key, Int8Array.copyFromJavaArray(exact));
+		}
+
+		@Override
+		public void remove(final String key) {
+			WebSaves.remove(key);
+		}
+	};
 
 	private WebSaves() {
 	}
@@ -55,6 +83,7 @@ public final class WebSaves {
 
 	private static void restore(final Runnable next, final boolean allowWipe) {
 		splitRoots();
+		installFsTracker();
 		for (String root : ROOTS) {
 			mkdirs(root);
 		}
@@ -130,6 +159,8 @@ public final class WebSaves {
 		TVfs.reown(SAVES);
 		roots = ROOTS;
 		split = false;
+		installFsTracker();
+		markAllFullDirty();
 	}
 
 	public static void restoreReclaimedSaves(final Runnable next) {
@@ -161,6 +192,7 @@ public final class WebSaves {
 		if (!enabled) {
 			return;
 		}
+		installFsTracker();
 		Map<String, long[]> current = new HashMap<>();
 		for (String root : roots) {
 			walk(root, current);
@@ -168,6 +200,7 @@ public final class WebSaves {
 		List<String> changed = new ArrayList<>();
 		List<String> gone = new ArrayList<>();
 		diff(snapshot, current, changed, gone);
+		addTrackedDirtyChanges(current, changed);
 		if (changed.isEmpty() && gone.isEmpty()) {
 			return;
 		}
@@ -210,6 +243,9 @@ public final class WebSaves {
 			for (String path : unread) {
 				current.remove(path);
 				pieceHashes.remove(path);
+				mirroredSizes.remove(path);
+				fullDirtyPaths.add(path);
+				dirtyPieces.remove(path);
 			}
 		}
 		snapshot.clear();
@@ -224,6 +260,9 @@ public final class WebSaves {
 		for (String path : batchChanged) {
 			snapshot.remove(path);
 			pieceHashes.remove(path);
+			mirroredSizes.remove(path);
+			fullDirtyPaths.add(path);
+			dirtyPieces.remove(path);
 		}
 		for (String path : batchGone) {
 			if (!snapshot.containsKey(path)) {
@@ -243,6 +282,10 @@ public final class WebSaves {
 	private static final byte[] pieceBuffer = new byte[PIECE];
 
 	private static boolean mirror(final String path) {
+		return mirror(path, IDB_SINK);
+	}
+
+	static boolean mirror(final String path, final PieceSink sink) {
 		VirtualFileAccessor accessor = fs().getFile(path).createAccessor(true, false, false);
 		if (accessor == null) {
 			return false;
@@ -257,30 +300,75 @@ public final class WebSaves {
 			int pieces = pieceCount(size);
 			int[] was = pieceHashes.get(path);
 			if (was == null) {
-				remove(path);
+				sink.remove(path);
 			}
+			int prevPieces = was == null ? 0 : was.length / 2;
+			Integer prevSize = mirroredSizes.get(path);
+			boolean shrank = prevSize != null && size < prevSize;
+			BitSet dirty = dirtyPieces.get(path);
+			boolean incremental = (fs() instanceof TrackingVirtualFileSystem)
+					&& !shrank
+					&& !fullDirtyPaths.contains(path)
+					&& was != null
+					&& prevPieces > 0
+					&& pieces >= prevPieces
+					&& dirty != null
+					&& !dirty.isEmpty();
+
 			int[] now = new int[pieces * 2];
-			for (int i = 0; i < pieces; i++) {
-				int len = Math.min(PIECE, Math.max(0, size - i * PIECE));
-				if (!readInto(accessor, i * PIECE, len)) {
-					return false;
+			if (incremental) {
+				System.arraycopy(was, 0, now, 0, prevPieces * 2);
+				for (int i = dirty.nextSetBit(0); i >= 0 && i < pieces; i = dirty.nextSetBit(i + 1)) {
+					if (!mirrorPiece(accessor, path, size, i, was, now, sink)) {
+						return false;
+					}
 				}
-				hashPiece(pieceBuffer, len, now, i);
-				if (pieceChanged(was, now, i)) {
-					byte[] exact = len == PIECE ? pieceBuffer : java.util.Arrays.copyOf(pieceBuffer, len);
-					put(pieceKey(path, i), Int8Array.copyFromJavaArray(exact));
+				for (int i = prevPieces; i < pieces; i++) {
+					if (!dirty.get(i)) {
+						if (!mirrorPiece(accessor, path, size, i, was, now, sink)) {
+							return false;
+						}
+					}
+				}
+			} else {
+				for (int i = 0; i < pieces; i++) {
+					if (!mirrorPiece(accessor, path, size, i, was, now, sink)) {
+						return false;
+					}
 				}
 			}
 			Integer restored = restoredPieces.remove(path);
-			int had = Math.max(was == null ? 0 : was.length / 2, restored == null ? 0 : restored);
+			int had = Math.max(prevPieces, restored == null ? 0 : restored);
 			for (int i = pieces; i < had; i++) {
-				remove(pieceKey(path, i));
+				sink.remove(pieceKey(path, i));
 			}
 			pieceHashes.put(path, now);
+			mirroredSizes.put(path, size);
+			dirtyPieces.remove(path);
+			fullDirtyPaths.remove(path);
 			return true;
 		} finally {
 			close(accessor);
 		}
+	}
+
+	private static boolean mirrorPiece(
+			final VirtualFileAccessor accessor,
+			final String path,
+			final int size,
+			final int i,
+			final int[] was,
+			final int[] now,
+			final PieceSink sink) {
+		int len = Math.min(PIECE, Math.max(0, size - i * PIECE));
+		if (!readInto(accessor, i * PIECE, len)) {
+			return false;
+		}
+		hashPiece(pieceBuffer, len, now, i);
+		if (pieceChanged(was, now, i)) {
+			sink.put(pieceKey(path, i), pieceBuffer, len);
+		}
+		return true;
 	}
 
 	private static boolean readInto(final VirtualFileAccessor accessor, final int offset, final int len) {
@@ -301,12 +389,19 @@ public final class WebSaves {
 	}
 
 	private static void forget(final String path) {
-		remove(path);
+		forget(path, IDB_SINK);
+	}
+
+	static void forget(final String path, final PieceSink sink) {
+		sink.remove(path);
 		int[] was = pieceHashes.remove(path);
+		mirroredSizes.remove(path);
+		dirtyPieces.remove(path);
+		fullDirtyPaths.remove(path);
 		Integer restored = restoredPieces.remove(path);
 		int pieces = Math.max(was == null ? 0 : was.length / 2, restored == null ? 0 : restored);
 		for (int i = 0; i < pieces; i++) {
-			remove(pieceKey(path, i));
+			sink.remove(pieceKey(path, i));
 		}
 	}
 
@@ -347,15 +442,416 @@ public final class WebSaves {
 	}
 
 	static void hashPiece(final byte[] buf, final int len, final int[] out, final int index) {
-		int h1 = 0x811c9dc5;
-		int h2 = 0x01000193;
-		for (int at = 0; at < len; at++) {
-			int b = buf[at] & 0xFF;
+		int h1 = 0x811c9dc5 ^ len;
+		int h2 = 0x01000193 + len * 0x9e3779b1;
+		int at = 0;
+		int limit8 = len & ~7;
+		while (at < limit8) {
+			int w0 = (buf[at] & 0xFF)
+				| ((buf[at + 1] & 0xFF) << 8)
+				| ((buf[at + 2] & 0xFF) << 16)
+				| ((buf[at + 3] & 0xFF) << 24);
+			int w1 = (buf[at + 4] & 0xFF)
+				| ((buf[at + 5] & 0xFF) << 8)
+				| ((buf[at + 6] & 0xFF) << 16)
+				| ((buf[at + 7] & 0xFF) << 24);
+			h1 = Integer.rotateLeft(h1 ^ (w0 * 0x85ebca6b), 13) * 0xc2b2ae35 + 0xe6546b64;
+			h2 = Integer.rotateLeft(h2 ^ (w1 * 0xc2b2ae35), 15) * 0x85ebca6b + 0x27d4eb2f;
+			h1 += h2;
+			h2 ^= h1 >>> 11;
+			at += 8;
+		}
+		if (at + 4 <= len) {
+			int w = (buf[at] & 0xFF)
+				| ((buf[at + 1] & 0xFF) << 8)
+				| ((buf[at + 2] & 0xFF) << 16)
+				| ((buf[at + 3] & 0xFF) << 24);
+			h1 = Integer.rotateLeft(h1 ^ (w * 0x85ebca6b), 13) * 0xc2b2ae35;
+			h2 = Integer.rotateLeft(h2 ^ (w * 0xc2b2ae35), 15) * 0x85ebca6b;
+			at += 4;
+		}
+		while (at < len) {
+			int b = buf[at++] & 0xFF;
 			h1 = (h1 ^ b) * 0x01000193;
 			h2 = (h2 + b) * 0x85ebca6b ^ (h2 >>> 15);
 		}
-		out[index * 2] = h1 ^ len;
-		out[index * 2 + 1] = h2 ^ len;
+		h1 ^= h1 >>> 16;
+		h1 *= 0x85ebca6b;
+		h1 ^= h1 >>> 13;
+		h1 *= 0xc2b2ae35;
+		h1 ^= h1 >>> 16;
+		h2 ^= h2 >>> 16;
+		h2 *= 0xc2b2ae35;
+		h2 ^= h2 >>> 13;
+		h2 *= 0x85ebca6b;
+		h2 ^= h2 >>> 16;
+		out[index * 2] = h1 ^ (h2 >>> 1);
+		out[index * 2 + 1] = h2 ^ (h1 >>> 1);
+	}
+
+	static void installFsTracker() {
+		VirtualFileSystem current = VirtualFileSystemProvider.getInstance();
+		if (current != null && !(current instanceof TrackingVirtualFileSystem)) {
+			VirtualFileSystemProvider.setInstance(new TrackingVirtualFileSystem(current));
+		}
+	}
+
+	public static void markDirtyRange(final String path, final int offset, final int length) {
+		if (path == null || length <= 0) {
+			return;
+		}
+		int start = Math.max(0, offset);
+		markDirtyBounds(path, start, (long) start + (long) length);
+	}
+
+	private static void markDirtyBounds(final String path, final int startOffset, final long endOffsetExclusive) {
+		if (path == null || endOffsetExclusive <= startOffset) {
+			return;
+		}
+		String norm = normalizePath(path);
+		if (!mirrored(norm) || fullDirtyPaths.contains(norm)) {
+			return;
+		}
+		int firstPiece = startOffset / PIECE;
+		int lastPiece = (int) ((endOffsetExclusive - 1L) / PIECE);
+		BitSet bits = dirtyPieces.get(norm);
+		if (bits == null) {
+			bits = new BitSet(lastPiece + 1);
+			dirtyPieces.put(norm, bits);
+		}
+		bits.set(firstPiece, lastPiece + 1);
+	}
+
+	public static void markFullDirty(final String path) {
+		if (path == null) {
+			return;
+		}
+		String norm = normalizePath(path);
+		if (!mirrored(norm)) {
+			return;
+		}
+		fullDirtyPaths.add(norm);
+		dirtyPieces.remove(norm);
+	}
+
+	static void markAllFullDirty() {
+		fullDirtyPaths.addAll(dirtyPieces.keySet());
+		dirtyPieces.clear();
+		fullDirtyPaths.addAll(pieceHashes.keySet());
+	}
+
+	static void resetTrackingForTest() {
+		snapshot.clear();
+		pieceHashes.clear();
+		mirroredSizes.clear();
+		dirtyPieces.clear();
+		fullDirtyPaths.clear();
+		restoredPieces.clear();
+	}
+
+	private static void addTrackedDirtyChanges(final Map<String, long[]> current, final List<String> changed) {
+		if (dirtyPieces.isEmpty() && fullDirtyPaths.isEmpty()) {
+			return;
+		}
+		Set<String> already = changed.size() > 8 ? new HashSet<>(changed) : null;
+		List<String> stale = null;
+		for (String path : dirtyPieces.keySet()) {
+			if (current.containsKey(path)) {
+				if (already != null ? already.add(path) : !changed.contains(path)) {
+					changed.add(path);
+				}
+			} else if (mirrored(path) && !snapshot.containsKey(path)) {
+				if (stale == null) {
+					stale = new ArrayList<>();
+				}
+				stale.add(path);
+			}
+		}
+		if (stale != null) {
+			for (String path : stale) {
+				dirtyPieces.remove(path);
+			}
+			stale.clear();
+		}
+		for (String path : fullDirtyPaths) {
+			if (current.containsKey(path)) {
+				if (already != null ? already.add(path) : !changed.contains(path)) {
+					changed.add(path);
+				}
+			} else if (mirrored(path) && !snapshot.containsKey(path)) {
+				if (stale == null) {
+					stale = new ArrayList<>();
+				}
+				stale.add(path);
+			}
+		}
+		if (stale != null) {
+			for (String path : stale) {
+				fullDirtyPaths.remove(path);
+			}
+		}
+	}
+
+	static boolean isCandidateRoot(final String path) {
+		for (String root : ROOTS) {
+			if (path.startsWith(root + "/")) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	static String normalizePath(final String path) {
+		if (path == null || path.isEmpty()) {
+			return "/";
+		}
+		int len = path.length();
+		if (path.charAt(0) == '/' && (len == 1 || path.charAt(len - 1) != '/') && path.indexOf("//") < 0) {
+			return path;
+		}
+		StringBuilder sb = new StringBuilder(len + 1);
+		sb.append('/');
+		boolean prevSlash = true;
+		for (int i = 0; i < len; i++) {
+			char c = path.charAt(i);
+			if (c == '/') {
+				if (!prevSlash) {
+					sb.append('/');
+					prevSlash = true;
+				}
+			} else {
+				sb.append(c);
+				prevSlash = false;
+			}
+		}
+		int outLen = sb.length();
+		if (outLen > 1 && sb.charAt(outLen - 1) == '/') {
+			sb.setLength(outLen - 1);
+		}
+		return sb.toString();
+	}
+
+	private static String childPath(final String dir, final String name) {
+		if (name == null || name.isEmpty()) {
+			return dir;
+		}
+		return dir.equals("/") ? "/" + name : dir + "/" + name;
+	}
+
+	private static final class TrackingVirtualFileSystem implements VirtualFileSystem {
+		private final VirtualFileSystem delegate;
+
+		TrackingVirtualFileSystem(final VirtualFileSystem delegate) {
+			this.delegate = delegate;
+		}
+
+		@Override
+		public String getUserDir() {
+			return this.delegate.getUserDir();
+		}
+
+		@Override
+		public VirtualFile getFile(final String path) {
+			VirtualFile inner = this.delegate.getFile(path);
+			return inner == null ? null : new TrackingVirtualFile(inner, normalizePath(path));
+		}
+
+		@Override
+		public boolean isWindows() {
+			return this.delegate.isWindows();
+		}
+
+		@Override
+		public String canonicalize(final String path) {
+			return this.delegate.canonicalize(path);
+		}
+	}
+
+	private static final class TrackingVirtualFile implements VirtualFile {
+		final VirtualFile delegate;
+		final String path;
+
+		TrackingVirtualFile(final VirtualFile delegate, final String path) {
+			this.delegate = delegate;
+			this.path = path;
+		}
+
+		@Override
+		public String getName() {
+			return this.delegate.getName();
+		}
+
+		@Override
+		public boolean isDirectory() {
+			return this.delegate.isDirectory();
+		}
+
+		@Override
+		public boolean isFile() {
+			return this.delegate.isFile();
+		}
+
+		@Override
+		public String[] listFiles() {
+			return this.delegate.listFiles();
+		}
+
+		@Override
+		public VirtualFileAccessor createAccessor(final boolean readable, final boolean writable, final boolean append) {
+			VirtualFileAccessor inner = this.delegate.createAccessor(readable, writable, append);
+			if (inner == null || !writable || !isCandidateRoot(this.path)) {
+				return inner;
+			}
+			if (!append) {
+				markFullDirty(this.path);
+			}
+			return new TrackingVirtualFileAccessor(inner, this.path);
+		}
+
+		@Override
+		public boolean createFile(final String name) throws IOException {
+			boolean created = this.delegate.createFile(name);
+			if (created) {
+				markFullDirty(childPath(this.path, name));
+			}
+			return created;
+		}
+
+		@Override
+		public boolean createDirectory(final String name) {
+			return this.delegate.createDirectory(name);
+		}
+
+		@Override
+		public boolean delete() {
+			boolean deleted = this.delegate.delete();
+			if (deleted) {
+				markFullDirty(this.path);
+			}
+			return deleted;
+		}
+
+		@Override
+		public boolean adopt(final VirtualFile file, final String newName) {
+			VirtualFile raw = file instanceof TrackingVirtualFile ? ((TrackingVirtualFile) file).delegate : file;
+			boolean isDir = raw != null && raw.isDirectory();
+			boolean adopted = this.delegate.adopt(raw, newName);
+			if (adopted) {
+				if (isDir) {
+					markAllFullDirty();
+				} else {
+					markFullDirty(childPath(this.path, newName));
+					if (file instanceof TrackingVirtualFile) {
+						markFullDirty(((TrackingVirtualFile) file).path);
+					}
+				}
+			}
+			return adopted;
+		}
+
+		@Override
+		public boolean canRead() {
+			return this.delegate.canRead();
+		}
+
+		@Override
+		public boolean canWrite() {
+			return this.delegate.canWrite();
+		}
+
+		@Override
+		public long lastModified() {
+			return this.delegate.lastModified();
+		}
+
+		@Override
+		public boolean setLastModified(final long time) {
+			return this.delegate.setLastModified(time);
+		}
+
+		@Override
+		public boolean setReadOnly(final boolean readOnly) {
+			return this.delegate.setReadOnly(readOnly);
+		}
+
+		@Override
+		public int length() {
+			return this.delegate.length();
+		}
+	}
+
+	private static final class TrackingVirtualFileAccessor implements VirtualFileAccessor {
+		private final VirtualFileAccessor delegate;
+		private final String path;
+
+		TrackingVirtualFileAccessor(final VirtualFileAccessor delegate, final String path) {
+			this.delegate = delegate;
+			this.path = path;
+		}
+
+		@Override
+		public int read(final byte[] buffer, final int offset, final int length) throws IOException {
+			return this.delegate.read(buffer, offset, length);
+		}
+
+		@Override
+		public void write(final byte[] buffer, final int offset, final int length) throws IOException {
+			int start = this.delegate.tell();
+			int prevSize = this.delegate.size();
+			this.delegate.write(buffer, offset, length);
+			if (length > 0) {
+				int rangeStart = Math.max(0, Math.min(start, prevSize));
+				long rangeEnd = (long) start + (long) length;
+				markDirtyBounds(this.path, rangeStart, rangeEnd);
+			} else if (start > prevSize) {
+				markDirtyBounds(this.path, Math.max(0, prevSize), (long) start);
+			}
+		}
+
+		@Override
+		public int tell() throws IOException {
+			return this.delegate.tell();
+		}
+
+		@Override
+		public void seek(final int pos) throws IOException {
+			this.delegate.seek(pos);
+		}
+
+		@Override
+		public void skip(final int amount) throws IOException {
+			this.delegate.skip(amount);
+		}
+
+		@Override
+		public int size() throws IOException {
+			return this.delegate.size();
+		}
+
+		@Override
+		public void resize(final int size) throws IOException {
+			int prevSize = this.delegate.size();
+			this.delegate.resize(size);
+			if (size < prevSize) {
+				if (size <= 0) {
+					markFullDirty(this.path);
+				} else {
+					markDirtyBounds(this.path, Math.max(0, size - 1), (long) prevSize);
+				}
+			} else if (size > prevSize) {
+				markDirtyBounds(this.path, Math.max(0, prevSize), (long) size);
+			}
+		}
+
+		@Override
+		public void close() throws IOException {
+			this.delegate.close();
+		}
+
+		@Override
+		public void flush() throws IOException {
+			this.delegate.flush();
+		}
 	}
 
 	static boolean pieceChanged(final int[] was, final int[] now, final int i) {
@@ -383,6 +879,8 @@ public final class WebSaves {
 
 	private static void takeSnapshot() {
 		snapshot.clear();
+		dirtyPieces.clear();
+		fullDirtyPaths.clear();
 		for (String root : roots) {
 			walk(root, snapshot);
 		}

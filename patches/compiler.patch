@@ -12,10 +12,28 @@ index 21af41f..b5c4e96 100644
          @Override
          public JavaVersion getVersion() {
 diff --git a/classlib/src/main/java/org/teavm/classlib/impl/JCLPlugin.java b/classlib/src/main/java/org/teavm/classlib/impl/JCLPlugin.java
-index a69933d..62cf23d 100644
+index a69933d..4a615ed 100644
 --- a/classlib/src/main/java/org/teavm/classlib/impl/JCLPlugin.java
 +++ b/classlib/src/main/java/org/teavm/classlib/impl/JCLPlugin.java
-@@ -317,6 +317,8 @@ public class JCLPlugin implements TeaVMPlugin {
+@@ -80,8 +80,17 @@ import org.teavm.vm.spi.TeaVMPlugin;
+ 
+ @After(PlatformPlugin.class)
+ public class JCLPlugin implements TeaVMPlugin {
++    private static final String INITIAL_MINIMAL_METADATA = System.getProperty("teavm.minimalMetadata");
++    private static final String INITIAL_MINIMAL_GENERIC_ALLOWLIST =
++            System.getProperty("teavm.minimalGenericAllowlist");
++    private static final String INITIAL_KEEP_LAMBDA_CLASS_NAMES =
++            System.getProperty("teavm.keepLambdaClassNames");
++
+     @Override
+     public void install(TeaVMHost host) {
++        mirrorProperty(host.getProperties(), "teavm.minimalMetadata", INITIAL_MINIMAL_METADATA);
++        mirrorProperty(host.getProperties(), "teavm.minimalGenericAllowlist", INITIAL_MINIMAL_GENERIC_ALLOWLIST);
++        mirrorProperty(host.getProperties(), "teavm.keepLambdaClassNames", INITIAL_KEEP_LAMBDA_CLASS_NAMES);
+         host.add(new ObfuscationHacks());
+         host.add(new BuffersTransformer());
+ 
+@@ -317,6 +326,8 @@ public class JCLPlugin implements TeaVMPlugin {
          wasmGCHost.addIntrinsic(new MethodReference(FieldInfo.class, "type", Class.class), intrinsics);
          wasmGCHost.addIntrinsic(new MethodReference(FieldInfo.class, "reader", FieldReader.class), intrinsics);
          wasmGCHost.addIntrinsic(new MethodReference(FieldInfo.class, "writer", FieldWriter.class), intrinsics);
@@ -24,7 +42,7 @@ index a69933d..62cf23d 100644
  
          wasmGCHost.addIntrinsic(new MethodReference(FieldInfoList.class, "count", int.class), intrinsics);
          wasmGCHost.addIntrinsic(new MethodReference(FieldInfoList.class, "get", int.class, FieldInfo.class),
-@@ -328,6 +330,12 @@ public class JCLPlugin implements TeaVMPlugin {
+@@ -328,6 +339,12 @@ public class JCLPlugin implements TeaVMPlugin {
          wasmGCHost.addIntrinsic(new MethodReference(MethodInfo.class, "returnType", Class.class), intrinsics);
          wasmGCHost.addIntrinsic(new MethodReference(MethodInfo.class, "parameterTypes", ClassList.class), intrinsics);
          wasmGCHost.addIntrinsic(new MethodReference(MethodInfo.class, "caller", MethodCaller.class), intrinsics);
@@ -37,6 +55,24 @@ index a69933d..62cf23d 100644
  
          wasmGCHost.addIntrinsic(new MethodReference(MethodInfoList.class, "count", int.class), intrinsics);
          wasmGCHost.addIntrinsic(new MethodReference(MethodInfoList.class, "get", int.class, MethodInfo.class),
+@@ -348,6 +365,17 @@ public class JCLPlugin implements TeaVMPlugin {
+         wasmGCHost.addIntrinsic(new MethodReference(Class.class, "newInstanceImpl", Object.class), intrinsics);
+     }
+ 
++    private static void mirrorProperty(java.util.Properties properties, String key, String initialValue) {
++        String value = properties != null ? properties.getProperty(key) : null;
++        if (value != null) {
++            System.setProperty(key, value);
++        } else if (initialValue != null) {
++            System.setProperty(key, initialValue);
++        } else {
++            System.clearProperty(key);
++        }
++    }
++
+     @PlatformMarker
+     private static boolean isBootstrap() {
+         return false;
 diff --git a/classlib/src/main/java/org/teavm/classlib/impl/ReflectionDependencyListener.java b/classlib/src/main/java/org/teavm/classlib/impl/ReflectionDependencyListener.java
 index 0389b41..54c9a1e 100644
 --- a/classlib/src/main/java/org/teavm/classlib/impl/ReflectionDependencyListener.java
@@ -886,10 +922,10 @@ index 0000000..89aa581
 +}
 diff --git a/classlib/src/main/java/org/teavm/classlib/impl/reflection/GenericMetadataGenerator.java b/classlib/src/main/java/org/teavm/classlib/impl/reflection/GenericMetadataGenerator.java
 new file mode 100644
-index 0000000..b070fd8
+index 0000000..9d21977
 --- /dev/null
 +++ b/classlib/src/main/java/org/teavm/classlib/impl/reflection/GenericMetadataGenerator.java
-@@ -0,0 +1,487 @@
+@@ -0,0 +1,525 @@
 +package org.teavm.classlib.impl.reflection;
 +
 +import static org.teavm.metaprogramming.Metaprogramming.arrayClass;
@@ -930,11 +966,43 @@ index 0000000..b070fd8
 +                || name.startsWith("$$teavm_generated_class$$") || name.startsWith("org.teavm.");
 +    }
 +
++    private static boolean skipForMinimalMetadata(String name) {
++        if (!Boolean.getBoolean("teavm.minimalMetadata")) {
++            return false;
++        }
++        String allowlist = System.getProperty("teavm.minimalGenericAllowlist");
++        if (allowlist == null || allowlist.isEmpty()) {
++            return true;
++        }
++        int start = 0;
++        int len = allowlist.length();
++        while (start < len) {
++            int comma = allowlist.indexOf(',', start);
++            int end = comma < 0 ? len : comma;
++            String entry = allowlist.substring(start, end).trim();
++            if (!entry.isEmpty()) {
++                if (entry.endsWith("*")) {
++                    if (name.startsWith(entry.substring(0, entry.length() - 1))) {
++                        return false;
++                    }
++                } else if (name.equals(entry)) {
++                    return false;
++                }
++            }
++            if (comma < 0) {
++                break;
++            }
++            start = comma + 1;
++        }
++        return true;
++    }
++
 +    @Meta
 +    public static native Class<?>[] declaredClasses(Class<?> owner);
 +
 +    public static void declaredClasses(ReflectClass<?> owner) {
-+        if (owner.isPrimitive() || owner.isArray() || isSyntheticTeaVm(owner.getName())) {
++        if (owner.isPrimitive() || owner.isArray() || isSyntheticTeaVm(owner.getName())
++                || skipForMinimalMetadata(owner.getName())) {
 +            exit(() -> new Class<?>[0]);
 +            return;
 +        }
@@ -968,7 +1036,8 @@ index 0000000..b070fd8
 +    public static native void fill(Class<?> owner, GenericMetadata metadata);
 +
 +    public static void fill(ReflectClass<?> owner, Value<GenericMetadata> metadata) {
-+        if (owner.isPrimitive() || owner.isArray() || isSyntheticTeaVm(owner.getName())) {
++        if (owner.isPrimitive() || owner.isArray() || isSyntheticTeaVm(owner.getName())
++                || skipForMinimalMetadata(owner.getName())) {
 +            exit();
 +            return;
 +        }
@@ -986,7 +1055,8 @@ index 0000000..b070fd8
 +    public static native void fillSuperclass(Class<?> owner, GenericMetadata metadata);
 +
 +    public static void fillSuperclass(ReflectClass<?> owner, Value<GenericMetadata> metadata) {
-+        if (owner.isPrimitive() || owner.isArray() || isSyntheticTeaVm(owner.getName())) {
++        if (owner.isPrimitive() || owner.isArray() || isSyntheticTeaVm(owner.getName())
++                || skipForMinimalMetadata(owner.getName())) {
 +            exit();
 +            return;
 +        }
@@ -1003,7 +1073,8 @@ index 0000000..b070fd8
 +    public static native void fillInterfaces(Class<?> owner, GenericMetadata metadata);
 +
 +    public static void fillInterfaces(ReflectClass<?> owner, Value<GenericMetadata> metadata) {
-+        if (owner.isPrimitive() || owner.isArray() || isSyntheticTeaVm(owner.getName())) {
++        if (owner.isPrimitive() || owner.isArray() || isSyntheticTeaVm(owner.getName())
++                || skipForMinimalMetadata(owner.getName())) {
 +            exit();
 +            return;
 +        }
@@ -1029,7 +1100,8 @@ index 0000000..b070fd8
 +    public static native Type fieldType(Class<?> owner, String fieldName, Type erasedType);
 +
 +    public static void fieldType(ReflectClass<?> owner, Value<String> fieldName, Value<Type> erasedType) {
-+        if (owner.isPrimitive() || owner.isArray() || isSyntheticTeaVm(owner.getName())) {
++        if (owner.isPrimitive() || owner.isArray() || isSyntheticTeaVm(owner.getName())
++                || skipForMinimalMetadata(owner.getName())) {
 +            exit(() -> erasedType.get());
 +            return;
 +        }
@@ -1054,7 +1126,8 @@ index 0000000..b070fd8
 +
 +    public static void fillMember(ReflectClass<?> owner, Value<GenericDeclaration> member,
 +            Value<GenericMetadata> metadata) {
-+        if (owner.isPrimitive() || owner.isArray() || isSyntheticTeaVm(owner.getName())) {
++        if (owner.isPrimitive() || owner.isArray() || isSyntheticTeaVm(owner.getName())
++                || skipForMinimalMetadata(owner.getName())) {
 +            exit();
 +            return;
 +        }
@@ -1079,7 +1152,8 @@ index 0000000..b070fd8
 +
 +    public static void constructorParameterTypes(ReflectClass<?> owner, Value<Constructor<?>> member,
 +            Value<Type[]> erasedTypes) {
-+        if (owner.isPrimitive() || owner.isArray() || isSyntheticTeaVm(owner.getName())) {
++        if (owner.isPrimitive() || owner.isArray() || isSyntheticTeaVm(owner.getName())
++                || skipForMinimalMetadata(owner.getName())) {
 +            exit(() -> erasedTypes.get());
 +            return;
 +        }
@@ -1815,10 +1889,19 @@ index e827782..3cdb80c 100644
              ClassHolderTransformerContext context) {
          prepare(program);
 diff --git a/classlib/src/main/java/org/teavm/classlib/impl/reflection/WasmGCReflectionIntrinsics.java b/classlib/src/main/java/org/teavm/classlib/impl/reflection/WasmGCReflectionIntrinsics.java
-index 1ee584f..21f5eb0 100644
+index 1ee584f..7eb7277 100644
 --- a/classlib/src/main/java/org/teavm/classlib/impl/reflection/WasmGCReflectionIntrinsics.java
 +++ b/classlib/src/main/java/org/teavm/classlib/impl/reflection/WasmGCReflectionIntrinsics.java
-@@ -86,6 +86,8 @@ public class WasmGCReflectionIntrinsics implements WasmGCIntrinsic {
+@@ -61,6 +61,8 @@ import org.teavm.model.MethodReference;
+ import org.teavm.model.ValueType;
+ 
+ public class WasmGCReflectionIntrinsics implements WasmGCIntrinsic {
++    private static final int REFLECTION_BATCH_SIZE = 128;
++
+     private ReflectionDependencyListener reflection;
+ 
+     private WasmFunction initReflectionFunction;
+@@ -86,6 +88,8 @@ public class WasmGCReflectionIntrinsics implements WasmGCIntrinsic {
                          return fieldInfoCall(invocation, context, WasmGCReflectionProvider.FIELD_READER);
                      case "writer":
                          return fieldInfoCall(invocation, context, WasmGCReflectionProvider.FIELD_WRITER);
@@ -1827,7 +1910,7 @@ index 1ee584f..21f5eb0 100644
                      default:
                          break;
                  }
-@@ -118,6 +120,12 @@ public class WasmGCReflectionIntrinsics implements WasmGCIntrinsic {
+@@ -118,6 +122,12 @@ public class WasmGCReflectionIntrinsics implements WasmGCIntrinsic {
                          return methodInfoCall(invocation, context, WasmGCReflectionProvider.FIELD_PARAMETER_TYPES);
                      case "caller":
                          return methodInfoCall(invocation, context, WasmGCReflectionProvider.FIELD_CALLER);
@@ -1840,7 +1923,7 @@ index 1ee584f..21f5eb0 100644
                      default:
                          break;
                  }
-@@ -187,9 +195,9 @@ public class WasmGCReflectionIntrinsics implements WasmGCIntrinsic {
+@@ -187,9 +197,9 @@ public class WasmGCReflectionIntrinsics implements WasmGCIntrinsic {
                          var instantiator = new WasmStructGet(classClass.getStructure(), arg,
                                  context.classInfoProvider().getClassInstantiatorOffset());
                          var outerBlock = new WasmBlock(false);
@@ -1852,8 +1935,14 @@ index 1ee584f..21f5eb0 100644
                          var nullBranch = new WasmNullBranch(WasmNullCondition.NOT_NULL, instantiator, innerBlock);
                          innerBlock.getBody().add(nullBranch);
                          var br = new WasmBreak(outerBlock);
-@@ -234,7 +242,7 @@ public class WasmGCReflectionIntrinsics implements WasmGCIntrinsic {
+@@ -232,30 +242,33 @@ public class WasmGCReflectionIntrinsics implements WasmGCIntrinsic {
+         var wasmGcReflection = context.classInfoProvider().reflection();
+         var classClass = context.classInfoProvider().getClassInfo("java.lang.Class");
          var objectClass = context.classInfoProvider().getClassInfo("java.lang.Object");
++        var minimalMetadata = Boolean.getBoolean("teavm.minimalMetadata");
++        WasmFunction part = null;
++        int batchCount = 0;
++        int batchIndex = 0;
  
          for (var className : reflection.getClassesWithReflectableFields()) {
 -            var cls = context.hierarchy().getClassSource().get(className);
@@ -1861,16 +1950,88 @@ index 1ee584f..21f5eb0 100644
              if (cls == null || cls.getFields().isEmpty()) {
                  continue;
              }
-@@ -284,6 +292,7 @@ public class WasmGCReflectionIntrinsics implements WasmGCIntrinsic {
+             var skipPrivates = ReflectionDependencyListener.shouldSkipPrivates(cls);
+-
++            var accessibleFields = reflection.getAccessibleFields(className);
+             var array = new WasmArrayNewFixed(wasmGcReflection.getReflectionFieldArrayType());
+-            var classInfo = context.classInfoProvider().getClassInfo(className);
+-            function.getBody().add(new WasmStructSet(
+-                    classClass.getStructure(),
+-                    new WasmGetGlobal(classInfo.getPointer()),
+-                    context.classInfoProvider().getClassFieldsOffset(),
+-                    array
+-            ));
+ 
+-            var accessibleFields = reflection.getAccessibleFields(className);
+             for (var field : cls.getFields()) {
+                 if (skipPrivates) {
+                     if (field.getLevel() == AccessLevel.PRIVATE || field.getLevel() == AccessLevel.PACKAGE_PRIVATE) {
+                         continue;
+                     }
+                 }
++                boolean readable = accessibleFields != null && accessibleFields.contains(field.getName())
++                        && reflection.isGetReached() && reflection.isRead(field.getReference());
++                boolean writable = accessibleFields != null && accessibleFields.contains(field.getName())
++                        && reflection.isSetReached() && reflection.isWritten(field.getReference());
++                if (minimalMetadata && !readable && !writable) {
++                    continue;
++                }
+                 var fieldInit = new WasmStructNew(wasmGcReflection.getReflectionFieldType());
+                 array.getElements().add(fieldInit);
+ 
+@@ -268,23 +281,40 @@ public class WasmGCReflectionIntrinsics implements WasmGCIntrinsic {
+ 
+                 fieldInit.getInitializers().add(renderType(context, field.getType()));
+ 
+-                if (accessibleFields != null && accessibleFields.contains(field.getName())
+-                        && reflection.isGetReached() && reflection.isRead(field.getReference())) {
++                if (readable) {
+                     var getter = generateGetter(context, field);
+                     fieldInit.getInitializers().add(new WasmFunctionReference(getter));
+                 } else {
+                     var getterType = context.functionTypes().of(objectClass.getType(), objectClass.getType());
+                     fieldInit.getInitializers().add(new WasmNullConstant(getterType.getReference()));
+                 }
+-                if (accessibleFields != null && accessibleFields.contains(field.getName())
+-                        && reflection.isSetReached() && reflection.isWritten(field.getReference())) {
++                if (writable) {
+                     var setter = generateSetter(context, field);
+                     fieldInit.getInitializers().add(new WasmFunctionReference(setter));
+                 } else {
                      var setterType = context.functionTypes().of(null, objectClass.getType(), objectClass.getType());
                      fieldInit.getInitializers().add(new WasmNullConstant(setterType.getReference()));
                  }
 +                fieldInit.getInitializers().add(wasmGcReflection.generateMemberAnnotations(field.getAnnotations()));
              }
++            if (array.getElements().isEmpty()) {
++                continue;
++            }
++            if (part == null || batchCount >= REFLECTION_BATCH_SIZE) {
++                part = new WasmFunction(context.functionTypes().of(null));
++                part.setName(context.names().topLevel("@teavm.initReflectionFields$" + batchIndex++));
++                context.module().functions.add(part);
++                function.getBody().add(new WasmCall(part));
++                batchCount = 0;
++            }
++            var classInfo = context.classInfoProvider().getClassInfo(className);
++            part.getBody().add(new WasmStructSet(
++                    classClass.getStructure(),
++                    new WasmGetGlobal(classInfo.getPointer()),
++                    context.classInfoProvider().getClassFieldsOffset(),
++                    array
++            ));
++            batchCount++;
          }
      }
-@@ -298,7 +307,7 @@ public class WasmGCReflectionIntrinsics implements WasmGCIntrinsic {
+ 
+@@ -296,24 +326,20 @@ public class WasmGCReflectionIntrinsics implements WasmGCIntrinsic {
+                 ValueType.object("java.lang.Object")));
+         var callerType = context.functionTypes().of(objectClass.getType(), objectClass.getType(),
                  objectArrayClass.getType());
++        var minimalMetadata = Boolean.getBoolean("teavm.minimalMetadata");
++        WasmFunction part = null;
++        int batchCount = 0;
++        int batchIndex = 0;
  
          for (var className : reflection.getClassesWithReflectableMethods()) {
 -            var cls = context.hierarchy().getClassSource().get(className);
@@ -1878,14 +2039,64 @@ index 1ee584f..21f5eb0 100644
              if (cls == null || cls.getMethods().isEmpty()) {
                  continue;
              }
-@@ -348,6 +357,40 @@ public class WasmGCReflectionIntrinsics implements WasmGCIntrinsic {
+             var skipPrivates = ReflectionDependencyListener.shouldSkipPrivates(cls);
+-
++            var accessibleMethods = reflection.getAccessibleMethods(className);
+             var array = new WasmArrayNewFixed(wasmGcReflection.getReflectionMethodArrayType());
+-            var classInfo = context.classInfoProvider().getClassInfo(className);
+-            function.getBody().add(new WasmStructSet(
+-                    classClass.getStructure(),
+-                    new WasmGetGlobal(classInfo.getPointer()),
+-                    context.classInfoProvider().getClassMethodsOffset(),
+-                    array
+-            ));
+ 
+-            var accessibleMethods = reflection.getAccessibleMethods(className);
+             for (var method : cls.getMethods()) {
+                 if (skipPrivates) {
+                     if (method.getLevel() == AccessLevel.PRIVATE || method.getLevel() == AccessLevel.PACKAGE_PRIVATE) {
+@@ -323,6 +349,11 @@ public class WasmGCReflectionIntrinsics implements WasmGCIntrinsic {
+                 if (method.getName().equals("<clinit>")) {
+                     continue;
+                 }
++                boolean callable = accessibleMethods != null && accessibleMethods.contains(method.getDescriptor())
++                        && reflection.isCallReached() && reflection.isCalled(method.getReference());
++                if (minimalMetadata && !callable) {
++                    continue;
++                }
+                 var methodInit = new WasmStructNew(wasmGcReflection.getReflectionMethodType());
+                 array.getElements().add(methodInit);
+ 
+@@ -335,20 +366,75 @@ public class WasmGCReflectionIntrinsics implements WasmGCIntrinsic {
+ 
+                 methodInit.getInitializers().add(renderType(context, method.getResultType()));
+ 
+-                var parametersArray = new WasmArrayNewFixed(wasmGcReflection.getClassArrayType());
+-                for (var param : method.getParameterTypes()) {
+-                    parametersArray.getElements().add(renderType(context, param));
++                if (method.parameterCount() == 0) {
++                    methodInit.getInitializers().add(new WasmGetGlobal(wasmGcReflection.getEmptyClassArrayGlobal()));
++                } else {
++                    var parametersArray = new WasmArrayNewFixed(wasmGcReflection.getClassArrayType());
++                    for (var param : method.getParameterTypes()) {
++                        parametersArray.getElements().add(renderType(context, param));
++                    }
++                    methodInit.getInitializers().add(parametersArray);
+                 }
+-                methodInit.getInitializers().add(parametersArray);
+ 
+-                if (accessibleMethods != null && accessibleMethods.contains(method.getDescriptor())
+-                        && reflection.isCallReached() && reflection.isCalled(method.getReference())) {
++                if (callable) {
+                     var caller = generateCaller(context, method);
+                     methodInit.getInitializers().add(new WasmFunctionReference(caller));
                  } else {
                      methodInit.getInitializers().add(new WasmNullConstant(callerType.getReference()));
                  }
 +                methodInit.getInitializers().add(wasmGcReflection.generateMemberAnnotations(method.getAnnotations()));
 +                var defaultReader = org.teavm.classlib.java.lang.reflect.BaseAnnotationDependencyListener
 +                        .defaultReaderName(method.getReference());
-+                if (context.hierarchy().getClassSource().get(defaultReader) != null) {
++                if (!minimalMetadata && context.hierarchy().getClassSource().get(defaultReader) != null) {
 +                    var defaultFactory = new WasmFunction(callerType);
 +                    defaultFactory.setName(context.names().topLevel(context.names().suggestForMethod(
 +                            method.getReference()) + "@defaultValue"));
@@ -1901,7 +2112,7 @@ index 1ee584f..21f5eb0 100644
 +                }
 +                var parameterReader = org.teavm.classlib.java.lang.reflect.BaseAnnotationDependencyListener
 +                        .parameterReaderName(method.getReference());
-+                if (context.hierarchy().getClassSource().get(parameterReader) != null) {
++                if (!minimalMetadata && context.hierarchy().getClassSource().get(parameterReader) != null) {
 +                    var parameterFactory = new WasmFunction(callerType);
 +                    parameterFactory.setName(context.names().topLevel(context.names().suggestForMethod(
 +                            method.getReference()) + "@parameterAnnotations"));
@@ -1916,10 +2127,61 @@ index 1ee584f..21f5eb0 100644
 +                } else {
 +                    methodInit.getInitializers().add(new WasmNullConstant(callerType.getReference()));
 +                }
++            }
++            if (array.getElements().isEmpty()) {
++                continue;
++            }
++            if (part == null || batchCount >= REFLECTION_BATCH_SIZE) {
++                part = new WasmFunction(context.functionTypes().of(null));
++                part.setName(context.names().topLevel("@teavm.initReflectionMethods$" + batchIndex++));
++                context.module().functions.add(part);
++                function.getBody().add(new WasmCall(part));
++                batchCount = 0;
              }
++            var classInfo = context.classInfoProvider().getClassInfo(className);
++            part.getBody().add(new WasmStructSet(
++                    classClass.getStructure(),
++                    new WasmGetGlobal(classInfo.getPointer()),
++                    context.classInfoProvider().getClassMethodsOffset(),
++                    array
++            ));
++            batchCount++;
          }
      }
-@@ -544,7 +587,7 @@ public class WasmGCReflectionIntrinsics implements WasmGCIntrinsic {
+ 
+@@ -363,6 +449,9 @@ public class WasmGCReflectionIntrinsics implements WasmGCIntrinsic {
+         }
+ 
+         var classClass = context.classInfoProvider().getClassInfo("java.lang.Class");
++        WasmFunction part = null;
++        int batchCount = 0;
++        int batchIndex = 0;
+         for (var type : node.getTypes()) {
+             if (type.startsWith("~") || type.startsWith("!")) {
+                 continue;
+@@ -388,12 +477,20 @@ public class WasmGCReflectionIntrinsics implements WasmGCIntrinsic {
+             }
+             var instantiator = generateInstantiator(context, method);
+ 
+-            function.getBody().add(new WasmStructSet(
++            if (part == null || batchCount >= REFLECTION_BATCH_SIZE) {
++                part = new WasmFunction(context.functionTypes().of(null));
++                part.setName(context.names().topLevel("@teavm.initReflectionInstantiators$" + batchIndex++));
++                context.module().functions.add(part);
++                function.getBody().add(new WasmCall(part));
++                batchCount = 0;
++            }
++            part.getBody().add(new WasmStructSet(
+                     classClass.getStructure(),
+                     new WasmGetGlobal(classInfo.getPointer()),
+                             context.classInfoProvider().getClassInstantiatorOffset(),
+                     new WasmFunctionReference(instantiator)
+             ));
++            batchCount++;
+         }
+     }
+ 
+@@ -544,7 +641,7 @@ public class WasmGCReflectionIntrinsics implements WasmGCIntrinsic {
          WasmExpression call;
          if (virtual) {
              var callGen = new WasmGCVirtualCallGenerator(context.virtualTables(), context.classInfoProvider());
@@ -2373,7 +2635,7 @@ index c8cb090..35b2033 100644
          }
      }
 diff --git a/classlib/src/main/java/org/teavm/classlib/java/lang/TClass.java b/classlib/src/main/java/org/teavm/classlib/java/lang/TClass.java
-index 7f3ca4d..f8057a1 100644
+index 7f3ca4d..e986ddd 100644
 --- a/classlib/src/main/java/org/teavm/classlib/java/lang/TClass.java
 +++ b/classlib/src/main/java/org/teavm/classlib/java/lang/TClass.java
 @@ -31,6 +31,10 @@ import org.teavm.backend.javascript.spi.InjectedBy;
@@ -2463,7 +2725,16 @@ index 7f3ca4d..f8057a1 100644
      public String getName() {
          if (PlatformDetector.isWebAssemblyGC()) {
              var result = getNameImpl();
-@@ -318,9 +375,14 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
+@@ -138,6 +195,8 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
+                         result = componentType.isArray() ? "[" + componentName : "[L" + componentName + ";";
+                         setNameImpl(result);
+                     }
++                } else {
++                    result = "$lambda";
+                 }
+             }
+             return result;
+@@ -318,9 +377,14 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
          return Platform.getArrayItem(platformClass) != null;
      }
  
@@ -2479,7 +2750,7 @@ index 7f3ca4d..f8057a1 100644
          }
          return Platform.isEnum(platformClass);
      }
-@@ -366,7 +428,8 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
+@@ -366,7 +430,8 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
                      declaredFields[i] = new TField(this, jsField.getName(), jsField.getModifiers(),
                              jsField.getAccessLevel(), TClass.getClass(jsField.getType()),
                              FieldReader.forJs(jsField.getGetter()),
@@ -2489,7 +2760,7 @@ index 7f3ca4d..f8057a1 100644
                  }
              } else {
                  var infoList = getDeclaredFieldsImpl();
-@@ -378,7 +441,8 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
+@@ -378,7 +443,8 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
                          var fieldInfo = infoList.get(i);
                          declaredFields[i] = new TField(this, fieldInfo.name(), fieldInfo.modifiers(),
                                  fieldInfo.accessLevel(), (TClass<?>) (Object) fieldInfo.type(),
@@ -2499,7 +2770,7 @@ index 7f3ca4d..f8057a1 100644
                      }
                  }
              }
-@@ -406,19 +470,9 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
+@@ -406,19 +472,9 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
  
          if (fields == null) {
              List<TField> fieldList = new ArrayList<>();
@@ -2522,7 +2793,7 @@ index 7f3ca4d..f8057a1 100644
              }
  
              fields = fieldList.toArray(new TField[fieldList.size()]);
-@@ -443,8 +497,8 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
+@@ -443,8 +499,8 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
          return result;
      }
  
@@ -2533,7 +2804,7 @@ index 7f3ca4d..f8057a1 100644
              return null;
          }
  
-@@ -478,6 +532,26 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
+@@ -478,6 +534,26 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
  
      @SuppressWarnings({ "raw", "unchecked" })
      public TConstructor<?>[] getDeclaredConstructors() throws TSecurityException {
@@ -2560,7 +2831,7 @@ index 7f3ca4d..f8057a1 100644
          if (isPrimitive() || isArray()) {
              return new TConstructor<?>[0];
          }
-@@ -501,7 +575,8 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
+@@ -501,7 +577,8 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
                      }
                      declaredConstructors[count++] = new TConstructor<>(this, jsMethod.getName(),
                              jsMethod.getModifiers(), jsMethod.getAccessLevel(), parameterTypes,
@@ -2570,7 +2841,7 @@ index 7f3ca4d..f8057a1 100644
                  }
                  declaredConstructors = Arrays.copyOf(declaredConstructors, count);
              } else {
-@@ -523,7 +598,8 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
+@@ -523,7 +600,8 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
                          }
                          declaredConstructors[count++] = new TConstructor<>(this, methodInfo.name(),
                                  methodInfo.modifiers(), methodInfo.accessLevel(), parameterTypes,
@@ -2580,7 +2851,7 @@ index 7f3ca4d..f8057a1 100644
                      }
                      declaredConstructors = Arrays.copyOf(declaredConstructors, count);
                  }
-@@ -553,7 +629,7 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
+@@ -553,7 +631,7 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
      @SuppressWarnings({ "raw", "unchecked" })
      public TConstructor<T> getDeclaredConstructor(TClass<?>... parameterTypes)
              throws TSecurityException, TNoSuchMethodException {
@@ -2589,7 +2860,7 @@ index 7f3ca4d..f8057a1 100644
              if (Arrays.equals(constructor.getParameterTypes(), parameterTypes)) {
                  return (TConstructor<T>) constructor;
              }
-@@ -564,7 +640,7 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
+@@ -564,7 +642,7 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
      @SuppressWarnings({ "raw", "unchecked" })
      public TConstructor<T> getConstructor(TClass<?>... parameterTypes)
              throws TSecurityException, TNoSuchMethodException {
@@ -2598,7 +2869,7 @@ index 7f3ca4d..f8057a1 100644
              if (TModifier.isPublic(constructor.getModifiers())
                      && Arrays.equals(constructor.getParameterTypes(), parameterTypes)) {
                  return (TConstructor<T>) constructor;
-@@ -573,7 +649,7 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
+@@ -573,7 +651,7 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
          throw new TNoSuchMethodException();
      }
  
@@ -2607,7 +2878,7 @@ index 7f3ca4d..f8057a1 100644
          if (!visited.add(iface)) {
              return;
          }
-@@ -583,7 +659,7 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
+@@ -583,7 +661,7 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
              }
          }
          for (TClass<?> superInterface : iface.getInterfaces()) {
@@ -2616,7 +2887,7 @@ index 7f3ca4d..f8057a1 100644
          }
      }
  
-@@ -611,7 +687,9 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
+@@ -611,7 +689,9 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
                      TClass<?> returnType = getClass(jsMethod.getReturnType());
                      declaredMethods[count++] = new TMethod(this, jsMethod.getName(), jsMethod.getModifiers(),
                              jsMethod.getAccessLevel(), returnType, parameterTypes,
@@ -2627,7 +2898,7 @@ index 7f3ca4d..f8057a1 100644
                  }
                  declaredMethods = Arrays.copyOf(declaredMethods, count);
              } else {
-@@ -634,7 +712,8 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
+@@ -634,7 +714,8 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
                          var returnType = methodInfo.returnType();
                          declaredMethods[count++] = new TMethod(this, methodInfo.name(), methodInfo.modifiers(),
                                  methodInfo.accessLevel(), (TClass<?>) (Object) returnType, parameterTypes,
@@ -2637,7 +2908,7 @@ index 7f3ca4d..f8057a1 100644
                      }
                      declaredMethods = Arrays.copyOf(declaredMethods, count);
                  }
-@@ -759,7 +838,11 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
+@@ -759,7 +840,11 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
              int accessLevel = platformClass.getMetadata().getAccessLevel();
              return Flags.getModifiers(flags, accessLevel);
          } else if (PlatformDetector.isWebAssemblyGC()) {
@@ -2650,7 +2921,7 @@ index 7f3ca4d..f8057a1 100644
          } else {
              return 0;
          }
-@@ -827,8 +910,13 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
+@@ -827,8 +912,13 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
      }
  
      public static TClass<?> forName(TString name) throws TClassNotFoundException {
@@ -2665,7 +2936,7 @@ index 7f3ca4d..f8057a1 100644
              if (cls == null) {
                  throw new TClassNotFoundException();
              }
-@@ -866,11 +954,19 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
+@@ -866,11 +956,19 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
      @SuppressWarnings("unused")
      public static TClass<?> forName(TString name, boolean initialize, TClassLoader loader)
              throws TClassNotFoundException {
@@ -2687,7 +2958,7 @@ index 7f3ca4d..f8057a1 100644
          if (PlatformDetector.isJavaScript()) {
              Platform.initClass(platformClass);
          } else {
-@@ -897,12 +993,25 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
+@@ -897,12 +995,25 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
  
      private native Object newInstanceImpl();
  
@@ -2713,7 +2984,7 @@ index 7f3ca4d..f8057a1 100644
          PlatformClass result = Platform.getEnclosingClass(getPlatformClass());
          return result != null ? getClass(result) : null;
      }
-@@ -917,6 +1026,7 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
+@@ -917,6 +1028,7 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
  
      @Override
      public boolean isAnnotationPresent(TClass<? extends TAnnotation> annotationClass) {
@@ -2721,7 +2992,7 @@ index 7f3ca4d..f8057a1 100644
          ensureAnnotationsByType();
          return annotationsByType.containsKey(annotationClass);
      }
-@@ -924,6 +1034,7 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
+@@ -924,6 +1036,7 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
      @SuppressWarnings("unchecked")
      @Override
      public <S extends TAnnotation> S getAnnotation(TClass<S> annotationClass) {
@@ -2729,7 +3000,7 @@ index 7f3ca4d..f8057a1 100644
          ensureAnnotationsByType();
          return (S) annotationsByType.get(annotationClass);
      }
-@@ -948,12 +1059,28 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
+@@ -948,12 +1061,28 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
          return annotationsCache.clone();
      }
  
@@ -4332,7 +4603,7 @@ index 0000000..fa1e07b
 +    TType[] getLowerBounds();
 +}
 diff --git a/classlib/src/main/java/org/teavm/classlib/java/lang/reflect/WasmGCAnnotationDependencyListener.java b/classlib/src/main/java/org/teavm/classlib/java/lang/reflect/WasmGCAnnotationDependencyListener.java
-index 0637c87..b71c9f1 100644
+index 0637c87..aee213e 100644
 --- a/classlib/src/main/java/org/teavm/classlib/java/lang/reflect/WasmGCAnnotationDependencyListener.java
 +++ b/classlib/src/main/java/org/teavm/classlib/java/lang/reflect/WasmGCAnnotationDependencyListener.java
 @@ -15,6 +15,11 @@
@@ -4347,48 +4618,66 @@ index 0637c87..b71c9f1 100644
  import java.lang.annotation.Annotation;
  import java.lang.annotation.Retention;
  import java.util.ArrayList;
-@@ -43,6 +48,40 @@ public class WasmGCAnnotationDependencyListener extends BaseAnnotationDependency
+@@ -36,13 +41,56 @@ public class WasmGCAnnotationDependencyListener extends BaseAnnotationDependency
+ 
+     @Override
+     public void methodReached(DependencyAgent agent, MethodDependency method) {
+-        super.methodReached(agent, method);
++        boolean minimalMetadata = Boolean.getBoolean("teavm.minimalMetadata");
++        if (!minimalMetadata) {
++            super.methodReached(agent, method);
++        }
+ 
+         MethodReference methodRef = method.getMethod().getReference();
+         if (methodRef.getClassName().equals("java.lang.Class")
                  && methodRef.getName().equals("getDeclaredAnnotationsImpl")) {
              method.getResult().propagate(agent.getType("[" + Annotation.class.getName()));
-             reachGetAnnotations(agent, method.getVariable(0), method.getResult().getArrayItem());
+-            reachGetAnnotations(agent, method.getVariable(0), method.getResult().getArrayItem());
++            if (!minimalMetadata) {
++                reachGetAnnotations(agent, method.getVariable(0), method.getResult().getArrayItem());
++            }
 +        } else if (methodRef.getClassName().equals("java.lang.Class")
 +                && methodRef.getName().equals("getDeclaredFields")) {
 +            var result = agent.linkMethod(new MethodReference(FieldInfo.class,
 +                    "annotations", Annotation[].class)).getResult();
 +            result.propagate(agent.getType("[Ljava/lang/annotation/Annotation;"));
-+            var reflection = agent.getService(ReflectionDependencyListener.class);
-+            method.getVariable(0).getClassValueNode().addConsumer(type -> {
-+                var cls = reflection.getReflectionClass(type.getName());
-+                if (cls == null) return;
-+                var skipPrivates = ReflectionDependencyListener.shouldSkipPrivates(cls);
-+                for (var field : cls.getFields()) {
-+                    if (skipPrivates && (field.getLevel() == AccessLevel.PRIVATE
-+                            || field.getLevel() == AccessLevel.PACKAGE_PRIVATE)) continue;
-+                    propagateAnnotationImplementations(agent, field.getAnnotations(), result.getArrayItem());
-+                }
-+            });
++            if (!minimalMetadata) {
++                var reflection = agent.getService(ReflectionDependencyListener.class);
++                method.getVariable(0).getClassValueNode().addConsumer(type -> {
++                    var cls = reflection.getReflectionClass(type.getName());
++                    if (cls == null) return;
++                    var skipPrivates = ReflectionDependencyListener.shouldSkipPrivates(cls);
++                    for (var field : cls.getFields()) {
++                        if (skipPrivates && (field.getLevel() == AccessLevel.PRIVATE
++                                || field.getLevel() == AccessLevel.PACKAGE_PRIVATE)) continue;
++                        propagateAnnotationImplementations(agent, field.getAnnotations(), result.getArrayItem());
++                    }
++                });
++            }
 +        } else if (methodRef.getClassName().equals("java.lang.Class")
 +                && (methodRef.getName().equals("getDeclaredMethods")
 +                        || methodRef.getName().equals("getDeclaredConstructorsImpl"))) {
 +            var result = agent.linkMethod(new MethodReference(MethodInfo.class,
 +                    "annotations", Annotation[].class)).getResult();
 +            result.propagate(agent.getType("[Ljava/lang/annotation/Annotation;"));
-+            var reflection = agent.getService(ReflectionDependencyListener.class);
-+            method.getVariable(0).getClassValueNode().addConsumer(type -> {
-+                var cls = reflection.getReflectionClass(type.getName());
-+                if (cls == null) return;
-+                var skipPrivates = ReflectionDependencyListener.shouldSkipPrivates(cls);
-+                for (var member : cls.getMethods()) {
-+                    if (member.getName().equals("<clinit>")) continue;
-+                    if (skipPrivates && (member.getLevel() == AccessLevel.PRIVATE
-+                            || member.getLevel() == AccessLevel.PACKAGE_PRIVATE)) continue;
-+                    propagateAnnotationImplementations(agent, member.getAnnotations(), result.getArrayItem());
-+                }
-+            });
++            if (!minimalMetadata) {
++                var reflection = agent.getService(ReflectionDependencyListener.class);
++                method.getVariable(0).getClassValueNode().addConsumer(type -> {
++                    var cls = reflection.getReflectionClass(type.getName());
++                    if (cls == null) return;
++                    var skipPrivates = ReflectionDependencyListener.shouldSkipPrivates(cls);
++                    for (var member : cls.getMethods()) {
++                        if (member.getName().equals("<clinit>")) continue;
++                        if (skipPrivates && (member.getLevel() == AccessLevel.PRIVATE
++                                || member.getLevel() == AccessLevel.PACKAGE_PRIVATE)) continue;
++                        propagateAnnotationImplementations(agent, member.getAnnotations(), result.getArrayItem());
++                    }
++                });
++            }
          }
      }
  
-@@ -58,14 +97,14 @@ public class WasmGCAnnotationDependencyListener extends BaseAnnotationDependency
+@@ -58,14 +106,14 @@ public class WasmGCAnnotationDependencyListener extends BaseAnnotationDependency
                  agent.linkClass(annotation.getType());
              }
  
@@ -4406,7 +4695,7 @@ index 0637c87..b71c9f1 100644
              var annotType = agent.getClassSource().get(annot.getType());
              if (annotType == null) {
                  continue;
-@@ -114,13 +153,21 @@ public class WasmGCAnnotationDependencyListener extends BaseAnnotationDependency
+@@ -114,13 +162,21 @@ public class WasmGCAnnotationDependencyListener extends BaseAnnotationDependency
              DependencyNode outputNode) {
          switch (value.getType()) {
              case AnnotationValue.LIST: {
@@ -6011,7 +6300,7 @@ index 7a469a4..a1f0dac 100644
          do {
              generateRound();
 diff --git a/core/src/main/java/org/teavm/backend/wasm/generate/gc/annotations/WasmGCAnnotationsGenerator.java b/core/src/main/java/org/teavm/backend/wasm/generate/gc/annotations/WasmGCAnnotationsGenerator.java
-index d7c0664..829356f 100644
+index d7c0664..cfca95d 100644
 --- a/core/src/main/java/org/teavm/backend/wasm/generate/gc/annotations/WasmGCAnnotationsGenerator.java
 +++ b/core/src/main/java/org/teavm/backend/wasm/generate/gc/annotations/WasmGCAnnotationsGenerator.java
 @@ -15,6 +15,7 @@
@@ -6022,15 +6311,61 @@ index d7c0664..829356f 100644
  import java.lang.annotation.Retention;
  import java.util.ArrayList;
  import java.util.Collections;
-@@ -29,6 +30,7 @@ import org.teavm.backend.wasm.generate.gc.strings.WasmGCStringProvider;
+@@ -22,13 +23,17 @@ import java.util.List;
+ import java.util.Objects;
+ import java.util.function.Consumer;
+ import java.util.stream.Collectors;
++import org.teavm.backend.wasm.generate.gc.WasmGCNameProvider;
+ import org.teavm.backend.wasm.generate.gc.classes.WasmGCClassGenerator;
+ import org.teavm.backend.wasm.generate.gc.classes.WasmGCClassInfo;
+ import org.teavm.backend.wasm.generate.gc.methods.WasmGCGenerationUtil;
+ import org.teavm.backend.wasm.generate.gc.strings.WasmGCStringProvider;
  import org.teavm.backend.wasm.model.WasmFunction;
++import org.teavm.backend.wasm.model.WasmGlobal;
++import org.teavm.backend.wasm.model.WasmModule;
  import org.teavm.backend.wasm.model.WasmType;
  import org.teavm.backend.wasm.model.expression.WasmArrayNewFixed;
 +import org.teavm.backend.wasm.model.expression.WasmCall;
  import org.teavm.backend.wasm.model.expression.WasmExpression;
  import org.teavm.backend.wasm.model.expression.WasmFloat32Constant;
  import org.teavm.backend.wasm.model.expression.WasmFloat64Constant;
-@@ -71,8 +73,26 @@ public class WasmGCAnnotationsGenerator {
+@@ -36,6 +41,7 @@ import org.teavm.backend.wasm.model.expression.WasmGetGlobal;
+ import org.teavm.backend.wasm.model.expression.WasmInt32Constant;
+ import org.teavm.backend.wasm.model.expression.WasmInt64Constant;
+ import org.teavm.backend.wasm.model.expression.WasmNullConstant;
++import org.teavm.backend.wasm.model.expression.WasmSetGlobal;
+ import org.teavm.backend.wasm.model.expression.WasmStructNew;
+ import org.teavm.backend.wasm.model.expression.WasmStructSet;
+ import org.teavm.model.AnnotationReader;
+@@ -46,19 +52,25 @@ import org.teavm.model.ValueType;
+ import org.teavm.model.analysis.ClassMetadataRequirements;
+ 
+ public class WasmGCAnnotationsGenerator {
++    private WasmModule module;
+     private ClassReaderSource classes;
+     private ClassMetadataRequirements metadataRequirements;
+     private WasmGCClassGenerator classInfoProvider;
+     private WasmGCStringProvider stringProvider;
++    private WasmGCNameProvider names;
+     private List<Consumer<WasmFunction>> parts;
++    private WasmGlobal emptyAnnotationArrayGlobal;
+ 
+-    public WasmGCAnnotationsGenerator(ClassReaderSource classes, ClassMetadataRequirements metadataRequirements,
+-            WasmGCClassGenerator classInfoProvider, WasmGCStringProvider stringProvider,
++    public WasmGCAnnotationsGenerator(WasmModule module, ClassReaderSource classes,
++            ClassMetadataRequirements metadataRequirements, WasmGCClassGenerator classInfoProvider,
++            WasmGCStringProvider stringProvider, WasmGCNameProvider names,
+             List<Consumer<WasmFunction>> parts) {
++        this.module = module;
+         this.classes = classes;
+         this.metadataRequirements = metadataRequirements;
+         this.classInfoProvider = classInfoProvider;
+         this.stringProvider = stringProvider;
++        this.names = names;
+         this.parts = parts;
+     }
+ 
+@@ -71,10 +83,52 @@ public class WasmGCAnnotationsGenerator {
          if (!info.annotations()) {
              return;
          }
@@ -6046,19 +6381,46 @@ index d7c0664..829356f 100644
 +
 +    public WasmExpression generateAnnotations(AnnotationContainerReader source) {
 +        var annotations = runtimeAnnotations(source);
++        if (annotations.isEmpty()) {
++            return new WasmGetGlobal(getEmptyAnnotationArrayGlobal());
++        }
 +        return new WasmGCGenerationUtil(classInfoProvider).allocateArrayWithElements(
 +                ValueType.object("java.lang.annotation.Annotation"), () -> annotations.stream()
 +                        .map(this::generateAnnotation).collect(Collectors.toList()));
 +    }
 +
++    private WasmGlobal getEmptyAnnotationArrayGlobal() {
++        if (emptyAnnotationArrayGlobal == null) {
++            var annotationType = ValueType.object("java.lang.annotation.Annotation");
++            var arrayClass = classInfoProvider.getClassInfo(ValueType.arrayOf(annotationType));
++            emptyAnnotationArrayGlobal = new WasmGlobal(
++                    names.topLevel("@teavm.emptyAnnotationArray"),
++                    arrayClass.getType(),
++                    new WasmNullConstant(arrayClass.getType())
++            );
++            module.globals.add(emptyAnnotationArrayGlobal);
++            var init = new WasmSetGlobal(emptyAnnotationArrayGlobal,
++                    new WasmGCGenerationUtil(classInfoProvider).allocateArrayWithElements(
++                            annotationType, Collections::emptyList));
++            parts.add(f -> f.getBody().add(init));
++        }
++        return emptyAnnotationArrayGlobal;
++    }
++
 +    private List<AnnotationReader> runtimeAnnotations(AnnotationContainerReader source) {
++        if (Boolean.getBoolean("teavm.minimalMetadata")) {
++            return Collections.emptyList();
++        }
          var annotationsToExpose = new ArrayList<AnnotationReader>();
 -        for (var annotation : cls.getAnnotations().all()) {
 +        for (var annotation : source.all()) {
              var annotationCls = classes.get(annotation.getType());
-             if (annotationCls == null) {
+-            if (annotationCls == null) {
++            if (annotationCls == null || classes.get(annotation.getType() + "$$_impl") == null) {
                  continue;
-@@ -85,19 +105,7 @@ public class WasmGCAnnotationsGenerator {
+             }
+             var retention = annotationCls.getAnnotations().get(Retention.class.getName());
+@@ -85,19 +139,7 @@ public class WasmGCAnnotationsGenerator {
                  annotationsToExpose.add(annotation);
              }
          }
@@ -6079,7 +6441,7 @@ index d7c0664..829356f 100644
      }
  
      private WasmExpression generateAnnotation(AnnotationReader annotation) {
-@@ -110,6 +118,7 @@ public class WasmGCAnnotationsGenerator {
+@@ -110,6 +152,7 @@ public class WasmGCAnnotationsGenerator {
          var additionalFields = annotImplInfo.getStructure().getFields().size() - 2;
          constructor.getInitializers().addAll(Collections.nCopies(additionalFields, null));
          for (var method : annotCls.getMethods()) {
@@ -6087,7 +6449,7 @@ index d7c0664..829356f 100644
              var name = method.getName();
              var field = annotImpl.getField("$" + name);
              var fieldIndex = classInfoProvider.getFieldIndex(field.getReference());
-@@ -145,7 +154,15 @@ public class WasmGCAnnotationsGenerator {
+@@ -145,7 +188,15 @@ public class WasmGCAnnotationsGenerator {
              case AnnotationValue.LIST: {
                  var util = new WasmGCGenerationUtil(classInfoProvider);
                  var itemType = ((ValueType.Array) type).getItemType();
@@ -6104,7 +6466,7 @@ index d7c0664..829356f 100644
                          .stream()
                          .map(elem -> generateAnnotationValue(elem, itemType))
                          .collect(Collectors.toList()));
-@@ -169,8 +186,21 @@ public class WasmGCAnnotationsGenerator {
+@@ -169,8 +220,21 @@ public class WasmGCAnnotationsGenerator {
                  return new WasmInt32Constant(index);
              }
              case AnnotationValue.CLASS: {
@@ -6129,7 +6491,7 @@ index d7c0664..829356f 100644
              default:
                  throw new IllegalArgumentException();
 diff --git a/core/src/main/java/org/teavm/backend/wasm/generate/gc/classes/WasmGCClassGenerator.java b/core/src/main/java/org/teavm/backend/wasm/generate/gc/classes/WasmGCClassGenerator.java
-index 1f0bcab..267509e 100644
+index 1f0bcab..3134667 100644
 --- a/core/src/main/java/org/teavm/backend/wasm/generate/gc/classes/WasmGCClassGenerator.java
 +++ b/core/src/main/java/org/teavm/backend/wasm/generate/gc/classes/WasmGCClassGenerator.java
 @@ -216,8 +216,8 @@ public class WasmGCClassGenerator implements WasmGCClassInfoProvider, WasmGCInit
@@ -6143,11 +6505,15 @@ index 1f0bcab..267509e 100644
          typeMapper = new WasmGCTypeMapper(classSource, this, functionTypes);
          var customTypeMapperFactoryContext = customTypeMapperFactoryContext();
          typeMapper.setCustomTypeMappers(customTypeMapperFactories.stream()
-@@ -232,7 +232,7 @@ public class WasmGCClassGenerator implements WasmGCClassInfoProvider, WasmGCInit
+@@ -230,9 +230,9 @@ public class WasmGCClassGenerator implements WasmGCClassInfoProvider, WasmGCInit
+             hasLoadServices = true;
+         }
  
-         annotationsGenerator = new WasmGCAnnotationsGenerator(classSource, metadataRequirements,
-                 this, strings, annotationInitStatements);
+-        annotationsGenerator = new WasmGCAnnotationsGenerator(classSource, metadataRequirements,
+-                this, strings, annotationInitStatements);
 -        reflectionGenerator = new WasmGCReflectionGenerator(module, functionTypes, this, names);
++        annotationsGenerator = new WasmGCAnnotationsGenerator(module, classSource, metadataRequirements,
++                this, strings, names, annotationInitStatements);
 +        reflectionGenerator = new WasmGCReflectionGenerator(module, functionTypes, this, names, annotationsGenerator);
      }
  
@@ -6379,10 +6745,10 @@ index a0cac44..ee03380 100644
              function.getBody().add(new WasmSetLocal(resultVar, new WasmCall(allocFunction,
                      new WasmGetLocal(itemTypeLocal), new WasmGetLocal(dimensionLocals[0]))));
 diff --git a/core/src/main/java/org/teavm/backend/wasm/generate/gc/classes/WasmGCReflectionGenerator.java b/core/src/main/java/org/teavm/backend/wasm/generate/gc/classes/WasmGCReflectionGenerator.java
-index af1fbb4..fef75aa 100644
+index af1fbb4..7fba4b8 100644
 --- a/core/src/main/java/org/teavm/backend/wasm/generate/gc/classes/WasmGCReflectionGenerator.java
 +++ b/core/src/main/java/org/teavm/backend/wasm/generate/gc/classes/WasmGCReflectionGenerator.java
-@@ -15,6 +15,9 @@
+@@ -15,16 +15,22 @@
   */
  package org.teavm.backend.wasm.generate.gc.classes;
  
@@ -6392,7 +6758,12 @@ index af1fbb4..fef75aa 100644
  import org.teavm.backend.wasm.WasmFunctionTypes;
  import org.teavm.backend.wasm.generate.gc.WasmGCNameProvider;
  import org.teavm.backend.wasm.model.WasmArray;
-@@ -25,6 +28,7 @@ import org.teavm.backend.wasm.model.WasmType;
+ import org.teavm.backend.wasm.model.WasmField;
++import org.teavm.backend.wasm.model.WasmGlobal;
+ import org.teavm.backend.wasm.model.WasmModule;
+ import org.teavm.backend.wasm.model.WasmStructure;
+ import org.teavm.backend.wasm.model.WasmType;
++import org.teavm.backend.wasm.model.expression.WasmArrayNewFixed;
  import org.teavm.model.ValueType;
  
  class WasmGCReflectionGenerator implements WasmGCReflectionProvider {
@@ -6400,8 +6771,11 @@ index af1fbb4..fef75aa 100644
      private WasmModule module;
      private WasmFunctionTypes functionTypes;
      private WasmGCClassInfoProvider classInfoProvider;
-@@ -39,13 +43,21 @@ class WasmGCReflectionGenerator implements WasmGCReflectionProvider {
+@@ -37,15 +43,24 @@ class WasmGCReflectionGenerator implements WasmGCReflectionProvider {
+     private WasmArray reflectionMethodArrayType;
+ 
      private WasmArray classArrayType;
++    private WasmGlobal emptyClassArrayGlobal;
  
      WasmGCReflectionGenerator(WasmModule module, WasmFunctionTypes functionTypes,
 -            WasmGCClassInfoProvider classInfoProvider, WasmGCNameProvider names) {
@@ -6423,7 +6797,7 @@ index af1fbb4..fef75aa 100644
      @Override
      public WasmStructure getReflectionFieldType() {
          if (reflectionFieldType == null) {
-@@ -67,6 +79,9 @@ class WasmGCReflectionGenerator implements WasmGCReflectionProvider {
+@@ -67,6 +82,9 @@ class WasmGCReflectionGenerator implements WasmGCReflectionProvider {
                          names.structureField("@type")));
                  fields.add(new WasmField(getterType.asStorage(), names.structureField("@reader")));
                  fields.add(new WasmField(setterType.asStorage(), names.structureField("@writer")));
@@ -6433,7 +6807,7 @@ index af1fbb4..fef75aa 100644
              });
              module.types.add(reflectionFieldType);
          }
-@@ -107,6 +122,12 @@ class WasmGCReflectionGenerator implements WasmGCReflectionProvider {
+@@ -107,6 +125,12 @@ class WasmGCReflectionGenerator implements WasmGCReflectionProvider {
                  fields.add(new WasmField(getClassArrayType().getReference().asStorage(),
                          names.structureField("@parameterTypes")));
                  fields.add(new WasmField(callerType.asStorage(), names.structureField("@caller")));
@@ -6446,20 +6820,42 @@ index af1fbb4..fef75aa 100644
              });
              module.types.add(reflectionMethodType);
          }
+@@ -132,4 +156,19 @@ class WasmGCReflectionGenerator implements WasmGCReflectionProvider {
+         }
+         return classArrayType;
+     }
++
++    @Override
++    public WasmGlobal getEmptyClassArrayGlobal() {
++        if (emptyClassArrayGlobal == null) {
++            var classArray = getClassArrayType();
++            emptyClassArrayGlobal = new WasmGlobal(
++                    names.topLevel("@teavm.emptyClassArray"),
++                    classArray.getNonNullReference(),
++                    new WasmArrayNewFixed(classArray)
++            );
++            emptyClassArrayGlobal.setImmutable(true);
++            module.globals.add(emptyClassArrayGlobal);
++        }
++        return emptyClassArrayGlobal;
++    }
+ }
 diff --git a/core/src/main/java/org/teavm/backend/wasm/generate/gc/classes/WasmGCReflectionProvider.java b/core/src/main/java/org/teavm/backend/wasm/generate/gc/classes/WasmGCReflectionProvider.java
-index fbf8275..f10ef74 100644
+index fbf8275..048eb97 100644
 --- a/core/src/main/java/org/teavm/backend/wasm/generate/gc/classes/WasmGCReflectionProvider.java
 +++ b/core/src/main/java/org/teavm/backend/wasm/generate/gc/classes/WasmGCReflectionProvider.java
-@@ -15,6 +15,8 @@
+@@ -15,7 +15,10 @@
   */
  package org.teavm.backend.wasm.generate.gc.classes;
  
 +import org.teavm.model.AnnotationContainerReader;
 +import org.teavm.backend.wasm.model.expression.WasmExpression;
  import org.teavm.backend.wasm.model.WasmArray;
++import org.teavm.backend.wasm.model.WasmGlobal;
  import org.teavm.backend.wasm.model.WasmStructure;
  
-@@ -26,10 +28,16 @@ public interface WasmGCReflectionProvider {
+ public interface WasmGCReflectionProvider {
+@@ -26,10 +29,16 @@ public interface WasmGCReflectionProvider {
      int FIELD_TYPE = 3;
      int FIELD_READER = 4;
      int FIELD_WRITER = 5;
@@ -6476,6 +6872,13 @@ index fbf8275..f10ef74 100644
  
      WasmStructure getReflectionFieldType();
  
+@@ -40,4 +49,6 @@ public interface WasmGCReflectionProvider {
+     WasmArray getReflectionMethodArrayType();
+ 
+     WasmArray getClassArrayType();
++
++    WasmGlobal getEmptyClassArrayGlobal();
+ }
 diff --git a/core/src/main/java/org/teavm/backend/wasm/generate/gc/classes/WasmGCSupertypeFunctionGenerator.java b/core/src/main/java/org/teavm/backend/wasm/generate/gc/classes/WasmGCSupertypeFunctionGenerator.java
 index 9ab77e4..1d9fadb 100644
 --- a/core/src/main/java/org/teavm/backend/wasm/generate/gc/classes/WasmGCSupertypeFunctionGenerator.java
@@ -14213,10 +14616,47 @@ index dda35fc..dca5b15 100644
                  methodInfo.classesWithModifiedFields = null;
              } else if (calledMethod.classesWithModifiedFields != null) {
 diff --git a/core/src/main/java/org/teavm/model/analysis/ClassMetadataRequirements.java b/core/src/main/java/org/teavm/model/analysis/ClassMetadataRequirements.java
-index cfe5dab..ff38d75 100644
+index cfe5dab..f618b90 100644
 --- a/core/src/main/java/org/teavm/model/analysis/ClassMetadataRequirements.java
 +++ b/core/src/main/java/org/teavm/model/analysis/ClassMetadataRequirements.java
-@@ -104,7 +104,12 @@ public class ClassMetadataRequirements {
+@@ -72,21 +72,30 @@ public class ClassMetadataRequirements {
+     private boolean hasGetMethods;
+ 
+     public ClassMetadataRequirements(DependencyInfo dependencyInfo) {
++        boolean keepLambdaNames = Boolean.getBoolean("teavm.keepLambdaClassNames");
++        boolean minimalMetadata = Boolean.getBoolean("teavm.minimalMetadata");
++
+         MethodDependencyInfo getNameMethod = dependencyInfo.getMethod(GET_NAME_METHOD);
+         if (getNameMethod != null) {
+             hasName = true;
+-            addClassesRequiringName(requirements, getNameMethod.getVariable(0).getClassValueNode().getTypes());
++            addClassesRequiringName(requirements, getNameMethod.getVariable(0).getClassValueNode().getTypes(),
++                    keepLambdaNames);
+         }
+ 
+         MethodDependencyInfo getSimpleNameMethod = dependencyInfo.getMethod(GET_SIMPLE_NAME_METHOD);
+         if (getSimpleNameMethod != null) {
+             hasSimpleName = true;
+             String[] classNames = getSimpleNameMethod.getVariable(0).getClassValueNode().getTypes();
+-            addClassesRequiringName(requirements, classNames);
+-            for (String className : classNames) {
+-                ClassInfo classInfo = requirements.computeIfAbsent(decodeType(className), k -> new ClassInfo());
+-                classInfo.simpleName = true;
+-                classInfo.enclosingClass = true;
++            addClassesRequiringName(requirements, classNames, keepLambdaNames);
++            if (!minimalMetadata) {
++                for (String className : classNames) {
++                    if (!keepLambdaNames && isLambdaTypeName(className)) {
++                        continue;
++                    }
++                    ClassInfo classInfo = requirements.computeIfAbsent(decodeType(className), k -> new ClassInfo());
++                    classInfo.simpleName = true;
++                    classInfo.enclosingClass = true;
++                }
+             }
+         }
+ 
+@@ -104,25 +113,34 @@ public class ClassMetadataRequirements {
              hasIsAssignable = true;
              var classNames = isAssignableMethod.getVariable(0).getClassValueNode().getTypes();
              for (var className : classNames) {
@@ -14230,7 +14670,50 @@ index cfe5dab..ff38d75 100644
              }
          }
  
-@@ -227,7 +232,7 @@ public class ClassMetadataRequirements {
+         MethodDependencyInfo getDeclaringClassMethod = dependencyInfo.getMethod(GET_DECLARING_CLASS_METHOD);
+         if (getDeclaringClassMethod != null) {
+             hasDeclaringClass = true;
+-            String[] classNames = getDeclaringClassMethod.getVariable(0).getClassValueNode().getTypes();
+-            for (String className : classNames) {
+-                requirements.computeIfAbsent(decodeType(className), k -> new ClassInfo()).declaringClass = true;
++            if (!minimalMetadata) {
++                String[] classNames = getDeclaringClassMethod.getVariable(0).getClassValueNode().getTypes();
++                for (String className : classNames) {
++                    requirements.computeIfAbsent(decodeType(className), k -> new ClassInfo()).declaringClass = true;
++                }
+             }
+         }
+ 
+         MethodDependencyInfo getEnclosingClassMethod = dependencyInfo.getMethod(GET_ENCLOSING_CLASS_METHOD);
+         if (getEnclosingClassMethod != null) {
+             hasEnclosingClass = true;
+-            String[] classNames = getEnclosingClassMethod.getVariable(0).getClassValueNode().getTypes();
+-            for (String className : classNames) {
+-                requirements.computeIfAbsent(decodeType(className), k -> new ClassInfo()).enclosingClass = true;
++            if (!minimalMetadata) {
++                String[] classNames = getEnclosingClassMethod.getVariable(0).getClassValueNode().getTypes();
++                for (String className : classNames) {
++                    requirements.computeIfAbsent(decodeType(className), k -> new ClassInfo()).enclosingClass = true;
++                }
+             }
+         }
+ 
+@@ -199,9 +217,11 @@ public class ClassMetadataRequirements {
+                 Annotation[].class));
+         if (getAnnotations != null && getAnnotations.isUsed()) {
+             hasGetAnnotations = true;
+-            var classNames = getAnnotations.getVariable(0).getClassValueNode().getTypes();
+-            for (var className : classNames) {
+-                requirements.computeIfAbsent(decodeType(className), k -> new ClassInfo()).annotations = true;
++            if (!minimalMetadata) {
++                var classNames = getAnnotations.getVariable(0).getClassValueNode().getTypes();
++                for (var className : classNames) {
++                    requirements.computeIfAbsent(decodeType(className), k -> new ClassInfo()).annotations = true;
++                }
+             }
+         }
+ 
+@@ -227,7 +247,7 @@ public class ClassMetadataRequirements {
              hasGetMethods = true;
          }
  
@@ -14239,6 +14722,27 @@ index cfe5dab..ff38d75 100644
                  Constructor[].class));
          if (getConstructors != null && getConstructors.isUsed()) {
              hasGetMethods = true;
+@@ -332,12 +352,19 @@ public class ClassMetadataRequirements {
+         return hasClassInit;
+     }
+ 
+-    private void addClassesRequiringName(Map<ValueType, ClassInfo> target, String[] source) {
++    private void addClassesRequiringName(Map<ValueType, ClassInfo> target, String[] source, boolean keepLambdaNames) {
+         for (String typeName : source) {
++            if (!keepLambdaNames && isLambdaTypeName(typeName)) {
++                continue;
++            }
+             target.computeIfAbsent(decodeType(typeName), k -> new ClassInfo()).name = true;
+         }
+     }
+ 
++    private static boolean isLambdaTypeName(String typeName) {
++        return typeName.contains("$lambda$_");
++    }
++
+     private ValueType decodeType(String typeName) {
+         if (typeName.startsWith("[")) {
+             return ValueType.parseIfPossible(typeName);
 diff --git a/core/src/main/java/org/teavm/model/analysis/EscapeAnalysis.java b/core/src/main/java/org/teavm/model/analysis/EscapeAnalysis.java
 index feb88ed..986f6c3 100644
 --- a/core/src/main/java/org/teavm/model/analysis/EscapeAnalysis.java

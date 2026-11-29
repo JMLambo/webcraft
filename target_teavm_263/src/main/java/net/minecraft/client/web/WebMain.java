@@ -72,14 +72,14 @@ public class WebMain {
 	}
 
 	public static void main(String[] args) {
-		// boot (page and server worker): ?lazyblockcache=1 builds each block state's shape cache on first use;
-		// ?lazycriterion=1 stops building an advancement criterion codec's debug name on every decode;
-		// ?lazyunifont=1 parses the unifont glyphs on first use; ?lazymodels=1 loads block and item models
-		// when a world starts loading instead of at startup
-		System.setProperty("web263.lazyBlockCache", Boolean.toString(WebWorkerTransport.queryInt("lazyblockcache", 0) == 1));
-		System.setProperty("web263.lazyCriterionName", Boolean.toString(WebWorkerTransport.queryInt("lazycriterion", 0) == 1));
-		System.setProperty("web263.lazyUnifont", Boolean.toString(WebWorkerTransport.queryInt("lazyunifont", 0) == 1));
-		System.setProperty("web263.lazyModels", Boolean.toString(WebWorkerTransport.queryInt("lazymodels", 0) == 1));
+		// boot (every engine instance): each block state's shape/occlusion/light caches and the unifont glyphs
+		// are built on first use, an advancement criterion codec's debug name only if asked for, and block and
+		// item models when a world starts loading or connecting instead of at startup (?lazyblockcache=0,
+		// ?lazyunifont=0, ?lazycriterion=0, ?lazymodels=0 restore the eager work)
+		System.setProperty("web263.lazyBlockCache", Boolean.toString(WebWorkerTransport.queryInt("lazyblockcache", 1) != 0));
+		System.setProperty("web263.lazyCriterionName", Boolean.toString(WebWorkerTransport.queryInt("lazycriterion", 1) != 0));
+		System.setProperty("web263.lazyUnifont", Boolean.toString(WebWorkerTransport.queryInt("lazyunifont", 1) != 0));
+		System.setProperty("web263.lazyModels", Boolean.toString(WebWorkerTransport.queryInt("lazymodels", 1) != 0));
 		if (WebWorkerTransport.inWorker()) {
 			WebServerMain.main(args);
 			return;
@@ -117,6 +117,9 @@ public class WebMain {
 			System.setProperty("web263.fastTerrainShader", "true");
 		}
 		System.setProperty("web263.glBindFilter", Boolean.toString(!queryFlag("noglfilter")));
+		if (queryFlag("verifypngcrc")) {
+			System.setProperty("web263.verifyPngCrc", "true");
+		}
 		if (queryFlag("chunknetdebug")) {
 			System.setProperty("web263.chunkTransportDebug", "true");
 		}

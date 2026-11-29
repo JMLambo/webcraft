@@ -262,6 +262,63 @@ def xml_utf8_decode(text):
         raise ValueError("invalid xml-utf8 payload length")
     return bytes(out)
 
+# --- Win1252-HTML (+1.18% overhead; file:// HTML with <meta charset="windows-1252">) ---
+# Exact WHATWG windows-1252 C1 table (0x80..0x9F); all other bytes 0x00..0xFF map 1:1.
+_W1252_C1 = (
+    0x20AC, 0x0081, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021,
+    0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x008D, 0x017D, 0x008F,
+    0x0090, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
+    0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x009D, 0x017E, 0x0178,
+)
+_W1252_LATIN1_TO_STR = {0x80 + _i: _cp for _i, _cp in enumerate(_W1252_C1) if _cp != 0x80 + _i}
+_W1252_HIGH_TO_LATIN1 = {_cp: 0x80 + _i for _i, _cp in enumerate(_W1252_C1) if _cp != 0x80 + _i}
+_W1252_FORBIDDEN_C1_RE = re.compile(
+    "[" + "".join(chr(0x80 + _i) for _i, _cp in enumerate(_W1252_C1) if _cp != 0x80 + _i) + "]"
+)
+_W1252_ENC_RE = re.compile(rb'[\x00\x0d\\]|<(?=[/!]|$)')
+_W1252_ENC_REPL = {b'\x00': b'\\0', b'\x0d': b'\\r', b'\\': b'\\\\', b'<': b'\\L'}
+_W1252_DEC_RE = re.compile(rb'\\(.?)', re.DOTALL)
+_W1252_DEC_REPL = {b'0': b'\x00', b'r': b'\x0d', b'\\': b'\\', b'L': b'<'}
+
+def _w1252_enc_sub(match, _repl=_W1252_ENC_REPL):
+    return _repl[match.group(0)]
+
+def _w1252_dec_sub(match, _repl=_W1252_DEC_REPL):
+    out = _repl.get(match.group(1))
+    if out is None:
+        raise ValueError("invalid win1252 escape sequence")
+    return out
+
+def win1252_bytes_to_str(data):
+    """Decode raw bytes using the exact WHATWG windows-1252 256-entry mapping."""
+    return data.decode("latin1").translate(_W1252_LATIN1_TO_STR)
+
+def win1252_str_to_bytes(text):
+    """Encode WHATWG windows-1252 decoded text back to raw bytes, rejecting U+FFFD and invalid chars."""
+    if "\ufffd" in text:
+        raise ValueError("win1252 payload corrupted (U+FFFD found: decoded as UTF-8 instead of windows-1252)")
+    if _W1252_FORBIDDEN_C1_RE.search(text):
+        raise ValueError("invalid win1252 payload character (unmapped C1 code point)")
+    try:
+        return text.translate(_W1252_HIGH_TO_LATIN1).encode("latin1")
+    except UnicodeEncodeError as err:
+        raise ValueError("invalid win1252 payload character") from err
+
+def win1252_html_encode(data):
+    """Encode arbitrary binary bytes into raw windows-1252 HTML <script> bytes (+1.18% overhead)."""
+    if not data:
+        return b""
+    return _W1252_ENC_RE.sub(_w1252_enc_sub, bytes(data))
+
+def win1252_html_decode(payload):
+    """Decode a win1252 HTML payload from either raw bytes or WHATWG windows-1252 decoded text."""
+    if not payload:
+        return b""
+    raw = win1252_str_to_bytes(payload) if isinstance(payload, str) else bytes(payload)
+    if b"\x00" in raw or b"\x0d" in raw:
+        raise ValueError("invalid raw NUL or CR in win1252 payload")
+    return _W1252_DEC_RE.sub(_w1252_dec_sub, raw)
+
 def archive(entries):
     ordered = list(entries.items())
     names = []
@@ -321,7 +378,7 @@ def compress(data, preset=8, extreme=True, dictionary_mib=None):
     if not 0 <= preset <= 9:
         raise ValueError("XZ preset must be 0..9")
     flags = preset | (lzma.PRESET_EXTREME if extreme else 0)
-    options = {"id": lzma.FILTER_LZMA2, "preset": flags, "pb": 0}
+    options = {"id": lzma.FILTER_LZMA2, "preset": flags, "lc": 4, "lp": 0, "pb": 0}
     if dictionary_mib is not None:
         if not 1 <= dictionary_mib <= 128:
             raise ValueError("XZ dictionary must be 1..128 MiB")
@@ -441,6 +498,24 @@ for(const invalid of ['\x00', '\x08', '\n', '\r', '<', '>', '&', '\x7f', '\x80',
   try { __minecraftXmlUtf8Decode(invalid); } catch(e) { rejected=true; }
   if(!rejected) throw Error('invalid xutf accepted: '+JSON.stringify(invalid));
 }
+const w1252Td = new TextDecoder('windows-1252');
+for(const [rawB64,hex] of vectors.win1252) {
+  const rawBytes = Buffer.from(rawB64, 'base64');
+  const decodedStr = w1252Td.decode(rawBytes);
+  if(decodedStr.indexOf('\uFFFD') >= 0) throw Error('win1252 TextDecoder produced U+FFFD');
+  if(Buffer.from(__minecraftWin1252Decode(decodedStr)).toString('hex')!==hex) throw Error('win1252 mismatch');
+  if(Buffer.from(__minecraftPayloadDecode({textContent:decodedStr,getAttribute:()=>'win1252'})).toString('hex')!==hex) throw Error('payload win1252 mismatch');
+}
+{
+  let fffdErr = '';
+  try { __minecraftWin1252Decode('abc\uFFFDdef'); } catch(e) { fffdErr = e.message; }
+  if(!/FFFD|windows-1252/i.test(fffdErr)) throw Error('win1252 did not guard U+FFFD: ' + fffdErr);
+}
+for(const invalid of ['\x00', '\r', '\\', '\\x', 'abc\\', '\u0080', '\u0082', '\u009F', '\u2603']) {
+  let rejected=false;
+  try { __minecraftWin1252Decode(invalid); } catch(e) { rejected=true; }
+  if(!rejected) throw Error('invalid win1252 accepted: '+JSON.stringify(invalid));
+}
 (async()=>{
  const gzip=Buffer.from(vectors.valid.at(-1),'base64');
  const native=globalThis.DecompressionStream;
@@ -471,9 +546,12 @@ for(const invalid of ['\x00', '\x08', '\n', '\r', '<', '>', '&', '\x7f', '\x80',
     vectors_path = None
     try:
         samples = [bytes(range(256)) * 31, b"", *(bytes((n + i * 73) & 255 for i in range(n)) for n in range(1, 258)),
-                   *(bytes([255]) * n for n in range(1, 9)), *(bytes([0]) * n for n in range(1, 16))]
+                   *(bytes([255]) * n for n in range(1, 9)), *(bytes([0]) * n for n in range(1, 16)),
+                   b"</script></SCRIPT><!--<!/</<\\0\\r\\\\\\L\x00\x0d\\",
+                   b"".join(b"<" + bytes((x,)) for x in range(256)) + b"<"]
         b122_vecs = []
         xutf_vecs = []
+        w1252_vecs = []
         for data in samples:
             h = html85(data)
             assert "<" not in h
@@ -490,10 +568,17 @@ for(const invalid of ['\x00', '\x08', '\n', '\r', '<', '>', '&', '\x7f', '\x80',
             p = xml.parsers.expat.ParserCreate()
             p.Parse(("<r>" + x + "</r>").encode("utf-8"), True)
             xutf_vecs.append((x, data.hex()))
+            w = win1252_html_encode(data)
+            assert b"\x00" not in w and b"\x0d" not in w
+            assert not re.search(rb"</script|<!--|</|<!", w, re.I)
+            assert win1252_html_decode(w) == data
+            assert win1252_html_decode(win1252_bytes_to_str(w)) == data
+            w1252_vecs.append((base64.b64encode(w).decode("ascii"), data.hex()))
         with tempfile.NamedTemporaryFile("w", suffix=".json", encoding="utf-8", delete=False) as vectors:
             json.dump({"base85": [(html85(data), data.hex()) for data in samples],
                        "b122": b122_vecs,
                        "xutf": xutf_vecs,
+                       "win1252": w1252_vecs,
                        "valid": [base64.b64encode(data).decode() for data in valid],
                        "invalid": [base64.b64encode(data).decode() for data in invalid],
                        "expected": {name: data.hex() for name, data in expected.items()}}, vectors)
