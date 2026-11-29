@@ -288,3 +288,4 @@ relays.local.txt
 /target_teavm_263/src/main/java/net/minecraft/world/level/levelgen/synth/PerlinNoise.java
 /target_teavm_263/src/main/java/net/minecraft/world/level/levelgen/synth/SmearedPerlinNoise.java
 /target_teavm_263/src/main/java/net/minecraft/world/level/lighting/DataLayerStorageMap.java
+/target_teavm_263/src/main/java/net/minecraft/client/color/block/BlockTintCache.java

@@ -1,0 +1,38 @@
+# minecraft-web
+# GLSL to WGSL for the WebGPU back end: a command-line build for staging the vanilla shader
+# bundle, and a wasm build the page loads to translate shader pack programs.
+[package]
+name = "minecraft-web-wgsl"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "minecraft-web-wgsl"
+path = "src/main.rs"
+
+[dependencies]
+# naga 30.0.1 gates front::interpolator (used by glsl-in) on wgsl-in/spv-in; LTO strips unused wgsl-in code.
+naga = { version = "30.0.1", default-features = false, features = ["glsl-in", "wgsl-in", "wgsl-out"] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+debug = false
+strip = true
+
+# For working on the translator: naga optimized once, this crate rebuilt in seconds.
+[profile.dev]
+opt-level = 1
+debug = false
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[workspace]

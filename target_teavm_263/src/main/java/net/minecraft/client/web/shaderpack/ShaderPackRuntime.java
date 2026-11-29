@@ -2,8 +2,10 @@
 
 package net.minecraft.client.web.shaderpack;
 
+import com.mojang.renderpearl.api.textures.GpuTexture;
 import com.mojang.renderpearl.backend.opengl.GlApi;
 import com.mojang.renderpearl.backend.opengl.GlStateManager;
+import com.mojang.renderpearl.backend.opengl.GlTexture;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
@@ -44,7 +46,7 @@ import org.teavm.jso.JSBody;
  *       compilation one pass per frame before Frame 1.</li>
  * </ul>
  */
-public final class ShaderPackRuntime {
+public final class ShaderPackRuntime implements ShaderPackBackend {
 	// GL enums
 	static final int TEXTURE_2D = 3553;
 	static final int FRAMEBUFFER = 36160;
@@ -717,6 +719,8 @@ public final class ShaderPackRuntime {
 	private int worldWrittenTargetsMask;
 	/** Per-pass mipmap mask active during {@link #startPass} for {@link GlslDerivativeHoist}. */
 	private int currentPassMipmapMask;
+	/** Pack-wide bitmask of colortex targets actually sampled with mip > 0 by at least one pass (-1 before buildFinish). */
+	private int anyPassMipmapMask = -1;
 
 	// ---- shared GL resources ----
 	private int vao;
@@ -746,29 +750,26 @@ public final class ShaderPackRuntime {
 	private int copySource;
 
 	// ---- translation/repair shader source cache ----
-	/** Final ready-to-compile GLSL ES 3.00 sources for a pass (post-hoist, post-alpha, post-fixedPoint, post-repair). */
-	static final class CachedPassSource {
-		final String vertex;
-		final String fragment;
-		final boolean hasCustomAlphaTest;
-		final boolean marksScene;
-
-		CachedPassSource(final String vertex, final String fragment, final boolean hasCustomAlphaTest, final boolean marksScene) {
-			this.vertex = vertex;
-			this.fragment = fragment;
-			this.hasCustomAlphaTest = hasCustomAlphaTest;
-			this.marksScene = marksScene;
-		}
-	}
-
 	private Map<String, CachedPassSource> cachedPassSources;
 
-	void setCachedPassSources(final Map<String, CachedPassSource> sources) {
+	@Override
+	public void setCustomShadowResolution(final boolean custom) {
+		this.customShadowResolution = custom;
+	}
+
+	@Override
+	public List<String> log() {
+		return this.log;
+	}
+
+	@Override
+	public void setCachedPassSources(final Map<String, CachedPassSource> sources) {
 		this.cachedPassSources = sources;
 	}
 
 	/** Exports final verified GLSL ES 3.00 sources for all linked passes so reloads skip derivative hoisting & repairs. */
-	Map<String, CachedPassSource> exportFinalPassSources() {
+	@Override
+	public Map<String, CachedPassSource> exportFinalPassSources() {
 		Map<String, CachedPassSource> out = new LinkedHashMap<>();
 		for (Pass p : this.passes) {
 			if (p != null && p.vertexSource != null && p.fragmentSource != null) {
@@ -1076,6 +1077,18 @@ public final class ShaderPackRuntime {
 		"gbuffers_particles", "gbuffers_weather", "gbuffers_clouds",
 		"gbuffers_skybasic", "gbuffers_skytextured", "gbuffers_hand", "gbuffers_hand_water"
 	));
+
+	@Override
+	public boolean buildBegin(final PackPrograms programs, final Map<String, byte[]> customTextureImages,
+		final Map<String, Integer> customTextureFlags) {
+		return this.buildBegin(programs, customTextureImages, customTextureFlags, ShaderPacks::uploadPng);
+	}
+
+	@Override
+	public boolean buildBeginStreaming(final PackPrograms programs, final Map<String, byte[]> customTextureImages,
+		final Map<String, Integer> customTextureFlags) {
+		return this.buildBeginStreaming(programs, customTextureImages, customTextureFlags, ShaderPacks::uploadPng);
+	}
 
 	/**
 	 * Initializes shared GL objects for pipelined streaming compilation (called as soon as
@@ -1691,20 +1704,41 @@ public final class ShaderPackRuntime {
 			this.blitFbo = GlApi.glGenFramebuffers();
 		}
 
+		// Compute pack-wide mask of colortex targets actually sampled with mip > 0 by at least one pass
+		int mipMask = 0;
+		for (Pass p : this.passes) {
+			mipMask |= p.mipmapMask;
+		}
+		for (WorldProgramGroup g : this.buildWorldGroups) {
+			if (g.source != null) {
+				mipMask |= g.source.mipmapMask;
+			}
+			if (g.terrainPass != null) {
+				mipMask |= g.terrainPass.mipmapMask;
+			}
+			for (Pass vp : g.variants.values()) {
+				if (vp != null) {
+					mipMask |= vp.mipmapMask;
+				}
+			}
+		}
+		this.anyPassMipmapMask = mipMask;
+
 		// Finalize target directives (mipmap, nearest, clear, clearColor, blendedWrite)
 		boolean float32Ok = GlApi.hasFloatBlend() && GlApi.hasFloatLinear();
 		for (int i = 0; i < ShaderPack.MAX_COLOR_TARGETS; i++) {
 			Target t = this.targets[i];
 			if (t != null) {
-				// If directives.mipmap[i] turned on after early target creation (pipelined load) and changed 32F promotion, refresh Target before allocation
+				boolean targetWantsMip = this.directives.mipmap[i] && (this.anyPassMipmapMask & (1 << i)) != 0;
+				// If target mipmap state changed after early target creation (pipelined load) and changed 32F promotion, refresh Target before allocation
 				if (t.main == 0) {
-					Format wantFmt = format(this.directives.formats[i], this.floatTargets, float32Ok, this.directives.mipmap[i]);
+					Format wantFmt = format(this.directives.formats[i], this.floatTargets, float32Ok, targetWantsMip);
 					if (wantFmt.internal != t.format.internal) {
 						t = new Target(i, wantFmt);
 						this.targets[i] = t;
 					}
 				}
-				t.mipmap = this.directives.mipmap[i] && filterable(t);
+				t.mipmap = targetWantsMip && filterable(t);
 				t.nearest = this.directives.nearest[i] || !filterable(t);
 				Boolean clear = this.directives.clear[i];
 				t.clear = clear == null || clear;
@@ -3759,9 +3793,10 @@ public final class ShaderPackRuntime {
 		Target t = this.targets[index];
 		if (t == null) {
 			boolean float32Ok = GlApi.hasFloatBlend() && GlApi.hasFloatLinear();
-			Format fmt = format(this.directives.formats[index], this.floatTargets, float32Ok, this.directives.mipmap[index]);
+			boolean targetWantsMip = this.directives.mipmap[index] && (this.anyPassMipmapMask & (1 << index)) != 0;
+			Format fmt = format(this.directives.formats[index], this.floatTargets, float32Ok, targetWantsMip);
 			t = new Target(index, fmt);
-			t.mipmap = this.directives.mipmap[index] && filterable(t);
+			t.mipmap = targetWantsMip && filterable(t);
 			t.nearest = this.directives.nearest[index] || !filterable(t);
 			Boolean clear = this.directives.clear[index];
 			t.clear = clear == null || clear;
@@ -4065,6 +4100,13 @@ public final class ShaderPackRuntime {
 
 	// ---- per frame ----
 
+	@Override
+	public void render(final GpuTexture mainColor, final GpuTexture mainDepth, final int w, final int h, final ShaderUniforms uniforms) {
+		if (mainColor instanceof GlTexture color && mainDepth instanceof GlTexture depth) {
+			this.render(color.glId(), depth.glId(), w, h, uniforms);
+		}
+	}
+
 	public void render(final int mainColor, final int mainDepth, final int w, final int h, final ShaderUniforms uniforms) {
 		if (this.broken) {
 			return;
@@ -4268,6 +4310,13 @@ public final class ShaderPackRuntime {
 		return this.worldRan;
 	}
 
+	@Override
+	public void beginWorld(final GpuTexture mainColor, final GpuTexture mainDepth, final int w, final int h, final ShaderUniforms uniforms) {
+		if (mainColor instanceof GlTexture color && mainDepth instanceof GlTexture depth) {
+			this.beginWorld(color.glId(), depth.glId(), w, h, uniforms);
+		}
+	}
+
 	/**
 	 * Before the world is drawn: clears buffers and runs {@code prepare*} passes in Iris order so
 	 * shadow and world programs can sample post-prepare LUTs without being overwritten.
@@ -4436,6 +4485,13 @@ public final class ShaderPackRuntime {
 		Pass c = this.terrainCutoutPass != null ? this.terrainCutoutPass : this.terrainPass;
 		Pass w = this.waterPass != null ? this.waterPass : this.terrainPass;
 		return s != null && s.multiDrawReady && (c == null || c.multiDrawReady) && (w == null || w.multiDrawReady);
+	}
+
+	@Override
+	public void onPipelineBound(final Object pipeline) {
+		if (pipeline instanceof com.mojang.renderpearl.backend.opengl.GlRenderPipeline gl) {
+			this.onPipelineBound(gl);
+		}
 	}
 
 	public void onPipelineBound(final com.mojang.renderpearl.backend.opengl.GlRenderPipeline pipeline) {

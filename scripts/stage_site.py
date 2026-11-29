@@ -77,8 +77,9 @@ PAGE_FILES = ("index.html", "minecraft-web.css", "minecraft-web-net.js", "minecr
               "minecraft-web-touch.js", "minecraft-web-mesh.js", "minecraft-web-mesh-worker.js",
               "minecraft-web-simd-kernels.js",
               "minecraft-web-jvm-translator.js", "minecraft-web-jvm-bridge.js",
-              "minecraft-web-modrinth.js")
+              "minecraft-web-modrinth.js", "minecraft-web-wgsl.js")
 ENGINE_FILES = ("classes263.wasm", "classes263.wasm-runtime.js")
+WGSL_TRANSLATOR_WASM = "minecraft_web_wgsl.wasm"
 
 ENGINE_DEBUG_FILES = ("classes263.wasm-deobfuscator.wasm", "classes263.wasm.teadbg")
 PIPELINE_SOURCE = REPO / "game263" / "src" / "desktop" / "java" / "net" / "minecraft" / "web263" / "WgslManifest.java"
@@ -123,6 +124,28 @@ def find_naga(explicit=None):
         resolved = shutil.which(cand) or cand
         if os.path.isfile(resolved):
             return str(Path(resolved).resolve())
+    return None
+
+def find_wgsl_translator_wasm(explicit=None, engine_dir=None):
+    candidates = [
+        explicit,
+        os.environ.get("WGSL_TRANSLATOR_WASM"),
+        (Path(engine_dir) / WGSL_TRANSLATOR_WASM) if engine_dir else None,
+        REPO / "build" / "wgsl-translator" / WGSL_TRANSLATOR_WASM,
+        REPO / "tools" / "wgsl-translator" / "target" / "wasm32-unknown-unknown" / "release" / WGSL_TRANSLATOR_WASM,
+    ]
+    for cand in candidates:
+        if not cand:
+            continue
+        path = Path(cand)
+        if not path.is_file():
+            continue
+        try:
+            with open(path, "rb") as handle:
+                if handle.read(8) == b"\0asm\1\0\0\0":
+                    return path.resolve()
+        except OSError:
+            continue
     return None
 
 def naga_fingerprint(naga_path):
@@ -493,6 +516,9 @@ def stage_page(args, jar, out, work):
     for name in ENGINE_FILES + ENGINE_DEBUG_FILES:
         if (args.engine / name).is_file():
             shutil.copyfile(args.engine / name, engine / name)
+    wgsl_wasm = find_wgsl_translator_wasm(getattr(args, "wgsl_translator_wasm", None), args.engine)
+    if wgsl_wasm:
+        shutil.copyfile(wgsl_wasm, engine / WGSL_TRANSLATOR_WASM)
     html = (out / "index.html").read_text(encoding="utf-8")
     for needle in ("id=\"credit\"", "__minecraftInstallWebStore"):
         if needle not in html:
@@ -731,6 +757,12 @@ def build(args, out, work):
     print("sounds:    %d" % len(sounds))
     print("objects/:  %d files, %s" % (len(loose), megabytes(loose_bytes)))
     print("engine:    %s" % megabytes((out / "wasm-gc" / ENGINE_FILES[0]).stat().st_size))
+    wgsl_wasm_out = out / "wasm-gc" / WGSL_TRANSLATOR_WASM
+    if wgsl_wasm_out.is_file():
+        print("wgsl wasm: %s (%s)" % (megabytes(wgsl_wasm_out.stat().st_size), WGSL_TRANSLATOR_WASM))
+    else:
+        notes.append("no WebGPU shader pack translator (%s not found in build/wgsl-translator/); "
+                     "run 'python build.py wgsl-translator' to build it" % WGSL_TRANSLATOR_WASM)
     for note in notes:
         print("NOTE: " + note)
 
@@ -748,6 +780,9 @@ def main():
     parser.add_argument("--shader-bake", type=Path, help="baked263.bin from an earlier run; skips the bake")
     parser.add_argument("--naga", default=None,
                         help="naga binary for the WebGPU shaders (default: NAGA, PATH, or cargo bin)")
+    parser.add_argument("--wgsl-translator-wasm", type=Path, default=None,
+                        help="prebuilt minecraft_web_wgsl.wasm for WebGPU shader pack translation "
+                             "(default: build/wgsl-translator/minecraft_web_wgsl.wasm)")
     parser.add_argument("--sounds", choices=("all", "none"), default="all",
                         help="all: every sound in the launcher store, under objects/; none: a silent build")
     parser.add_argument("--languages", choices=("all", "english"), default="all",
@@ -774,7 +809,8 @@ def main():
                              " engine about 14%% smaller and takes about 4 minutes)")
     args = parser.parse_args()
     args.naga = find_naga(args.naga)
-    for name in ("jar", "assets", "engine", "out", "version_json", "libraries", "shader_bake"):
+    for name in ("jar", "assets", "engine", "out", "version_json", "libraries", "shader_bake",
+                 "wgsl_translator_wasm"):
         if getattr(args, name):
             setattr(args, name, getattr(args, name).resolve())
     args.libraries = args.libraries or args.assets.parent / "libraries"

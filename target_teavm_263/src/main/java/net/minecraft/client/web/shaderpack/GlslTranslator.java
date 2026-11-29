@@ -204,9 +204,22 @@ public final class GlslTranslator {
 	private static final Pattern UNIFORM_INIT = Pattern.compile(
 		"(\\buniform\\s+(?:(?:highp|mediump|lowp)\\s+)?\\w+\\s+\\w+(?:\\s*\\[[^\\]]*\\])?)\\s*=\\s*[^;]+;");
 	private static final Pattern CORE_UNIFORM_DECL = Pattern.compile(
-		"(?m)^[ \\t]*uniform\\s+(?:(?:highp|mediump|lowp)\\s+)?(vec3|vec4|mat3|mat4)\\s+"
-		+ "(chunkOffset|modelViewMatrix|modelViewMatrixInverse|projectionMatrix|projectionMatrixInverse|"
-		+ "modelViewProjectionMatrix|normalMatrix|textureMatrix|colorModulator|iris_ColorModulator)\\s*;");
+		"(?m)^[ \\t]*uniform\\s+(?:(?:highp|mediump|lowp)\\s+)?(vec3|vec4|mat3|mat4)\\s+([^;]+);");
+	private static final Set<String> CORE_UNIFORM_NAMES = new HashSet<>(Arrays.asList(
+		"chunkOffset", "modelViewMatrix", "modelViewMatrixInverse", "projectionMatrix", "projectionMatrixInverse",
+		"modelViewProjectionMatrix", "normalMatrix", "textureMatrix", "colorModulator", "iris_ColorModulator"));
+	private static final String[] AUTO_CORE_UNIFORMS = {
+		"chunkOffset", "modelViewMatrix", "modelViewMatrixInverse", "projectionMatrix", "projectionMatrixInverse",
+		"modelViewProjectionMatrix", "normalMatrix", "textureMatrix", "colorModulator"
+	};
+	private static final String[][] AUTO_CORE_VERTEX_ATTRS = {
+		{"vaPosition", "vec3"},
+		{"vaColor", "vec4"},
+		{"vaUV0", "vec2"},
+		{"vaUV1", "ivec2"},
+		{"vaUV2", "ivec2"},
+		{"vaNormal", "vec3"}
+	};
 	private static final Pattern IMAGE_DECL = Pattern.compile("(?m)^[ \\t]*(?:layout\\s*\\([^)]*\\)\\s*)?"
 		+ "(?:(?:writeonly|readonly|coherent|restrict|volatile|highp|mediump|lowp|uniform)\\s+)+([iu]?)image(?:1D|2D|3D|Cube|2DArray|Buffer|2DRect)\\w*\\s+(\\w+)\\s*;");
 	private static final Pattern IMAGE_CALL = Pattern.compile("\\b(imageStore|imageLoad|imageAtomic\\w+|imageSize)\\s*\\(\\s*(\\w+)");
@@ -259,7 +272,28 @@ public final class GlslTranslator {
 		+ "layout(std140) uniform iris_ChunkSection { ivec3 iris_ChunkPosition; float iris_ChunkVisibility; };\n"
 		+ "layout(std140) uniform Web263SectionTable { ivec4 web263Rows[1024]; };\n"
 		+ "in vec3 iris_Position;\n"
-		+ "vec3 iris_chunkOffset() { return vec3((gl_DrawID == 0 ? iris_ChunkPosition : web263Rows[gl_DrawID].xyz) - iris_CameraBlockPos) + iris_CameraOffset; }\n";
+		+ "vec3 iris_chunkOffset() { return vec3(web263Rows[gl_DrawID].xyz - iris_CameraBlockPos) + iris_CameraOffset; }\n";
+
+	private static final String GBUFFERS_VERTEX_DECLS_WEBGPU_INSTANCED =
+		"layout(std140) uniform iris_Globals { ivec3 iris_CameraBlockPos; float iris_GlintAlpha;"
+		+ " vec3 iris_CameraOffset; float iris_GameTime; vec2 iris_ScreenSize; int iris_MenuBlurRadius; int iris_UseRgss; };\n"
+		+ "layout(location = 0) in vec3 iris_Position;\n"
+		+ "layout(location = 1) in vec4 iris_Color;\n"
+		+ "layout(location = 2) in vec2 iris_UV0;\n"
+		+ "layout(location = 3) in ivec2 iris_UV2i;\n"
+		+ "layout(location = 4) in ivec3 iris_ChunkPosition;\n"
+		+ "layout(location = 5) in float iris_ChunkVisibility;\n"
+		+ "vec3 iris_chunkOffset() { return vec3(iris_ChunkPosition - iris_CameraBlockPos) + iris_CameraOffset; }\n";
+
+	private static final String GBUFFERS_VERTEX_DECLS_WEBGPU_SEPARATE =
+		"layout(std140) uniform iris_Globals { ivec3 iris_CameraBlockPos; float iris_GlintAlpha;"
+		+ " vec3 iris_CameraOffset; float iris_GameTime; vec2 iris_ScreenSize; int iris_MenuBlurRadius; int iris_UseRgss; };\n"
+		+ "layout(std140) uniform iris_ChunkSection { ivec3 iris_ChunkPosition; float iris_ChunkVisibility; };\n"
+		+ "layout(location = 0) in vec3 iris_Position;\n"
+		+ "layout(location = 1) in vec4 iris_Color;\n"
+		+ "layout(location = 2) in vec2 iris_UV0;\n"
+		+ "layout(location = 3) in ivec2 iris_UV2i;\n"
+		+ "vec3 iris_chunkOffset() { return vec3(iris_ChunkPosition - iris_CameraBlockPos) + iris_CameraOffset; }\n";
 
 	// Exact std140 field order verified from assets/minecraft/shaders/include/dynamictransforms.glsl
 	private static final String DYNAMIC_TRANSFORMS_UBO =
@@ -270,6 +304,18 @@ public final class GlslTranslator {
 	private static final String ENTITY_VERTEX_DECLS =
 		DYNAMIC_TRANSFORMS_UBO
 		+ "in vec3 iris_Position;\nin ivec2 iris_UV2i;\nin vec3 iris_Normal;\n"
+		+ "vec4 iris_entityTangent() { float l = dot(iris_Normal, iris_Normal);\n"
+		+ "  vec3 n = l > 1e-8 ? iris_Normal * inversesqrt(l) : vec3(0.0, 1.0, 0.0);\n"
+		+ "  vec3 t = abs(n.y) > 0.9 ? vec3(1.0, 0.0, 0.0) : normalize(cross(vec3(0.0, 1.0, 0.0), n));\n"
+		+ "  return vec4(t, n.y < -0.9 ? -1.0 : 1.0); }\n";
+
+	private static final String ENTITY_VERTEX_DECLS_WEBGPU =
+		DYNAMIC_TRANSFORMS_UBO
+		+ "layout(location = 0) in vec3 iris_Position;\n"
+		+ "layout(location = 1) in vec4 iris_Color;\n"
+		+ "layout(location = 2) in vec2 iris_UV0;\n"
+		+ "layout(location = 3) in ivec2 iris_UV2i;\n"
+		+ "layout(location = 4) in vec3 iris_Normal;\n"
 		+ "vec4 iris_entityTangent() { float l = dot(iris_Normal, iris_Normal);\n"
 		+ "  vec3 n = l > 1e-8 ? iris_Normal * inversesqrt(l) : vec3(0.0, 1.0, 0.0);\n"
 		+ "  vec3 t = abs(n.y) > 0.9 ? vec3(1.0, 0.0, 0.0) : normalize(cross(vec3(0.0, 1.0, 0.0), n));\n"
@@ -436,6 +482,12 @@ public final class GlslTranslator {
 
 	public static Output translate(final String code, final boolean vertex, final int version, final boolean gbuffers,
 		final boolean flipZ, final boolean entity, final boolean multiDraw) {
+		return translate(code, vertex, version, gbuffers, flipZ, entity, multiDraw, false, false);
+	}
+
+	public static Output translate(final String code, final boolean vertex, final int version, final boolean gbuffers,
+		final boolean flipZ, final boolean entity, final boolean multiDraw,
+		final boolean webgpuMode, final boolean webgpuInstancedTerrain) {
 		Output out = new Output();
 		String s = code;
 
@@ -452,18 +504,24 @@ public final class GlslTranslator {
 		StringBuilder decls = new StringBuilder();
 		s = rewriteCoreProfileUniforms(s, vertex, gbuffers, entity, decls);
 
-		boolean useMultiDraw = multiDraw && terrainMultiDraw && gbuffers && vertex && !entity;
+		boolean useWebgpuInstanced = webgpuMode && webgpuInstancedTerrain && gbuffers && vertex && !entity;
+		boolean useMultiDraw = !webgpuMode && multiDraw && terrainMultiDraw && gbuffers && vertex && !entity;
 		boolean wrapFragDepth = false;
 		if (gbuffers) {
 			if (vertex) {
 				if (entity) {
-					ensureDecl(decls, ENTITY_VERTEX_DECLS);
+					ensureDecl(decls, webgpuMode ? ENTITY_VERTEX_DECLS_WEBGPU : ENTITY_VERTEX_DECLS);
 				} else {
-					decls.append(useMultiDraw ? GBUFFERS_VERTEX_DECLS_MULTIDRAW : GBUFFERS_VERTEX_DECLS);
-					decls.append(BLOCK_TAG_DECLS);
+					if (useWebgpuInstanced) {
+						ensureDecl(decls, GBUFFERS_VERTEX_DECLS_WEBGPU_INSTANCED);
+					} else if (webgpuMode) {
+						ensureDecl(decls, GBUFFERS_VERTEX_DECLS_WEBGPU_SEPARATE);
+					} else {
+						ensureDecl(decls, useMultiDraw ? GBUFFERS_VERTEX_DECLS_MULTIDRAW : GBUFFERS_VERTEX_DECLS);
+					}
+					ensureDecl(decls, BLOCK_TAG_DECLS);
 					if (useMultiDraw && s.contains("iris_ChunkVisibility")) {
-						s = replaceIdent(s, "iris_ChunkVisibility",
-							"(gl_DrawID == 0 ? iris_ChunkVisibility : intBitsToFloat(web263Rows[gl_DrawID].w))");
+						s = replaceIdent(s, "iris_ChunkVisibility", "intBitsToFloat(web263Rows[gl_DrawID].w)");
 					}
 				}
 			} else if (flipZ) {
@@ -502,6 +560,9 @@ public final class GlslTranslator {
 			s = rewriteVertexInputs(s, gbuffers, entity, decls, out);
 		}
 		s = fixedFunction(s, vertex, gbuffers, entity, decls);
+		if (webgpuMode && vertex && !gbuffers) {
+			assignPostVertexLocations(decls);
+		}
 		StringBuilder fragInit = new StringBuilder();
 		if (!vertex) {
 			s = fragmentOutputs(s, out, decls, fragInit);
@@ -870,100 +931,143 @@ public final class GlslTranslator {
 		return type.equals("int") || type.equals("uint") || type.startsWith("ivec") || type.startsWith("uvec");
 	}
 
-	/** Maps Iris 1.17+ Core Profile uniforms (when declared as uniforms) to iris_* uniforms/helpers. */
+	/**
+	 * Maps Iris 1.17+ Core Profile uniforms (both explicitly declared as {@code uniform} and
+	 * implicitly referenced without a declaration, as Iris injects in {@code gbuffers_line.vsh}
+	 * and other core-profile shaders) to {@code iris_*} uniforms/helpers.
+	 */
 	private static String rewriteCoreProfileUniforms(String s, final boolean vertex, final boolean gbuffers,
 		final boolean entity, final StringBuilder decls) {
 		Matcher m = CORE_UNIFORM_DECL.matcher(s);
 		Map<String, String> found = new LinkedHashMap<>();
-		StringBuilder stripped = new StringBuilder(s.length());
+		StringBuilder stripped = null;
 		int from = 0;
 		while (m.find()) {
-			found.put(m.group(2), m.group(1));
-			stripped.append(s, from, m.start());
-			from = m.end();
+			String type = m.group(1);
+			String declList = m.group(2);
+			List<String> items = splitTopLevel(declList, ',');
+			List<String> kept = null;
+			boolean matchedAny = false;
+			for (int k = 0; k < items.size(); k++) {
+				String raw = items.get(k).trim();
+				if (raw.isEmpty()) {
+					continue;
+				}
+				int eq = topLevelIndexOf(raw, '=');
+				String declName = (eq >= 0 ? raw.substring(0, eq) : raw).trim();
+				if (CORE_UNIFORM_NAMES.contains(declName)) {
+					found.put(declName, type);
+					matchedAny = true;
+				} else {
+					if (kept == null) {
+						kept = new ArrayList<>();
+					}
+					kept.add(raw);
+				}
+			}
+			if (matchedAny) {
+				if (stripped == null) {
+					stripped = new StringBuilder(s.length());
+				}
+				stripped.append(s, from, m.start());
+				if (kept != null && !kept.isEmpty()) {
+					stripped.append("uniform ").append(type).append(' ').append(String.join(", ", kept)).append(';');
+				}
+				from = m.end();
+			}
+		}
+		if (stripped != null) {
+			s = stripped.append(s, from, s.length()).toString();
+		}
+		// Also recognize Iris core-profile uniforms referenced without an explicit `uniform` declaration
+		// (e.g. gbuffers_line.vsh using projectionMatrix / modelViewMatrix directly), skipping any name
+		// declared as a local variable, parameter, struct field, or function.
+		for (String name : AUTO_CORE_UNIFORMS) {
+			if (!found.containsKey(name) && containsBareIdent(s, name) && !isDeclaredIdent(s, name)) {
+				found.put(name, "");
+			}
 		}
 		if (found.isEmpty()) {
 			return s;
 		}
-		s = stripped.append(s, from, s.length()).toString();
 		for (String name : found.keySet()) {
 			switch (name) {
 				case "chunkOffset":
 					if (gbuffers && vertex && !entity) {
-						s = replaceIdent(s, "chunkOffset", "iris_chunkOffset()");
+						s = replaceBareIdent(s, "chunkOffset", "iris_chunkOffset()");
 					} else {
-						s = replaceIdent(s, "chunkOffset", "vec3(0.0)");
+						s = replaceBareIdent(s, "chunkOffset", "vec3(0.0)");
 					}
 					break;
 				case "modelViewMatrix":
 					if (gbuffers && entity) {
-						s = replaceIfPresent(s, "modelViewMatrix", "iris_DynModelViewMat", decls, DYNAMIC_TRANSFORMS_UBO);
+						s = replaceBareIfPresent(s, "modelViewMatrix", "iris_DynModelViewMat", decls, DYNAMIC_TRANSFORMS_UBO);
 					} else if (gbuffers) {
-						s = replaceIfPresent(s, "modelViewMatrix", "iris_gbModelView", decls, "uniform mat4 iris_gbModelView;\n");
+						s = replaceBareIfPresent(s, "modelViewMatrix", "iris_gbModelView", decls, "uniform mat4 iris_gbModelView;\n");
 					} else {
-						s = replaceIfPresent(s, "modelViewMatrix", "iris_ModelViewMatrix", decls, "uniform mat4 iris_ModelViewMatrix;\n");
+						s = replaceBareIfPresent(s, "modelViewMatrix", "iris_ModelViewMatrix", decls, "uniform mat4 iris_ModelViewMatrix;\n");
 					}
 					break;
 				case "modelViewMatrixInverse":
 					if (gbuffers && entity) {
-						s = replaceIfPresent(s, "modelViewMatrixInverse", "inverse(iris_DynModelViewMat)", decls, DYNAMIC_TRANSFORMS_UBO);
+						s = replaceBareIfPresent(s, "modelViewMatrixInverse", "inverse(iris_DynModelViewMat)", decls, DYNAMIC_TRANSFORMS_UBO);
 					} else if (gbuffers) {
-						s = replaceIfPresent(s, "modelViewMatrixInverse", "iris_gbModelViewInverse", decls, "uniform mat4 iris_gbModelViewInverse;\n");
+						s = replaceBareIfPresent(s, "modelViewMatrixInverse", "iris_gbModelViewInverse", decls, "uniform mat4 iris_gbModelViewInverse;\n");
 					} else {
-						s = replaceIfPresent(s, "modelViewMatrixInverse", "iris_ModelViewMatrixInverse", decls, "uniform mat4 iris_ModelViewMatrixInverse;\n");
+						s = replaceBareIfPresent(s, "modelViewMatrixInverse", "iris_ModelViewMatrixInverse", decls, "uniform mat4 iris_ModelViewMatrixInverse;\n");
 					}
 					break;
 				case "projectionMatrix":
 					if (gbuffers) {
-						s = replaceIfPresent(s, "projectionMatrix", "iris_gbProjection", decls, "uniform mat4 iris_gbProjection;\n");
+						s = replaceBareIfPresent(s, "projectionMatrix", "iris_gbProjection", decls, "uniform mat4 iris_gbProjection;\n");
 					} else {
-						s = replaceIfPresent(s, "projectionMatrix", "iris_ProjectionMatrix", decls, "uniform mat4 iris_ProjectionMatrix;\n");
+						s = replaceBareIfPresent(s, "projectionMatrix", "iris_ProjectionMatrix", decls, "uniform mat4 iris_ProjectionMatrix;\n");
 					}
 					break;
 				case "projectionMatrixInverse":
 					if (gbuffers) {
-						s = replaceIfPresent(s, "projectionMatrixInverse", "iris_gbProjectionInverse", decls, "uniform mat4 iris_gbProjectionInverse;\n");
+						s = replaceBareIfPresent(s, "projectionMatrixInverse", "iris_gbProjectionInverse", decls, "uniform mat4 iris_gbProjectionInverse;\n");
 					} else {
-						s = replaceIfPresent(s, "projectionMatrixInverse", "iris_ProjectionMatrixInverse", decls, "uniform mat4 iris_ProjectionMatrixInverse;\n");
+						s = replaceBareIfPresent(s, "projectionMatrixInverse", "iris_ProjectionMatrixInverse", decls, "uniform mat4 iris_ProjectionMatrixInverse;\n");
 					}
 					break;
 				case "modelViewProjectionMatrix":
 					if (gbuffers && entity) {
-						s = replaceIfPresent(s, "modelViewProjectionMatrix", "(iris_gbProjection * iris_DynModelViewMat)",
+						s = replaceBareIfPresent(s, "modelViewProjectionMatrix", "(iris_gbProjection * iris_DynModelViewMat)",
 							decls, DYNAMIC_TRANSFORMS_UBO + "uniform mat4 iris_gbProjection;\n");
 					} else if (gbuffers) {
-						s = replaceIfPresent(s, "modelViewProjectionMatrix", "iris_gbModelViewProjection", decls, "uniform mat4 iris_gbModelViewProjection;\n");
+						s = replaceBareIfPresent(s, "modelViewProjectionMatrix", "iris_gbModelViewProjection", decls, "uniform mat4 iris_gbModelViewProjection;\n");
 					} else {
-						s = replaceIfPresent(s, "modelViewProjectionMatrix", "(iris_ProjectionMatrix * iris_ModelViewMatrix)",
+						s = replaceBareIfPresent(s, "modelViewProjectionMatrix", "(iris_ProjectionMatrix * iris_ModelViewMatrix)",
 							decls, "uniform mat4 iris_ProjectionMatrix;\nuniform mat4 iris_ModelViewMatrix;\n");
 					}
 					break;
 				case "normalMatrix":
 					if (gbuffers && entity) {
-						s = replaceIfPresent(s, "normalMatrix", "iris_dynNormalMatrix()", decls, DYNAMIC_TRANSFORMS_UBO + DYN_NORMAL_MATRIX_FN);
+						s = replaceBareIfPresent(s, "normalMatrix", "iris_dynNormalMatrix()", decls, DYNAMIC_TRANSFORMS_UBO + DYN_NORMAL_MATRIX_FN);
 					} else if (gbuffers) {
-						s = replaceIfPresent(s, "normalMatrix", "iris_gbNormalMatrix", decls, "uniform mat3 iris_gbNormalMatrix;\n");
+						s = replaceBareIfPresent(s, "normalMatrix", "iris_gbNormalMatrix", decls, "uniform mat3 iris_gbNormalMatrix;\n");
 					} else {
-						s = replaceIfPresent(s, "normalMatrix", "iris_NormalMatrix", decls, "uniform mat3 iris_NormalMatrix;\n");
+						s = replaceBareIfPresent(s, "normalMatrix", "iris_NormalMatrix", decls, "uniform mat3 iris_NormalMatrix;\n");
 					}
 					break;
 				case "textureMatrix":
 					if (gbuffers && entity) {
-						s = replaceIfPresent(s, "textureMatrix", "iris_DynTextureMat", decls, DYNAMIC_TRANSFORMS_UBO);
+						s = replaceBareIfPresent(s, "textureMatrix", "iris_DynTextureMat", decls, DYNAMIC_TRANSFORMS_UBO);
 					} else {
-						s = replaceIfPresent(s, "textureMatrix", "iris_TextureMatrix0", decls, "uniform mat4 iris_TextureMatrix0;\n");
+						s = replaceBareIfPresent(s, "textureMatrix", "iris_TextureMatrix0", decls, "uniform mat4 iris_TextureMatrix0;\n");
 					}
 					break;
 				case "colorModulator":
 					if (gbuffers && entity) {
-						s = replaceIfPresent(s, "colorModulator", "iris_DynColorModulator", decls, DYNAMIC_TRANSFORMS_UBO);
+						s = replaceBareIfPresent(s, "colorModulator", "iris_DynColorModulator", decls, DYNAMIC_TRANSFORMS_UBO);
 					} else {
-						s = replaceIfPresent(s, "colorModulator", "iris_ColorModulator", decls, "uniform vec4 iris_ColorModulator;\n");
+						s = replaceBareIfPresent(s, "colorModulator", "iris_ColorModulator", decls, "uniform vec4 iris_ColorModulator;\n");
 					}
 					break;
 				case "iris_ColorModulator":
 					if (gbuffers && entity) {
-						s = replaceIfPresent(s, "iris_ColorModulator", "iris_DynColorModulator", decls, DYNAMIC_TRANSFORMS_UBO);
+						s = replaceBareIfPresent(s, "iris_ColorModulator", "iris_DynColorModulator", decls, DYNAMIC_TRANSFORMS_UBO);
 					} else {
 						ensureDecl(decls, "uniform vec4 iris_ColorModulator;\n");
 					}
@@ -982,12 +1086,15 @@ public final class GlslTranslator {
 	 * {@code vaNormal}, {@code mc_Entity}, {@code at_tangent}, {@code mc_midTexCoord},
 	 * {@code at_midBlock}, {@code at_velocity}) become globals initialized in {@link Output#vertexInit},
 	 * and any unknown unbound {@code in} is synthesized as a zero-initialized global so it can
-	 * NEVER collide with VAO attribute locations 0..3.
+	 * NEVER collide with VAO attribute locations 0..3. Also synthesizes undeclared Iris core-profile
+	 * attributes ({@code vaPosition}, {@code vaColor}, {@code vaUV0}, {@code vaUV2}, {@code vaNormal})
+	 * when referenced without an explicit {@code in} declaration.
 	 */
 	private static String rewriteVertexInputs(final String s, final boolean gbuffers, final boolean entity,
 		final StringBuilder decls, final Output out) {
 		StringBuilder init = new StringBuilder(out.vertexInit);
 		StringBuilder rebuilt = new StringBuilder(s.length() + 64);
+		Set<String> declaredIns = new HashSet<>();
 		int depth = 0;
 		int parens = 0;
 		int stmtStart = 0;
@@ -1032,8 +1139,11 @@ public final class GlslTranslator {
 						int br = decl.indexOf('[');
 						String name = (br >= 0 ? decl.substring(0, br) : decl).trim();
 						String arr = br >= 0 ? decl.substring(br) : "";
+						declaredIns.add(name);
 						if (name.startsWith("iris_")) {
-							replacement.append(indent).append("in ").append(type).append(' ').append(name).append(arr).append(";\n");
+							if (!arr.isEmpty() || decls.indexOf("in " + type + " " + name + ";") < 0) {
+								replacement.append(indent).append("in ").append(type).append(' ').append(name).append(arr).append(";\n");
+							}
 							continue;
 						}
 						String initExpr = arr.isEmpty() ? vertexAttrInitExpr(name, type, gbuffers, entity, decls) : null;
@@ -1054,8 +1164,41 @@ public final class GlslTranslator {
 			}
 		}
 		rebuilt.append(s, stmtStart, n);
+		String result = rebuilt.toString();
+		// Synthesize Iris core-profile vertex attributes used without explicit `in` declaration
+		for (String[] pair : AUTO_CORE_VERTEX_ATTRS) {
+			String name = pair[0];
+			String type = pair[1];
+			if (!declaredIns.contains(name) && containsBareIdent(result, name) && !isDeclaredIdent(result, name)) {
+				String initExpr = vertexAttrInitExpr(name, type, gbuffers, entity, decls);
+				if (initExpr != null) {
+					ensureDecl(decls, type + " " + name + ";\n");
+					init.append(name).append(" = ").append(initExpr).append("; ");
+				}
+			}
+		}
 		out.vertexInit = init.toString();
-		return rebuilt.toString();
+		return result;
+	}
+
+	/** Adds canonical WebGPU {@code layout(location = N)} qualifiers to emitted post-processing vertex inputs. */
+	private static void assignPostVertexLocations(final StringBuilder decls) {
+		replaceDeclLine(decls, "in vec3 iris_Position;", "layout(location = 0) in vec3 iris_Position;");
+		replaceDeclLine(decls, "in vec2 iris_UV0;", "layout(location = 1) in vec2 iris_UV0;");
+		replaceDeclLine(decls, "in vec4 iris_Color;", "layout(location = 2) in vec4 iris_Color;");
+		replaceDeclLine(decls, "in vec3 iris_Normal;", "layout(location = 3) in vec3 iris_Normal;");
+		replaceDeclLine(decls, "in vec2 iris_UV2;", "layout(location = 4) in vec2 iris_UV2;");
+	}
+
+	private static void replaceDeclLine(final StringBuilder decls, final String bare, final String located) {
+		int idx = decls.indexOf(bare);
+		if (idx < 0) {
+			return;
+		}
+		if (idx > 0 && decls.charAt(idx - 1) != '\n') {
+			return; // already qualified (e.g. layout(...))
+		}
+		decls.replace(idx, idx + bare.length(), located);
 	}
 
 	private static String vertexAttrInitExpr(final String name, final String type, final boolean gbuffers,
@@ -1306,6 +1449,169 @@ public final class GlslTranslator {
 			idx = s.indexOf(name, idx + 1);
 		}
 		return false;
+	}
+
+	/** Word-boundary identifier check that ignores struct/vector member accesses ({@code .name}). */
+	private static boolean containsBareIdent(final String s, final String name) {
+		int len = name.length();
+		int n = s.length();
+		int idx = s.indexOf(name);
+		while (idx >= 0) {
+			boolean leftOk = idx == 0 || !isIdentPartChar(s.charAt(idx - 1));
+			int end = idx + len;
+			boolean rightOk = end >= n || !isIdentPartChar(s.charAt(end));
+			if (leftOk && rightOk && prevNonWsChar(s, idx) != '.') {
+				return true;
+			}
+			idx = s.indexOf(name, idx + 1);
+		}
+		return false;
+	}
+
+	private static char prevNonWsChar(final String s, final int pos) {
+		for (int k = pos - 1; k >= 0; k--) {
+			char c = s.charAt(k);
+			if (c != ' ' && c != '\t' && c != '\n' && c != '\r') {
+				return c;
+			}
+		}
+		return '\0';
+	}
+
+	/** True if {@code pos} lies directly inside a {@code struct Name { ... }} member block. */
+	private static boolean isInsideStructBody(final String s, final int pos) {
+		int depth = 0;
+		for (int i = pos - 1; i >= 0; i--) {
+			char c = s.charAt(i);
+			if (c == '}') {
+				depth++;
+			} else if (c == '{') {
+				if (depth > 0) {
+					depth--;
+				} else {
+					int k = i - 1;
+					while (k >= 0 && (s.charAt(k) == ' ' || s.charAt(k) == '\t' || s.charAt(k) == '\n' || s.charAt(k) == '\r')) {
+						k--;
+					}
+					if (k >= 0 && isIdentPartChar(s.charAt(k))) {
+						int wEnd = k + 1;
+						while (k >= 0 && isIdentPartChar(s.charAt(k))) {
+							k--;
+						}
+						String word = s.substring(k + 1, wEnd);
+						if (word.equals("struct")) {
+							return true;
+						}
+						while (k >= 0 && (s.charAt(k) == ' ' || s.charAt(k) == '\t' || s.charAt(k) == '\n' || s.charAt(k) == '\r')) {
+							k--;
+						}
+						if (k >= 0 && isIdentPartChar(s.charAt(k))) {
+							int pEnd = k + 1;
+							while (k >= 0 && isIdentPartChar(s.charAt(k))) {
+								k--;
+							}
+							if (s.substring(k + 1, pEnd).equals("struct")) {
+								return true;
+							}
+						}
+					}
+					return false;
+				}
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * True if {@code name} appears to be declared as a variable, parameter, or function in {@code s}
+	 * (preceded by a type identifier rather than an operator or {@code return}/{@code case}, ignoring struct fields).
+	 */
+	private static boolean isDeclaredIdent(final String s, final String name) {
+		int len = name.length();
+		int n = s.length();
+		int idx = s.indexOf(name);
+		while (idx >= 0) {
+			boolean leftOk = idx == 0 || !isIdentPartChar(s.charAt(idx - 1));
+			int end = idx + len;
+			boolean rightOk = end >= n || !isIdentPartChar(s.charAt(end));
+			if (leftOk && rightOk && !isInsideStructBody(s, idx)) {
+				int k = idx - 1;
+				while (k >= 0 && (s.charAt(k) == ' ' || s.charAt(k) == '\t' || s.charAt(k) == '\n' || s.charAt(k) == '\r')) {
+					k--;
+				}
+				if (k >= 0 && s.charAt(k) == ']') {
+					int depth = 1;
+					k--;
+					while (k >= 0 && depth > 0) {
+						char ch = s.charAt(k);
+						if (ch == ']') {
+							depth++;
+						} else if (ch == '[') {
+							depth--;
+						}
+						k--;
+					}
+					while (k >= 0 && (s.charAt(k) == ' ' || s.charAt(k) == '\t' || s.charAt(k) == '\n' || s.charAt(k) == '\r')) {
+						k--;
+					}
+				}
+				if (k >= 0 && isIdentPartChar(s.charAt(k))) {
+					int wordEnd = k + 1;
+					while (k >= 0 && isIdentPartChar(s.charAt(k))) {
+						k--;
+					}
+					int wordStart = k + 1;
+					if (isIdentStartChar(s.charAt(wordStart))) {
+						String prev = s.substring(wordStart, wordEnd);
+						if (!prev.equals("return") && !prev.equals("case") && !prev.equals("else") && !prev.equals("do")) {
+							return true;
+						}
+					}
+				}
+			}
+			idx = s.indexOf(name, idx + 1);
+		}
+		return false;
+	}
+
+	/** Single-pass word-boundary identifier replacement that skips member accesses ({@code .from}) and struct field declarations. */
+	private static String replaceBareIdent(final String s, final String from, final String to) {
+		int len = from.length();
+		int n = s.length();
+		int idx = s.indexOf(from);
+		if (idx < 0) {
+			return s;
+		}
+		StringBuilder sb = null;
+		int pos = 0;
+		while (idx >= 0) {
+			boolean leftOk = idx == 0 || !isIdentPartChar(s.charAt(idx - 1));
+			int end = idx + len;
+			boolean rightOk = end >= n || !isIdentPartChar(s.charAt(end));
+			if (leftOk && rightOk && prevNonWsChar(s, idx) != '.' && !isInsideStructBody(s, idx)) {
+				if (sb == null) {
+					sb = new StringBuilder(n + 32);
+				}
+				sb.append(s, pos, idx).append(to);
+				pos = end;
+				idx = s.indexOf(from, end);
+			} else {
+				idx = s.indexOf(from, idx + 1);
+			}
+		}
+		if (sb == null) {
+			return s;
+		}
+		return sb.append(s, pos, n).toString();
+	}
+
+	private static String replaceBareIfPresent(final String s, final String from, final String to,
+		final StringBuilder decls, final String decl) {
+		if (!containsBareIdent(s, from)) {
+			return s;
+		}
+		ensureDecl(decls, decl);
+		return replaceBareIdent(s, from, to);
 	}
 
 	/** Fast single-pass identifier replacement using indexOf + word-boundary checks (no regex). */

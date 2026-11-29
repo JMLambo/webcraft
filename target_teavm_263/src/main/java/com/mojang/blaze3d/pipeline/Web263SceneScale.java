@@ -7,7 +7,6 @@ import com.mojang.renderpearl.api.commands.RenderPass;
 import com.mojang.renderpearl.api.textures.FilterMode;
 import com.mojang.renderpearl.api.textures.GpuTexture;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
-import com.mojang.renderpearl.backend.opengl.GlTexture;
 import java.util.Optional;
 import java.util.OptionalDouble;
 import net.minecraft.client.renderer.RenderPipelines;
@@ -19,7 +18,7 @@ import org.teavm.jso.JSBody;
  * renderer, a shader pack and its uniforms, post effects, the hand) works at the scaled size. The
  * picture is then stretched into the full-size colour attachment and the interface is drawn over
  * it at full size. {@code __minecraftTune('renderScale', x)} or {@code ?renderscale=x}, 0.5 to 1;
- * at 1 nothing is allocated and the frame is drawn exactly as without this class. WebGL2 back end only.
+ * at 1 nothing is allocated and the frame is drawn exactly as without this class.
  */
 public final class Web263SceneScale {
 	private static float scale = 1.0F;
@@ -57,7 +56,7 @@ public final class Web263SceneScale {
 		int w = Math.max(1, Math.round(main.width * s));
 		int h = Math.max(1, Math.round(main.height * s));
 		if (!(s < 1.0F) || !net.minecraft.client.web.shaderpack.ShaderPacks.isActive() || (w == main.width && h == main.height)
-			|| !(main.colorTexture instanceof GlTexture) || main.depthTexture == null) {
+			|| main.colorTexture == null || main.depthTexture == null) {
 			if (spare != null) {
 				spare.destroyBuffers();
 				spare = null;

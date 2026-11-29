@@ -281,6 +281,8 @@ tasks.register<Jar>("flippedJar") {
 		exclude("net/minecraft/world/level/entity/EntitySectionStorage$*.class")
 		exclude("net/minecraft/world/level/block/CrossCollisionBlock.class")
 		exclude("net/minecraft/world/level/block/CrossCollisionBlock$*.class")
+		exclude("net/minecraft/client/color/block/BlockTintCache.class")
+		exclude("net/minecraft/client/color/block/BlockTintCache$*.class")
 	}
 	archiveBaseName.set(if (reconstructedJar == null) "game263-flipped" else "game263-reconstructed-flipped")
 	entryCompression = ZipEntryCompression.STORED

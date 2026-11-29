@@ -23,10 +23,12 @@ import org.teavm.jso.JSBody;
 public class ShaderPackScreen extends OptionsSubScreen {
 	private static final Component TITLE = Component.literal("Shader Packs");
 	private static final Component OFF = Component.literal("(Off)");
+	private static final float[] RENDER_SCALES = {1.0F, 0.85F, 0.75F, 0.67F, 0.50F};
 	private static final int FOOTER_HEIGHT = 96;
 	private @Nullable PackList packList;
 	private @Nullable MultiLineTextWidget statusLine;
 	private @Nullable Button optionsButton;
+	private @Nullable Button renderScaleButton;
 	private @Nullable Button applyReloadButton;
 	private boolean reloading;
 
@@ -49,13 +51,39 @@ public class ShaderPackScreen extends OptionsSubScreen {
 		LinearLayout footer = this.layout.addToFooter(LinearLayout.vertical()).spacing(4);
 		footer.defaultCellSetting().alignHorizontallyCenter();
 		this.statusLine = footer.addChild(new MultiLineTextWidget(this.statusText(), this.font).setMaxWidth(318).setCentered(true));
-		this.applyReloadButton = footer.addChild(Button.builder(Component.literal("Apply & Reload"), b -> this.onApplyAndReload()).width(150).build());
+		LinearLayout controls = footer.addChild(LinearLayout.horizontal().spacing(6));
+		this.renderScaleButton = controls.addChild(Button.builder(renderScaleLabel(), b -> this.onCycleRenderScale()).width(156).build());
+		if (!WebGpuBackend.live() || !ShaderPacks.webgpuShadersEnabled()) {
+			this.applyReloadButton = controls.addChild(Button.builder(Component.literal("Apply & Reload"), b -> this.onApplyAndReload()).width(156).build());
+		} else {
+			this.applyReloadButton = null;
+		}
 		LinearLayout buttons = footer.addChild(LinearLayout.horizontal().spacing(6));
 		buttons.addChild(Button.builder(Component.literal("Add Pack..."), b -> ShaderPacks.choosePack(this::refresh)).width(75).build());
 		this.optionsButton = buttons.addChild(Button.builder(Component.literal("Options..."), b -> this.openOptions()).width(75).build());
 		buttons.addChild(Button.builder(Component.literal("Remove"), b -> this.removeSelected()).width(75).build());
 		buttons.addChild(Button.builder(CommonComponents.GUI_DONE, b -> this.onDone()).width(75).build());
 		this.updateSelectionState();
+	}
+
+	private static Component renderScaleLabel() {
+		int pct = Math.round(ShaderPacks.renderScale() * 100.0F);
+		return Component.literal("Render Scale: " + pct + "%");
+	}
+
+	private void onCycleRenderScale() {
+		float cur = ShaderPacks.renderScale();
+		float next = RENDER_SCALES[0];
+		for (int i = 0; i < RENDER_SCALES.length; i++) {
+			if (RENDER_SCALES[i] < cur - 0.01F) {
+				next = RENDER_SCALES[i];
+				break;
+			}
+		}
+		ShaderPacks.setRenderScale(next);
+		if (this.renderScaleButton != null) {
+			this.renderScaleButton.setMessage(renderScaleLabel());
+		}
 	}
 
 	private @Nullable String pickedFile() {
@@ -69,7 +97,7 @@ public class ShaderPackScreen extends OptionsSubScreen {
 	private boolean needsBackendReload() {
 		String picked = this.pickedFile();
 		if (WebGpuBackend.live()) {
-			return picked != null;
+			return picked != null && !ShaderPacks.webgpuShadersEnabled();
 		}
 		return picked == null && canSwitchToWebGpu();
 	}
@@ -78,6 +106,10 @@ public class ShaderPackScreen extends OptionsSubScreen {
 		String picked = this.pickedFile();
 		if (this.optionsButton != null) {
 			this.optionsButton.active = picked != null && !this.reloading;
+		}
+		if (this.renderScaleButton != null) {
+			this.renderScaleButton.active = !this.reloading;
+			this.renderScaleButton.setMessage(renderScaleLabel());
 		}
 		if (this.applyReloadButton != null) {
 			boolean show = this.needsBackendReload();
@@ -108,9 +140,9 @@ public class ShaderPackScreen extends OptionsSubScreen {
 			return Component.literal("Saving selection and reloading...").withColor(0xFFFFD866);
 		}
 		String picked = this.pickedFile();
-		if (WebGpuBackend.live() && picked != null) {
+		if (WebGpuBackend.live() && picked != null && !ShaderPacks.webgpuShadersEnabled()) {
 			String name = picked.endsWith(".zip") ? picked.substring(0, picked.length() - 4) : picked;
-			return Component.literal("Shader packs need WebGL2. Click 'Apply & Reload' to switch to WebGL2 for " + name + ".")
+			return Component.literal("WebGPU shaders disabled (?webgpushaders=0). Click 'Apply & Reload' to switch to WebGL2 for " + name + ".")
 				.withColor(0xFFFFD866);
 		}
 		if (!WebGpuBackend.live() && picked == null && canSwitchToWebGpu()) {
@@ -118,6 +150,16 @@ public class ShaderPackScreen extends OptionsSubScreen {
 				.withColor(0xFFA0E0FF);
 		}
 		String selected = ShaderPacks.selected();
+		if (WebGpuBackend.live() && ShaderPacks.webgpuShadersEnabled()) {
+			boolean differs = picked == null ? selected != null : !picked.equals(selected);
+			if (differs) {
+				if (picked != null) {
+					String name = picked.endsWith(".zip") ? picked.substring(0, picked.length() - 4) : picked;
+					return Component.literal("Click Done to apply " + name + " live on WebGPU.").withColor(0xFFA0E0FF);
+				}
+				return Component.literal("Click Done to turn shaders off.").withColor(0xFFA0E0FF);
+			}
+		}
 		if (selected == null) {
 			return Component.literal("Shaders are off. Packs shade terrain, water, entities and cast terrain shadows.")
 				.withColor(0xFFA0A0A0);

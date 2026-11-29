@@ -40,8 +40,9 @@ import org.teavm.jso.JSObject;
 import org.teavm.jso.typedarrays.Int8Array;
 
 public final class WebGenLane implements Web263GenOffload.Handler {
-	private static final long IDLE_SCALE_DOWN_MILLIS = 25_000L;
+	private static final long IDLE_SCALE_DOWN_MILLIS = 90_000L;
 	private static final long RESPAWN_COOLDOWN_MILLIS = 1_000L;
+	private static final int MAX_INFLIGHT_PER_WORKER = 8;
 	private static WebGenLane instance;
 
 	private final List<GenWorker> workers = new ArrayList<>();
@@ -51,6 +52,7 @@ public final class WebGenLane implements Web263GenOffload.Handler {
 	private final Map<ResourceKey<Level>, byte[]> dimensionInits = new HashMap<>();
 	private final Set<ResourceKey<Level>> dimensionsDeclined = new HashSet<>();
 	private final int maxWorkers;
+	private final int minWarmWorkers;
 	private int nextWorkerIndex;
 	private int nextId = 1;
 	private boolean disabled;
@@ -63,6 +65,7 @@ public final class WebGenLane implements Web263GenOffload.Handler {
 
 	private WebGenLane(final int maxWorkers) {
 		this.maxWorkers = maxWorkers;
+		this.minWarmWorkers = Math.max(1, Math.min(maxWorkers, defaultMinWarmWorkers()));
 	}
 
 	public static boolean preSpawn() {
@@ -137,7 +140,7 @@ public final class WebGenLane implements Web263GenOffload.Handler {
 		if (override >= 0) {
 			return Math.min(override, 8);
 		}
-		return Math.min(3, defaultWorkers());
+		return Math.min(5, defaultWorkers());
 	}
 
 	@JSBody(script = "var n = typeof navigator !== 'undefined' ? navigator : {};"
@@ -145,9 +148,18 @@ public final class WebGenLane implements Web263GenOffload.Handler {
 		+ "var isCrOS = /\\bCrOS\\b/.test(n.userAgent || '');"
 		+ "if (cores <= 2 || memory <= 4 || (isCrOS && cores <= 4)) return 0;"
 		+ "if (cores <= 4 || memory < 6) return 1;"
-		+ "if (cores <= 7 || memory <= 8) return 2;"
+		+ "if (isCrOS) return 2;"
+		+ "if (cores <= 7 || memory < 8) return 2;"
+		+ "if (cores >= 16 && memory >= 12) return 5;"
+		+ "if (cores >= 10 && memory >= 8) return 4;"
 		+ "return 3;")
 	private static native int defaultWorkers();
+
+	@JSBody(script = "var n = typeof navigator !== 'undefined' ? navigator : {};"
+		+ "var memory = n.deviceMemory || 8;"
+		+ "var isCrOS = /\\bCrOS\\b/.test(n.userAgent || '');"
+		+ "return (!isCrOS && memory >= 8) ? 2 : 1;")
+	private static native int defaultMinWarmWorkers();
 
 	public static void drainResults() {
 		WebGenLane lane = instance;
@@ -259,7 +271,7 @@ public final class WebGenLane implements Web263GenOffload.Handler {
 				best = w;
 			}
 		}
-		return best != null && best.inflight < 6 ? best : null;
+		return best != null && best.inflight < MAX_INFLIGHT_PER_WORKER ? best : null;
 	}
 
 	private static byte[] encodeInit(final ServerLevel level) {
@@ -297,13 +309,13 @@ public final class WebGenLane implements Web263GenOffload.Handler {
 			}
 		}
 		long now = System.currentTimeMillis();
-		if (!disabled && workers.size() > 1) {
+		if (!disabled && workers.size() > minWarmWorkers) {
 			if (pending.isEmpty()) {
 				if (idleSinceMillis == 0L) {
 					idleSinceMillis = now;
 				} else if (now - idleSinceMillis >= IDLE_SCALE_DOWN_MILLIS) {
 					int terminated = 0;
-					for (int i = workers.size() - 1; i >= 1; i--) {
+					for (int i = workers.size() - 1; i >= minWarmWorkers; i--) {
 						GenWorker w = workers.get(i);
 						if (w.inflight == 0) {
 							w.terminated = true;

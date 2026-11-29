@@ -45,12 +45,20 @@ final class WebGpuTexture extends BaseGpuTexture {
 	float clearB;
 	float clearA;
 	float clearDepth;
+	private int jsId;
 	private boolean closed;
 
 	WebGpuTexture(int usage, String label, GpuFormat format, int width, int height, int depth, int mips, JSObject handle, String wgpuFormat) {
 		super(usage, label, format, width, height, depth, mips);
 		this.handle = handle;
 		this.wgpuFormat = wgpuFormat;
+	}
+
+	int jsId() {
+		if (jsId == 0 && handle != null && !closed) {
+			jsId = WebGpuNatives.put(handle);
+		}
+		return jsId;
 	}
 
 	boolean isCube() {
@@ -64,6 +72,10 @@ final class WebGpuTexture extends BaseGpuTexture {
 			pendingClear = false;
 			if (boundInGroup) {
 				WebGpuIds.closeGeneration++;
+			}
+			if (jsId != 0) {
+				WebGpuNatives.dropLater(jsId);
+				jsId = 0;
 			}
 			WebGpuNatives.destroy(handle);
 		}
@@ -81,12 +93,20 @@ final class WebGpuTextureView extends BaseGpuTextureView {
 	final int id = WebGpuIds.next();
 	final WebGpuTexture tex;
 	boolean boundInGroup;
+	private int jsId;
 	private boolean closed;
 
 	WebGpuTextureView(WebGpuTexture texture, int baseMip, int mips) {
 		super(texture, baseMip, mips);
 		this.tex = texture;
 		this.handle = WebGpuNatives.createView(texture.handle, baseMip, mips, texture.isCube() ? "cube" : "2d");
+	}
+
+	int jsId() {
+		if (jsId == 0 && handle != null && !closed) {
+			jsId = WebGpuNatives.put(handle);
+		}
+		return jsId;
 	}
 
 	JSObject attachmentHandle() {
@@ -102,6 +122,10 @@ final class WebGpuTextureView extends BaseGpuTextureView {
 			closed = true;
 			if (boundInGroup) {
 				WebGpuIds.closeGeneration++;
+			}
+			if (jsId != 0) {
+				WebGpuNatives.dropLater(jsId);
+				jsId = 0;
 			}
 		}
 	}
@@ -319,6 +343,7 @@ final class WebGpuSampler implements GpuSampler {
 	private final OptionalDouble lod;
 	final boolean filtering;
 	boolean boundInGroup;
+	private int jsId;
 	private boolean closed;
 
 	WebGpuSampler(AddressMode u, AddressMode v, FilterMode min, FilterMode mag, int aniso, OptionalDouble lod) {
@@ -332,6 +357,13 @@ final class WebGpuSampler implements GpuSampler {
 		this.handle = WebGpuNatives.createSampler(
 			address(u), address(v), filter(mag), filter(min), aniso, lod.isPresent(), lod.isPresent() ? (float) lod.getAsDouble() : 0f
 		);
+	}
+
+	int jsId() {
+		if (jsId == 0 && handle != null && !closed) {
+			jsId = WebGpuNatives.put(handle);
+		}
+		return jsId;
 	}
 
 	private static String address(AddressMode mode) {
@@ -383,6 +415,10 @@ final class WebGpuSampler implements GpuSampler {
 			closed = true;
 			if (boundInGroup) {
 				WebGpuIds.closeGeneration++;
+			}
+			if (jsId != 0) {
+				WebGpuNatives.dropLater(jsId);
+				jsId = 0;
 			}
 		}
 	}

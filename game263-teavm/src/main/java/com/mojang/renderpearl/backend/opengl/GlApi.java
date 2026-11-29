@@ -200,7 +200,7 @@ public final class GlApi {
 	private static int sectionTableBinding = -1;
 	private static int sectionTableBuffer;
 	private static int sectionTableRing;
-	private static final int SECTION_TABLE_RING = 256 * 1024;
+	private static final int SECTION_TABLE_RING = 512 * 1024;
 	private static final int SECTION_TABLE_BYTES = GlslEs.SECTION_TABLE_ROWS * 16;
 	private static byte[] twinState = new byte[64];
 	// A table like programs: TeaVM's WasmGC back end emits invalid code for Java arrays of JS-object types.
@@ -2153,6 +2153,9 @@ public final class GlApi {
 		}
 	}
 	public static void nglMultiDrawElementsBaseVertex(int mode, long count, int type, long indices, int drawcount, long basevertex) {
+		if (drawcount <= 0) {
+			return;
+		}
 		// The terrain batch: either the currently bound program natively reads the section table
 		// (marked via markProgramSectionTableReady, e.g. a shader pack world program), or its twin
 		// reads row i of the section table for draw i.
@@ -2193,6 +2196,43 @@ public final class GlApi {
 		for (int i = 0; i < drawcount; i++) {
 			applyBaseVertex(bases.get(i));
 			gl.drawElements(mode, counts.get(i), type, (int)offsets.get(i));
+		}
+	}
+
+	/**
+	 * Direct zero-base terrain multi-draw: takes 32-bit counts and 32-bit index byte offsets already
+	 * packed in shared WASM linear memory and passes the cached Int32Array view directly to
+	 * {@code multiDrawElementsWEBGL}, skipping per-call baseVertex verification and 64-bit pointer narrowing.
+	 */
+	public static void multiDrawTerrainZeroBase(
+		final int mode, final int type, final long countsAddress, final long indexByteOffsetsAddress, final int drawCount
+	) {
+		if (drawCount <= 0) {
+			return;
+		}
+		byte state = currentProgram > 0 && currentProgram < twinState.length ? twinState[currentProgram] : TWIN_NONE;
+		boolean selfReady = state == TWIN_SELF_READY && multiDrawAvailable;
+		WebGLProgram twin = state == TWIN_READY && currentProgram < twinPrograms.size() ? twinPrograms.get(currentProgram) : null;
+		applyBaseVertex(0);
+		if ((selfReady || twin != null)
+			&& countsAddress < (1L << 40) && indexByteOffsetsAddress < (1L << 40)
+			&& (countsAddress & 3L) == 0L && (indexByteOffsetsAddress & 3L) == 0L) {
+			if (selfReady) {
+				jsMultiDrawElements(gl, mode, (int)countsAddress, type, (int)indexByteOffsetsAddress, drawCount);
+			} else {
+				gl.useProgram(twin);
+				jsMultiDrawElements(gl, mode, (int)countsAddress, type, (int)indexByteOffsetsAddress, drawCount);
+				gl.useProgram(programs.get(currentProgram));
+			}
+			return;
+		}
+		for (int i = 0; i < drawCount; i++) {
+			gl.drawElements(
+				mode,
+				org.lwjgl.system.MemoryUtil.memGetInt(countsAddress + 4L * i),
+				type,
+				org.lwjgl.system.MemoryUtil.memGetInt(indexByteOffsetsAddress + 4L * i)
+			);
 		}
 	}
 	public static void glDrawArraysIndirect(int mode, long indirect) { throw unsupported("indirect draw"); }

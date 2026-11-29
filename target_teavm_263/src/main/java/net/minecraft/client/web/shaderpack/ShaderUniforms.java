@@ -2,6 +2,8 @@
 
 package net.minecraft.client.web.shaderpack;
 
+import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.renderpearl.api.device.GpuDevice;
 import com.mojang.renderpearl.backend.opengl.GlApi;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
 import java.util.ArrayList;
@@ -39,6 +41,7 @@ import org.joml.Matrix3f;
 import org.joml.Matrix4f;
 import org.joml.Vector3fc;
 import org.joml.Vector4f;
+import org.lwjgl.system.MemoryUtil;
 
 /**
  * The OptiFine/Iris uniform set, computed once a frame from the extracted render state, plus the
@@ -46,10 +49,26 @@ import org.joml.Vector4f;
  *
  * <p>26.3 renders with reversed depth: its projection maps near to 1 and far to 0. On WebGL2
  * (no clip control) that projection is the OpenGL one with the z row negated, so
- * {@code gbufferProjection = diag(1, 1, -1, 1) * vanilla}; the runtime converts the depth
- * buffer with {@code 1 - d} to match, and packs see the depth convention they were written for.
+ * {@code gbufferProjection = diag(1, 1, -1, 1) * vanilla}; on WebGPU ({@code isZZeroToOne() == true}),
+ * reversed-Z maps {@code near -> +1, far -> 0}, so {@code gbufferProjection = Z_REV01_TO_GL * vanilla}
+ * ({@code z_gl = -2 * z_rev01 + w}) recovers exact OpenGL {@code [-1, +1]} depth ({@code near -> -1, far -> +1}).
  */
 public final class ShaderUniforms {
+	// Type kind constants for zero-alloc linear UBO packing (packSlotToLinear)
+	public static final int KIND_FLOAT = 1;
+	public static final int KIND_INT = 2;
+	public static final int KIND_UINT = 3;
+	public static final int KIND_BOOL = 4;
+	public static final int KIND_VEC2 = 5;
+	public static final int KIND_VEC3 = 6;
+	public static final int KIND_VEC4 = 7;
+	public static final int KIND_IVEC2 = 8;
+	public static final int KIND_IVEC3 = 9;
+	public static final int KIND_IVEC4 = 10;
+	public static final int KIND_MAT2 = 11;
+	public static final int KIND_MAT3 = 12;
+	public static final int KIND_MAT4 = 13;
+
 	// Iris MC_RENDER_STAGE_* indices (matches PackPrograms.standardMacros)
 	public static final int STAGE_NONE = 0;
 	public static final int STAGE_SKY = 1;
@@ -161,6 +180,8 @@ public final class ShaderUniforms {
 	}
 
 	private static final Matrix4f IDENTITY_MAT4 = new Matrix4f();
+	/** Converts WebGPU reversed-Z [0, 1] (near = +1, far = 0) to OpenGL [-1, +1] (near = -1, far = +1): z_gl = -2 * z_rev01 + w. */
+	private static final Matrix4f Z_REV01_TO_GL = new Matrix4f().m22(-2.0F).m32(1.0F);
 	/** Standard glOrtho(0, 1, 0, 1, 0, 1): m00=2, m11=2, m22=-2, m30=-1, m31=-1, m32=-1, m33=1. */
 	private static final Matrix4f ORTHO_MAT4 = new Matrix4f().setOrtho(0.0F, 1.0F, 0.0F, 1.0F, 0.0F, 1.0F);
 	private static final Matrix4f ORTHO_MAT4_INV = new Matrix4f(ORTHO_MAT4).invert();
@@ -230,12 +251,18 @@ public final class ShaderUniforms {
 	private final Slot s_gbufferModelViewInverse;
 	private final Slot s_gbufferProjection;
 	private final Slot s_gbufferProjectionInverse;
+	private final Slot s_iris_gbModelView;
+	private final Slot s_iris_gbModelViewInverse;
+	private final Slot s_iris_gbProjection;
+	private final Slot s_iris_gbProjectionInverse;
 	private final Slot s_iris_gbModelViewProjection;
 	private final Slot s_iris_gbNormalMatrix;
 	private final Slot s_gbufferPreviousModelView;
 	private final Slot s_gbufferPreviousProjection;
 	private final Slot s_shadowModelView;
 	private final Slot s_shadowModelViewInverse;
+	private final Slot s_shadowProjection;
+	private final Slot s_shadowProjectionInverse;
 	private final Slot s_iris_shModelViewProjection;
 	private final Slot s_iris_shNormalMatrix;
 	private final Slot s_cameraPosition;
@@ -329,6 +356,8 @@ public final class ShaderUniforms {
 	private final Slot s_iris_FogEnd;
 	private final Slot s_iris_FogDensity;
 	private final Slot s_iris_FogScale;
+	private final Slot s_iris_KeepSky;
+	private final Slot s_iris_DirectScene;
 
 	// Active-uniform demand flags (all true until configureActiveUniforms narrows them)
 	private boolean needsCenterDepth = true;
@@ -395,12 +424,18 @@ public final class ShaderUniforms {
 		this.s_gbufferModelViewInverse = this.slot("gbufferModelViewInverse", 16);
 		this.s_gbufferProjection = this.slot("gbufferProjection", 16);
 		this.s_gbufferProjectionInverse = this.slot("gbufferProjectionInverse", 16);
+		this.s_iris_gbModelView = this.slot("iris_gbModelView", 16);
+		this.s_iris_gbModelViewInverse = this.slot("iris_gbModelViewInverse", 16);
+		this.s_iris_gbProjection = this.slot("iris_gbProjection", 16);
+		this.s_iris_gbProjectionInverse = this.slot("iris_gbProjectionInverse", 16);
 		this.s_iris_gbModelViewProjection = this.slot("iris_gbModelViewProjection", 16);
 		this.s_iris_gbNormalMatrix = this.slot("iris_gbNormalMatrix", 9);
 		this.s_gbufferPreviousModelView = this.slot("gbufferPreviousModelView", 16);
 		this.s_gbufferPreviousProjection = this.slot("gbufferPreviousProjection", 16);
 		this.s_shadowModelView = this.slot("shadowModelView", 16);
 		this.s_shadowModelViewInverse = this.slot("shadowModelViewInverse", 16);
+		this.s_shadowProjection = this.slot("shadowProjection", 16);
+		this.s_shadowProjectionInverse = this.slot("shadowProjectionInverse", 16);
 		this.s_iris_shModelViewProjection = this.slot("iris_shModelViewProjection", 16);
 		this.s_iris_shNormalMatrix = this.slot("iris_shNormalMatrix", 9);
 		this.s_cameraPosition = this.slot("cameraPosition", 3);
@@ -494,8 +529,8 @@ public final class ShaderUniforms {
 		this.s_iris_FogEnd = this.slot("iris_FogEnd", 1);
 		this.s_iris_FogDensity = this.slot("iris_FogDensity", 1);
 		this.s_iris_FogScale = this.slot("iris_FogScale", 1);
-		this.slot("iris_KeepSky", 1);
-		this.slot("iris_DirectScene", 1);
+		this.s_iris_KeepSky = this.slot("iris_KeepSky", 1);
+		this.s_iris_DirectScene = this.slot("iris_DirectScene", 1);
 
 		// Parse custom uniform.* / variable.* and topologically sort by referencedVars()
 		Map<String, CustomEntry> parsedMap = new LinkedHashMap<>();
@@ -669,11 +704,15 @@ public final class ShaderUniforms {
 	}
 
 	private void initAliasesAndStatics() {
-		// Matrix aliases: computed ONCE per frame, shared across Iris/OptiFine/Core/DH names
-		alias("gbufferModelView", 16, "iris_gbModelView", "modelViewMatrix");
-		alias("gbufferModelViewInverse", 16, "iris_gbModelViewInverse", "modelViewMatrixInverse");
-		alias("gbufferProjection", 16, "iris_gbProjection", "projectionMatrix", "dhProjection");
-		alias("gbufferProjectionInverse", 16, "iris_gbProjectionInverse", "projectionMatrixInverse", "dhProjectionInverse");
+		// Matrix aliases: keep iris_gb*/modelViewMatrix/projectionMatrix distinct from gbuffer*
+		// so shadow-pass remapping (shadowRemap=true) swaps gl_ModelViewMatrix/modelViewMatrix to
+		// shadowModelView without overwriting explicit gbufferModelView/gbufferModelViewInverse!
+		alias("gbufferProjection", 16, "dhProjection");
+		alias("gbufferProjectionInverse", 16, "dhProjectionInverse");
+		alias("iris_gbModelView", 16, "modelViewMatrix");
+		alias("iris_gbModelViewInverse", 16, "modelViewMatrixInverse");
+		alias("iris_gbProjection", 16, "projectionMatrix");
+		alias("iris_gbProjectionInverse", 16, "projectionMatrixInverse");
 		alias("iris_gbModelViewProjection", 16, "modelViewProjectionMatrix");
 		alias("iris_gbNormalMatrix", 9, "normalMatrix");
 		alias("gbufferPreviousProjection", 16, "dhPreviousProjection");
@@ -913,6 +952,11 @@ public final class ShaderUniforms {
 		return 0.0F;
 	}
 
+	private static boolean isZZeroToOne() {
+		GpuDevice device = RenderSystem.tryGetDevice();
+		return device != null && device.getDeviceInfo().isZZeroToOne();
+	}
+
 	/** Computes every value for this frame. {@code projection} is vanilla's (bobbing included). */
 	public void update(final Minecraft mc, final GameRenderState state, final Matrix4f projection, final int width, final int height) {
 		this.frameId++;
@@ -929,8 +973,14 @@ public final class ShaderUniforms {
 		LocalPlayer player = mc.player;
 		float partial = state.levelRenderState.worldPartialTicks;
 
-		// Split view bobbing out of projection into modelView (zero allocations)
-		this.scratchBobbed.scaling(1.0F, 1.0F, -1.0F).mul(projection);
+		// Split view bobbing out of projection into modelView (zero allocations).
+		// WebGPU reversed-Z uses [0, 1] (near = +1, far = 0); left-multiplying by Z_REV01_TO_GL
+		// maps z_gl = -2 * z_rev01 + w so packs see exact OpenGL [-1, +1] (near = -1, far = +1).
+		if (isZZeroToOne()) {
+			this.scratchBobbed.set(Z_REV01_TO_GL).mul(projection);
+		} else {
+			this.scratchBobbed.scaling(1.0F, 1.0F, -1.0F).mul(projection);
+		}
 		purePerspectiveInto(this.scratchBobbed, this.scratchProj, this.scratchRow0, this.scratchRow1, this.scratchRow2, this.scratchRow3);
 		this.scratchProjInv.set(this.scratchProj).invert();
 		this.scratchBob.set(this.scratchProjInv).mul(this.scratchBobbed);
@@ -940,14 +990,18 @@ public final class ShaderUniforms {
 			this.prevModelView.set(this.scratchModelView);
 			this.prevProjection.set(this.scratchProj);
 		}
-		// Aliased: updates gbufferModelView, iris_gbModelView, modelViewMatrix (and inverses, proj, DH)
+		// Updates gbuffer* (player camera) and iris_gb*/core-profile aliases (remapped to shadow* during shadow passes)
 		this.writeMat4(this.s_gbufferModelView, this.scratchModelView);
+		this.writeMat4(this.s_iris_gbModelView, this.scratchModelView);
 		if (this.needsModelViewInv) {
 			this.scratchModelViewInv.set(this.scratchModelView).invert();
 			this.writeMat4(this.s_gbufferModelViewInverse, this.scratchModelViewInv);
+			this.writeMat4(this.s_iris_gbModelViewInverse, this.scratchModelViewInv);
 		}
 		this.writeMat4(this.s_gbufferProjection, this.scratchProj);
+		this.writeMat4(this.s_iris_gbProjection, this.scratchProj);
 		this.writeMat4(this.s_gbufferProjectionInverse, this.scratchProjInv);
+		this.writeMat4(this.s_iris_gbProjectionInverse, this.scratchProjInv);
 		if (this.needsGbMvp) {
 			this.scratchGbMvp.set(this.scratchProj).mul(this.scratchModelView);
 			this.writeMat4(this.s_iris_gbModelViewProjection, this.scratchGbMvp);
@@ -1552,5 +1606,190 @@ public final class ShaderUniforms {
 	public float[] value(final String name) {
 		Slot s = this.slots.get(name);
 		return s == null ? null : s.value;
+	}
+
+	/**
+	 * Resolves a uniform name (including {@code iris_sh*} shadow-remapped names and trailing {@code [0]})
+	 * to its mutable {@link Slot}, or null if unknown.
+	 */
+	Slot slotOf(final String name) {
+		return this.slotOf(name, false);
+	}
+
+	/**
+	 * Resolves a uniform name to its mutable {@link Slot}, optionally remapping {@code iris_gb*} /
+	 * core matrix names to their shadow-pass counterparts when {@code shadowRemap} is true.
+	 */
+	Slot slotOf(final String name, final boolean shadowRemap) {
+		if (name == null) {
+			return null;
+		}
+		String key = name.endsWith("[0]") ? name.substring(0, name.length() - 3) : name;
+		if (shadowRemap) {
+			if (key.startsWith("iris_gb")) {
+				key = "iris_sh" + key.substring("iris_gb".length());
+			} else {
+				switch (key) {
+					case "modelViewMatrix":
+						return this.s_shadowModelView;
+					case "modelViewMatrixInverse":
+						return this.s_shadowModelViewInverse;
+					case "projectionMatrix":
+						return this.s_shadowProjection;
+					case "projectionMatrixInverse":
+						return this.s_shadowProjectionInverse;
+					case "modelViewProjectionMatrix":
+						return this.s_iris_shModelViewProjection;
+					case "normalMatrix":
+						return this.s_iris_shNormalMatrix;
+					default:
+						break;
+				}
+			}
+		}
+		return this.slots.get(key);
+	}
+
+	/** True if {@code s} is one of the dynamic per-draw uniform slots that may change between draws within one frame. */
+	boolean isPerDrawSlot(final Slot s) {
+		return s != null && (s == this.renderStageSlot
+			|| s == this.alphaTestRefSlot
+			|| s == this.entityColorSlot
+			|| s == this.colorModulatorSlot
+			|| s == this.s_iris_KeepSky
+			|| s == this.s_iris_DirectScene);
+	}
+
+	private Slot resolveShadowSlot(final Slot s) {
+		if (s == this.s_iris_gbModelView) {
+			return this.s_shadowModelView;
+		}
+		if (s == this.s_iris_gbModelViewInverse) {
+			return this.s_shadowModelViewInverse;
+		}
+		if (s == this.s_iris_gbProjection) {
+			return this.s_shadowProjection;
+		}
+		if (s == this.s_iris_gbProjectionInverse) {
+			return this.s_shadowProjectionInverse;
+		}
+		if (s == this.s_iris_gbModelViewProjection) {
+			return this.s_iris_shModelViewProjection;
+		}
+		if (s == this.s_iris_gbNormalMatrix) {
+			return this.s_iris_shNormalMatrix;
+		}
+		return s;
+	}
+
+	/**
+	 * Packs {@code s}'s current value directly into linear WASM memory at {@code dstAddr} using
+	 * {@link MemoryUtil#memPutFloat} / {@link MemoryUtil#memPutInt} with zero allocations.
+	 *
+	 * <p>Layout follows WebGPU uniform / std140 rules:
+	 * {@code KIND_MAT2} writes 4 floats (16 bytes, 2 columns x 8B);
+	 * {@code KIND_MAT3} writes 3 columns with 16-byte column stride (48 bytes, 4th float of each column zeroed);
+	 * {@code KIND_MAT4} writes 16 floats (64 bytes, column-major).
+	 */
+	void packSlotToLinear(Slot s, final long dstAddr, final int typeKind, final boolean shadowRemap) {
+		if (s == null) {
+			return;
+		}
+		if (shadowRemap) {
+			s = this.resolveShadowSlot(s);
+		}
+		float[] v = s.value;
+		if (v == null || v.length == 0) {
+			return;
+		}
+		switch (typeKind) {
+			case KIND_FLOAT:
+				MemoryUtil.memPutFloat(dstAddr, v[0]);
+				break;
+			case KIND_INT:
+				MemoryUtil.memPutInt(dstAddr, (int) v[0]);
+				break;
+			case KIND_UINT:
+				MemoryUtil.memPutInt(dstAddr, (int) (long) v[0]);
+				break;
+			case KIND_BOOL:
+				MemoryUtil.memPutInt(dstAddr, v[0] != 0.0F ? 1 : 0);
+				break;
+			case KIND_VEC2:
+				MemoryUtil.memPutFloat(dstAddr, v[0]);
+				MemoryUtil.memPutFloat(dstAddr + 4L, at(v, 1));
+				break;
+			case KIND_VEC3:
+				MemoryUtil.memPutFloat(dstAddr, v[0]);
+				MemoryUtil.memPutFloat(dstAddr + 4L, at(v, 1));
+				MemoryUtil.memPutFloat(dstAddr + 8L, at(v, 2));
+				break;
+			case KIND_VEC4:
+				MemoryUtil.memPutFloat(dstAddr, v[0]);
+				MemoryUtil.memPutFloat(dstAddr + 4L, at(v, 1));
+				MemoryUtil.memPutFloat(dstAddr + 8L, at(v, 2));
+				MemoryUtil.memPutFloat(dstAddr + 12L, at(v, 3));
+				break;
+			case KIND_IVEC2:
+				MemoryUtil.memPutInt(dstAddr, (int) v[0]);
+				MemoryUtil.memPutInt(dstAddr + 4L, (int) at(v, 1));
+				break;
+			case KIND_IVEC3:
+				MemoryUtil.memPutInt(dstAddr, (int) v[0]);
+				MemoryUtil.memPutInt(dstAddr + 4L, (int) at(v, 1));
+				MemoryUtil.memPutInt(dstAddr + 8L, (int) at(v, 2));
+				break;
+			case KIND_IVEC4:
+				MemoryUtil.memPutInt(dstAddr, (int) v[0]);
+				MemoryUtil.memPutInt(dstAddr + 4L, (int) at(v, 1));
+				MemoryUtil.memPutInt(dstAddr + 8L, (int) at(v, 2));
+				MemoryUtil.memPutInt(dstAddr + 12L, (int) at(v, 3));
+				break;
+			case KIND_MAT2:
+				MemoryUtil.memPutFloat(dstAddr, v[0]);
+				MemoryUtil.memPutFloat(dstAddr + 4L, v.length > 1 ? v[1] : 0.0F);
+				MemoryUtil.memPutFloat(dstAddr + 8L, v.length > 2 ? v[2] : 0.0F);
+				MemoryUtil.memPutFloat(dstAddr + 12L, v.length > 3 ? v[3] : 1.0F);
+				break;
+			case KIND_MAT3:
+				// std140 / WGSL mat3x3<f32>: 3 columns with 16-byte column stride (48 bytes total)
+				if (v.length >= 9) {
+					MemoryUtil.memPutFloat(dstAddr, v[0]);
+					MemoryUtil.memPutFloat(dstAddr + 4L, v[1]);
+					MemoryUtil.memPutFloat(dstAddr + 8L, v[2]);
+					MemoryUtil.memPutFloat(dstAddr + 12L, 0.0F);
+					MemoryUtil.memPutFloat(dstAddr + 16L, v[3]);
+					MemoryUtil.memPutFloat(dstAddr + 20L, v[4]);
+					MemoryUtil.memPutFloat(dstAddr + 24L, v[5]);
+					MemoryUtil.memPutFloat(dstAddr + 28L, 0.0F);
+					MemoryUtil.memPutFloat(dstAddr + 32L, v[6]);
+					MemoryUtil.memPutFloat(dstAddr + 36L, v[7]);
+					MemoryUtil.memPutFloat(dstAddr + 40L, v[8]);
+					MemoryUtil.memPutFloat(dstAddr + 44L, 0.0F);
+				} else {
+					for (int col = 0; col < 3; col++) {
+						long base = dstAddr + (long) col * 16L;
+						int idx = col * 3;
+						MemoryUtil.memPutFloat(base, idx < v.length ? v[idx] : (col == 0 ? 1.0F : 0.0F));
+						MemoryUtil.memPutFloat(base + 4L, idx + 1 < v.length ? v[idx + 1] : (col == 1 ? 1.0F : 0.0F));
+						MemoryUtil.memPutFloat(base + 8L, idx + 2 < v.length ? v[idx + 2] : (col == 2 ? 1.0F : 0.0F));
+						MemoryUtil.memPutFloat(base + 12L, 0.0F);
+					}
+				}
+				break;
+			case KIND_MAT4:
+				if (v.length >= 16) {
+					for (int i = 0; i < 16; i++) {
+						MemoryUtil.memPutFloat(dstAddr + (long) i * 4L, v[i]);
+					}
+				} else {
+					for (int i = 0; i < 16; i++) {
+						MemoryUtil.memPutFloat(dstAddr + (long) i * 4L, i < v.length ? v[i] : ((i % 5) == 0 ? 1.0F : 0.0F));
+					}
+				}
+				break;
+			default:
+				break;
+		}
 	}
 }

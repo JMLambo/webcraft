@@ -181,6 +181,10 @@ public final class PackPrograms {
 	public final Set<String> disabledPrograms = new LinkedHashSet<>();
 	/** Enables GL_ANGLE_multi_draw + Web263SectionTable in terrain/water/shadow vertex shaders. */
 	public boolean terrainMultiDraw;
+	/** Enables WebGPU canonical vertex input {@code layout(location = N)} bindings. */
+	public boolean webgpuMode;
+	/** Enables WebGPU DrawIndirect instanced terrain attributes (loc 4 ChunkPosition, loc 5 ChunkVisibility). */
+	public boolean webgpuInstancedTerrain;
 	/** Optional cap on GLSL {@code const int shadowMapResolution} (0 = uncapped). */
 	public int maxShadowResolution;
 
@@ -1031,20 +1035,18 @@ public final class PackPrograms {
 
 		// Shadow programs use standard depth (packs compare against it); world programs use 26.3 reversed depth
 		boolean flipZ = !name.startsWith("shadow");
-		boolean multiDraw = this.terrainMultiDraw && gbuffers && !entity;
-		GlslTranslator.Output v = GlslTranslator.translate(vertCode, true, vert.version, gbuffers, flipZ, entity, multiDraw);
-		GlslTranslator.Output f = GlslTranslator.translate(fragCode, false, frag.version, gbuffers, flipZ, entity, false);
+		boolean instanced = this.webgpuMode && this.webgpuInstancedTerrain && gbuffers && !entity;
+		boolean multiDraw = !this.webgpuMode && this.terrainMultiDraw && gbuffers && !entity;
+		GlslTranslator.Output v = GlslTranslator.translate(
+			vertCode, true, vert.version, gbuffers, flipZ, entity, multiDraw, this.webgpuMode, instanced);
+		GlslTranslator.Output f = GlslTranslator.translate(
+			fragCode, false, frag.version, gbuffers, flipZ, entity, false, this.webgpuMode, false);
 		p.notes.addAll(v.notes);
 		p.notes.addAll(f.notes);
 		p.vertex = matchVaryings(v.source, f.source);
 		p.fragment = f.source;
 		p.outputs = f.outputsByLocation;
 		p.outputTypes = f.outputTypesByLocation;
-		p.mipmapMask = this.propertiesMipmapMask
-			| ShaderPack.programMipmapMask(frag)
-			| ShaderPack.programMipmapMask(vert)
-			| scanTextureLodMipmapMask(f.source)
-			| scanTextureLodMipmapMask(v.source);
 		if (draw == null) {
 			draw = new int[] {0};
 		}
@@ -1056,6 +1058,15 @@ public final class PackPrograms {
 		}
 		p.drawBuffers = draw;
 		this.applyPassProperties(p, name);
+		int explicitLodMask = scanTextureLodMipmapMask(f.source) | scanTextureLodMipmapMask(v.source);
+		int implicitSampleMask = scanImplicitMipSampleMask(f.source, false) | scanImplicitMipSampleMask(v.source, false);
+		boolean downscaled = p.scaleX < 1.0F || p.scaleY < 1.0F;
+		int nonUnitImplicitMask = downscaled ? implicitSampleMask
+			: (scanImplicitMipSampleMask(f.source, true) | scanImplicitMipSampleMask(v.source, true));
+		int declaredMask = ShaderPack.programMipmapMask(frag) | ShaderPack.programMipmapMask(vert);
+		p.mipmapMask = explicitLodMask
+			| (declaredMask & implicitSampleMask)
+			| (this.propertiesMipmapMask & nonUnitImplicitMask);
 		return p;
 	}
 
@@ -1373,17 +1384,19 @@ public final class PackPrograms {
 	}
 
 	private static final Pattern TEX_LOD_CALL = Pattern.compile(
-		"\\b(textureLod|textureLodOffset|textureProjLod|textureProjLodOffset|textureGrad|textureGradOffset|textureProjGrad|textureProjGradOffset|texture|textureProj)\\s*\\(");
+		"\\b(textureLod|textureLodOffset|textureProjLod|textureProjLodOffset|textureGrad|textureGradOffset|textureProjGrad|textureProjGradOffset|texture|textureProj|textureOffset|texelFetch|texelFetchOffset)\\s*\\(");
+	private static final Pattern TEX_IMPLICIT_CALL = Pattern.compile(
+		"\\b(texture|textureProj|textureOffset|textureProjOffset)\\s*\\(");
 	private static final Pattern HELPER_SAMPLER_FN = Pattern.compile(
 		"\\b(?:void|float|int|uint|bool|[iub]?vec[234]|mat[234](?:x[234])?)\\s+(\\w+)\\s*\\(([^)]*\\bsampler2D\\b[^)]*)\\)\\s*\\{");
 
 	/**
 	 * Fallback mipmap detector: sets bit {@code 1 << idx} for any colortex sampler passed to
-	 * {@code textureLod*} / {@code textureGrad*} / 3-arg {@code texture(..., bias)} with a non-zero
-	 * LOD/bias (directly or through a 1-hop helper function accepting a {@code sampler2D} parameter).
+	 * {@code textureLod*} / {@code textureGrad*} / {@code texelFetch*} / 3-arg {@code texture(..., bias)}
+	 * with a non-zero LOD/bias (directly or through a 1-hop helper function accepting a {@code sampler2D} parameter).
 	 */
 	static int scanTextureLodMipmapMask(final String src) {
-		if (src == null || !src.contains("texture")) {
+		if (src == null || (!src.contains("texture") && !src.contains("texelFetch"))) {
 			return 0;
 		}
 		int mask = 0;
@@ -1403,10 +1416,13 @@ public final class PackPrograms {
 			boolean needsMip;
 			if (fn.startsWith("textureGrad") || fn.startsWith("textureProjGrad")) {
 				needsMip = true;
+			} else if (fn.equals("textureOffset")) {
+				// textureOffset(s, P, offset [, bias])
+				needsMip = args.size() >= 4 && !isLiteralZero(args.get(3));
 			} else if (fn.equals("texture") || fn.equals("textureProj")) {
 				needsMip = args.size() >= 3 && !isLiteralZero(args.get(2));
 			} else {
-				// textureLod, textureLodOffset, textureProjLod, textureProjLodOffset
+				// textureLod, textureLodOffset, textureProjLod, textureProjLodOffset, texelFetch, texelFetchOffset
 				needsMip = args.size() >= 3 && !isLiteralZero(args.get(2));
 			}
 			if (!needsMip) {
@@ -1423,48 +1439,109 @@ public final class PackPrograms {
 				mipParamNames.add(samplerArg);
 			}
 		}
-		// 1-hop helper propagation: if helper(sampler2D param, ...) uses param in a non-zero LOD call,
-		// propagate to any colortexN passed at that argument position.
-		if (mipParamNames != null && src.contains("sampler2D")) {
-			Matcher hm = HELPER_SAMPLER_FN.matcher(src);
-			while (hm.find()) {
-				String helperName = hm.group(1);
-				List<String> params = GlslTranslator.splitTopLevel(hm.group(2), ',');
-				for (int pi = 0; pi < params.size(); pi++) {
-					String pt = params.get(pi).trim();
-					if (!pt.contains("sampler2D")) {
-						continue;
-					}
-					String[] toks = pt.split("\\s+");
-					String pname = toks.length > 0 ? toks[toks.length - 1] : "";
-					if (!mipParamNames.contains(pname)) {
-						continue;
-					}
-					// Scan calls to helperName(...)
-					int from = 0;
-					while ((from = src.indexOf(helperName, from)) >= 0) {
-						boolean leftOk = from == 0 || !GlslPreprocessor.isIdentPart(src.charAt(from - 1));
-						int after = from + helperName.length();
-						if (leftOk && (after >= src.length() || !GlslPreprocessor.isIdentPart(src.charAt(after)))) {
-							int k = after;
-							while (k < src.length() && src.charAt(k) <= ' ') {
-								k++;
-							}
-							if (k < src.length() && src.charAt(k) == '(' && from != hm.start(1)) {
-								int close = GlslTranslator.matchParen(src, k);
-								if (close > k) {
-									List<String> callArgs = GlslTranslator.splitTopLevel(src.substring(k + 1, close), ',');
-									if (pi < callArgs.size()) {
-										int idx = ShaderPack.colorTargetIndex(callArgs.get(pi).trim());
-										if (idx >= 0) {
-											mask |= 1 << idx;
-										}
+		if (mipParamNames != null) {
+			mask |= propagateSamplerHelperCalls(src, mipParamNames);
+		}
+		return mask;
+	}
+
+	/**
+	 * Detects colortex samplers read via implicit-derivative 2-arg {@code texture*} calls.
+	 * When {@code skipUnitScreenUv} is true, ignores 1:1 full-screen UV reads ({@code texcoord}, {@code uv},
+	 * {@code iris_TexCoord0.xy}) whose screen-space derivatives are unity (LOD 0), so passes that only
+	 * sample mip 0 do not trigger redundant full-resolution mipmap regeneration.
+	 */
+	static int scanImplicitMipSampleMask(final String src, final boolean skipUnitScreenUv) {
+		if (src == null || !src.contains("texture")) {
+			return 0;
+		}
+		int mask = 0;
+		Set<String> paramNames = null;
+		Matcher m = TEX_IMPLICIT_CALL.matcher(src);
+		while (m.find()) {
+			String fn = m.group(1);
+			int open = m.end() - 1;
+			int close = GlslTranslator.matchParen(src, open);
+			if (close < 0) {
+				continue;
+			}
+			List<String> args = GlslTranslator.splitTopLevel(src.substring(open + 1, close), ',');
+			if (args.size() < 2) {
+				continue;
+			}
+			if (skipUnitScreenUv && (fn.equals("texture") || fn.equals("textureOffset")) && isSimpleUnitScreenUv(args.get(1))) {
+				continue;
+			}
+			String samplerArg = args.get(0).trim();
+			int idx = ShaderPack.colorTargetIndex(samplerArg);
+			if (idx >= 0) {
+				mask |= 1 << idx;
+			} else if (isPlainIdent(samplerArg)) {
+				if (paramNames == null) {
+					paramNames = new HashSet<>();
+				}
+				paramNames.add(samplerArg);
+			}
+		}
+		if (paramNames != null) {
+			mask |= propagateSamplerHelperCalls(src, paramNames);
+		}
+		return mask;
+	}
+
+	private static boolean isSimpleUnitScreenUv(final String raw) {
+		String s = raw.trim();
+		while (s.length() >= 2 && s.charAt(0) == '(' && s.charAt(s.length() - 1) == ')'
+			&& GlslTranslator.matchParen(s, 0) == s.length() - 1) {
+			s = s.substring(1, s.length() - 1).trim();
+		}
+		return s.equals("texcoord") || s.equals("texCoord") || s.equals("uv") || s.equals("vTexCoord")
+			|| s.equals("v_texcoord") || s.equals("iris_TexCoord0.xy") || s.equals("iris_TexCoord0.st")
+			|| s.equals("texcoord.xy") || s.equals("texcoord.st") || s.equals("texCoord.xy") || s.equals("texCoord.st");
+	}
+
+	private static int propagateSamplerHelperCalls(final String src, final Set<String> paramNames) {
+		if (!src.contains("sampler2D")) {
+			return 0;
+		}
+		int mask = 0;
+		Matcher hm = HELPER_SAMPLER_FN.matcher(src);
+		while (hm.find()) {
+			String helperName = hm.group(1);
+			List<String> params = GlslTranslator.splitTopLevel(hm.group(2), ',');
+			for (int pi = 0; pi < params.size(); pi++) {
+				String pt = params.get(pi).trim();
+				if (!pt.contains("sampler2D")) {
+					continue;
+				}
+				String[] toks = pt.split("\\s+");
+				String pname = toks.length > 0 ? toks[toks.length - 1] : "";
+				if (!paramNames.contains(pname)) {
+					continue;
+				}
+				int from = 0;
+				while ((from = src.indexOf(helperName, from)) >= 0) {
+					boolean leftOk = from == 0 || !GlslPreprocessor.isIdentPart(src.charAt(from - 1));
+					int after = from + helperName.length();
+					if (leftOk && (after >= src.length() || !GlslPreprocessor.isIdentPart(src.charAt(after)))) {
+						int k = after;
+						while (k < src.length() && src.charAt(k) <= ' ') {
+							k++;
+						}
+						if (k < src.length() && src.charAt(k) == '(' && from != hm.start(1)) {
+							int close = GlslTranslator.matchParen(src, k);
+							if (close > k) {
+								List<String> callArgs = GlslTranslator.splitTopLevel(src.substring(k + 1, close), ',');
+								if (pi < callArgs.size()) {
+									int idx = ShaderPack.colorTargetIndex(callArgs.get(pi).trim());
+									if (idx >= 0) {
+										mask |= 1 << idx;
 									}
 								}
 							}
 						}
-						from = after;
 					}
+					from = after;
 				}
 			}
 		}

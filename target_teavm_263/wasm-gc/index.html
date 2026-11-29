@@ -22,7 +22,7 @@
 				var sp = new URLSearchParams(location.search);
 				if ((sp.has("webgl") && sp.get("webgl") !== "0") || sp.get("webgpu") === "0") { earlyGpuWanted = false; }
 				if (sessionStorage.getItem("minecraft-web.webgpuFailed")) { earlyGpuWanted = false; }
-				if (!sp.has("webgpu") && localStorage.getItem("minecraft.shaderpack.selected")) { earlyGpuWanted = false; }
+				if (sp.get("webgpushaders") === "0" && localStorage.getItem("minecraft.shaderpack.selected")) { earlyGpuWanted = false; }
 			} catch (e) {}
 			window.__minecraftEarlyWebGpuWanted = earlyGpuWanted;
 			// GPU shader warm-up. The engine links ~120 GL programs during its first resource reload;
@@ -171,9 +171,11 @@
 						maxUniformBufferBindingSize: 262144,
 						maxComputeWorkgroupStorageSize: 32768,
 						maxComputeInvocationsPerWorkgroup: 1024,
-						maxColorAttachmentBytesPerSample: 64,
+						maxColorAttachments: 8,
+						maxColorAttachmentBytesPerSample: 128,
 						maxDynamicUniformBuffersPerPipelineLayout: 64,
 						maxSampledTexturesPerShaderStage: 64,
+						maxSamplersPerShaderStage: 32,
 						maxInterStageShaderVariables: 32
 					};
 					if (adapter.limits) {
@@ -701,6 +703,18 @@
 						"minecraft-web-jvm-bridge.js",
 						"minecraft-web-modrinth.js"
 					]);
+					// Load WebGPU shader-pack GLSL->WGSL compiler asynchronously (non-blocking) when WebGPU is wanted.
+					if (window.__minecraftEarlyWebGpuWanted && !window.__minecraftWgslScript) {
+						var wgslScript = document.createElement("script");
+						wgslScript.src = "minecraft-web-wgsl.js";
+						wgslScript.async = true;
+						try { wgslScript.fetchPriority = "low"; } catch (e) {}
+						window.__minecraftWgslScript = new Promise(function (resolve) {
+							wgslScript.onload = function () { resolve(true); };
+							wgslScript.onerror = function () { resolve(false); };
+						});
+						(document.head || document.documentElement).appendChild(wgslScript);
+					}
 					var siteHasWgsl = meta.hasWgsl !== false;
 					if (!siteHasWgsl) {
 						if (window.__minecraftWebGpuDevice) {

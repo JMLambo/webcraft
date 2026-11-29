@@ -3,6 +3,12 @@
 package net.minecraft.client.web.shaderpack;
 
 import com.mojang.blaze3d.platform.NativeImage;
+import com.mojang.blaze3d.pipeline.Web263SceneScale;
+import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.blaze3d.webgpu.WebGpuBackend;
+import com.mojang.renderpearl.api.device.GpuDevice;
+import com.mojang.renderpearl.api.textures.GpuTexture;
+import com.mojang.renderpearl.backend.api.BackendRenderPipeline;
 import com.mojang.renderpearl.backend.opengl.GlApi;
 import com.mojang.renderpearl.backend.opengl.GlTexture;
 import java.io.ByteArrayOutputStream;
@@ -56,13 +62,16 @@ public final class ShaderPacks {
 
 	private static String selected;
 	private static boolean loadedSelection;
-	private static ShaderPackRuntime runtime;
+	private static ShaderPackBackend runtime;
 	private static ShaderUniforms uniforms;
 	private static String builtFor; // "<pack>|<dimension>"
 	private static String status = "";
 	private static final List<String> lastLog = new ArrayList<>();
 	private static Runnable onAdded;
 	private static boolean targetBytesLogged;
+	private static final String LS_RENDER_SCALE = "minecraft.shaderpack.renderScale";
+	private static float renderScale = 1.0F;
+	private static boolean renderScaleLoaded;
 
 	private ShaderPacks() {
 	}
@@ -86,6 +95,13 @@ public final class ShaderPacks {
 		// ?noshadercache: bypass IndexedDB & in-memory translated shader-pack cache (default ON)
 		shaderCacheEnabled = !queryFlag("noshadercache");
 		ShaderPackRuntime.prepassMinChars = Math.max(0, queryInt("packprepassmin", ShaderPackRuntime.prepassMinChars));
+		// Apply persisted render scale from localStorage unless ?renderscale= was explicitly set in URL
+		if (!hasQueryParam("renderscale")) {
+			float savedScale = renderScale();
+			if (savedScale < 1.0F) {
+				Web263SceneScale.set(savedScale);
+			}
+		}
 		// test and support hooks: window.__shaderPack("name.zip" | null), window.__shaderPackStatus()
 		// window.__shaderPackDebug(passes, colortex): run only the first passes and show one buffer; (-1, -1) = normal
 		installDebugHook((passes, show) -> {
@@ -106,6 +122,16 @@ public final class ShaderPacks {
 		+ " return new RegExp('[?&]' + name + '(?:=(?!0(?:&|$)|false(?:&|$))[^&]*|&|$)', 'i').test(s);"
 		+ " } catch (e) { return false; }")
 	private static native boolean queryFlag(String name);
+
+	@JSBody(params = {"name"}, script = "try { var s = location.search || '';"
+		+ " return new RegExp('[?&]' + name + '=(?:0|false)(?:&|$)', 'i').test(s);"
+		+ " } catch (e) { return false; }")
+	private static native boolean queryFlagOff(String name);
+
+	@JSBody(params = {"name"}, script = "try { var s = location.search || '';"
+		+ " return new RegExp('[?&]' + name + '(?:=|&|$)', 'i').test(s);"
+		+ " } catch (e) { return false; }")
+	private static native boolean hasQueryParam(String name);
 	@JSFunctor
 	private interface DebugHook extends JSObject {
 		void debug(int passes, int show);
@@ -185,16 +211,58 @@ public final class ShaderPacks {
 	private static final String LS_SELECTED = "minecraft.shaderpack.selected";
 
 	/**
-	 * True when a shader pack is selected, so the page should boot the WebGL2 backend (the pack
-	 * runtime is WebGL2-only). Cheap, safe before Minecraft exists, false on any error.
+	 * True when shader packs should run natively on WebGPU (default ON; opt out with {@code ?webgpushaders=0}).
+	 */
+	public static boolean webgpuShadersEnabled() {
+		try {
+			return !queryFlagOff("webgpushaders");
+		} catch (Throwable e) {
+			return true;
+		}
+	}
+
+	/**
+	 * True when a shader pack is selected AND WebGPU shaders were explicitly disabled via {@code ?webgpushaders=0},
+	 * so the page should boot WebGL2 instead. Returns {@code false} by default so WebGPU runs shader packs live.
 	 */
 	public static boolean wantsWebGL() {
 		try {
+			if (webgpuShadersEnabled()) {
+				return false;
+			}
 			String v = lsGet(LS_SELECTED);
 			return v != null && !v.isEmpty();
 		} catch (Throwable e) {
 			return false;
 		}
+	}
+
+	/** Current persisted shader-pack scene render scale (0.5..1.0; default 1.0). */
+	public static float renderScale() {
+		if (!renderScaleLoaded) {
+			renderScaleLoaded = true;
+			try {
+				String v = lsGet(LS_RENDER_SCALE);
+				if (v != null && !v.isEmpty()) {
+					float parsed = Float.parseFloat(v.trim());
+					if (parsed >= 0.5F && parsed <= 1.0F) {
+						renderScale = parsed;
+					}
+				}
+			} catch (Throwable ignored) {
+				// keep 1.0F
+			}
+		}
+		return renderScale;
+	}
+
+	/** Sets and persists the 3D scene render scale (0.5..1.0) in {@code localStorage} and updates {@link Web263SceneScale}. */
+	public static float setRenderScale(final float value) {
+		float clamped = Math.max(0.5F, Math.min(1.0F, value));
+		renderScale = clamped;
+		renderScaleLoaded = true;
+		lsSetRaw(LS_RENDER_SCALE, Float.toString(clamped));
+		return Web263SceneScale.set(clamped);
 	}
 
 	@JSBody(params = {"k"}, script = "try { return window.localStorage.getItem(k); } catch (e) { return null; }")
@@ -203,6 +271,9 @@ public final class ShaderPacks {
 	@JSBody(params = {"k", "v"}, script = "try { window.localStorage.setItem(k, v);"
 		+ " window.dispatchEvent(new Event('minecraft-web:shaderpack')); } catch (e) {}")
 	private static native void lsSet(String k, String v);
+
+	@JSBody(params = {"k", "v"}, script = "try { window.localStorage.setItem(k, v); } catch (e) {}")
+	private static native void lsSetRaw(String k, String v);
 
 	public static void remove(final String name) {
 		if (name.equals(selected())) {
@@ -349,24 +420,58 @@ public final class ShaderPacks {
 		return isActive();
 	}
 
+	/** Package-private accessor for the active shader pack backend (WebGL2 or WebGPU), or null. */
+	static ShaderPackBackend activeBackend() {
+		return runtime;
+	}
+
+	/** Package-private accessor for the active uniform table, or null. */
+	static ShaderUniforms activeUniforms() {
+		return uniforms;
+	}
+
+	private static void maybeResyncGlState() {
+		if (!WebGpuBackend.live() && GlApi.ready()) {
+			ShaderPackRuntime.resyncGlState();
+		}
+	}
+
+	private static boolean isWebGpuInstancedTerrain() {
+		GpuDevice device = RenderSystem.tryGetDevice();
+		if (device == null) {
+			return false;
+		}
+		com.mojang.renderpearl.api.device.DeviceInfo info = device.getDeviceInfo();
+		return info.limits().maxDrawIndirectDrawCount() > 0
+			&& info.features().nonZeroFirstInstance()
+			&& !info.hintsAndWorkarounds().multiDrawIndirectHasKnownIssues();
+	}
+
+	private static ShaderPackBackend createRuntime(final ShaderPack.Directives directives) {
+		if (WebGpuBackend.live()) {
+			return new WebGpuShaderPackRuntime(directives);
+		}
+		return new ShaderPackRuntime(directives);
+	}
+
 	/**
 	 * True when an active shader pack's current world/shadow/prepass terrain program supports
 	 * {@code Web263SectionTable} + {@code GL_ANGLE_multi_draw} and the GL backend supports multi-draw.
 	 */
 	public static boolean isCurrentWorldProgramMultiDrawReady() {
-		ShaderPackRuntime rt = runtime;
+		ShaderPackBackend rt = runtime;
 		return rt != null && rt.isCurrentWorldProgramMultiDrawReady();
 	}
 
 	/** True while the active shader pack is drawing its shadow map pass. */
 	public static boolean isShadowPass() {
-		ShaderPackRuntime rt = runtime;
+		ShaderPackBackend rt = runtime;
 		return rt != null && rt.isShadowMode();
 	}
 
 	/** Current active shader pack's configured {@code shadowDistance} in blocks (0 if inactive). */
 	public static float shadowDistance() {
-		ShaderPackRuntime rt = runtime;
+		ShaderPackBackend rt = runtime;
 		return rt != null ? rt.shadowDistance() : 0.0F;
 	}
 
@@ -386,8 +491,8 @@ public final class ShaderPacks {
 			runtime.close();
 			closedAny = true;
 		}
-		if (closedAny && com.mojang.renderpearl.backend.opengl.GlApi.ready()) {
-			ShaderPackRuntime.resyncGlState();
+		if (closedAny) {
+			maybeResyncGlState();
 		}
 		runtime = null;
 		uniforms = null;
@@ -419,7 +524,7 @@ public final class ShaderPacks {
 	 * {@code executeOutline} / {@code executeSeeThrough}, so those passes draw to vanilla targets.
 	 */
 	public static void endWorldPass() {
-		ShaderPackRuntime rt = runtime;
+		ShaderPackBackend rt = runtime;
 		if (rt != null) {
 			rt.endWorldPass();
 		}
@@ -435,12 +540,16 @@ public final class ShaderPacks {
 		if (mc.level == null) {
 			return;
 		}
-		if (com.mojang.blaze3d.webgpu.WebGpuBackend.live() || !com.mojang.renderpearl.backend.opengl.GlApi.ready()) {
+		boolean webgpu = WebGpuBackend.live();
+		if (webgpu && !webgpuShadersEnabled()) {
 			if (!reloadHintShown) {
 				reloadHintShown = true;
-				status = "Reload the page to use shader packs (they need WebGL2)";
-				toast("Reload to use shaders", "Shader packs need WebGL2; reloading the page switches to it.");
+				status = "Reload the page to use shader packs (WebGPU shaders disabled via ?webgpushaders=0)";
+				toast("Reload to use shaders", "WebGPU shaders were disabled (?webgpushaders=0); reloading switches to WebGL2.");
 			}
+			return;
+		}
+		if (!webgpu && !GlApi.ready()) {
 			return;
 		}
 		String dimension = mc.level.dimension().identifier().toString();
@@ -459,13 +568,12 @@ public final class ShaderPacks {
 			return;
 		}
 		com.mojang.blaze3d.pipeline.RenderTarget main = gameRenderer.mainRenderTarget();
-		if (!(main.getColorTexture() instanceof GlTexture color) || !(main.getDepthTexture() instanceof GlTexture depth)) {
-			// WebGPU backend: packs need WebGL2, which the page picks at boot when a pack is selected
-			if (!reloadHintShown) {
-				reloadHintShown = true;
-				status = "Reload the page to use shader packs (they need WebGL2)";
-				toast("Reload to use shaders", "Shader packs need WebGL2; reloading the page switches to it.");
-			}
+		GpuTexture color = main.getColorTexture();
+		GpuTexture depth = main.getDepthTexture();
+		if (color == null || depth == null) {
+			return;
+		}
+		if (!webgpu && (!(color instanceof GlTexture) || !(depth instanceof GlTexture))) {
 			return;
 		}
 		if (!uniformsUpdatedBeforeLevel) {
@@ -473,11 +581,13 @@ public final class ShaderPacks {
 			uniforms.update(mc, state, projection, main.width, main.height);
 		}
 		uniformsUpdatedBeforeLevel = false;
-		runtime.render(color.glId(), depth.glId(), main.width, main.height, uniforms);
+		runtime.render(color, depth, main.width, main.height, uniforms);
 		if (runtime.broken()) {
 			setTagging(false);
-			status = "Stopped: " + runtime.log.get(runtime.log.size() - 1);
-			toast("Shader pack stopped", runtime.log.get(runtime.log.size() - 1));
+			List<String> rtLog = runtime.log();
+			String err = rtLog.isEmpty() ? "render failed" : rtLog.get(rtLog.size() - 1);
+			status = "Stopped: " + err;
+			toast("Shader pack stopped", err);
 		} else if (!targetBytesLogged && runtime.targetBytes() > 0L) {
 			targetBytesLogged = true;
 			System.out.println("[shaderpack] " + name + " targets " + (runtime.targetBytes() >> 20) + " MB (" + main.width + "x" + main.height + ")");
@@ -501,13 +611,18 @@ public final class ShaderPacks {
 			return; // a dimension change rebuilds in afterLevel first
 		}
 		com.mojang.blaze3d.pipeline.RenderTarget main = gameRenderer.mainRenderTarget();
-		if (!(main.getColorTexture() instanceof GlTexture color) || !(main.getDepthTexture() instanceof GlTexture depth)) {
+		GpuTexture color = main.getColorTexture();
+		GpuTexture depth = main.getDepthTexture();
+		if (color == null || depth == null) {
+			return;
+		}
+		if (!WebGpuBackend.live() && (!(color instanceof GlTexture) || !(depth instanceof GlTexture))) {
 			return;
 		}
 		uniforms.reuseShadow = runtime.reuseShadowThisFrame();
 		uniforms.update(mc, state, projection, main.width, main.height);
 		uniformsUpdatedBeforeLevel = true;
-		runtime.beginWorld(color.glId(), depth.glId(), main.width, main.height, uniforms);
+		runtime.beginWorld(color, depth, main.width, main.height, uniforms);
 	}
 
 	/**
@@ -537,7 +652,7 @@ public final class ShaderPacks {
 	 * shadow map) and then calls {@link #endShadow}.
 	 */
 	public static boolean beginShadow() {
-		ShaderPackRuntime rt = runtime;
+		ShaderPackBackend rt = runtime;
 		if (rt == null || !rt.beginShadow()) {
 			return false;
 		}
@@ -559,7 +674,7 @@ public final class ShaderPacks {
 	 * their result.
 	 */
 	public static void beforeTranslucent() {
-		ShaderPackRuntime rt = runtime;
+		ShaderPackBackend rt = runtime;
 		if (rt != null && rt.beforeTranslucent()) {
 			rebind = true;
 			dirtyPass = true;
@@ -568,7 +683,7 @@ public final class ShaderPacks {
 
 	public static void endShadow() {
 		shadowScissor = 0;
-		ShaderPackRuntime rt = runtime;
+		ShaderPackBackend rt = runtime;
 		if (rt != null) {
 			rt.endShadow();
 		}
@@ -582,7 +697,7 @@ public final class ShaderPacks {
 	 * them again and calls {@link #endOpaqueTerrain}.
 	 */
 	public static boolean beginDepthPrepass() {
-		ShaderPackRuntime rt = runtime;
+		ShaderPackBackend rt = runtime;
 		if (rt == null || !rt.beginDepthPrepass()) {
 			return false;
 		}
@@ -591,7 +706,7 @@ public final class ShaderPacks {
 	}
 
 	public static void endDepthPrepass() {
-		ShaderPackRuntime rt = runtime;
+		ShaderPackBackend rt = runtime;
 		if (rt != null) {
 			rt.endDepthPrepass();
 		}
@@ -599,7 +714,7 @@ public final class ShaderPacks {
 	}
 
 	public static void endOpaqueTerrain() {
-		ShaderPackRuntime rt = runtime;
+		ShaderPackBackend rt = runtime;
 		if (rt != null) {
 			rt.endOpaqueTerrain();
 		}
@@ -608,7 +723,15 @@ public final class ShaderPacks {
 
 	/** Called by the GlCommandEncoder twin whenever a pipeline is bound for drawing. */
 	public static void onPipelineBound(final com.mojang.renderpearl.backend.opengl.GlRenderPipeline pipeline) {
-		ShaderPackRuntime rt = runtime;
+		ShaderPackBackend rt = runtime;
+		if (rt != null) {
+			rt.onPipelineBound(pipeline);
+		}
+	}
+
+	/** Called by backend command encoders (e.g. WebGPU) when a backend render pipeline is bound. */
+	public static void onPipelineBound(final BackendRenderPipeline pipeline) {
+		ShaderPackBackend rt = runtime;
 		if (rt != null) {
 			rt.onPipelineBound(pipeline);
 		}
@@ -633,7 +756,7 @@ public final class ShaderPacks {
 		Map<String, byte[]> ramCustomImages;
 		Map<String, Integer> ramCustomFlags;
 		PackPrograms programs;
-		ShaderPackRuntime runtime;
+		ShaderPackBackend runtime;
 		/** -1 async IDB cache lookup, 0 translating (+ pipelined compile/link), 1 compiling (cached/fallback), 2 waiting for links, 3 warming up 1x1 PSO draws. */
 		int phase;
 		String shown = "";
@@ -654,9 +777,9 @@ public final class ShaderPacks {
 	public static boolean shaderCacheEnabled = true;
 	private static final String SHADER_CACHE_DB = "minecraft-web-shader-cache";
 	private static final int SHADER_CACHE_DB_VERSION = 1;
-	private static final String TRANSLATOR_SCHEMA_VERSION = "mw-sp-v2";
+	private static final String TRANSLATOR_SCHEMA_VERSION = "mw-sp-v5";
 	private static final int SHADER_CACHE_MAGIC = 0x4D575343;
-	private static final int SHADER_CACHE_FORMAT = 1;
+	private static final int SHADER_CACHE_FORMAT = 2;
 	private static final int RAM_CACHE_MAX_ENTRIES = 3;
 	private static final int IDB_MAX_ENTRIES = 12;
 	private static final long IDB_LOOKUP_TIMEOUT_MS = 1500L;
@@ -793,7 +916,10 @@ public final class ShaderPacks {
 		programs.packOptions = packOptions;
 		programs.optionMacros.putAll(optionMacros);
 		programs.disabledPrograms.addAll(disabledPrograms);
-		programs.terrainMultiDraw = GlslTranslator.terrainMultiDraw && GlApi.terrainMultiDrawAvailable();
+		boolean webgpu = WebGpuBackend.live();
+		programs.webgpuMode = webgpu;
+		programs.webgpuInstancedTerrain = webgpu && isWebGpuInstancedTerrain();
+		programs.terrainMultiDraw = !webgpu && GlslTranslator.terrainMultiDraw && GlApi.terrainMultiDrawAvailable();
 		programs.maxShadowResolution = (!userSetShadowRes && ShaderPackRuntime.isWeakGpu()) ? 1024 : 0;
 		// Iris's BIOME_* macros, numbered like the biome uniform
 		programs.macros.putAll(ShaderUniforms.biomeMacros(Minecraft.getInstance().level));
@@ -844,14 +970,14 @@ public final class ShaderPacks {
 				ShaderBlockIds.clear();
 				lastLog.add("block.properties not understood: " + e);
 			}
-			ShaderPackRuntime rt = new ShaderPackRuntime(programs.directives);
-			rt.customShadowResolution = j.userSetShadowRes;
+			ShaderPackBackend rt = createRuntime(programs.directives);
+			rt.setCustomShadowResolution(j.userSetShadowRes);
 			rt.setCachedPassSources(cached.finalPasses);
-			boolean ok = rt.buildBegin(programs, images, textureFlags, ShaderPacks::uploadPng);
-			ShaderPackRuntime.resyncGlState();
+			boolean ok = rt.buildBegin(programs, images, textureFlags);
+			maybeResyncGlState();
 			if (!ok) {
 				rt.close();
-				ShaderPackRuntime.resyncGlState();
+				maybeResyncGlState();
 				return false;
 			}
 			j.programs = programs;
@@ -908,7 +1034,7 @@ public final class ShaderPacks {
 						job = null;
 						if (j.runtime != null) {
 							j.runtime.close();
-							ShaderPackRuntime.resyncGlState();
+							maybeResyncGlState();
 						}
 						fail(j.name, "could not preprocess: " + e);
 						return;
@@ -934,7 +1060,7 @@ public final class ShaderPacks {
 						}
 						j.runtime.submitRemainingPrelinkLayouts();
 						lastLog.addAll(j.programs.log);
-						j.phase = 2;
+						j.phase = j.runtime.buildStepsDone() < j.runtime.buildStepsTotal() ? 1 : 2;
 					} else {
 						startCompile(j);
 					}
@@ -977,12 +1103,10 @@ public final class ShaderPacks {
 		} catch (RuntimeException e) {
 			job = null;
 			if (j.runtime != null) {
-				j.runtime.log.add("build failed: " + e);
-				lastLog.addAll(j.runtime.log);
+				j.runtime.log().add("build failed: " + e);
+				lastLog.addAll(j.runtime.log());
 				j.runtime.close();
-				if (com.mojang.renderpearl.backend.opengl.GlApi.ready()) {
-					ShaderPackRuntime.resyncGlState();
-				}
+				maybeResyncGlState();
 			}
 			fail(j.name, "build failed: " + e);
 		}
@@ -990,7 +1114,7 @@ public final class ShaderPacks {
 
 	/**
 	 * Initializes the runtime as soon as buffer Format directives and gbuffers_terrain are translated,
-	 * submitting already-translated programs immediately so ANGLE compiles them while remaining passes translate.
+	 * submitting already-translated programs immediately so the driver compiles them while remaining passes translate.
 	 */
 	private static boolean startCompileStreaming(final Job j) {
 		PackPrograms programs = j.programs;
@@ -1004,18 +1128,19 @@ public final class ShaderPacks {
 			ShaderBlockIds.clear();
 			lastLog.add("block.properties not understood: " + e);
 		}
-		ShaderPackRuntime rt = new ShaderPackRuntime(programs.directives);
-		rt.customShadowResolution = j.userSetShadowRes;
+		ShaderPackBackend rt = createRuntime(programs.directives);
+		rt.setCustomShadowResolution(j.userSetShadowRes);
 		j.runtime = rt;
-		boolean ok = rt.buildBeginStreaming(programs, images, textureFlags, ShaderPacks::uploadPng);
-		ShaderPackRuntime.resyncGlState();
+		boolean ok = rt.buildBeginStreaming(programs, images, textureFlags);
+		maybeResyncGlState();
 		if (!ok) {
 			job = null;
+			List<String> rtLog = rt.log();
 			lastLog.addAll(programs.log);
-			lastLog.addAll(rt.log);
+			lastLog.addAll(rtLog);
 			rt.close();
-			ShaderPackRuntime.resyncGlState();
-			fail(j.name, rt.log.isEmpty() ? "no program compiled" : rt.log.get(rt.log.size() - 1));
+			maybeResyncGlState();
+			fail(j.name, rtLog.isEmpty() ? "no program compiled" : rtLog.get(rtLog.size() - 1));
 			return false;
 		}
 		j.streamingStarted = true;
@@ -1039,17 +1164,18 @@ public final class ShaderPacks {
 			ShaderBlockIds.clear();
 			lastLog.add("block.properties not understood: " + e);
 		}
-		ShaderPackRuntime rt = new ShaderPackRuntime(programs.directives);
-		rt.customShadowResolution = j.userSetShadowRes;
+		ShaderPackBackend rt = createRuntime(programs.directives);
+		rt.setCustomShadowResolution(j.userSetShadowRes);
 		j.runtime = rt;
-		boolean ok = rt.buildBegin(programs, images, textureFlags, ShaderPacks::uploadPng);
-		ShaderPackRuntime.resyncGlState();
+		boolean ok = rt.buildBegin(programs, images, textureFlags);
+		maybeResyncGlState();
 		if (!ok) {
 			job = null;
-			lastLog.addAll(rt.log);
+			List<String> rtLog = rt.log();
+			lastLog.addAll(rtLog);
 			rt.close();
-			ShaderPackRuntime.resyncGlState();
-			fail(j.name, rt.log.isEmpty() ? "no program compiled" : rt.log.get(rt.log.size() - 1));
+			maybeResyncGlState();
+			fail(j.name, rtLog.isEmpty() ? "no program compiled" : rtLog.get(rtLog.size() - 1));
 			return;
 		}
 		j.phase = 1;
@@ -1057,24 +1183,25 @@ public final class ShaderPacks {
 
 	/** Collects finished links and enters staggered 1x1 PSO warmup (1 pass per frame). */
 	private static void startWarmup(final Job j) {
-		ShaderPackRuntime rt = j.runtime;
+		ShaderPackBackend rt = j.runtime;
 		boolean ok;
 		try {
 			ok = rt.buildFinish();
 		} catch (RuntimeException e) {
-			rt.log.add("build failed: " + e);
+			rt.log().add("build failed: " + e);
 			ok = false;
 		}
-		ShaderPackRuntime.resyncGlState();
-		lastLog.addAll(rt.log);
+		maybeResyncGlState();
+		List<String> rtLog = rt.log();
+		lastLog.addAll(rtLog);
 		for (String line : lastLog) {
 			System.out.println("[shaderpack] " + line);
 		}
 		if (!ok) {
 			job = null;
 			rt.close();
-			ShaderPackRuntime.resyncGlState();
-			fail(j.name, rt.log.isEmpty() ? "no program compiled" : rt.log.get(rt.log.size() - 1));
+			maybeResyncGlState();
+			fail(j.name, rtLog.isEmpty() ? "no program compiled" : rtLog.get(rtLog.size() - 1));
 			return;
 		}
 		if (rt.warmupTotal() > 0) {
@@ -1087,7 +1214,7 @@ public final class ShaderPacks {
 
 	private static void finish(final Job j) {
 		job = null;
-		ShaderPackRuntime rt = j.runtime;
+		ShaderPackBackend rt = j.runtime;
 		PackPrograms programs = j.programs;
 		runtime = rt;
 		uniforms = new ShaderUniforms(programs);
@@ -1212,7 +1339,7 @@ public final class ShaderPacks {
 		return out;
 	}
 
-	private static int uploadPng(final byte[] png, final int flags) {
+	static int uploadPng(final byte[] png, final int flags) {
 		try (NativeImage image = NativeImage.read(png)) {
 			int w = image.getWidth();
 			int h = image.getHeight();
@@ -1246,25 +1373,39 @@ public final class ShaderPacks {
 	private static String buildCacheKey(final String name, final byte[] zip, final byte[] optBytes,
 		final String dimension, final boolean userSetShadowRes) {
 		StringBuilder sb = new StringBuilder(192);
+		boolean webgpu = WebGpuBackend.live();
+		String backend = webgpu ? "webgpu" : "webgl2";
 		sb.append(TRANSLATOR_SCHEMA_VERSION).append('|')
+			.append(backend).append('|')
 			.append(name).append('|')
 			.append(zip.length).append(':').append(hashBytes128(zip)).append('|')
 			.append(optBytes == null ? 0 : optBytes.length).append(':').append(hashBytes128(optBytes)).append('|')
 			.append(dimension).append('|');
 		Map<String, String> biomes = ShaderUniforms.biomeMacros(Minecraft.getInstance().level);
 		sb.append("bm=").append(hashStringMap(biomes)).append('|');
-		boolean md = GlslTranslator.terrainMultiDraw && GlApi.terrainMultiDrawAvailable();
-		boolean ft = GlApi.hasColorBufferFloat();
-		boolean f32 = GlApi.hasFloatBlend() && GlApi.hasFloatLinear();
-		int maxDb = Math.min(8, Math.max(4, GlApi.glGetInteger(34852)));
-		sb.append("md=").append(md ? 1 : 0)
-			.append(",co=").append(GlslTranslator.upfrontIntCoercion ? 1 : 0)
-			.append(",ho=").append(ShaderPackRuntime.derivativeHoist ? 1 : 0)
-			.append(",dp=").append(ShaderPackRuntime.depthPrepass ? 1 : 0).append(':').append(ShaderPackRuntime.prepassMinChars)
-			.append(",nn=").append(ShaderPackRuntime.nativeNorm ? 1 : 0).append(':').append(ShaderPackRuntime.normExtensionFlags())
-			.append(",ft=").append(ft ? 1 : 0).append(':').append(f32 ? 1 : 0)
-			.append(",db=").append(maxDb)
-			.append(",wg=").append(ShaderPackRuntime.isWeakGpu() ? 1 : 0).append(':').append(userSetShadowRes ? 1 : 0);
+		if (webgpu) {
+			GpuDevice device = RenderSystem.tryGetDevice();
+			int maxDb = device != null ? Math.min(8, Math.max(4, device.getDeviceInfo().limits().maxColorAttachments())) : 8;
+			sb.append("inst=").append(isWebGpuInstancedTerrain() ? 1 : 0)
+				.append(",co=").append(GlslTranslator.upfrontIntCoercion ? 1 : 0)
+				.append(",ho=").append(ShaderPackRuntime.derivativeHoist ? 1 : 0)
+				.append(",dp=").append(ShaderPackRuntime.depthPrepass ? 1 : 0).append(':').append(ShaderPackRuntime.prepassMinChars)
+				.append(",db=").append(maxDb)
+				.append(",wg=").append(ShaderPackRuntime.isWeakGpu() ? 1 : 0).append(':').append(userSetShadowRes ? 1 : 0);
+		} else {
+			boolean md = GlslTranslator.terrainMultiDraw && GlApi.terrainMultiDrawAvailable();
+			boolean ft = GlApi.hasColorBufferFloat();
+			boolean f32 = GlApi.hasFloatBlend() && GlApi.hasFloatLinear();
+			int maxDb = Math.min(8, Math.max(4, GlApi.glGetInteger(34852)));
+			sb.append("md=").append(md ? 1 : 0)
+				.append(",co=").append(GlslTranslator.upfrontIntCoercion ? 1 : 0)
+				.append(",ho=").append(ShaderPackRuntime.derivativeHoist ? 1 : 0)
+				.append(",dp=").append(ShaderPackRuntime.depthPrepass ? 1 : 0).append(':').append(ShaderPackRuntime.prepassMinChars)
+				.append(",nn=").append(ShaderPackRuntime.nativeNorm ? 1 : 0).append(':').append(ShaderPackRuntime.normExtensionFlags())
+				.append(",ft=").append(ft ? 1 : 0).append(':').append(f32 ? 1 : 0)
+				.append(",db=").append(maxDb)
+				.append(",wg=").append(ShaderPackRuntime.isWeakGpu() ? 1 : 0).append(':').append(userSetShadowRes ? 1 : 0);
+		}
 		return sb.toString();
 	}
 
@@ -1534,6 +1675,8 @@ public final class ShaderPacks {
 		String packName;
 		int sceneTarget;
 		boolean terrainMultiDraw;
+		boolean webgpuMode;
+		boolean webgpuInstancedTerrain;
 		int maxShadowResolution;
 		ShaderPack.Directives directives = new ShaderPack.Directives();
 		Map<String, String> properties = new LinkedHashMap<>();
@@ -1546,19 +1689,21 @@ public final class ShaderPacks {
 		int shadowIdx = -1;
 		Map<String, Integer> worldRoleToIdx = new LinkedHashMap<>();
 		int[] postPassIndices = new int[0];
-		Map<String, ShaderPackRuntime.CachedPassSource> finalPasses = new LinkedHashMap<>();
+		Map<String, ShaderPackBackend.CachedPassSource> finalPasses = new LinkedHashMap<>();
 		// RAM-only helpers (not serialized to IDB) for <1 ms dimension switch hits
 		ShaderPack ramPack;
 		Map<String, byte[]> ramCustomImages;
 		Map<String, Integer> ramCustomFlags;
 
 		static CachedPackData from(final String packName, final PackPrograms src,
-			final Map<String, ShaderPackRuntime.CachedPassSource> finalPasses,
+			final Map<String, ShaderPackBackend.CachedPassSource> finalPasses,
 			final ShaderPack ramPack, final Map<String, byte[]> ramImages, final Map<String, Integer> ramFlags) {
 			CachedPackData d = new CachedPackData();
 			d.packName = packName;
 			d.sceneTarget = src.sceneTarget;
 			d.terrainMultiDraw = src.terrainMultiDraw;
+			d.webgpuMode = src.webgpuMode;
+			d.webgpuInstancedTerrain = src.webgpuInstancedTerrain;
 			d.maxShadowResolution = src.maxShadowResolution;
 			copyDirectives(src.directives, d.directives);
 			d.properties.putAll(src.properties.asMap());
@@ -1638,6 +1783,8 @@ public final class ShaderPacks {
 			PackPrograms out = new PackPrograms(pack, dimension, null);
 			out.sceneTarget = this.sceneTarget;
 			out.terrainMultiDraw = this.terrainMultiDraw;
+			out.webgpuMode = this.webgpuMode;
+			out.webgpuInstancedTerrain = this.webgpuInstancedTerrain;
 			out.maxShadowResolution = this.maxShadowResolution;
 			copyDirectives(this.directives, out.directives);
 			out.properties.asMap().putAll(this.properties);
@@ -1669,6 +1816,8 @@ public final class ShaderPacks {
 			BinWriter w = new BinWriter();
 			w.writeInt(this.sceneTarget);
 			w.writeBool(this.terrainMultiDraw);
+			w.writeBool(this.webgpuMode);
+			w.writeBool(this.webgpuInstancedTerrain);
 			w.writeInt(this.maxShadowResolution);
 
 			ShaderPack.Directives d = this.directives;
@@ -1781,13 +1930,16 @@ public final class ShaderPacks {
 				w.writeInt(idx);
 			}
 			w.writeInt(this.finalPasses.size());
-			for (Map.Entry<String, ShaderPackRuntime.CachedPassSource> e : this.finalPasses.entrySet()) {
-				ShaderPackRuntime.CachedPassSource cs = e.getValue();
+			for (Map.Entry<String, ShaderPackBackend.CachedPassSource> e : this.finalPasses.entrySet()) {
+				ShaderPackBackend.CachedPassSource cs = e.getValue();
 				w.writePooled(e.getKey());
 				w.writePooled(cs.vertex);
 				w.writePooled(cs.fragment);
 				w.writeBool(cs.hasCustomAlphaTest);
 				w.writeBool(cs.marksScene);
+				w.writePooled(cs.vertWgsl);
+				w.writePooled(cs.fragWgsl);
+				w.writePooled(cs.metaJson);
 			}
 			return w.finishWithPool(SHADER_CACHE_MAGIC, SHADER_CACHE_FORMAT, TRANSLATOR_SCHEMA_VERSION);
 		}
@@ -1808,6 +1960,8 @@ public final class ShaderPacks {
 				out.packName = packName;
 				out.sceneTarget = r.readInt();
 				out.terrainMultiDraw = r.readBool();
+				out.webgpuMode = r.readBool();
+				out.webgpuInstancedTerrain = r.readBool();
 				out.maxShadowResolution = r.readInt();
 
 				ShaderPack.Directives d = out.directives;
@@ -1915,7 +2069,11 @@ public final class ShaderPacks {
 					String fs = r.readPooled();
 					boolean customAlpha = r.readBool();
 					boolean marksScene = r.readBool();
-					out.finalPasses.put(key, new ShaderPackRuntime.CachedPassSource(vs, fs, customAlpha, marksScene));
+					String vertWgsl = r.readPooled();
+					String fragWgsl = r.readPooled();
+					String metaJson = r.readPooled();
+					out.finalPasses.put(key, new ShaderPackBackend.CachedPassSource(
+						vs, fs, customAlpha, marksScene, vertWgsl, fragWgsl, metaJson));
 				}
 				return out;
 			} catch (Throwable e) {

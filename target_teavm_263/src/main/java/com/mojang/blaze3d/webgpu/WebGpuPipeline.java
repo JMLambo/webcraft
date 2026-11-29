@@ -32,10 +32,17 @@ final class WebGpuPipeline implements BackendRenderPipeline {
 	static final int KIND_TEXTURE_CUBE = 4;
 
 	final BackendRenderPipeline.CreateInfo info;
+	final int id = WebGpuIds.next();
 	final PrimitiveTopology topology;
 	final String[] uniformNames;
 	final int[] uniformBindings;
 	final int[] tex2dUniformIndices;
+	final int idxGlobals;
+	final int idxDynamicTransforms;
+	final int idxChunkSection;
+	final int idxSampler0;
+	final int idxSampler2;
+	final boolean blendEnabled;
 	final int vertexSlots;
 	final int slotMask;
 	final boolean[] slotUsed = new boolean[16];
@@ -44,8 +51,9 @@ final class WebGpuPipeline implements BackendRenderPipeline {
 	private final JSObject frag;
 	final TreeMap<Integer, Integer> kinds = new TreeMap<>();
 	private final Map<Integer, Integer> visibility = new HashMap<>();
-	private final String label;
+	final String label;
 	private final Map<String, Variant> variants = new HashMap<>();
+	private String cachedVertexLayoutJson;
 	private boolean closed;
 
 	static final class Variant {
@@ -104,14 +112,44 @@ final class WebGpuPipeline implements BackendRenderPipeline {
 		List<BindGroupLayout.UniformDescription> uniforms = info.uniforms();
 		uniformNames = new String[uniforms.size()];
 		uniformBindings = new int[uniforms.size()];
+		int gIdx = -1;
+		int dtIdx = -1;
+		int csIdx = -1;
+		int s0Idx = -1;
+		int s2Idx = -1;
 		for (int i = 0; i < uniformNames.length; i++) {
-			uniformNames[i] = uniforms.get(i).name();
-			Integer b = device.bindingOf.get(uniformNames[i]);
+			String uname = uniforms.get(i).name();
+			uniformNames[i] = uname;
+			if ("Globals".equals(uname)) {
+				gIdx = i;
+			} else if ("DynamicTransforms".equals(uname)) {
+				dtIdx = i;
+			} else if ("ChunkSection".equals(uname)) {
+				csIdx = i;
+			} else if ("Sampler0".equals(uname)) {
+				s0Idx = i;
+			} else if ("Sampler2".equals(uname)) {
+				s2Idx = i;
+			}
+			Integer b = device.bindingOf.get(uname);
 			uniformBindings[i] = b == null ? -1 : b;
 			if (b == null) {
-				WebGpuDevice.warnOnce("uniform '" + uniformNames[i] + "' of " + label + " has no WGSL binding");
+				WebGpuDevice.warnOnce("uniform '" + uname + "' of " + label + " has no WGSL binding");
 			}
 		}
+		this.idxGlobals = gIdx;
+		this.idxDynamicTransforms = dtIdx;
+		this.idxChunkSection = csIdx;
+		this.idxSampler0 = s0Idx;
+		this.idxSampler2 = s2Idx;
+		boolean hasBlend = false;
+		for (ColorTargetState s : info.colorTargetStates()) {
+			if (s != null && s.blendFunction().isPresent()) {
+				hasBlend = true;
+				break;
+			}
+		}
+		this.blendEnabled = hasBlend;
 		int tex2dCount = 0;
 		for (Integer k : kinds.values()) {
 			if (k == KIND_TEXTURE_2D) {
@@ -355,8 +393,12 @@ final class WebGpuPipeline implements BackendRenderPipeline {
 		};
 	}
 
-	private String descriptor(String depthFormat, String[] colorFormats, IndexType stripIndex) {
-		StringBuilder d = new StringBuilder("{\"buffers\":[");
+	String vertexLayoutJson() {
+		String cached = cachedVertexLayoutJson;
+		if (cached != null) {
+			return cached;
+		}
+		StringBuilder d = new StringBuilder("[");
 		for (int slot = 0; slot < vertexSlots; slot++) {
 			if (slot > 0) {
 				d.append(',');
@@ -387,7 +429,16 @@ final class WebGpuPipeline implements BackendRenderPipeline {
 			}
 			d.append("]}");
 		}
-		d.append("],\"topology\":\"").append(topologyName(topology)).append('"');
+		d.append(']');
+		cached = d.toString();
+		cachedVertexLayoutJson = cached;
+		return cached;
+	}
+
+	private String descriptor(String depthFormat, String[] colorFormats, IndexType stripIndex) {
+		StringBuilder d = new StringBuilder("{\"buffers\":");
+		d.append(vertexLayoutJson());
+		d.append(",\"topology\":\"").append(topologyName(topology)).append('"');
 		if (isStrip()) {
 			d.append(",\"strip\":\"").append(stripIndex == IndexType.INT ? "uint32" : "uint16").append('"');
 		}

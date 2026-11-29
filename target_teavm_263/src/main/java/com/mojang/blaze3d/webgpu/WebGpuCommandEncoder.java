@@ -83,6 +83,56 @@ final class WebGpuCommandEncoder implements CommandEncoderBackend {
 		drawsThisFrame += count;
 	}
 
+	void countCopy() {
+		copiesThisFrame++;
+	}
+
+	void switchActivePass(
+		int[] colorViews, String[] colorFmts, int colorCount,
+		int depthView, String depthFmt,
+		boolean clearColor, float r, float g, float b, float a,
+		boolean clearDepth, float depthClear
+	) {
+		if (current != null) {
+			current.switchPhysicalPass(colorViews, colorFmts, colorCount, depthView, depthFmt, clearColor, r, g, b, a, clearDepth, depthClear);
+			return;
+		}
+		if (!clearColor && !clearDepth) {
+			return;
+		}
+		flushPendingClears();
+		WebGpuNatives.passBegin();
+		for (int i = 0; i < colorCount; i++) {
+			int vh = colorViews != null && i < colorViews.length ? colorViews[i] : 0;
+			String fmt = colorFmts != null && i < colorFmts.length ? colorFmts[i] : null;
+			WebGpuNatives.passColorHandle(vh, fmt, clearColor, r, g, b, a);
+		}
+		if (depthView > 0) {
+			WebGpuNatives.passDepthHandle(depthView, clearDepth, depthClear);
+		}
+		WebGpuNatives.passStart("pack-clear", depthView > 0 ? depthFmt : null);
+		WebGpuNatives.passEnd();
+		copiesThisFrame++;
+	}
+
+	void endActivePhysicalPass() {
+		if (current != null) {
+			current.endPhysicalPass();
+		} else {
+			WebGpuNatives.passEnd();
+		}
+	}
+
+	void flushPendingEncoder() {
+		if (current != null) {
+			current.endPhysicalPass();
+		}
+		flushPendingClears();
+		flushDirtyBuffers();
+		transientMemory.flushPending();
+		WebGpuNatives.flushEncoder();
+	}
+
 	void markDirty(WebGpuBuffer buf, int start, int end) {
 		if (start < buf.dirtyLo) {
 			buf.dirtyLo = start;
@@ -292,6 +342,7 @@ final class WebGpuCommandEncoder implements CommandEncoderBackend {
 		float[] colorA = colorCount <= passColorA.length ? passColorA : new float[colorCount];
 		int width = 0;
 		int height = 0;
+		boolean deferPhysical = WebGpuPackBridge.hasActiveWorldHook();
 		for (int i = 0; i < colorCount; i++) {
 			RenderPassDescriptor.Attachment<Optional<Vector4fc>> a = colors.get(i);
 			if (a == null) {
@@ -313,7 +364,7 @@ final class WebGpuCommandEncoder implements CommandEncoderBackend {
 				colorB[i] = c.z();
 				colorA[i] = c.w();
 				tex.pendingClear = false;
-			} else if (tex.pendingClear && !tex.pendingClearIsDepth && view.baseMipLevel() == 0) {
+			} else if (!deferPhysical && tex.pendingClear && !tex.pendingClearIsDepth && view.baseMipLevel() == 0) {
 				colorClear[i] = true;
 				colorR[i] = tex.clearR;
 				colorG[i] = tex.clearG;
@@ -341,7 +392,7 @@ final class WebGpuCommandEncoder implements CommandEncoderBackend {
 				depthClear = true;
 				depthClearVal = (float) clear.getAsDouble();
 				tex.pendingClear = false;
-			} else if (tex.pendingClear && tex.pendingClearIsDepth && depthView.baseMipLevel() == 0) {
+			} else if (!deferPhysical && tex.pendingClear && tex.pendingClearIsDepth && depthView.baseMipLevel() == 0) {
 				depthClear = true;
 				depthClearVal = tex.clearDepth;
 				tex.pendingClear = false;
@@ -350,27 +401,32 @@ final class WebGpuCommandEncoder implements CommandEncoderBackend {
 		// Flush any pending clears on textures NOT attached to this pass so they are cleared before being sampled.
 		flushPendingClears();
 		passOpen = true;
-		WebGpuNatives.passBegin();
-		for (int i = 0; i < colorCount; i++) {
-			RenderPassDescriptor.Attachment<Optional<Vector4fc>> a = colors.get(i);
-			if (a == null) {
-				WebGpuNatives.passColorNull();
-				continue;
-			}
-			WebGpuTextureView view = (WebGpuTextureView) a.textureView();
-			if (colorClear[i]) {
-				WebGpuNatives.passColor(view.attachmentHandle(), view.tex.handle, true, colorR[i], colorG[i], colorB[i], colorA[i]);
-			} else {
-				WebGpuNatives.passColor(view.attachmentHandle(), view.tex.handle, false, 0, 0, 0, 0);
-			}
-		}
-		if (depthView != null) {
-			WebGpuTextureView view = depthView;
-			WebGpuNatives.passDepth(view.attachmentHandle(), depthClear, depthClearVal);
-		}
 		String label = descriptor.label() == null ? "pass" : descriptor.label().get();
-		JSObject passHandle = WebGpuNatives.passStart(label, depthFormat);
-		reusablePass.reset(passHandle, depthFormat, formats, colorCount, width, height);
+		if (deferPhysical) {
+			reusablePass.reset(null, depthFormat, formats, colorCount, width, height);
+			reusablePass.setDeferredInitial(label, colors, colorClear, colorR, colorG, colorB, colorA, colorCount, depthView, depthFormat, depthClear, depthClearVal);
+		} else {
+			WebGpuNatives.passBegin();
+			for (int i = 0; i < colorCount; i++) {
+				RenderPassDescriptor.Attachment<Optional<Vector4fc>> a = colors.get(i);
+				if (a == null) {
+					WebGpuNatives.passColorNull();
+					continue;
+				}
+				WebGpuTextureView view = (WebGpuTextureView) a.textureView();
+				if (colorClear[i]) {
+					WebGpuNatives.passColor(view.attachmentHandle(), view.tex.handle, true, colorR[i], colorG[i], colorB[i], colorA[i]);
+				} else {
+					WebGpuNatives.passColor(view.attachmentHandle(), view.tex.handle, false, 0, 0, 0, 0);
+				}
+			}
+			if (depthView != null) {
+				WebGpuTextureView view = depthView;
+				WebGpuNatives.passDepth(view.attachmentHandle(), depthClear, depthClearVal);
+			}
+			JSObject passHandle = WebGpuNatives.passStart(label, depthFormat);
+			reusablePass.reset(passHandle, depthFormat, formats, colorCount, width, height);
+		}
 		current = reusablePass;
 		RenderPass.RenderArea area = descriptor.renderArea();
 		if (area != null) {
@@ -384,6 +440,11 @@ final class WebGpuCommandEncoder implements CommandEncoderBackend {
 		passOpen = false;
 		if (current != null) {
 			current.flush();
+			WebGpuPackBridge.WorldHook hook = WebGpuPackBridge.worldHook;
+			if (hook != null) {
+				hook.onPassClosing(current);
+			}
+			current.finishDeferredClearIfUntouched();
 			current.release();
 		}
 		WebGpuNatives.passEnd();
@@ -1078,6 +1139,32 @@ final class WebGpuRenderPass implements RenderPassBackend {
 	private int maskVersion = -1;
 	private WebGpuPipeline maskPipeline;
 	private long cachedDepthMask;
+	private int lastBoundPipeId = -1;
+	private final int[] hookTexHandles = new int[2];
+	private final int[] hookSampHandles = new int[2];
+	private final int[] hookUboHandles = new int[3];
+	private final int[] hookUboOffsets = new int[3];
+	private final int[] hookUboSizes = new int[3];
+	private final int[] hookOutResult = new int[6];
+	private final int[] activeColorViews = new int[9];
+	private int activeColorCount;
+	private int activeDepthView;
+	private boolean targetsSwitched;
+	private final String[][] switchedColorFormatsByLen = new String[9][];
+	private boolean hasDeferredInitial;
+	private boolean deferredHasClear;
+	private String deferredLabel;
+	private final WebGpuTextureView[] deferredColorViews = new WebGpuTextureView[9];
+	private final boolean[] deferredColorClear = new boolean[9];
+	private final float[] deferredColorR = new float[9];
+	private final float[] deferredColorG = new float[9];
+	private final float[] deferredColorB = new float[9];
+	private final float[] deferredColorA = new float[9];
+	private int deferredColorCount;
+	private WebGpuTextureView deferredDepthView;
+	private String deferredDepthFormat;
+	private boolean deferredDepthClear;
+	private float deferredDepthClearVal;
 
 	WebGpuRenderPass(WebGpuCommandEncoder encoder) {
 		this.encoder = encoder;
@@ -1112,6 +1199,7 @@ final class WebGpuRenderPass implements RenderPassBackend {
 		this.scissorDirty = true;
 		this.pipeline = null;
 		this.bound = null;
+		this.lastBoundPipeId = -1;
 		if (this.uniformLen > 0) {
 			java.util.Arrays.fill(this.uniformValues, 0, this.uniformLen, null);
 			this.uniformLen = 0;
@@ -1130,12 +1218,212 @@ final class WebGpuRenderPass implements RenderPassBackend {
 		this.maskVersion = -1;
 		this.cachedDepthMask = 0L;
 		this.texturesVersion++;
+		this.activeColorCount = 0;
+		this.activeDepthView = 0;
+		this.targetsSwitched = false;
+		this.hasDeferredInitial = false;
+		this.deferredHasClear = false;
+		this.deferredLabel = null;
+		this.deferredColorCount = 0;
+		this.deferredDepthView = null;
+		this.deferredDepthFormat = null;
+		this.deferredDepthClear = false;
+		this.deferredDepthClearVal = 0f;
+		java.util.Arrays.fill(this.deferredColorViews, null);
+	}
+
+	void setDeferredInitial(
+		String label,
+		List<RenderPassDescriptor.Attachment<Optional<Vector4fc>>> colors,
+		boolean[] colorClear, float[] colorR, float[] colorG, float[] colorB, float[] colorA, int colorCount,
+		@Nullable WebGpuTextureView depthView, @Nullable String depthFmt, boolean depthClear, float depthClearVal
+	) {
+		int n = Math.min(colorCount, deferredColorViews.length);
+		this.deferredLabel = label;
+		this.deferredColorCount = n;
+		boolean anyClear = depthClear;
+		for (int i = 0; i < n; i++) {
+			RenderPassDescriptor.Attachment<Optional<Vector4fc>> a = colors.get(i);
+			deferredColorViews[i] = a == null ? null : (WebGpuTextureView) a.textureView();
+			deferredColorClear[i] = colorClear[i];
+			deferredColorR[i] = colorR[i];
+			deferredColorG[i] = colorG[i];
+			deferredColorB[i] = colorB[i];
+			deferredColorA[i] = colorA[i];
+			if (colorClear[i]) {
+				anyClear = true;
+			}
+		}
+		this.deferredDepthView = depthView;
+		this.deferredDepthFormat = depthFmt;
+		this.deferredDepthClear = depthClear;
+		this.deferredDepthClearVal = depthClearVal;
+		this.hasDeferredInitial = true;
+		this.deferredHasClear = anyClear;
+	}
+
+	void finishDeferredClearIfUntouched() {
+		if (pass == null && !targetsSwitched && deferredHasClear) {
+			ensurePhysicalPass();
+		}
+	}
+
+	private void resetPhysicalPassState() {
+		bound = null;
+		lastBoundPipeId = -1;
+		lastBoundGroupId = -1;
+		lastBoundDyn = -1;
+		bindingsDirty = true;
+		java.util.Arrays.fill(boundVbId, -1);
+		int mask = 0;
+		for (int i = 0; i < 16; i++) {
+			if (vertexBuffers[i] != null) {
+				mask |= 1 << i;
+			}
+		}
+		vbPendingMask = mask;
+		indexDirty = true;
+		if (hasScissor) {
+			hasLastScissor = false;
+			scissorDirty = true;
+		} else {
+			hasLastScissor = true;
+			lastSx = 0;
+			lastSy = 0;
+			lastSw = width;
+			lastSh = height;
+			scissorDirty = false;
+		}
+	}
+
+	private void ensurePhysicalPass() {
+		if (pass != null) {
+			return;
+		}
+		if (targetsSwitched) {
+			openSwitchedPass(false, 0f, 0f, 0f, 0f, false, 0f);
+			return;
+		}
+		if (hasDeferredInitial) {
+			deferredHasClear = false;
+			WebGpuNatives.passBegin();
+			for (int i = 0; i < deferredColorCount; i++) {
+				WebGpuTextureView v = deferredColorViews[i];
+				if (v == null) {
+					WebGpuNatives.passColorNull();
+					continue;
+				}
+				if (deferredColorClear[i]) {
+					WebGpuNatives.passColor(v.attachmentHandle(), v.tex.handle, true, deferredColorR[i], deferredColorG[i], deferredColorB[i], deferredColorA[i]);
+					deferredColorClear[i] = false;
+				} else {
+					WebGpuNatives.passColor(v.attachmentHandle(), v.tex.handle, false, 0, 0, 0, 0);
+				}
+			}
+			if (deferredDepthView != null) {
+				WebGpuNatives.passDepth(deferredDepthView.attachmentHandle(), deferredDepthClear, deferredDepthClearVal);
+				deferredDepthClear = false;
+			}
+			pass = WebGpuNatives.passStart(deferredLabel != null ? deferredLabel : "pass", deferredDepthFormat);
+			resetPhysicalPassState();
+		}
+	}
+
+	private boolean sameActiveTargets(int[] colorViewHandles, int count, int depthViewHandle) {
+		if (!targetsSwitched || activeColorCount != count || activeDepthView != depthViewHandle) {
+			return false;
+		}
+		for (int i = 0; i < count; i++) {
+			int vh = colorViewHandles != null && i < colorViewHandles.length ? colorViewHandles[i] : 0;
+			if (activeColorViews[i] != vh) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private void openSwitchedPass(boolean clearColor, float r, float g, float b, float a, boolean clearDepth, float depthClear) {
+		WebGpuNatives.passBegin();
+		for (int i = 0; i < activeColorCount; i++) {
+			WebGpuNatives.passColorHandle(activeColorViews[i], colorFormats[i], clearColor, r, g, b, a);
+		}
+		if (activeDepthView > 0) {
+			WebGpuNatives.passDepthHandle(activeDepthView, clearDepth, depthClear);
+		}
+		pass = WebGpuNatives.passStart("pack-pass", depthFormat);
+		resetPhysicalPassState();
+	}
+
+	void switchPhysicalPass(
+		int[] colorViewHandles, String[] colorFmts, int colorCount,
+		int depthViewHandle, String depthFmt,
+		boolean clearColor, float r, float g, float b, float a,
+		boolean clearDepth, float depthClear
+	) {
+		int n = Math.max(0, Math.min(colorCount, activeColorViews.length));
+		if (pass != null && !clearColor && !clearDepth && sameActiveTargets(colorViewHandles, n, depthViewHandle)) {
+			return;
+		}
+		if (pass != null) {
+			flush();
+		}
+		WebGpuNatives.passEnd();
+		pass = null;
+		targetsSwitched = true;
+		hasDeferredInitial = false;
+		deferredHasClear = false;
+		activeColorCount = n;
+		activeDepthView = depthViewHandle;
+		String[] fmts;
+		if (n < switchedColorFormatsByLen.length) {
+			fmts = switchedColorFormatsByLen[n];
+			if (fmts == null) {
+				fmts = new String[n];
+				switchedColorFormatsByLen[n] = fmts;
+			}
+		} else {
+			fmts = new String[n];
+		}
+		int firstView = 0;
+		for (int i = 0; i < n; i++) {
+			int vh = colorViewHandles != null && i < colorViewHandles.length ? colorViewHandles[i] : 0;
+			activeColorViews[i] = vh;
+			fmts[i] = colorFmts != null && i < colorFmts.length ? colorFmts[i] : null;
+			if (firstView == 0 && vh > 0) {
+				firstView = vh;
+			}
+		}
+		if (firstView == 0 && depthViewHandle > 0) {
+			firstView = depthViewHandle;
+		}
+		this.colorFormats = fmts;
+		this.colorCount = n;
+		this.depthFormat = depthViewHandle > 0 ? depthFmt : null;
+		if (firstView > 0) {
+			int w = WebGpuNatives.viewWidth(firstView);
+			int h = WebGpuNatives.viewHeight(firstView);
+			if (w > 0 && h > 0) {
+				this.width = w;
+				this.height = h;
+			}
+		}
+		openSwitchedPass(clearColor, r, g, b, a, clearDepth, depthClear);
+	}
+
+	void endPhysicalPass() {
+		if (pass != null) {
+			flush();
+		}
+		WebGpuNatives.passEnd();
+		pass = null;
+		resetPhysicalPassState();
 	}
 
 	void release() {
 		this.pass = null;
 		this.pipeline = null;
 		this.bound = null;
+		this.lastBoundPipeId = -1;
 		this.maskPipeline = null;
 		this.indexBuffer = null;
 		if (this.uniformLen > 0) {
@@ -1144,6 +1432,15 @@ final class WebGpuRenderPass implements RenderPassBackend {
 		}
 		java.util.Arrays.fill(this.vertexBuffers, null);
 		java.util.Arrays.fill(this.stagedUniformBufs, null);
+		java.util.Arrays.fill(this.deferredColorViews, null);
+		this.deferredLabel = null;
+		this.deferredDepthView = null;
+		this.deferredDepthFormat = null;
+		this.hasDeferredInitial = false;
+		this.deferredHasClear = false;
+		this.targetsSwitched = false;
+		this.activeColorCount = 0;
+		this.activeDepthView = 0;
 	}
 
 	void setDefaultScissor(int x, int y, int w, int h) {
@@ -1434,26 +1731,29 @@ final class WebGpuRenderPass implements RenderPassBackend {
 		return mask;
 	}
 
-	private boolean prepare(@Nullable IndexType type) {
-		if (pipeline == null || pipeline.isClosed()) {
-			return false;
+	private void fillHookUbo(int slot, int uniformIndex) {
+		GpuBufferSlice s = bufferSlice(uniformIndex);
+		if (s != null) {
+			WebGpuBuffer b = (WebGpuBuffer) s.buffer();
+			int off = (int) s.offset();
+			int len = (int) s.length();
+			if (!isUniformAligned(off) && (b.cpu != 0 || b.shadow != null)) {
+				WebGpuTransientMemory.Region r = encoder.stageUniformSlice(b, off, len, uniformAlignment);
+				b = r.block();
+				off = r.offset();
+			}
+			b.lastReadFrame = encoder.frameIndex;
+			hookUboHandles[slot] = b.jsId;
+			hookUboOffsets[slot] = off;
+			hookUboSizes[slot] = len;
+		} else {
+			hookUboHandles[slot] = 0;
+			hookUboOffsets[slot] = 0;
+			hookUboSizes[slot] = 0;
 		}
-		long depthMask = depthTextureMaskCached();
-		WebGpuPipeline.Variant v = pipeline.variant(depthFormat, colorFormats, depthMask, type == null ? IndexType.SHORT : type);
-		if (v != bound) {
-			CommandStream c = encoder.cmds;
-			c.reserve(pass, 2);
-			c.put(WebGpuNatives.CMD_PIPELINE);
-			c.put(v.pipelineId);
-			bound = v;
-			bindingsDirty = true;
-			lastBoundGroupId = -1;
-			lastBoundDyn = -1;
-		}
-		if (bindingsDirty) {
-			bindGroup(v);
-			bindingsDirty = false;
-		}
+	}
+
+	private void emitPendingVertexBuffers() {
 		int vbMask = vbPendingMask & pipeline.slotMask;
 		if (vbMask != 0) {
 			while (vbMask != 0) {
@@ -1474,6 +1774,162 @@ final class WebGpuRenderPass implements RenderPassBackend {
 				vbPendingMask &= ~(1 << slot);
 			}
 		}
+	}
+
+	private void emitBindGroupById(final int groupId, final int dyn) {
+		if (groupId == lastBoundGroupId && dyn == lastBoundDyn) {
+			boolean same = true;
+			for (int i = 0; i < dyn; i++) {
+				if (offsets[i] != lastBoundOffsets[i]) {
+					same = false;
+					break;
+				}
+			}
+			if (same) {
+				return;
+			}
+		}
+		lastBoundGroupId = groupId;
+		lastBoundDyn = dyn;
+		for (int i = 0; i < dyn; i++) {
+			lastBoundOffsets[i] = offsets[i];
+		}
+		CommandStream c = encoder.cmds;
+		c.reserve(pass, 3 + dyn);
+		c.put(WebGpuNatives.CMD_BIND_GROUP);
+		c.put(groupId);
+		c.put(dyn);
+		for (int i = 0; i < dyn; i++) {
+			c.put(offsets[i]);
+		}
+	}
+
+	private boolean prepare(@Nullable IndexType type) {
+		if (pipeline == null || pipeline.isClosed()) {
+			return false;
+		}
+		WebGpuPackBridge.WorldHook hook = WebGpuPackBridge.worldHook;
+		if (hook != null && hook.isActive()) {
+			TextureViewAndSampler t0 = texture(pipeline.idxSampler0);
+			if (t0 != null && !t0.view().isClosed()) {
+				hookTexHandles[0] = ((WebGpuTextureView) t0.view()).jsId();
+				hookSampHandles[0] = ((WebGpuSampler) t0.sampler()).jsId();
+			} else {
+				hookTexHandles[0] = 0;
+				hookSampHandles[0] = 0;
+			}
+			TextureViewAndSampler t2 = texture(pipeline.idxSampler2);
+			if (t2 != null && !t2.view().isClosed()) {
+				hookTexHandles[1] = ((WebGpuTextureView) t2.view()).jsId();
+				hookSampHandles[1] = ((WebGpuSampler) t2.sampler()).jsId();
+			} else {
+				hookTexHandles[1] = 0;
+				hookSampHandles[1] = 0;
+			}
+			fillHookUbo(0, pipeline.idxGlobals);
+			fillHookUbo(1, pipeline.idxDynamicTransforms);
+			fillHookUbo(2, pipeline.idxChunkSection);
+			hookOutResult[0] = 0;
+			hookOutResult[1] = 0;
+			hookOutResult[2] = -1;
+			hookOutResult[3] = -1;
+			hookOutResult[4] = 0;
+			hookOutResult[5] = -1;
+			int decision = hook.overridePipelineHandle(
+				this, pipeline, pipeline.id,
+				hookTexHandles, hookSampHandles,
+				hookUboHandles, hookUboOffsets, hookUboSizes,
+				hookOutResult
+			);
+			if (decision < 0) {
+				return false;
+			}
+			if (decision > 0) {
+				int packPipeId = hookOutResult[0];
+				int packBgId = hookOutResult[1];
+				if (packPipeId <= 0 || packBgId <= 0) {
+					return false;
+				}
+				if (pass == null) {
+					ensurePhysicalPass();
+					if (pass == null) {
+						return false;
+					}
+				}
+				if (packPipeId != lastBoundPipeId) {
+					CommandStream c = encoder.cmds;
+					c.reserve(pass, 2);
+					c.put(WebGpuNatives.CMD_PIPELINE);
+					c.put(packPipeId);
+					lastBoundPipeId = packPipeId;
+					bound = null;
+					lastBoundGroupId = -1;
+					lastBoundDyn = -1;
+				}
+				int dyn0 = hookOutResult[2];
+				int dyn1 = hookOutResult[3];
+				int dynCount;
+				if (dyn0 < 0) {
+					dynCount = 0;
+				} else if (dyn1 < 0) {
+					dynCount = 1;
+					offsets[0] = dyn0;
+				} else {
+					dynCount = 2;
+					offsets[0] = dyn0;
+					offsets[1] = dyn1;
+				}
+				emitBindGroupById(packBgId, dynCount);
+				emitPendingVertexBuffers();
+				int constVbId = hookOutResult[4];
+				int constVbSlot = hookOutResult[5];
+				if (constVbId > 0 && constVbSlot >= 0 && constVbSlot < 16) {
+					if (boundVbId[constVbSlot] != constVbId || boundVbOff[constVbSlot] != 0 || boundVbLen[constVbSlot] != 0) {
+						cmd4(WebGpuNatives.CMD_VERTEX_BUFFER, constVbSlot, constVbId, 0, 0);
+						boundVbId[constVbSlot] = constVbId;
+						boundVbOff[constVbSlot] = 0;
+						boundVbLen[constVbSlot] = 0;
+					}
+					if (vertexBuffers[constVbSlot] != null) {
+						vbPendingMask |= 1 << constVbSlot;
+					}
+				}
+				if (type != null && indexDirty && indexBuffer instanceof WebGpuBuffer ib && ib.jsId != 0) {
+					cmd4(WebGpuNatives.CMD_INDEX_BUFFER, ib.jsId, type == IndexType.INT ? 1 : 0, 0, (int) ib.size() & ~1);
+					ib.lastReadFrame = encoder.frameIndex;
+					indexDirty = false;
+				}
+				if (scissorDirty) {
+					applyScissor();
+					scissorDirty = false;
+				}
+				return true;
+			}
+		}
+		if (pass == null) {
+			ensurePhysicalPass();
+			if (pass == null) {
+				return false;
+			}
+		}
+		long depthMask = depthTextureMaskCached();
+		WebGpuPipeline.Variant v = pipeline.variant(depthFormat, colorFormats, depthMask, type == null ? IndexType.SHORT : type);
+		if (v != bound) {
+			CommandStream c = encoder.cmds;
+			c.reserve(pass, 2);
+			c.put(WebGpuNatives.CMD_PIPELINE);
+			c.put(v.pipelineId);
+			bound = v;
+			lastBoundPipeId = v.pipelineId;
+			bindingsDirty = true;
+			lastBoundGroupId = -1;
+			lastBoundDyn = -1;
+		}
+		if (bindingsDirty) {
+			bindGroup(v);
+			bindingsDirty = false;
+		}
+		emitPendingVertexBuffers();
 		if (type != null && indexDirty && indexBuffer instanceof WebGpuBuffer ib && ib.jsId != 0) {
 			cmd4(WebGpuNatives.CMD_INDEX_BUFFER, ib.jsId, type == IndexType.INT ? 1 : 0, 0, (int) ib.size() & ~1);
 			ib.lastReadFrame = encoder.frameIndex;
@@ -1635,7 +2091,9 @@ final class WebGpuRenderPass implements RenderPassBackend {
 	}
 
 	void flush() {
-		encoder.cmds.flush(pass);
+		if (pass != null) {
+			encoder.cmds.flush(pass);
+		}
 	}
 
 	private void cmdDrawIndexed(int count, int instances, int first, int baseVertex, int firstInstance) {

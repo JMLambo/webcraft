@@ -84,6 +84,7 @@ PACKED_SCRIPTS = (
     ("js_modrinth", "minecraft-web-modrinth.js"),
     ("js_mesh_worker", "minecraft-web-mesh-worker.js"),
     ("js_simd_kernels", "minecraft-web-simd-kernels.js"),
+    ("js_wgsl", "minecraft-web-wgsl.js"),
 )
 FORMATS = ("html", "xhtml", "xml", "svg")
 VARIANTS = {"sound": "sfx", "silent": "none"}
@@ -305,7 +306,7 @@ BOOT = r""""use strict";
 		var sp = new URLSearchParams(location.search);
 		if ((sp.has("webgl") && sp.get("webgl") !== "0") || sp.get("webgpu") === "0") { earlyGpuWanted = false; }
 		if (sessionStorage.getItem("minecraft-web.webgpuFailed")) { earlyGpuWanted = false; }
-		if (!sp.has("webgpu") && localStorage.getItem("minecraft.shaderpack.selected")) { earlyGpuWanted = false; }
+		if (sp.get("webgpushaders") === "0" && localStorage.getItem("minecraft.shaderpack.selected")) { earlyGpuWanted = false; }
 	} catch (e) {}
 	window.__minecraftEarlyWebGpu = null;
 	if (earlyGpuWanted && typeof navigator !== "undefined" && navigator.gpu && navigator.gpu.requestAdapter && !window.__minecraftWebGpuState) {
@@ -359,8 +360,10 @@ BOOT = r""""use strict";
 						maxBufferSize: 536870912, maxStorageBufferBindingSize: 268435456,
 						maxTextureDimension2D: 16384, maxUniformBufferBindingSize: 262144,
 						maxComputeWorkgroupStorageSize: 32768, maxComputeInvocationsPerWorkgroup: 1024,
-						maxColorAttachmentBytesPerSample: 64, maxDynamicUniformBuffersPerPipelineLayout: 64,
-						maxSampledTexturesPerShaderStage: 64, maxInterStageShaderVariables: 32
+						maxColorAttachments: 8, maxColorAttachmentBytesPerSample: 128,
+						maxDynamicUniformBuffersPerPipelineLayout: 64,
+						maxSampledTexturesPerShaderStage: 64, maxSamplersPerShaderStage: 32,
+						maxInterStageShaderVariables: 32
 					};
 					if (adapter.limits) {
 						for (var lk in desired) {
@@ -949,6 +952,8 @@ BOOT = r""""use strict";
 			if (rest.js_translator && rest.js_translator.length) { (0, eval)(td.decode(rest.js_translator)); }
 			if (rest.js_bridge && rest.js_bridge.length) { (0, eval)(td.decode(rest.js_bridge)); }
 			if (rest.js_modrinth && rest.js_modrinth.length) { (0, eval)(td.decode(rest.js_modrinth)); }
+			if (rest.js_wgsl && rest.js_wgsl.length) { (0, eval)(td.decode(rest.js_wgsl)); }
+			if (rest.wgsl_wasm && rest.wgsl_wasm.length) { window.__minecraftWgslTranslatorBytes = rest.wgsl_wasm.slice(); }
 
 			var meta = JSON.parse(td.decode(rest.meta));
 			window.__minecraftFiles = JSON.stringify(meta.files);
@@ -1286,7 +1291,12 @@ def build_archive(sounds_mode, xz_preset, xz_extreme, zig, shaderpacks_dir=None,
         rest_entries["ogvp_wasm"] = ogvp_wasm
         rest_entries["ogvp_meta"] = ogvp_meta
     for entry_key, filename in PACKED_SCRIPTS:
-        rest_entries[entry_key] = read(os.path.join(SRC, filename))
+        script_path = os.path.join(SRC, filename)
+        if os.path.isfile(script_path):
+            rest_entries[entry_key] = read(script_path)
+    wgsl_wasm_path = os.path.join(wasm_dir, "minecraft_web_wgsl.wasm")
+    if os.path.isfile(wgsl_wasm_path):
+        rest_entries["wgsl_wasm"] = read(wgsl_wasm_path)
     if pack_spans:
         rest_entries["shaderpacks"] = packs
         print("[%s] shader packs: %d, %.1f MB" % (sounds_mode, len(pack_spans), len(packs) / 1e6), flush=True)
@@ -1311,8 +1321,10 @@ def build_archive(sounds_mode, xz_preset, xz_extreme, zig, shaderpacks_dir=None,
             or (ogvp_meta and (unpacked_rest["ogvp_meta"] != ogvp_meta or unpacked_rest["ogvp_wasm"] != ogvp_wasm)):
         raise ValueError("archive round trip failed")
     for entry_key, _ in PACKED_SCRIPTS:
-        if unpacked_rest[entry_key] != rest_entries[entry_key]:
+        if entry_key in rest_entries and unpacked_rest[entry_key] != rest_entries[entry_key]:
             raise ValueError("packed script round trip failed: " + entry_key)
+    if "wgsl_wasm" in rest_entries and unpacked_rest["wgsl_wasm"] != rest_entries["wgsl_wasm"]:
+        raise ValueError("wgsl_wasm round trip failed")
 
     print("[%s] compressed %.1f MB -> %.1f MB (wasm %.1f MB + rest %.1f MB%s) in %.0fs" % (
         sounds_mode, (wasm_raw_b + rest_raw_b) / 1e6,

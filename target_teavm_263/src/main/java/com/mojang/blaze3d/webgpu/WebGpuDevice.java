@@ -48,7 +48,7 @@ final class WebGpuDevice implements GpuDeviceBackend {
 	static WebGpuDevice current;
 
 	private final DeviceInfo info;
-	private final WebGpuCommandEncoder encoder;
+	final WebGpuCommandEncoder encoder;
 	private final Map<String, JSObject> modules = new HashMap<>();
 	private final JsonObject manifest;
 	final Map<String, Integer> bindingOf = new HashMap<>();
