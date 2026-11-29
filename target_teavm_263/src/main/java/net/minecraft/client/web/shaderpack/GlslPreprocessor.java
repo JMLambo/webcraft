@@ -3,6 +3,7 @@
 package net.minecraft.client.web.shaderpack;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -61,7 +62,7 @@ public final class GlslPreprocessor {
 		}
 	}
 
-	private static final class SourceLine {
+	static final class SourceLine {
 		final String code;
 		final String lineComment;
 		final List<String> blockComments;
@@ -75,10 +76,38 @@ public final class GlslPreprocessor {
 
 	private final Loader loader;
 	private final Map<String, Macro> macros = new HashMap<>();
+	/** 2048-bit Bloom filter over all macro names added to {@link #macros} for zero-alloc line rejection. */
+	private final long[] macroBloom = new long[32];
 	private final Map<String, String> optionOverrides;
 	private final boolean propertiesMode;
 	private final Set<String> pragmaOnce = new HashSet<>();
+	private Map<String, List<SourceLine>> splitCache;
+	private int maxShadowResolution;
 	private Result result;
+
+	private void putMacro(final String name, final Macro macro) {
+		this.macros.put(name, macro);
+		int h = 0;
+		for (int i = 0, n = name.length(); i < n; i++) {
+			h = h * 31 + name.charAt(i);
+		}
+		int b1 = h & 2047;
+		int b2 = (h ^ (h >>> 11)) & 2047;
+		this.macroBloom[b1 >>> 6] |= 1L << b1;
+		this.macroBloom[b2 >>> 6] |= 1L << b2;
+	}
+
+	/** Optional cross-program {@link #splitLines} cache keyed by canonical include path. */
+	GlslPreprocessor withSplitCache(final Map<String, List<SourceLine>> cache) {
+		this.splitCache = cache;
+		return this;
+	}
+
+	/** Optional cap for {@code const int shadowMapResolution} on weak GPUs (0 = uncapped). */
+	GlslPreprocessor withMaxShadowResolution(final int cap) {
+		this.maxShadowResolution = cap;
+		return this;
+	}
 
 	/**
 	 * @param predefined macros defined before the first line (name -> body, "" for a bare define)
@@ -100,11 +129,11 @@ public final class GlslPreprocessor {
 		this.propertiesMode = propertiesMode;
 		if (predefined != null) {
 			for (Map.Entry<String, String> e : predefined.entrySet()) {
-				this.macros.put(e.getKey(), new Macro(null, e.getValue()));
+				this.putMacro(e.getKey(), new Macro(null, e.getValue()));
 			}
 		}
 		if (!this.macros.containsKey("__VERSION__")) {
-			this.macros.put("__VERSION__", new Macro(null, "110"));
+			this.putMacro("__VERSION__", new Macro(null, "110"));
 		}
 	}
 
@@ -127,7 +156,7 @@ public final class GlslPreprocessor {
 
 	/** Expands macros in an arbitrary expression with the current definitions. */
 	public String expandText(final String text) {
-		return this.expand(text, new HashSet<>(), 0);
+		return this.expand(text, Collections.emptySet(), 0);
 	}
 
 	/** Evaluates a {@code #if}-style expression with the current definitions. */
@@ -158,19 +187,31 @@ public final class GlslPreprocessor {
 		if (this.pragmaOnce.contains(path)) {
 			return;
 		}
-		String text = this.loader.load(path);
-		if (text == null) {
-			this.result.errors.add("missing file " + path);
-			return;
-		}
-		this.result.includedFiles.add(path);
 		if (this.propertiesMode) {
+			String text = this.loader.load(path);
+			if (text == null) {
+				this.result.errors.add("missing file " + path);
+				return;
+			}
+			this.result.includedFiles.add(path);
 			this.processPropertiesFile(path, text, depth);
 			return;
 		}
-		List<SourceLine> lines = splitLines(text);
+		List<SourceLine> lines = this.splitCache != null ? this.splitCache.get(path) : null;
+		if (lines == null) {
+			String text = this.loader.load(path);
+			if (text == null) {
+				this.result.errors.add("missing file " + path);
+				return;
+			}
+			lines = splitLines(text);
+			if (this.splitCache != null) {
+				this.splitCache.put(path, lines);
+			}
+		}
+		this.result.includedFiles.add(path);
 		List<Frame> stack = new ArrayList<>();
-		for (int index = 0; index < lines.size(); index++) {
+		for (int index = 0, lineCount = lines.size(); index < lineCount; index++) {
 			SourceLine sl = lines.get(index);
 			String code = sl.code;
 			boolean active = stack.isEmpty() || stack.get(stack.size() - 1).active;
@@ -198,7 +239,7 @@ public final class GlslPreprocessor {
 				// a function-like macro call whose arguments continue on the next lines
 				// (`clamp01(\n a * b\n)`): join until the parentheses balance
 				int linesJoined = 0;
-				while (this.opensMacroCall(code) && index + 1 < lines.size() && linesJoined < 64) {
+				while (this.opensMacroCall(code) && index + 1 < lineCount && linesJoined < 64) {
 					SourceLine nextLine = lines.get(index + 1);
 					if (nextLine.code.trim().startsWith("#")) {
 						break;
@@ -214,8 +255,8 @@ public final class GlslPreprocessor {
 						this.result.comments.add(nextLine.lineComment);
 					}
 				}
-				String expanded = this.expand(code, new HashSet<>(), 0);
-				if (!this.optionOverrides.isEmpty() && expanded.indexOf("const") >= 0) {
+				String expanded = this.expand(code, Collections.emptySet(), 0);
+				if ((!this.optionOverrides.isEmpty() || this.maxShadowResolution > 0) && expanded.indexOf("const") >= 0) {
 					expanded = this.overrideConst(expanded);
 				}
 				this.result.code.append(expanded).append('\n');
@@ -311,7 +352,8 @@ public final class GlslPreprocessor {
 	/** True if the line calls a function-like macro whose argument list is not closed on the line. */
 	private boolean opensMacroCall(final String code) {
 		int balance = 0;
-		for (int i = 0; i < code.length(); i++) {
+		int n = code.length();
+		for (int i = 0; i < n; i++) {
 			char c = code.charAt(i);
 			if (c == '(') {
 				balance++;
@@ -322,14 +364,28 @@ public final class GlslPreprocessor {
 		if (balance <= 0) {
 			return false;
 		}
-		List<String> tokens = tokenize(code);
-		for (int i = 0; i < tokens.size(); i++) {
-			String t = tokens.get(i);
-			if (!t.isEmpty() && isIdentStart(t.charAt(0))) {
-				Macro m = this.macros.get(t);
-				if (m != null && m.params != null) {
-					return true;
+		long[] bloom = this.macroBloom;
+		int i = 0;
+		while (i < n) {
+			char c = code.charAt(i);
+			if (isIdentStart(c)) {
+				int start = i;
+				int h = c;
+				i++;
+				while (i < n && isIdentPart(code.charAt(i))) {
+					h = h * 31 + code.charAt(i);
+					i++;
 				}
+				int b1 = h & 2047;
+				int b2 = (h ^ (h >>> 11)) & 2047;
+				if ((bloom[b1 >>> 6] & (1L << b1)) != 0L && (bloom[b2 >>> 6] & (1L << b2)) != 0L) {
+					Macro m = this.macros.get(code.substring(start, i));
+					if (m != null && m.params != null) {
+						return true;
+					}
+				}
+			} else {
+				i++;
 			}
 		}
 		return false;
@@ -349,7 +405,18 @@ public final class GlslPreprocessor {
 		StringBuilder out = null;
 		int last = 0;
 		while (m.find()) {
-			String value = this.optionOverrides.get(m.group(2));
+			String name = m.group(2);
+			String value = this.optionOverrides.get(name);
+			if (value == null && this.maxShadowResolution > 0 && name.equals("shadowMapResolution")) {
+				try {
+					double cur = parseNumber(m.group(3).trim());
+					if (cur > this.maxShadowResolution) {
+						value = Integer.toString(this.maxShadowResolution);
+					}
+				} catch (RuntimeException ignored) {
+					// non-numeric expression; runtime setupShadowFramebuffer still caps it
+				}
+			}
 			if (value == null) {
 				continue;
 			}
@@ -387,7 +454,7 @@ public final class GlslPreprocessor {
 			return;
 		}
 		if ("true".equals(this.optionOverrides.get(name))) {
-			this.macros.put(name, new Macro(null, ""));
+			this.putMacro(name, new Macro(null, ""));
 		}
 	}
 
@@ -470,7 +537,7 @@ public final class GlslPreprocessor {
 						this.result.version = 120;
 					}
 					this.result.profile = parts.length > 1 ? parts[1] : "";
-					this.macros.put("__VERSION__", new Macro(null, Integer.toString(this.result.version)));
+					this.putMacro("__VERSION__", new Macro(null, Integer.toString(this.result.version)));
 				}
 				return;
 			}
@@ -526,7 +593,7 @@ public final class GlslPreprocessor {
 				body = override;
 			}
 		}
-		this.macros.put(name, new Macro(params, body));
+		this.putMacro(name, new Macro(params, body));
 	}
 
 	private static String includeTarget(final String rest) {
@@ -775,8 +842,51 @@ public final class GlslPreprocessor {
 		sb.setLength(len);
 	}
 
+	/** Zero-allocation check: returns false when no identifier in {@code s} is an active macro. */
+	private boolean mightContainMacro(final String s, final Set<String> disabled) {
+		long[] bloom = this.macroBloom;
+		int n = s.length();
+		int i = 0;
+		while (i < n) {
+			char c = s.charAt(i);
+			if (isIdentStart(c)) {
+				int start = i;
+				int h = c;
+				i++;
+				while (i < n && isIdentPart(s.charAt(i))) {
+					h = h * 31 + s.charAt(i);
+					i++;
+				}
+				int b1 = h & 2047;
+				int b2 = (h ^ (h >>> 11)) & 2047;
+				if ((bloom[b1 >>> 6] & (1L << b1)) != 0L && (bloom[b2 >>> 6] & (1L << b2)) != 0L) {
+					String ident = s.substring(start, i);
+					if (!disabled.contains(ident) && this.macros.containsKey(ident)) {
+						return true;
+					}
+				}
+			} else if ((c >= '0' && c <= '9') || (c == '.' && i + 1 < n && s.charAt(i + 1) >= '0' && s.charAt(i + 1) <= '9')) {
+				// Skip pp-numbers so float suffixes like `1.0f` or `0x1A` are never mistaken for identifiers
+				i++;
+				while (i < n) {
+					char d = s.charAt(i);
+					if (isIdentPart(d) || d == '.') {
+						i++;
+					} else if ((d == '+' || d == '-') && (s.charAt(i - 1) == 'e' || s.charAt(i - 1) == 'E')) {
+						i++;
+					} else {
+						break;
+					}
+				}
+			} else {
+				i++;
+			}
+		}
+		return false;
+	}
+
 	private String expand(final String text, final Set<String> disabled, final int depth) {
-		if (depth > 32 || text.isEmpty()) {
+		if (depth > 32 || text.isEmpty() || this.macros.isEmpty() || !this.mightContainMacro(text, disabled)) {
 			return text;
 		}
 		List<String> tokens = tokenize(text);
@@ -989,9 +1099,9 @@ public final class GlslPreprocessor {
 		// Resolve defined X / defined(X) first (before expansion mutates macro names), expand,
 		// then resolve any defined(...) produced by macro expansion (e.g. #define HAS(x) defined(x)).
 		String pre = this.resolveDefined(expression);
-		String expanded = this.expand(pre, new HashSet<>(), 0);
+		String expanded = this.expand(pre, Collections.emptySet(), 0);
 		if (expanded.contains("defined")) {
-			expanded = this.expand(this.resolveDefined(expanded), new HashSet<>(), 0);
+			expanded = this.expand(this.resolveDefined(expanded), Collections.emptySet(), 0);
 		}
 		try {
 			return new ExprParser(tokenize(expanded)).parseTernary();

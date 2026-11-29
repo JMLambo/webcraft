@@ -4,6 +4,7 @@ package net.minecraft.client.web;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
@@ -25,6 +26,8 @@ public final class WebAudio {
 	private static String[] assetPaths = new String[0];
 
 	private static @Nullable AudioContext ctx;
+	private static boolean armed;
+	private static boolean audioAvailable;
 	private static boolean contextTried;
 
 	private static final LruByteCache<String, AudioBuffer> decoded =
@@ -34,6 +37,7 @@ public final class WebAudio {
 		return (long) buffer.getLength() * buffer.getNumberOfChannels() * 4L;
 	}
 	private static final Map<String, List<Consumer<@Nullable AudioBuffer>>> pending = new HashMap<>();
+	private static final Map<String, String> deferredLoads = new LinkedHashMap<>();
 
 	private static int decodeCount;
 	private static int playCount;
@@ -86,26 +90,49 @@ public final class WebAudio {
 	@JSBody(params = { "path" }, script = "return (typeof __minecraftObjectUrl === 'function') ? __minecraftObjectUrl(path) : path;")
 	private static native String objectUrl(String path);
 
-	public static @Nullable AudioContext context() {
-		if (!contextTried) {
-			contextTried = true;
-			if (hashes().isEmpty()) {
-				System.out.println("[26.3-web] no sounds served; audio stays silent");
-			} else if (!hasWebAudio()) {
-				System.out.println("[26.3-web] no WebAudio in this browser; audio stays silent");
-			} else {
-				ctx = new AudioContext();
-				resumeOnGesture(ctx);
-				installDebug(WebAudio::debugJson);
-				System.out.println("[26.3-web] AudioContext created, state=" + ctx.getState());
-			}
+	private static void ensureArmed() {
+		if (armed) {
+			return;
 		}
+		armed = true;
+		installDebug(WebAudio::debugJson);
+		if (hashes().isEmpty()) {
+			System.out.println("[26.3-web] no sounds served; audio stays silent");
+		} else if (!hasWebAudio()) {
+			System.out.println("[26.3-web] no WebAudio in this browser; audio stays silent");
+		} else {
+			audioAvailable = true;
+			armGesture(WebAudio::ensureContext);
+			System.out.println("[26.3-web] AudioContext deferred until first user gesture");
+		}
+	}
+
+	private static @Nullable AudioContext ensureContext() {
+		if (ctx != null || !audioAvailable || contextTried) {
+			return ctx;
+		}
+		contextTried = true;
+		try {
+			ctx = new AudioContext();
+			System.out.println("[26.3-web] AudioContext created on gesture, state=" + ctx.getState());
+		} catch (Throwable t) {
+			System.out.println("[26.3-web] AudioContext creation failed: " + t);
+			audioAvailable = false;
+			flushDeferredLoadsAsNull();
+			return null;
+		}
+		drainDeferredLoads(ctx);
+		return ctx;
+	}
+
+	public static @Nullable AudioContext context() {
+		ensureArmed();
 		return ctx;
 	}
 
 	public static void load(String soundKey, Consumer<@Nullable AudioBuffer> done) {
-		AudioContext context = context();
-		String path = context == null ? null : url(soundKey);
+		ensureArmed();
+		String path = audioAvailable ? url(soundKey) : null;
 		if (path == null) {
 			done.accept(null);
 			return;
@@ -123,6 +150,15 @@ public final class WebAudio {
 		waiting = new ArrayList<>();
 		waiting.add(done);
 		pending.put(soundKey, waiting);
+		AudioContext context = ctx;
+		if (context == null) {
+			deferredLoads.put(soundKey, path);
+			return;
+		}
+		startFetchAndDecode(context, soundKey, path);
+	}
+
+	private static void startFetchAndDecode(AudioContext context, String soundKey, String path) {
 		fetchAndDecode(context, path, buffer -> {
 			if (buffer != null) {
 				decoded.put(soundKey, buffer);
@@ -131,10 +167,40 @@ public final class WebAudio {
 				failCount++;
 				System.out.println("[26.3-web] sound failed to load: " + soundKey);
 			}
-			for (Consumer<@Nullable AudioBuffer> callback : pending.remove(soundKey)) {
-				callback.accept(buffer);
+			List<Consumer<@Nullable AudioBuffer>> callbacks = pending.remove(soundKey);
+			if (callbacks != null) {
+				for (Consumer<@Nullable AudioBuffer> callback : callbacks) {
+					callback.accept(buffer);
+				}
 			}
 		});
+	}
+
+	private static void drainDeferredLoads(AudioContext context) {
+		if (deferredLoads.isEmpty()) {
+			return;
+		}
+		List<Map.Entry<String, String>> queued = new ArrayList<>(deferredLoads.entrySet());
+		deferredLoads.clear();
+		for (Map.Entry<String, String> entry : queued) {
+			startFetchAndDecode(context, entry.getKey(), entry.getValue());
+		}
+	}
+
+	private static void flushDeferredLoadsAsNull() {
+		if (deferredLoads.isEmpty()) {
+			return;
+		}
+		List<String> keys = new ArrayList<>(deferredLoads.keySet());
+		deferredLoads.clear();
+		for (String key : keys) {
+			List<Consumer<@Nullable AudioBuffer>> callbacks = pending.remove(key);
+			if (callbacks != null) {
+				for (Consumer<@Nullable AudioBuffer> callback : callbacks) {
+					callback.accept(null);
+				}
+			}
+		}
 	}
 
 	public static Map<String, AudioBuffer> decodedBuffers() {
@@ -143,6 +209,7 @@ public final class WebAudio {
 
 	public static void forget() {
 		decoded.clear();
+		flushDeferredLoadsAsNull();
 	}
 
 	public static void countPlay() {
@@ -151,7 +218,7 @@ public final class WebAudio {
 
 	private static String debugJson() {
 		AudioContext context = ctx;
-		return "{\"state\":\"" + (context == null ? "none" : context.getState())
+		return "{\"state\":\"" + (context == null ? (audioAvailable ? "deferred" : "none") : context.getState())
 			+ "\",\"indexed\":" + hashes().size()
 			+ ",\"decodes\":" + decodeCount
 			+ ",\"plays\":" + playCount
@@ -177,6 +244,11 @@ public final class WebAudio {
 		String get();
 	}
 
+	@JSFunctor
+	private interface ContextSupplier extends JSObject {
+		@Nullable AudioContext get();
+	}
+
 	@JSBody(params = { "text" }, script = "var o = JSON.parse(text);"
 		+ "var k = Object.keys(o); k.sort();"
 		+ "var h = new Array(k.length);"
@@ -200,11 +272,17 @@ public final class WebAudio {
 		+ "} catch (e) { cb(null); }")
 	private static native void fetchAndDecode(AudioContext ctx, String url, DecodedCallback cb);
 
-	@JSBody(params = { "ctx" }, script = "var f = function() { if (ctx.state !== 'running') { ctx.resume(); } };"
+	@JSBody(params = { "ensure" }, script = "var ctx = null;"
+		+ "var tried = false;"
+		+ "var f = function() {"
+		+ "  if (!tried) { tried = true; ctx = ensure(); }"
+		+ "  if (ctx && ctx.state !== 'running') { try { ctx.resume(); } catch (e) {} }"
+		+ "};"
 		+ "document.addEventListener('mousedown', f, true);"
 		+ "document.addEventListener('keydown', f, true);"
-		+ "document.addEventListener('touchstart', f, true);")
-	private static native void resumeOnGesture(AudioContext ctx);
+		+ "document.addEventListener('touchstart', f, true);"
+		+ "document.addEventListener('pointerdown', f, true);")
+	private static native void armGesture(ContextSupplier ensure);
 
 	@JSBody(params = { "fn" }, script = "window.__minecraftAudio = function() { return JSON.parse(fn()); };")
 	private static native void installDebug(StringSupplier fn);

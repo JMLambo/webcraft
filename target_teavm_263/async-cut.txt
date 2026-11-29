@@ -6,3 +6,16 @@
 #            through java.lang.Thread and may really suspend (Thread.sleep in a watchdog).
 gate:8
 gate-allow:java.lang.Thread
+# Guava DirectExecutorService executes tasks synchronously on the calling thread; in single-threaded
+# web execution, shutdown() followed by awaitTermination() always sees shutdown && runningTasks == 0
+# and returns immediately without ever reaching TimeUnit.timedWait / Object.wait.
+com.google.common.util.concurrent.DirectExecutorService.awaitTermination
+# Desktop-only Thread.sleep callers that are never constructed or cannot run in the browser;
+# cutting them prevents CPS async-state-machine tainting of Minecraft.runFrame, WebMain.pumpFrame,
+# ServerLevel.tick, MinecraftServer.tickServer, and ~4,000 async-family methods.
+net.minecraft.server.dedicated.DedicatedServer.waitForRetry
+net.minecraft.server.dedicated.ServerWatchdog.*
+com.mojang.blaze3d.platform.ClientShutdownWatchdog.*
+net.minecraft.client.server.LanServerPinger.*
+net.minecraft.server.chase.ChaseServer.*
+net.minecraft.server.chase.ChaseClient.*

@@ -252,6 +252,10 @@ def extract_helper_js(natives_src: str) -> str:
     assert m, "WebGpuNatives.HELPER not found"
     js, _ = parse_java_string_expr(natives_src, m.end())
     assert js.strip().startswith("var G = window.__mcgpu"), "Extracted HELPER looks wrong"
+    m2 = re.search(r"static\s+final\s+String\s+HELPER_PACK\s*=\s*", natives_src)
+    if m2:
+        js2, _ = parse_java_string_expr(natives_src, m2.end())
+        js = js + "\n" + js2
     return js
 
 
@@ -393,7 +397,7 @@ def check_all_jsbodies_in_qjs(helper_js: str) -> int:
     total = 0
     compile_checks = []
     for path in WEBGPU_JAVA_FILES:
-        cmap = {"HELPER": helper_js} if path.name == "WebGpuNatives.java" else {}
+        cmap = {"HELPER": helper_js, "HELPER_PACK": ""} if path.name == "WebGpuNatives.java" else {}
         bodies = extract_jsbodies(path, cmap)
         for line, params, js in bodies:
             label = f"{path.name}:{line}"

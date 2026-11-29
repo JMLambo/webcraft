@@ -2,6 +2,7 @@
 
 package com.mojang.renderpearl.backend.opengl;
 
+import com.mojang.blaze3d.webgl.GlslEs;
 import com.mojang.blaze3d.webgl.WebGL2RenderingContext;
 import com.mojang.blaze3d.webgl.WebGLDrawBuffersIndexed;
 import com.mojang.blaze3d.webgl.WebGLQueryObject;
@@ -56,6 +57,7 @@ public final class GlApi {
 	private static final List<WebGLVertexArrayObject> vertexArrays = newTable();
 	private static final List<WebGLSampler> samplers = newTable();
 	private static final List<WebGLQueryObject> queries = newTable();
+	private static final List<JSObject> fences = newTable();
 	private static final Map<Long, WebGLSync> syncs = new HashMap<>();
 	private static long nextSync = 1L;
 
@@ -165,6 +167,285 @@ public final class GlApi {
 		floatBlend = context.getExtension(JSString.valueOf("EXT_float_blend")) != null;
 		floatLinear = context.getExtension(JSString.valueOf("OES_texture_float_linear")) != null;
 		parallelCompile = context.getExtension(JSString.valueOf("KHR_parallel_shader_compile")) != null;
+		multiDrawProbed = false;
+		multiDrawAvailable = false;
+		sectionTableBinding = -1;
+		sectionTableBuffer = 0;
+		java.util.Arrays.fill(twinState, TWIN_NONE);
+		for (int i = 0; i < twinPrograms.size(); i++) {
+			twinPrograms.set(i, null);
+		}
+		for (int i = 1; i < fences.size(); i++) {
+			fences.set(i, null);
+		}
+		// WebGL has no base vertex: translucent terrain goes up with absolute indices (tune "terrainAbsTranslucent").
+		// Only here, so the WebGPU back end, which has one, keeps the original index data.
+		net.minecraft.client.renderer.chunk.SectionRenderDispatcher.web263AbsoluteTranslucent = true;
+	}
+
+	// Terrain multi-draw (WEBGL_multi_draw; tune "terrainMultiDraw"). A terrain program
+	// gets a twin: the same fragment shader, and a vertex shader that reads the section origin from a
+	// table row per draw (GlslEs.withSectionTable). One multiDrawElementsWEBGL call on the twin then
+	// replaces a bindBufferRange + drawElements pair per section. The engine's own programs and shader
+	// text are not touched; while the switch is on (the default) a terrain program's twin is started as
+	// soon as the program links (terrainTwinsAtLink), so the shader warm-up records it and a world never
+	// waits on it; a twin that does not link is never used: the caller keeps drawing section by section.
+	private static final byte TWIN_NONE = 0;
+	private static final byte TWIN_LINKING = 1;
+	private static final byte TWIN_READY = 2;
+	private static final byte TWIN_FAILED = 3;
+	private static final byte TWIN_SELF_READY = 4;
+	private static boolean multiDrawProbed;
+	private static boolean multiDrawAvailable;
+	private static int sectionTableBinding = -1;
+	private static int sectionTableBuffer;
+	private static int sectionTableRing;
+	private static final int SECTION_TABLE_RING = 512 * 1024;
+	private static final int SECTION_TABLE_BYTES = GlslEs.SECTION_TABLE_ROWS * 16;
+	private static byte[] twinState = new byte[64];
+	// A table like programs: TeaVM's WasmGC back end emits invalid code for Java arrays of JS-object types.
+	private static final List<WebGLProgram> twinPrograms = newTable();
+	private static long multiDrawOffsets;
+	private static int multiDrawOffsetsCapacity;
+	private static String[] shaderTerrainVertexSource = new String[64];
+	private static int[] programVertexShader = new int[64];
+	private static String[] programTerrainVertexSource = new String[64];
+	/** Start each terrain program's twin as soon as the program links (on while terrainMultiDraw is on). */
+	public static boolean terrainTwinsAtLink = true;
+
+	private static void probeMultiDraw() {
+		if (!multiDrawProbed && gl != null) {
+			multiDrawProbed = true;
+			sectionTableBinding = (int)jsNumber(gl.getParameter(35375)) - 1;
+			multiDrawAvailable = org.lwjgl.system.MemoryUtil.LINEAR && sectionTableBinding >= UBO_SLOTS
+				&& (int)jsNumber(gl.getParameter(35376)) >= SECTION_TABLE_BYTES && jsMultiDrawExtension(gl);
+		}
+	}
+
+	public static boolean terrainMultiDrawAvailable() {
+		if (gl == null) {
+			return false;
+		}
+		probeMultiDraw();
+		return multiDrawAvailable;
+	}
+
+	public static int sectionTableBinding() {
+		if (gl == null) {
+			return -1;
+		}
+		probeMultiDraw();
+		return sectionTableBinding;
+	}
+
+	public static void markProgramSectionTableReady(final int program) {
+		if (program <= 0) {
+			return;
+		}
+		if (gl != null) {
+			probeMultiDraw();
+		}
+		if (program >= twinState.length) {
+			twinState = java.util.Arrays.copyOf(twinState, Math.max(program + 1, twinState.length * 2));
+		}
+		twinState[program] = TWIN_SELF_READY;
+	}
+
+	private static void setShaderTerrainVertexSource(final int shader, final String source) {
+		if (shader <= 0) {
+			return;
+		}
+		if (source == null) {
+			if (shader < shaderTerrainVertexSource.length) {
+				shaderTerrainVertexSource[shader] = null;
+			}
+			return;
+		}
+		if (shader >= shaderTerrainVertexSource.length) {
+			shaderTerrainVertexSource = java.util.Arrays.copyOf(shaderTerrainVertexSource, Math.max(shader + 1, shaderTerrainVertexSource.length * 2));
+		}
+		shaderTerrainVertexSource[shader] = source;
+	}
+
+	private static void setProgramVertexShader(final int program, final int shader) {
+		if (program <= 0) {
+			return;
+		}
+		if (program >= programVertexShader.length) {
+			programVertexShader = java.util.Arrays.copyOf(programVertexShader, Math.max(program + 1, programVertexShader.length * 2));
+		}
+		programVertexShader[program] = shader;
+	}
+
+	private static void setProgramTerrainVertexSource(final int program, final String source) {
+		if (program <= 0) {
+			return;
+		}
+		if (source == null) {
+			if (program < programTerrainVertexSource.length) {
+				programTerrainVertexSource[program] = null;
+			}
+			return;
+		}
+		if (program >= programTerrainVertexSource.length) {
+			programTerrainVertexSource = java.util.Arrays.copyOf(programTerrainVertexSource, Math.max(program + 1, programTerrainVertexSource.length * 2));
+		}
+		programTerrainVertexSource[program] = source;
+	}
+
+	@JSBody(params = {"gl"}, script =
+		"var ext = gl.getExtension('WEBGL_multi_draw'); gl.__web263MultiDraw = ext; return !!ext && typeof ext.multiDrawElementsWEBGL === 'function';")
+	private static native boolean jsMultiDrawExtension(WebGL2RenderingContext gl);
+
+	@JSBody(params = {"gl", "mode", "counts", "type", "offsets", "drawcount"}, script =
+		"var m = globalThis.__teavmMemory.buffer; if (gl.__web263I32Buffer !== m) { gl.__web263I32Buffer = m; gl.__web263I32 = new Int32Array(m); }"
+		+ " gl.__web263MultiDraw.multiDrawElementsWEBGL(mode, gl.__web263I32, counts >>> 2, type, gl.__web263I32, offsets >>> 2, drawcount);")
+	private static native void jsMultiDrawElements(WebGL2RenderingContext gl, int mode, int counts, int type, int offsets, int drawcount);
+
+	@JSBody(params = {"gl", "program"}, script =
+		"var s = gl.getAttachedShaders(program) || [];"
+		+ " for (var i = 0; i < s.length; i++) { if (gl.getShaderParameter(s[i], gl.SHADER_TYPE) === gl.VERTEX_SHADER) { return gl.getShaderSource(s[i]); } }"
+		+ " return null;")
+	private static native String jsVertexSource(WebGL2RenderingContext gl, WebGLProgram program);
+
+	/** Compiles {@code vertexSource} and links it with the fragment shader of {@code program}; null if that has none. */
+	@JSBody(params = {"gl", "program", "vertexSource"}, script =
+		"var s = gl.getAttachedShaders(program) || [], fs = null;"
+		+ " for (var i = 0; i < s.length; i++) { if (gl.getShaderParameter(s[i], gl.SHADER_TYPE) === gl.FRAGMENT_SHADER) { fs = s[i]; } }"
+		+ " if (!fs) { return null; }"
+		+ " var vs = gl.createShader(gl.VERTEX_SHADER); gl.shaderSource(vs, vertexSource); gl.compileShader(vs);"
+		+ " var twin = gl.createProgram(); gl.attachShader(twin, vs); gl.attachShader(twin, fs); gl.linkProgram(twin); gl.deleteShader(vs);"
+		+ " return twin;")
+	private static native WebGLProgram jsLinkTwin(WebGL2RenderingContext gl, WebGLProgram program, String vertexSource);
+
+	/**
+	 * A linked twin gets the block bindings and sampler units of its original, and its table block the
+	 * table's binding point. Returns "" when the twin can be used, otherwise why not.
+	 */
+	@JSBody(params = {"gl", "program", "twin", "current", "tableBlock", "tableBinding"}, script =
+		"if (!gl.getProgramParameter(twin, gl.LINK_STATUS)) {"
+		+ "  var log = 'link: ' + gl.getProgramInfoLog(twin), sh = gl.getAttachedShaders(twin) || [];"
+		+ "  for (var k = 0; k < sh.length; k++) { if (!gl.getShaderParameter(sh[k], gl.COMPILE_STATUS)) { log += ' | shader: ' + gl.getShaderInfoLog(sh[k]); } }"
+		+ "  return log; }"
+		+ " var table = false, n = gl.getProgramParameter(twin, gl.ACTIVE_UNIFORM_BLOCKS);"
+		+ " for (var i = 0; i < n; i++) {"
+		+ "  var name = gl.getActiveUniformBlockName(twin, i);"
+		+ "  if (name === tableBlock) { gl.uniformBlockBinding(twin, i, tableBinding); table = true; continue; }"
+		+ "  var j = gl.getUniformBlockIndex(program, name);"
+		+ "  if (j === gl.INVALID_INDEX) { return 'block ' + name + ' is not in the original program'; }"
+		+ "  gl.uniformBlockBinding(twin, i, gl.getActiveUniformBlockParameter(program, j, gl.UNIFORM_BLOCK_BINDING)); }"
+		+ " if (!table) { return 'no table block'; }"
+		+ " var problem = '', m = gl.getProgramParameter(twin, gl.ACTIVE_UNIFORMS);"
+		+ " gl.useProgram(twin);"
+		+ " for (var u = 0; u < m && !problem; u++) {"
+		+ "  var info = gl.getActiveUniform(twin, u), from = info ? gl.getUniformLocation(program, info.name) : null, to = info ? gl.getUniformLocation(twin, info.name) : null;"
+		+ "  if (!from || !to) { continue; }"
+		+ "  var t = info.type;"
+		+ "  if (t === gl.SAMPLER_2D || t === gl.SAMPLER_3D || t === gl.SAMPLER_CUBE || t === gl.SAMPLER_2D_SHADOW || t === gl.SAMPLER_2D_ARRAY"
+		+ "    || t === gl.INT_SAMPLER_2D || t === gl.UNSIGNED_INT_SAMPLER_2D) { gl.uniform1i(to, gl.getUniform(program, from)); }"
+		+ "  else { problem = 'uniform ' + info.name + ' is not a sampler'; } }"
+		+ " gl.useProgram(current);"
+		+ " return problem;")
+	private static native String jsFinishTwin(WebGL2RenderingContext gl, WebGLProgram program, WebGLProgram twin, WebGLProgram current,
+		String tableBlock, int tableBinding);
+
+	/**
+	 * True when draws of {@code program} (a terrain pipeline's GL program) may go out as
+	 * uploadTerrainSectionRows + RenderPass.multiDrawIndexed. The first call for a program starts
+	 * building its twin; until that is linked, and for good if it is not, the answer is false.
+	 */
+	public static boolean terrainBatchReady(final int program) {
+		if (gl == null || program <= 0 || program >= programs.size()) {
+			return false;
+		}
+		if (!multiDrawProbed) {
+			probeMultiDraw();
+		}
+		if (!multiDrawAvailable) {
+			return false;
+		}
+		if (program >= twinState.length) {
+			twinState = java.util.Arrays.copyOf(twinState, Math.max(program + 1, twinState.length * 2));
+		}
+		while (twinPrograms.size() <= program) {
+			twinPrograms.add(null);
+		}
+		byte state = twinState[program];
+		if (state == TWIN_SELF_READY) {
+			return true;
+		}
+		if (state == TWIN_NONE) {
+			String vertex = program < programTerrainVertexSource.length ? programTerrainVertexSource[program] : null;
+			if (vertex == null && program < programVertexShader.length) {
+				int vs = programVertexShader[program];
+				if (vs > 0 && vs < shaderTerrainVertexSource.length) {
+					vertex = shaderTerrainVertexSource[vs];
+				}
+			}
+			if (vertex == null) {
+				twinState[program] = TWIN_FAILED;
+				return false;
+			}
+			WebGLProgram original = programs.get(program);
+			String withTable = original == null ? null : GlslEs.withSectionTable(vertex);
+			WebGLProgram twin = withTable == null ? null : jsLinkTwin(gl, original, withTable);
+			twinPrograms.set(program, twin);
+			twinState[program] = twin == null ? TWIN_FAILED : TWIN_LINKING;
+			setProgramTerrainVertexSource(program, null);
+			return false;
+		}
+		if (state == TWIN_LINKING) {
+			WebGLProgram twin = twinPrograms.get(program);
+			if (parallelCompile && jsNumber(gl.getProgramParameter(twin, 37297)) == 0) {
+				return false;
+			}
+			String problem = jsFinishTwin(gl, programs.get(program), twin, currentProgram > 0 ? programs.get(currentProgram) : null,
+				GlslEs.SECTION_TABLE_BLOCK, sectionTableBinding);
+			if (problem.isEmpty()) {
+				state = TWIN_READY;
+			} else {
+				state = TWIN_FAILED;
+				gl.deleteProgram(twin);
+				twinPrograms.set(program, null);
+				System.out.println("[26.3-web] terrain multi-draw is off for program " + program + ": " + problem);
+			}
+			twinState[program] = state;
+		}
+		return state == TWIN_READY;
+	}
+
+	/** -1 when multi-draw was looked for and cannot be used here (no extension, too few uniform buffer bindings), else 0. */
+	public static int terrainBatchUnavailable() {
+		return multiDrawProbed && !multiDrawAvailable ? -1 : 0;
+	}
+
+	/**
+	 * Uploads {@code rows} 16-byte table rows (ivec3 section origin, float visibility bits) from linear
+	 * memory and binds them as the section table of the next multi-draw. Row i belongs to draw i.
+	 */
+	public static void uploadTerrainSectionRows(final long address, final int rows) {
+		if (!multiDrawProbed) {
+			probeMultiDraw();
+		}
+		int bytes = rows * 16;
+		if (bytes <= 0) {
+			return;
+		}
+		int offset = (sectionTableRing + 255) & ~255;
+		if (offset + bytes > SECTION_TABLE_RING) {
+			offset = 0;
+		}
+		if (sectionTableBuffer == 0) {
+			sectionTableBuffer = glGenBuffers();
+			glBindBuffer(35345, sectionTableBuffer);
+			glBufferData(35345, (long)(SECTION_TABLE_RING + SECTION_TABLE_BYTES), 35048);
+			offset = 0;
+		} else {
+			glBindBuffer(35345, sectionTableBuffer);
+		}
+		jsBufferSubDataLinear(gl, 35345, offset, (int)address, bytes);
+		glBindBufferRange(35345, sectionTableBinding, sectionTableBuffer, offset, SECTION_TABLE_BYTES);
+		sectionTableRing = offset + bytes;
 	}
 
 	public static void resetStateCaches() {
@@ -191,12 +472,15 @@ public final class GlApi {
 		currentVertexArray = 0;
 		java.util.Arrays.fill(vertexArrayAttribs, null);
 		java.util.Arrays.fill(appliedBaseVertex, 0);
+		attrib4fValidMask = 0;
+		attribI4iValidMask = 0;
 		activeUnit = 0;
 		java.util.Arrays.fill(boundTexture2D, 0);
 		java.util.Arrays.fill(boundTextureCube, 0);
 		java.util.Arrays.fill(baseLevelByTexture, -1);
 		java.util.Arrays.fill(maxLevelByTexture, -1);
 		drawFramebuffer = 0;
+		readFramebuffer = 0;
 		java.util.Arrays.fill(drawBuffersByFramebuffer, null);
 		unpackRowLengthShadow = -1;
 		unpackSkipPixelsShadow = -1;
@@ -207,9 +491,12 @@ public final class GlApi {
 		java.util.Arrays.fill(bufferSizes, 0);
 		java.util.Arrays.fill(shadowValidEnd, 0);
 		java.util.Arrays.fill(elementBuffers, false);
+		java.util.Arrays.fill(shaderTerrainVertexSource, null);
+		java.util.Arrays.fill(programVertexShader, 0);
+		java.util.Arrays.fill(programTerrainVertexSource, null);
 	}
 
-	@JSBody(params = "gl", script = "gl.__engineStd140 = true;")
+	@JSBody(params = "gl", script = "gl.__engineStd140 = true; if (gl.__rawBindBufferRange) { gl.bindBufferRange = gl.__rawBindBufferRange; }")
 	private static native void markEngineStd140(WebGL2RenderingContext gl);
 
 	public static boolean ready() {
@@ -233,7 +520,14 @@ public final class GlApi {
 	}
 
 	public static boolean glProgramDone(int program) {
-		return !parallelCompile || jsNumber(gl.getProgramParameter(programs.get(program), 37297)) != 0;
+		if (program <= 0 || program >= programs.size()) {
+			return true;
+		}
+		WebGLProgram p = programs.get(program);
+		if (p == null) {
+			return true;
+		}
+		return !parallelCompile || jsNumber(gl.getProgramParameter(p, 37297)) != 0;
 	}
 
 	private static <T extends JSObject> List<T> newTable() {
@@ -287,6 +581,32 @@ public final class GlApi {
 		Int8Array arr = Int8Array.create(src.length);
 		arr.set(src);
 		return arr;
+	}
+
+	@JSBody(params = {"gl", "target", "dstOffset", "srcAddress", "length"}, script =
+		"var m = globalThis.__teavmMemory.buffer;"
+		+ " if (gl.__web263U8Buffer !== m) { gl.__web263U8Buffer = m; gl.__web263U8 = new Uint8Array(m); }"
+		+ " gl.bufferSubData(target, dstOffset, gl.__web263U8, srcAddress >>> 0, length);")
+	private static native void jsBufferSubDataLinear(WebGL2RenderingContext gl, int target, int dstOffset, int srcAddress, int length);
+
+	@JSBody(params = {"gl", "target", "srcAddress", "length", "usage"}, script =
+		"var m = globalThis.__teavmMemory.buffer;"
+		+ " if (gl.__web263U8Buffer !== m) { gl.__web263U8Buffer = m; gl.__web263U8 = new Uint8Array(m); }"
+		+ " gl.bufferData(target, gl.__web263U8, usage, srcAddress >>> 0, length);")
+	private static native void jsBufferDataLinear(WebGL2RenderingContext gl, int target, int srcAddress, int length, int usage);
+
+	private static void bufferSubData(final int target, final int dstOffset, final ByteBuffer data) {
+		int len = data.remaining();
+		if (len <= 0) {
+			return;
+		}
+		long address = org.lwjgl.system.MemoryUtil.memLinearAddress(data);
+		if (address >= 0L) {
+			churnViewUploads++;
+			jsBufferSubDataLinear(gl, target, dstOffset, (int)address, len);
+			return;
+		}
+		gl.bufferSubData(target, dstOffset, copyToJs(data));
 	}
 
 	@org.teavm.jso.JSBody(params = {"address", "length"}, script =
@@ -743,10 +1063,20 @@ public final class GlApi {
 			int padded = (len + 15) & ~15;
 			setBufferSize(buffer, padded);
 			gl.bufferData(target, padded, usage);
-			gl.bufferSubData(target, 0, copyToJs(data));
+			bufferSubData(target, 0, data);
 			return;
 		}
 		setBufferSize(buffer, len);
+		if (len <= 0) {
+			gl.bufferData(target, 0, usage);
+			return;
+		}
+		long address = org.lwjgl.system.MemoryUtil.memLinearAddress(data);
+		if (address >= 0L) {
+			churnViewUploads++;
+			jsBufferDataLinear(gl, target, (int)address, len, usage);
+			return;
+		}
 		gl.bufferData(target, copyToJs(data), usage);
 	}
 	public static void glBufferData(int target, float[] data, int usage) {
@@ -766,7 +1096,7 @@ public final class GlApi {
 		setBufferSize(buffer, size);
 		gl.bufferData(target, values, usage);
 	}
-	public static void glBufferSubData(int target, long offset, ByteBuffer data) { invalidateShadow(boundBuffer(target)); gl.bufferSubData(target, (int)offset, copyToJs(data)); }
+	public static void glBufferSubData(int target, long offset, ByteBuffer data) { invalidateShadow(boundBuffer(target)); bufferSubData(target, (int)offset, data); }
 
 	private static int[] shadowValidEnd = new int[64];
 	private static int[] bufferSizes = new int[64];
@@ -798,8 +1128,8 @@ public final class GlApi {
 			ByteBuffer shadow = source < bufferShadows.length ? bufferShadows[source] : null;
 			if (shadow != null && source < shadowValidEnd.length && readOffset + size <= shadowValidEnd[source]) {
 				churnShadowServedCopies++;
-				gl.bufferSubData(writeTarget, (int)writeOffset,
-					copyToJs(shadow.duplicate().position((int)readOffset).limit((int)(readOffset + size))));
+				bufferSubData(writeTarget, (int)writeOffset,
+					shadow.duplicate().position((int)readOffset).limit((int)(readOffset + size)));
 				return;
 			}
 			Int8Array bounce = Int8Array.create((int)size);
@@ -908,7 +1238,7 @@ public final class GlApi {
 				}
 			}
 			int lo = flush.position(), hi = flush.limit();
-			gl.bufferSubData(target, (int)m.offset + lo, copyToJs(flush));
+			bufferSubData(target, (int)m.offset + lo, flush);
 			if (m.fakeAddr == 0L) {
 				int buffer = boundBuffer(target);
 				int valid = buffer < shadowValidEnd.length ? shadowValidEnd[buffer] : 0;
@@ -929,7 +1259,7 @@ public final class GlApi {
 		if (m != null && m.live) {
 			ByteBuffer flush = m.shadow.duplicate();
 			flush.position((int)offset).limit((int)(offset + length));
-			gl.bufferSubData(target, (int)(m.offset + offset), copyToJs(flush));
+			bufferSubData(target, (int)(m.offset + offset), flush);
 		}
 	}
 
@@ -1015,6 +1345,9 @@ public final class GlApi {
 		activeUnit = unit;
 		gl.activeTexture(texture);
 	}
+	public static int activeTextureUnit() {
+		return activeUnit;
+	}
 	public static void glTexParameteri(int target, int pname, int param) {
 		if ((pname == 33084 || pname == 33085) && sameMipRange(target, pname, param)) {
 			return;
@@ -1094,6 +1427,15 @@ public final class GlApi {
 		throw unsupported("glGetTexLevelParameteri");
 	}
 	private static int proxyProbeWidth;
+
+	@JSBody(params = {"gl", "target", "levels", "internalFormat", "width", "height"}, script =
+		"gl.texStorage2D(target, levels, internalFormat, width, height);")
+	private static native void jsTexStorage2D(WebGL2RenderingContext gl, int target, int levels, int internalFormat, int width, int height);
+
+	public static void glTexStorage2D(int target, int levels, int internalFormat, int width, int height) {
+		jsTexStorage2D(gl, target, levels, internalFormat, width, height);
+		if (DEBUG_GL_ERRORS) probe("glTexStorage2D(" + width + "x" + height + ", levels=" + levels + ", internal=" + internalFormat + ")");
+	}
 
 	public static void glTexImage2D(int target, int level, int internalformat, int width, int height, int border, int format, int type, ByteBuffer pixels) {
 		if (target == 32868) {
@@ -1215,22 +1557,55 @@ public final class GlApi {
 	}
 	public static void glDeleteFramebuffers(int framebuffer) {
 		if (framebuffer != 0) {
-			gl.deleteFramebuffer(framebuffers.get(framebuffer));
-			framebuffers.set(framebuffer, null);
+			if (framebuffer > 0 && framebuffer < framebuffers.size()) {
+				WebGLFramebuffer fb = framebuffers.get(framebuffer);
+				if (fb != null) {
+					gl.deleteFramebuffer(fb);
+					framebuffers.set(framebuffer, null);
+				}
+			}
 			forgetDrawBuffers(framebuffer);
 			if (drawFramebuffer == framebuffer) {
 				drawFramebuffer = 0;
 			}
+			if (readFramebuffer == framebuffer) {
+				readFramebuffer = 0;
+			}
 		}
 	}
 	public static void glBindFramebuffer(int target, int framebuffer) {
-		if (target == 36160 || target == 36009) {
+		if (target == 36160) {
+			if (bindFilter && drawFramebuffer == framebuffer && readFramebuffer == framebuffer) {
+				churnBindSkipped++;
+				return;
+			}
 			drawFramebuffer = framebuffer;
+			readFramebuffer = framebuffer;
+		} else if (target == 36009) {
+			if (bindFilter && drawFramebuffer == framebuffer) {
+				churnBindSkipped++;
+				return;
+			}
+			drawFramebuffer = framebuffer;
+		} else if (target == 36008) {
+			if (bindFilter && readFramebuffer == framebuffer) {
+				churnBindSkipped++;
+				return;
+			}
+			readFramebuffer = framebuffer;
 		}
 		gl.bindFramebuffer(target, framebuffer == 0 ? null : framebuffers.get(framebuffer));
 	}
 
+	public static int getFramebufferBinding(int target) {
+		if (target == 36008) {
+			return readFramebuffer;
+		}
+		return target == 36009 || target == 36160 ? drawFramebuffer : 0;
+	}
+
 	private static int drawFramebuffer;
+	private static int readFramebuffer;
 	private static int[][] drawBuffersByFramebuffer = new int[64][];
 
 	private static void forgetDrawBuffers(final int framebuffer) {
@@ -1288,6 +1663,7 @@ public final class GlApi {
 	public static int glCreateShader(int type) {
 		int shader = register(shaders, gl.createShader(type));
 		shaderTypes.put(shader, type);
+		setShaderTerrainVertexSource(shader, null);
 		return shader;
 	}
 	public static void glDeleteShader(int shader) {
@@ -1295,6 +1671,7 @@ public final class GlApi {
 			gl.deleteShader(shaders.get(shader));
 			shaders.set(shader, null);
 			shaderTypes.remove(shader);
+			setShaderTerrainVertexSource(shader, null);
 		}
 	}
 	public static void glShaderSource(int shader, CharSequence source) {
@@ -1303,7 +1680,13 @@ public final class GlApi {
 			throw new IllegalStateException("glShaderSource: unresolved #moj_import in shader " + shader + "; resolve imports before calling glShaderSource");
 		}
 		boolean fragment = shaderTypes.getOrDefault(shader, 0) == 35632;
-		gl.shaderSource(shaders.get(shader), JSString.valueOf(RenderPearlGlslEs.translate(src, fragment)));
+		String translated = RenderPearlGlslEs.translate(src, fragment);
+		if (!fragment && translated.contains("ChunkPosition")) {
+			setShaderTerrainVertexSource(shader, translated);
+		} else {
+			setShaderTerrainVertexSource(shader, null);
+		}
+		gl.shaderSource(shaders.get(shader), JSString.valueOf(translated));
 	}
 	private static String shaderSourceStrings(int count, long strings, long lengths) {
 		if (count < 0) throw new IllegalArgumentException("negative shader source count");
@@ -1335,7 +1718,12 @@ public final class GlApi {
 	public static int glGetShaderi(int shader, int pname) { return (int)jsNumber(gl.getShaderParameter(shaders.get(shader), pname)); }
 	public static String glGetShaderInfoLog(int shader) { return gl.getShaderInfoLog(shaders.get(shader)).stringValue(); }
 	public static String glGetShaderInfoLog(int shader, int maxLength) { return glGetShaderInfoLog(shader); }
-	public static int glCreateProgram() { return register(programs, gl.createProgram()); }
+	public static int glCreateProgram() {
+		int program = register(programs, gl.createProgram());
+		setProgramVertexShader(program, 0);
+		setProgramTerrainVertexSource(program, null);
+		return program;
+	}
 	public static void glDeleteProgram(int program) {
 		if (program != 0) {
 			if (currentProgram == program) {
@@ -1343,14 +1731,49 @@ public final class GlApi {
 			}
 			gl.deleteProgram(programs.get(program));
 			programs.set(program, null);
+			setProgramVertexShader(program, 0);
+			setProgramTerrainVertexSource(program, null);
+			if (program < twinState.length && twinState[program] != TWIN_NONE) {
+				WebGLProgram twin = program < twinPrograms.size() ? twinPrograms.get(program) : null;
+				if (twin != null) {
+					gl.deleteProgram(twin);
+					twinPrograms.set(program, null);
+				}
+				twinState[program] = TWIN_NONE;
+			}
 			if (program < uniformLocationList.size()) {
 				uniformLocationList.set(program, null);
 			}
 		}
 	}
-	public static void glAttachShader(int program, int shader) { gl.attachShader(programs.get(program), shaders.get(shader)); }
-	public static void glDetachShader(int program, int shader) { gl.detachShader(programs.get(program), shaders.get(shader)); }
-	public static void glLinkProgram(int program) { gl.linkProgram(programs.get(program)); }
+	public static void glAttachShader(int program, int shader) {
+		if (shaderTypes.getOrDefault(shader, 0) == 35633) {
+			setProgramVertexShader(program, shader);
+			String vs = shader > 0 && shader < shaderTerrainVertexSource.length ? shaderTerrainVertexSource[shader] : null;
+			setProgramTerrainVertexSource(program, vs);
+		}
+		gl.attachShader(programs.get(program), shaders.get(shader));
+	}
+	public static void glDetachShader(int program, int shader) {
+		if (program > 0 && program < programVertexShader.length && programVertexShader[program] == shader) {
+			programVertexShader[program] = 0;
+			setProgramTerrainVertexSource(program, null);
+		}
+		gl.detachShader(programs.get(program), shaders.get(shader));
+	}
+	public static void glLinkProgram(int program) {
+		gl.linkProgram(programs.get(program));
+		if (terrainTwinsAtLink) {
+			boolean hasTerrainVs = program > 0 && program < programTerrainVertexSource.length && programTerrainVertexSource[program] != null;
+			if (!hasTerrainVs && program > 0 && program < programVertexShader.length) {
+				int vs = programVertexShader[program];
+				hasTerrainVs = vs > 0 && vs < shaderTerrainVertexSource.length && shaderTerrainVertexSource[vs] != null;
+			}
+			if (hasTerrainVs) {
+				terrainBatchReady(program);
+			}
+		}
+	}
 	public static void glUseProgram(int program) {
 		if (bindFilter && currentProgram == program) {
 			churnBindSkipped++;
@@ -1371,6 +1794,7 @@ public final class GlApi {
 	public static void glBindAttribLocation(int program, int index, CharSequence name) { gl.bindAttribLocation(programs.get(program), index, JSString.valueOf(name.toString())); }
 	public static int glGetAttribLocation(int program, CharSequence name) { return gl.getAttribLocation(programs.get(program), JSString.valueOf(name.toString())); }
 	public static void glShaderSourceRaw(int shader, String source) {
+		setShaderTerrainVertexSource(shader, null);
 		gl.shaderSource(shaders.get(shader), JSString.valueOf(source));
 	}
 
@@ -1492,6 +1916,10 @@ public final class GlApi {
 	private static int currentVertexArray;
 
 	private static final int MAX_ATTRIBS = 16;
+	private static final float[] attrib4fCache = new float[MAX_ATTRIBS * 4];
+	private static int attrib4fValidMask;
+	private static final int[] attribI4iCache = new int[MAX_ATTRIBS * 4];
+	private static int attribI4iValidMask;
 	private static Attrib[][] vertexArrayAttribs = new Attrib[64][];
 	private static int[] appliedBaseVertex = new int[64];
 
@@ -1542,8 +1970,50 @@ public final class GlApi {
 		currentVertexArray = array;
 		gl.bindVertexArray(array == 0 ? null : vertexArrays.get(array));
 	}
+	@JSBody(params = {"gl", "index", "x", "y", "z", "w"}, script = "gl.vertexAttribI4i(index, x, y, z, w);")
+	private static native void jsVertexAttribI4i(WebGL2RenderingContext gl, int index, int x, int y, int z, int w);
+
 	public static void glEnableVertexAttribArray(int index) { gl.enableVertexAttribArray(index); }
-	public static void glVertexAttrib4f(int index, float x, float y, float z, float w) { gl.vertexAttrib4f(index, x, y, z, w); }
+	public static void glVertexAttrib4f(int index, float x, float y, float z, float w) {
+		if (index >= 0 && index < MAX_ATTRIBS) {
+			int bit = 1 << index;
+			int base = index << 2;
+			if (bindFilter && (attrib4fValidMask & bit) != 0
+					&& Float.floatToRawIntBits(attrib4fCache[base]) == Float.floatToRawIntBits(x)
+					&& Float.floatToRawIntBits(attrib4fCache[base + 1]) == Float.floatToRawIntBits(y)
+					&& Float.floatToRawIntBits(attrib4fCache[base + 2]) == Float.floatToRawIntBits(z)
+					&& Float.floatToRawIntBits(attrib4fCache[base + 3]) == Float.floatToRawIntBits(w)) {
+				churnBindSkipped++;
+				return;
+			}
+			attrib4fValidMask |= bit;
+			attribI4iValidMask &= ~bit;
+			attrib4fCache[base] = x;
+			attrib4fCache[base + 1] = y;
+			attrib4fCache[base + 2] = z;
+			attrib4fCache[base + 3] = w;
+		}
+		gl.vertexAttrib4f(index, x, y, z, w);
+	}
+	public static void glVertexAttribI4i(int index, int x, int y, int z, int w) {
+		if (index >= 0 && index < MAX_ATTRIBS) {
+			int bit = 1 << index;
+			int base = index << 2;
+			if (bindFilter && (attribI4iValidMask & bit) != 0
+					&& attribI4iCache[base] == x && attribI4iCache[base + 1] == y
+					&& attribI4iCache[base + 2] == z && attribI4iCache[base + 3] == w) {
+				churnBindSkipped++;
+				return;
+			}
+			attribI4iValidMask |= bit;
+			attrib4fValidMask &= ~bit;
+			attribI4iCache[base] = x;
+			attribI4iCache[base + 1] = y;
+			attribI4iCache[base + 2] = z;
+			attribI4iCache[base + 3] = w;
+		}
+		jsVertexAttribI4i(gl, index, x, y, z, w);
+	}
 	public static void glVertexAttribPointer(int index, int size, int type, boolean normalized, int stride, long pointer) {
 		if (recordAttrib(index, size, type, normalized, stride, pointer, false)) {
 			return;
@@ -1683,12 +2153,86 @@ public final class GlApi {
 		}
 	}
 	public static void nglMultiDrawElementsBaseVertex(int mode, long count, int type, long indices, int drawcount, long basevertex) {
+		if (drawcount <= 0) {
+			return;
+		}
+		// The terrain batch: either the currently bound program natively reads the section table
+		// (marked via markProgramSectionTableReady, e.g. a shader pack world program), or its twin
+		// reads row i of the section table for draw i.
+		byte state = currentProgram > 0 && currentProgram < twinState.length ? twinState[currentProgram] : TWIN_NONE;
+		boolean selfReady = state == TWIN_SELF_READY && multiDrawAvailable;
+		WebGLProgram twin = state == TWIN_READY && currentProgram < twinPrograms.size() ? twinPrograms.get(currentProgram) : null;
+		if ((selfReady || twin != null) && drawcount > 0 && count < (1L << 40) && indices < (1L << 40) && basevertex < (1L << 40) && (count & 3L) == 0) {
+			int base = org.lwjgl.system.MemoryUtil.memGetInt(basevertex);
+			boolean sameBase = true;
+			for (int i = 1; i < drawcount && sameBase; i++) {
+				sameBase = org.lwjgl.system.MemoryUtil.memGetInt(basevertex + 4L * i) == base;
+			}
+			if (sameBase) {
+				if (multiDrawOffsetsCapacity < drawcount) {
+					if (multiDrawOffsets != 0L) {
+						org.lwjgl.system.MemoryUtil.nmemFree(multiDrawOffsets);
+					}
+					multiDrawOffsetsCapacity = Math.max(1024, drawcount);
+					multiDrawOffsets = org.lwjgl.system.MemoryUtil.nmemAlloc(4L * multiDrawOffsetsCapacity);
+				}
+				for (int i = 0; i < drawcount; i++) {
+					org.lwjgl.system.MemoryUtil.memPutInt(multiDrawOffsets + 4L * i, (int)org.lwjgl.system.MemoryUtil.memGetLong(indices + 8L * i));
+				}
+				applyBaseVertex(base);
+				if (selfReady) {
+					jsMultiDrawElements(gl, mode, (int)count, type, (int)multiDrawOffsets, drawcount);
+				} else {
+					gl.useProgram(twin);
+					jsMultiDrawElements(gl, mode, (int)count, type, (int)multiDrawOffsets, drawcount);
+					gl.useProgram(programs.get(currentProgram));
+				}
+				return;
+			}
+		}
 		IntBuffer counts = org.lwjgl.system.MemoryUtil.memIntBuffer(count, drawcount);
 		java.nio.LongBuffer offsets = org.lwjgl.system.MemoryUtil.memLongBuffer(indices, drawcount);
 		IntBuffer bases = org.lwjgl.system.MemoryUtil.memIntBuffer(basevertex, drawcount);
 		for (int i = 0; i < drawcount; i++) {
 			applyBaseVertex(bases.get(i));
 			gl.drawElements(mode, counts.get(i), type, (int)offsets.get(i));
+		}
+	}
+
+	/**
+	 * Direct zero-base terrain multi-draw: takes 32-bit counts and 32-bit index byte offsets already
+	 * packed in shared WASM linear memory and passes the cached Int32Array view directly to
+	 * {@code multiDrawElementsWEBGL}, skipping per-call baseVertex verification and 64-bit pointer narrowing.
+	 */
+	public static void multiDrawTerrainZeroBase(
+		final int mode, final int type, final long countsAddress, final long indexByteOffsetsAddress, final int drawCount
+	) {
+		if (drawCount <= 0) {
+			return;
+		}
+		byte state = currentProgram > 0 && currentProgram < twinState.length ? twinState[currentProgram] : TWIN_NONE;
+		boolean selfReady = state == TWIN_SELF_READY && multiDrawAvailable;
+		WebGLProgram twin = state == TWIN_READY && currentProgram < twinPrograms.size() ? twinPrograms.get(currentProgram) : null;
+		applyBaseVertex(0);
+		if ((selfReady || twin != null)
+			&& countsAddress < (1L << 40) && indexByteOffsetsAddress < (1L << 40)
+			&& (countsAddress & 3L) == 0L && (indexByteOffsetsAddress & 3L) == 0L) {
+			if (selfReady) {
+				jsMultiDrawElements(gl, mode, (int)countsAddress, type, (int)indexByteOffsetsAddress, drawCount);
+			} else {
+				gl.useProgram(twin);
+				jsMultiDrawElements(gl, mode, (int)countsAddress, type, (int)indexByteOffsetsAddress, drawCount);
+				gl.useProgram(programs.get(currentProgram));
+			}
+			return;
+		}
+		for (int i = 0; i < drawCount; i++) {
+			gl.drawElements(
+				mode,
+				org.lwjgl.system.MemoryUtil.memGetInt(countsAddress + 4L * i),
+				type,
+				org.lwjgl.system.MemoryUtil.memGetInt(indexByteOffsetsAddress + 4L * i)
+			);
 		}
 	}
 	public static void glDrawArraysIndirect(int mode, long indirect) { throw unsupported("indirect draw"); }
@@ -1720,6 +2264,56 @@ public final class GlApi {
 		WebGLSync s = syncs.remove(sync);
 		if (s != null) {
 			gl.deleteSync(s);
+		}
+	}
+
+	@JSBody(params = {"gl"}, script = "var s = gl.fenceSync(0x9117, 0); if (s) { gl.flush(); } return s || null;")
+	private static native JSObject jsCreateFence(WebGL2RenderingContext gl);
+
+	@JSBody(params = {"gl", "sync"}, script = "var r = gl.clientWaitSync(sync, 0, 0); return r === 0x911A || r === 0x911C || r === 0x911D || r !== 0x911B;")
+	private static native boolean jsPollFence(WebGL2RenderingContext gl, JSObject sync);
+
+	@JSBody(params = {"gl", "sync"}, script = "gl.deleteSync(sync);")
+	private static native void jsDeleteFence(WebGL2RenderingContext gl, JSObject sync);
+
+	/**
+	 * Inserts a WebGL2 GPU fence ({@code SYNC_GPU_COMMANDS_COMPLETE}) and flushes the command
+	 * buffer so ANGLE starts queued work immediately. Returns 0 if unavailable.
+	 */
+	public static int glCreateFence() {
+		if (gl == null) {
+			return 0;
+		}
+		JSObject sync = jsCreateFence(gl);
+		return sync == null ? 0 : register(fences, sync);
+	}
+
+	/**
+	 * Non-blocking poll ({@code timeout = 0}): returns true once signaled ({@code ALREADY_SIGNALED}
+	 * / {@code CONDITION_SATISFIED}), failed ({@code WAIT_FAILED}), or null/invalid; returns false
+	 * while still pending ({@code TIMEOUT_EXPIRED}).
+	 */
+	public static boolean glPollFence(final int fence) {
+		if (gl == null || fence <= 0 || fence >= fences.size()) {
+			return true;
+		}
+		JSObject sync = fences.get(fence);
+		if (sync == null) {
+			return true;
+		}
+		return jsPollFence(gl, sync);
+	}
+
+	/** Deletes a fence created by {@link #glCreateFence()} and releases its table slot. */
+	public static void glDeleteFence(final int fence) {
+		if (fence > 0 && fence < fences.size()) {
+			JSObject sync = fences.get(fence);
+			if (sync != null) {
+				fences.set(fence, null);
+				if (gl != null) {
+					jsDeleteFence(gl, sync);
+				}
+			}
 		}
 	}
 	public static int glGenQueries() { return register(queries, gl.createQuery()); }

@@ -29,6 +29,14 @@
       }
       return root.__minecraftWebStore || null;
     };
+    root.__minecraftIdbBackendMulti = api.idbBackendMulti;
+    root.__minecraftInstallOfflineCache = function () {
+      if (!root.__minecraftOfflineCache && typeof root.indexedDB !== "undefined" && root.indexedDB) {
+        try { root.__minecraftOfflineCache = api.idbBackendMulti(root.indexedDB, "minecraft-offline-cache", "blobs"); }
+        catch (e) { root.__minecraftOfflineCache = null; }
+      }
+      return root.__minecraftOfflineCache || null;
+    };
     root.__minecraftFetchThenCache = api.fetchThenCache;
     root.__minecraftPruneStore = api.prune;
   }
@@ -54,13 +62,44 @@
     });
   }
 
+  function cachedDb(idb, dbName, storeName) {
+    var dbPromise = null;
+    function reset() { dbPromise = null; }
+    function getDb() {
+      if (!dbPromise) {
+        dbPromise = open(idb, dbName, storeName).then(function (db) {
+          db.onclose = reset;
+          db.onversionchange = function () {
+            reset();
+            try { db.close(); } catch (e) {}
+          };
+          return db;
+        }, function (err) {
+          reset();
+          throw err;
+        });
+      }
+      return dbPromise;
+    }
+    return function withDb(fn) {
+      return getDb().then(function (db) {
+        try {
+          return fn(db);
+        } catch (e) {
+          reset();
+          return getDb().then(fn);
+        }
+      });
+    };
+  }
+
   function idbBackend(idb, dbName, storeName) {
+    var withDb = cachedDb(idb, dbName, storeName);
     return {
       get: function (key) {
-        return open(idb, dbName, storeName).then(function (db) {
+        return withDb(function (db) {
           var tx = db.transaction(storeName, "readonly");
           return req(tx.objectStore(storeName).get(key)).then(function (v) {
-            db.close();
             if (v === undefined || v === null) { return null; }
             if (typeof Blob !== "undefined" && v instanceof Blob) {
               return v.arrayBuffer().then(function (b) { return new Uint8Array(b); });
@@ -70,25 +109,27 @@
         });
       },
       put: function (key, bytes) {
-        return open(idb, dbName, storeName).then(function (db) {
+        var payload = (typeof Blob !== "undefined") ? new Blob([bytes]) : bytes;
+        return withDb(function (db) {
           return new Promise(function (resolve, reject) {
             var tx = db.transaction(storeName, "readwrite");
             var os = tx.objectStore(storeName);
             os.clear();
-            os.put((typeof Blob !== "undefined") ? new Blob([bytes]) : bytes, key);
-            tx.oncomplete = function () { db.close(); resolve(); };
-            tx.onerror = function () { db.close(); reject(tx.error); };
-            tx.onabort = function () { db.close(); reject(tx.error); };
+            os.put(payload, key);
+            tx.oncomplete = function () { resolve(); };
+            tx.onerror = function () { reject(tx.error); };
+            tx.onabort = function () { reject(tx.error); };
           });
         });
       },
       clear: function () {
-        return open(idb, dbName, storeName).then(function (db) {
+        return withDb(function (db) {
           return new Promise(function (resolve, reject) {
             var tx = db.transaction(storeName, "readwrite");
             tx.objectStore(storeName).clear();
-            tx.oncomplete = function () { db.close(); resolve(); };
-            tx.onerror = function () { db.close(); reject(tx.error); };
+            tx.oncomplete = function () { resolve(); };
+            tx.onerror = function () { reject(tx.error); };
+            tx.onabort = function () { reject(tx.error); };
           });
         });
       }
@@ -96,12 +137,13 @@
   }
 
   function idbBackendMulti(idb, dbName, storeName) {
+    var withDb = cachedDb(idb, dbName, storeName);
     return {
+      _hintKey: dbName ? (dbName + ".shards_v1") : null,
       get: function (key) {
-        return open(idb, dbName, storeName).then(function (db) {
+        return withDb(function (db) {
           var tx = db.transaction(storeName, "readonly");
           return req(tx.objectStore(storeName).get(key)).then(function (v) {
-            db.close();
             if (v === undefined || v === null) { return null; }
             if (typeof Blob !== "undefined" && v instanceof Blob) {
               return v.arrayBuffer().then(function (b) { return new Uint8Array(b); });
@@ -111,33 +153,33 @@
         });
       },
       put: function (key, bytes) {
-        return open(idb, dbName, storeName).then(function (db) {
+        var payload = (typeof Blob !== "undefined") ? new Blob([bytes]) : bytes;
+        return withDb(function (db) {
           return new Promise(function (resolve, reject) {
             var tx = db.transaction(storeName, "readwrite");
-            tx.objectStore(storeName).put((typeof Blob !== "undefined") ? new Blob([bytes]) : bytes, key);
-            tx.oncomplete = function () { db.close(); resolve(); };
-            tx.onerror = function () { db.close(); reject(tx.error); };
-            tx.onabort = function () { db.close(); reject(tx.error); };
+            tx.objectStore(storeName).put(payload, key);
+            tx.oncomplete = function () { resolve(); };
+            tx.onerror = function () { reject(tx.error); };
+            tx.onabort = function () { reject(tx.error); };
           });
         });
       },
       keys: function () {
-        return open(idb, dbName, storeName).then(function (db) {
+        return withDb(function (db) {
           var tx = db.transaction(storeName, "readonly");
           return req(tx.objectStore(storeName).getAllKeys()).then(function (ks) {
-            db.close();
             return ks || [];
           });
         });
       },
       del: function (key) {
-        return open(idb, dbName, storeName).then(function (db) {
+        return withDb(function (db) {
           return new Promise(function (resolve, reject) {
             var tx = db.transaction(storeName, "readwrite");
             tx.objectStore(storeName).delete(key);
-            tx.oncomplete = function () { db.close(); resolve(); };
-            tx.onerror = function () { db.close(); reject(tx.error); };
-            tx.onabort = function () { db.close(); reject(tx.error); };
+            tx.oncomplete = function () { resolve(); };
+            tx.onerror = function () { reject(tx.error); };
+            tx.onabort = function () { reject(tx.error); };
           });
         });
       }
@@ -168,16 +210,74 @@
       .then(done);
   }
 
+  function readHints(hintKey) {
+    if (!hintKey || typeof localStorage === "undefined" || !localStorage) { return null; }
+    var raw;
+    try { raw = localStorage.getItem(hintKey); } catch (e) { return null; }
+    if (!raw) { return {}; }
+    try {
+      var parsed = JSON.parse(raw);
+      return (parsed && typeof parsed === "object" && !Array.isArray(parsed)) ? parsed : {};
+    } catch (e) {
+      return {};
+    }
+  }
+
+  function writeHints(hintKey, map) {
+    if (!hintKey || typeof localStorage === "undefined" || !localStorage) { return; }
+    try { localStorage.setItem(hintKey, JSON.stringify(map)); } catch (e) {}
+  }
+
+  function addHint(hintKey, key) {
+    var h = readHints(hintKey);
+    if (h === null || h[key] === 1) { return; }
+    h[key] = 1;
+    writeHints(hintKey, h);
+  }
+
+  function removeHint(hintKey, key) {
+    var h = readHints(hintKey);
+    if (h === null || !Object.prototype.hasOwnProperty.call(h, key)) { return; }
+    delete h[key];
+    writeHints(hintKey, h);
+  }
+
+  function pruneHints(hintKey, keepSet) {
+    var h = readHints(hintKey);
+    if (h === null) { return; }
+    var changed = false;
+    var keys = Object.keys(h);
+    for (var i = 0; i < keys.length; i++) {
+      if (!keepSet[keys[i]]) { delete h[keys[i]]; changed = true; }
+    }
+    if (changed) { writeHints(hintKey, h); }
+  }
+
   function fetchThenCache(store, key, urls, opts) {
     opts = opts || {};
+    var hintKey = (store && store._hintKey) ? store._hintKey : null;
+    var hints = hintKey ? readHints(hintKey) : null;
+    function downloadAndStore() {
+      return fetchFirst(urls, 0, !!opts.decompress).then(function (bytes) {
+        if (store) {
+          try {
+            Promise.resolve(store.put(key, bytes)).then(function () {
+              if (hintKey) { addHint(hintKey, key); }
+            }, function () {});
+          } catch (e) {}
+        }
+        return bytes;
+      });
+    }
+    if (hints !== null && !hints[key]) {
+      return downloadAndStore();
+    }
     return Promise.resolve(store ? store.get(key) : null)
       .catch(function () { return null; })
       .then(function (cached) {
         if (cached && cached.length) { return cached; }
-        return fetchFirst(urls, 0, !!opts.decompress).then(function (bytes) {
-          if (store) { try { Promise.resolve(store.put(key, bytes)).catch(function () {}); } catch (e) {} }
-          return bytes;
-        });
+        if (hintKey) { removeHint(hintKey, key); }
+        return downloadAndStore();
       });
   }
 
@@ -213,6 +313,7 @@
     if (!store || !store.keys || !store.del) { return Promise.resolve(); }
     var set = {};
     for (var i = 0; i < keep.length; i++) { set[keep[i]] = true; }
+    if (store._hintKey) { pruneHints(store._hintKey, set); }
     return Promise.resolve(store.keys()).then(function (ks) {
       var dels = [];
       for (var j = 0; j < ks.length; j++) {

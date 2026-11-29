@@ -20,6 +20,8 @@ import net.minecraft.world.level.levelgen.densityfunction.DensityVolume;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.minecraft.world.level.levelgen.structure.TerrainAdjustment;
 import net.minecraft.world.level.levelgen.structure.pools.JigsawJunction;
+import net.minecraft.world.level.levelgen.synth.PerlinNoise;
+import net.minecraft.world.level.levelgen.synth.SmearedPerlinNoise;
 import org.jspecify.annotations.Nullable;
 import org.lwjgl.system.MemoryUtil;
 import org.teavm.jso.JSBody;
@@ -34,16 +36,27 @@ public final class WebSimdKernels {
 
 	private static final int FLOAT_EXACT_INT_MAX = 16_777_216;
 	private static final int BEARD_KERNEL_FLOATS = 13_824;
+	private static final int PERLIN_PERM_SLOTS = 32;
+	private static final int LZ4_HASH_TABLE_BYTES = 4096 * 4;
 
 	private static int simdState;
+	private static int perlinState;
+	private static int lz4State;
 	private static int bigIntState;
 	private static boolean worldgenInstalled;
 	private static boolean clientInstalled;
 	private static long wasmStackPtr;
 
-	private static long noisePermPtr;
-	private static long noiseOutPtr;
-	private static int noiseOutCap;
+	private static long perlinPermArenaPtr;
+	private static final byte[][] perlinPermKeys = new byte[PERLIN_PERM_SLOTS][];
+	private static long perlinOutPtr;
+	private static int perlinOutCap;
+
+	private static long lz4HashTablePtr;
+	private static long lz4SrcPtr;
+	private static int lz4SrcCap;
+	private static long lz4DstPtr;
+	private static int lz4DstCap;
 
 	private static long aquiferCellPtr;
 	private static int aquiferCellCap;
@@ -81,6 +94,7 @@ public final class WebSimdKernels {
 	private WebSimdKernels() {
 	}
 
+	@SuppressWarnings("deprecation")
 	public static void install() {
 		if (worldgenInstalled) {
 			return;
@@ -95,10 +109,12 @@ public final class WebSimdKernels {
 			System.out.println("[26.3-simd] worldgen SIMD unavailable; using vanilla Java fallback");
 			return;
 		}
+		PerlinNoise.simdVolumeHook = WebSimdKernels::perlinAddToVolume;
+		SmearedPerlinNoise.simdSmearedVolumeHook = WebSimdKernels::smearedPerlinAddToVolume;
 		Aquifer.SimdHooks.voronoiHook = WebSimdKernels::aquiferVoronoiBatch;
 		Beardifier.simdVolumeHook = WebSimdKernels::beardifierVolume;
 		BiomeManager.simdFiddleBatchHook = WebSimdKernels::biomeFiddleBatch;
-		System.out.println("[26.3-simd] worldgen SIMD kernels installed (Aquifer, Beardifier, BiomeManager)");
+		System.out.println("[26.3-simd] worldgen SIMD kernels installed (PerlinNoise, SmearedPerlinNoise, Aquifer, Beardifier, BiomeManager)");
 	}
 
 	public static void installClient() {
@@ -111,6 +127,7 @@ public final class WebSimdKernels {
 			return;
 		}
 		Web263Culling.simdCullHook = WebSimdKernels::cullAabbsFrustumFog;
+		Web263Culling.simdSortHook = WebSimdKernels::createDistanceSorting;
 		System.out.println("[26.3-simd] client SIMD kernels installed (Fog/Frustum Cull, Translucent Sort)");
 	}
 
@@ -137,7 +154,37 @@ public final class WebSimdKernels {
 
 	public static void resetProbe() {
 		simdState = 0;
+		perlinState = 0;
+		lz4State = 0;
 		bigIntState = 0;
+	}
+
+	private static boolean perlinReady() {
+		int p = perlinState;
+		if (p != 0) {
+			return p > 0;
+		}
+		if (!ready()) {
+			perlinState = -1;
+			return false;
+		}
+		int avail = hasPerlinJs();
+		perlinState = avail != 0 ? 1 : -1;
+		return avail != 0;
+	}
+
+	private static boolean lz4Ready() {
+		int l = lz4State;
+		if (l != 0) {
+			return l > 0;
+		}
+		if (!ready()) {
+			lz4State = -1;
+			return false;
+		}
+		int avail = hasLz4Js();
+		lz4State = avail != 0 ? 1 : -1;
+		return avail != 0;
 	}
 
 	private static boolean hasBigInt() {
@@ -166,90 +213,253 @@ public final class WebSimdKernels {
 		return cap;
 	}
 
-	// ---- Kernel 1: simd_improved_noise_batch ----
+	private static void copyBytesInFast(final byte[] src, final int srcOff, final long dstPtr, final int len) {
+		int i = 0;
+		int limit = len & ~3;
+		long p = dstPtr;
+		while (i < limit) {
+			int idx = srcOff + i;
+			int word = (src[idx] & 0xFF)
+				| ((src[idx + 1] & 0xFF) << 8)
+				| ((src[idx + 2] & 0xFF) << 16)
+				| ((src[idx + 3] & 0xFF) << 24);
+			MemoryUtil.memPutInt(p, word);
+			p += 4L;
+			i += 4;
+		}
+		while (i < len) {
+			MemoryUtil.memPutByte(p, src[srcOff + i]);
+			p += 1L;
+			i++;
+		}
+	}
 
-	public static boolean improvedNoiseBatch(
-		final byte[] perm,
-		final double xo, final double yo, final double zo,
-		final double x0, final double y0, final double z0,
-		final double dx, final double dy, final double dz,
-		final int nx, final int ny, final int nz,
-		final double freq, final double amp,
-		final float[] out, final boolean accumulate
+	private static void copyBytesOutFast(final long srcPtr, final byte[] dst, final int dstOff, final int len) {
+		int i = 0;
+		int limit = len & ~3;
+		long p = srcPtr;
+		while (i < limit) {
+			int word = MemoryUtil.memGetInt(p);
+			int idx = dstOff + i;
+			dst[idx] = (byte) word;
+			dst[idx + 1] = (byte) (word >>> 8);
+			dst[idx + 2] = (byte) (word >>> 16);
+			dst[idx + 3] = (byte) (word >>> 24);
+			p += 4L;
+			i += 4;
+		}
+		while (i < len) {
+			dst[dstOff + i] = MemoryUtil.memGetByte(p);
+			p += 1L;
+			i++;
+		}
+	}
+
+	private static long resolvePerlinPermPtr(final byte[] perms) {
+		if (perlinPermArenaPtr == MemoryUtil.NULL) {
+			perlinPermArenaPtr = MemoryUtil.nmemAlloc((long) PERLIN_PERM_SLOTS * 256L);
+		}
+		int slot = System.identityHashCode(perms) & (PERLIN_PERM_SLOTS - 1);
+		long ptr = perlinPermArenaPtr + ((long) slot << 8);
+		if (perlinPermKeys[slot] != perms) {
+			copyBytesInFast(perms, 0, ptr, 256);
+			perlinPermKeys[slot] = perms;
+		}
+		return ptr;
+	}
+
+	private static void ensurePerlinOut(final int total) {
+		if (perlinOutPtr == MemoryUtil.NULL || perlinOutCap < total) {
+			if (perlinOutPtr != MemoryUtil.NULL) {
+				MemoryUtil.nmemFree(perlinOutPtr);
+			}
+			int cap = growCap(perlinOutCap, total, 1024);
+			perlinOutPtr = MemoryUtil.nmemAlloc((long) cap * 4L);
+			perlinOutCap = cap;
+		}
+	}
+
+	// ---- Kernels 8 & 9: simd_perlin_add_to_volume & simd_smeared_perlin_add_to_volume ----
+
+	public static boolean perlinAddToVolume(
+		final byte[] perms,
+		final double offsetX, final double offsetY, final double offsetZ,
+		final DensityBuffer buffer,
+		final DensityVolume volume,
+		final double xzScale, final double yScale,
+		final float amplitude
 	) {
-		if (!MemoryUtil.LINEAR || !ready() || perm == null || perm.length < 256 || out == null) {
+		if (!MemoryUtil.LINEAR || !perlinReady() || perms == null || perms.length < 256 || buffer == null || volume == null) {
 			return false;
 		}
+		int nx = volume.sizeX();
+		int ny = volume.sizeY();
+		int nz = volume.sizeZ();
 		if (nx <= 0 || ny <= 0 || nz <= 0) {
 			return true;
 		}
 		long totalLong = (long) nx * (long) ny * (long) nz;
-		if (totalLong < MIN_BATCH_SIZE || totalLong > Integer.MAX_VALUE || out.length < (int) totalLong) {
+		if (totalLong < MIN_BATCH_SIZE || totalLong > Integer.MAX_VALUE || (int) totalLong > buffer.size()) {
 			return false;
 		}
 		int total = (int) totalLong;
-		if (noisePermPtr == MemoryUtil.NULL) {
-			noisePermPtr = MemoryUtil.nmemAlloc(256L);
-		}
-		if (noiseOutPtr == MemoryUtil.NULL || noiseOutCap < total) {
-			if (noiseOutPtr != MemoryUtil.NULL) {
-				MemoryUtil.nmemFree(noiseOutPtr);
-			}
-			int cap = growCap(noiseOutCap, total, 1024);
-			noiseOutPtr = MemoryUtil.nmemAlloc((long) cap * 4L);
-			noiseOutCap = cap;
-		}
-		MemoryUtil.copyIn(perm, 0, noisePermPtr, 256);
-		if (accumulate) {
-			long p = noiseOutPtr;
-			for (int i = 0; i < total; i++) {
-				MemoryUtil.memPutFloat(p, out[i]);
-				p += 4L;
-			}
-		}
-		jsImprovedNoiseBatch(
-			(int) noisePermPtr,
-			xo, yo, zo,
-			x0, y0, z0,
-			dx, dy, dz,
+		ensurePerlinOut(total);
+		long permPtr = resolvePerlinPermPtr(perms);
+		jsPerlinAddToVolume(
+			(int) permPtr,
+			offsetX, offsetY, offsetZ,
+			volume.minBlockX(), volume.minBlockY(), volume.minBlockZ(),
+			volume.stepBlockX(), volume.stepBlockY(), volume.stepBlockZ(),
 			nx, ny, nz,
-			freq, amp,
-			(int) noiseOutPtr,
-			accumulate ? 1 : 0
+			xzScale, yScale,
+			amplitude,
+			(int) perlinOutPtr,
+			0
 		);
-		long p = noiseOutPtr;
+		long op = perlinOutPtr;
 		for (int i = 0; i < total; i++) {
-			out[i] = MemoryUtil.memGetFloat(p);
-			p += 4L;
+			buffer.addTo(i, MemoryUtil.memGetFloat(op));
+			op += 4L;
 		}
 		return true;
 	}
 
-	public static boolean improvedNoiseBatchLinear(
-		final long permPtr,
-		final double xo, final double yo, final double zo,
-		final double x0, final double y0, final double z0,
-		final double dx, final double dy, final double dz,
-		final int nx, final int ny, final int nz,
-		final double freq, final double amp,
-		final long outPtr, final boolean accumulate
+	public static boolean smearedPerlinAddToVolume(
+		final byte[] perms,
+		final double offsetX, final double offsetY, final double offsetZ,
+		final double fudgeYScale,
+		final DensityBuffer buffer,
+		final DensityVolume volume,
+		final double xzScale, final double yScale,
+		final float amplitude
 	) {
-		if (!MemoryUtil.LINEAR || !ready() || permPtr == MemoryUtil.NULL || outPtr == MemoryUtil.NULL) {
+		if (!MemoryUtil.LINEAR || !perlinReady() || perms == null || perms.length < 256 || buffer == null || volume == null) {
 			return false;
 		}
+		int nx = volume.sizeX();
+		int ny = volume.sizeY();
+		int nz = volume.sizeZ();
 		if (nx <= 0 || ny <= 0 || nz <= 0) {
 			return true;
 		}
-		jsImprovedNoiseBatch(
+		long totalLong = (long) nx * (long) ny * (long) nz;
+		if (totalLong < MIN_BATCH_SIZE || totalLong > Integer.MAX_VALUE || (int) totalLong > buffer.size()) {
+			return false;
+		}
+		int total = (int) totalLong;
+		ensurePerlinOut(total);
+		long permPtr = resolvePerlinPermPtr(perms);
+		jsSmearedPerlinAddToVolume(
 			(int) permPtr,
-			xo, yo, zo,
-			x0, y0, z0,
-			dx, dy, dz,
+			offsetX, offsetY, offsetZ,
+			fudgeYScale,
+			volume.minBlockX(), volume.minBlockY(), volume.minBlockZ(),
+			volume.stepBlockX(), volume.stepBlockY(), volume.stepBlockZ(),
 			nx, ny, nz,
-			freq, amp,
-			(int) outPtr,
-			accumulate ? 1 : 0
+			xzScale, yScale,
+			amplitude,
+			(int) perlinOutPtr,
+			0
 		);
+		long op = perlinOutPtr;
+		for (int i = 0; i < total; i++) {
+			buffer.addTo(i, MemoryUtil.memGetFloat(op));
+			op += 4L;
+		}
+		return true;
+	}
+
+	// ---- Kernels 10, 11, 12: WASM XXHash32 + LZ4 Block Codec ----
+
+	private static void ensureLz4Buffers(final int srcNeeded, final int dstNeeded) {
+		if (lz4HashTablePtr == MemoryUtil.NULL) {
+			lz4HashTablePtr = MemoryUtil.nmemAlloc((long) LZ4_HASH_TABLE_BYTES);
+		}
+		if (srcNeeded > 0 && (lz4SrcPtr == MemoryUtil.NULL || lz4SrcCap < srcNeeded)) {
+			if (lz4SrcPtr != MemoryUtil.NULL) {
+				MemoryUtil.nmemFree(lz4SrcPtr);
+			}
+			int cap = growCap(lz4SrcCap, srcNeeded, 65_536);
+			lz4SrcPtr = MemoryUtil.nmemAlloc(align16((long) cap));
+			lz4SrcCap = cap;
+		}
+		if (dstNeeded > 0 && (lz4DstPtr == MemoryUtil.NULL || lz4DstCap < dstNeeded)) {
+			if (lz4DstPtr != MemoryUtil.NULL) {
+				MemoryUtil.nmemFree(lz4DstPtr);
+			}
+			int cap = growCap(lz4DstCap, dstNeeded, 65_536);
+			lz4DstPtr = MemoryUtil.nmemAlloc(align16((long) cap));
+			lz4DstCap = cap;
+		}
+	}
+
+	/**
+	 * Compresses {@code src[srcOff..srcOff+srcLen)} into {@code dst[dstOff..dstOff+dstCap)}
+	 * and writes the full 32-bit XXHash32 of {@code src} into {@code hashOut[0]}.
+	 * Returns {@link Integer#MIN_VALUE} when WASM LZ4 is unavailable so the caller can fall back to Java.
+	 */
+	public static int lz4CompressBlockWithHash(
+		final byte[] src, final int srcOff, final int srcLen,
+		final byte[] dst, final int dstOff, final int dstCap,
+		final int seed, final int[] hashOut
+	) {
+		if (!MemoryUtil.LINEAR || !lz4Ready()) {
+			return Integer.MIN_VALUE;
+		}
+		ensureLz4Buffers(srcLen, Math.max(dstCap, 16));
+		if (srcLen > 0) {
+			copyBytesInFast(src, srcOff, lz4SrcPtr, srcLen);
+		}
+		hashOut[0] = jsXxHash32((int) lz4SrcPtr, srcLen, seed);
+		if (dstCap <= 0 || srcLen <= 0) {
+			return 0;
+		}
+		int compLen = jsLz4CompressBlock((int) lz4SrcPtr, srcLen, (int) lz4DstPtr, dstCap, (int) lz4HashTablePtr);
+		if (compLen > 0) {
+			copyBytesOutFast(lz4DstPtr, dst, dstOff, compLen);
+		}
+		return compLen;
+	}
+
+	/**
+	 * Decompresses {@code src[srcOff..srcOff+srcLen)} into {@code dst[dstOff..dstOff+expectedLen)}
+	 * and writes the full 32-bit XXHash32 of the decompressed output into {@code hashOut[0]}.
+	 * Returns {@link Integer#MIN_VALUE} when WASM LZ4 is unavailable, {@code -1} on corrupt input,
+	 * or {@code expectedLen} on success.
+	 */
+	public static int lz4DecompressBlockWithHash(
+		final byte[] src, final int srcOff, final int srcLen,
+		final byte[] dst, final int dstOff, final int expectedLen,
+		final int seed, final int[] hashOut
+	) {
+		if (!MemoryUtil.LINEAR || !lz4Ready()) {
+			return Integer.MIN_VALUE;
+		}
+		ensureLz4Buffers(srcLen, expectedLen);
+		if (srcLen > 0) {
+			copyBytesInFast(src, srcOff, lz4SrcPtr, srcLen);
+		}
+		int decLen = jsLz4DecompressBlock((int) lz4SrcPtr, srcLen, (int) lz4DstPtr, expectedLen);
+		if (decLen != expectedLen) {
+			return -1;
+		}
+		hashOut[0] = jsXxHash32((int) lz4DstPtr, expectedLen, seed);
+		if (expectedLen > 0) {
+			copyBytesOutFast(lz4DstPtr, dst, dstOff, expectedLen);
+		}
+		return decLen;
+	}
+
+	public static boolean xxHash32(
+		final byte[] src, final int srcOff, final int len,
+		final int seed, final int[] hashOut
+	) {
+		if (!MemoryUtil.LINEAR || !lz4Ready() || len < 256) {
+			return false;
+		}
+		ensureLz4Buffers(len, 0);
+		copyBytesInFast(src, srcOff, lz4SrcPtr, len);
+		hashOut[0] = jsXxHash32((int) lz4SrcPtr, len, seed);
 		return true;
 	}
 
@@ -567,23 +777,6 @@ public final class WebSimdKernels {
 			outQuartXyz[i] = MemoryUtil.memGetInt(op);
 			op += 4L;
 		}
-		return true;
-	}
-
-	public static boolean biomeFiddleBatchLinear(
-		final long seed,
-		final long coordsPtr,
-		final int count,
-		final long outQuartPtr
-	) {
-		if (!MemoryUtil.LINEAR || !ready() || !hasBigInt()
-			|| coordsPtr == MemoryUtil.NULL || outQuartPtr == MemoryUtil.NULL) {
-			return false;
-		}
-		if (count <= 0) {
-			return true;
-		}
-		jsBiomeFiddleBatch((int) seed, (int) (seed >>> 32), (int) coordsPtr, count, (int) outQuartPtr);
 		return true;
 	}
 
@@ -1019,19 +1212,60 @@ public final class WebSimdKernels {
 	@JSBody(script = "return typeof BigInt === 'function' ? 1 : 0;")
 	private static native int hasBigIntJs();
 
+	@JSBody(script = "var G = typeof globalThis !== 'undefined' ? globalThis : self; var S = G && (G.__mcWebSimd || G.__twitSimd); return (S && S.exports && typeof S.exports.simd_perlin_add_to_volume === 'function' && typeof S.exports.simd_smeared_perlin_add_to_volume === 'function') ? 1 : 0;")
+	private static native int hasPerlinJs();
+
+	@JSBody(script = "var G = typeof globalThis !== 'undefined' ? globalThis : self; var S = G && (G.__mcWebSimd || G.__twitSimd); return (S && S.exports && typeof S.exports.wasm_xxhash32 === 'function' && typeof S.exports.wasm_lz4_compress_block === 'function' && typeof S.exports.wasm_lz4_decompress_block === 'function') ? 1 : 0;")
+	private static native int hasLz4Js();
+
 	@JSBody(
-		params = {"permPtr", "xo", "yo", "zo", "x0", "y0", "z0", "dx", "dy", "dz", "nx", "ny", "nz", "freq", "amp", "outPtr", "accumulate"},
-		script = "var G = typeof globalThis !== 'undefined' ? globalThis : self; var S = G.__mcWebSimd || G.__twitSimd; S.exports.simd_improved_noise_batch(permPtr >>> 0, xo, yo, zo, x0, y0, z0, dx, dy, dz, nx | 0, ny | 0, nz | 0, freq, amp, outPtr >>> 0, accumulate | 0);"
+		params = {"permPtr", "offsetX", "offsetY", "offsetZ", "minX", "minY", "minZ", "stepX", "stepY", "stepZ", "nx", "ny", "nz", "xzScale", "yScale", "amplitude", "outPtr", "accumulate"},
+		script = "var G = typeof globalThis !== 'undefined' ? globalThis : self; var S = G.__mcWebSimd || G.__twitSimd; S.exports.simd_perlin_add_to_volume(permPtr >>> 0, offsetX, offsetY, offsetZ, minX | 0, minY | 0, minZ | 0, stepX | 0, stepY | 0, stepZ | 0, nx | 0, ny | 0, nz | 0, xzScale, yScale, amplitude, outPtr >>> 0, accumulate | 0);"
 	)
-	private static native void jsImprovedNoiseBatch(
+	private static native void jsPerlinAddToVolume(
 		int permPtr,
-		double xo, double yo, double zo,
-		double x0, double y0, double z0,
-		double dx, double dy, double dz,
+		double offsetX, double offsetY, double offsetZ,
+		int minX, int minY, int minZ,
+		int stepX, int stepY, int stepZ,
 		int nx, int ny, int nz,
-		double freq, double amp,
+		double xzScale, double yScale,
+		float amplitude,
 		int outPtr, int accumulate
 	);
+
+	@JSBody(
+		params = {"permPtr", "offsetX", "offsetY", "offsetZ", "fudgeYScale", "minX", "minY", "minZ", "stepX", "stepY", "stepZ", "nx", "ny", "nz", "xzScale", "yScale", "amplitude", "outPtr", "accumulate"},
+		script = "var G = typeof globalThis !== 'undefined' ? globalThis : self; var S = G.__mcWebSimd || G.__twitSimd; S.exports.simd_smeared_perlin_add_to_volume(permPtr >>> 0, offsetX, offsetY, offsetZ, fudgeYScale, minX | 0, minY | 0, minZ | 0, stepX | 0, stepY | 0, stepZ | 0, nx | 0, ny | 0, nz | 0, xzScale, yScale, amplitude, outPtr >>> 0, accumulate | 0);"
+	)
+	private static native void jsSmearedPerlinAddToVolume(
+		int permPtr,
+		double offsetX, double offsetY, double offsetZ,
+		double fudgeYScale,
+		int minX, int minY, int minZ,
+		int stepX, int stepY, int stepZ,
+		int nx, int ny, int nz,
+		double xzScale, double yScale,
+		float amplitude,
+		int outPtr, int accumulate
+	);
+
+	@JSBody(
+		params = {"srcPtr", "len", "seed"},
+		script = "var G = typeof globalThis !== 'undefined' ? globalThis : self; var S = G.__mcWebSimd || G.__twitSimd; return S.exports.wasm_xxhash32(srcPtr >>> 0, len | 0, seed >>> 0) | 0;"
+	)
+	private static native int jsXxHash32(int srcPtr, int len, int seed);
+
+	@JSBody(
+		params = {"srcPtr", "srcLen", "dstPtr", "dstCap", "hashPtr"},
+		script = "var G = typeof globalThis !== 'undefined' ? globalThis : self; var S = G.__mcWebSimd || G.__twitSimd; return S.exports.wasm_lz4_compress_block(srcPtr >>> 0, srcLen | 0, dstPtr >>> 0, dstCap | 0, hashPtr >>> 0) | 0;"
+	)
+	private static native int jsLz4CompressBlock(int srcPtr, int srcLen, int dstPtr, int dstCap, int hashPtr);
+
+	@JSBody(
+		params = {"srcPtr", "srcLen", "dstPtr", "dstCap"},
+		script = "var G = typeof globalThis !== 'undefined' ? globalThis : self; var S = G.__mcWebSimd || G.__twitSimd; return S.exports.wasm_lz4_decompress_block(srcPtr >>> 0, srcLen | 0, dstPtr >>> 0, dstCap | 0) | 0;"
+	)
+	private static native int jsLz4DecompressBlock(int srcPtr, int srcLen, int dstPtr, int dstCap);
 
 	@JSBody(
 		params = {"cellPtr", "cellCount", "queryPtr", "queryCount", "outIdxPtr", "outDistPtr"},

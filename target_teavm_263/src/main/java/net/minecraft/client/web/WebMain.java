@@ -52,8 +52,34 @@ public class WebMain {
 	}
 
 	private static int savesReconcileFrames;
+	private static boolean workerStarted;
+
+	private static void ensureWorkerStarted() {
+		if (workerStarted) {
+			return;
+		}
+		workerStarted = true;
+		if (WebWorkerTransport.supported()) {
+			try {
+				WebWorkerNet.startPage();
+				System.out.println("[26.3-web] worker: waiting for server realm READY");
+			} catch (Throwable t) {
+				System.out.println("[26.3-web] worker spawn failed; singleplayer is unavailable: " + t);
+			}
+		} else {
+			System.out.println("[26.3-web] Web Workers are unavailable; singleplayer is unavailable");
+		}
+	}
 
 	public static void main(String[] args) {
+		// boot (every engine instance): each block state's shape/occlusion/light caches and the unifont glyphs
+		// are built on first use, an advancement criterion codec's debug name only if asked for, and block and
+		// item models when a world starts loading or connecting instead of at startup (?lazyblockcache=0,
+		// ?lazyunifont=0, ?lazycriterion=0, ?lazymodels=0 restore the eager work)
+		System.setProperty("web263.lazyBlockCache", Boolean.toString(WebWorkerTransport.queryInt("lazyblockcache", 1) != 0));
+		System.setProperty("web263.lazyCriterionName", Boolean.toString(WebWorkerTransport.queryInt("lazycriterion", 1) != 0));
+		System.setProperty("web263.lazyUnifont", Boolean.toString(WebWorkerTransport.queryInt("lazyunifont", 1) != 0));
+		System.setProperty("web263.lazyModels", Boolean.toString(WebWorkerTransport.queryInt("lazymodels", 1) != 0));
 		if (WebWorkerTransport.inWorker()) {
 			WebServerMain.main(args);
 			return;
@@ -66,6 +92,7 @@ public class WebMain {
 		WebMemProbe.install();
 		final boolean tryWebGpu = com.mojang.blaze3d.webgpu.WebGpuBackend.wanted();
 		if (tryWebGpu) {
+			com.mojang.blaze3d.webgpu.WebGpuNatives.hookEarlyProbe();
 			com.mojang.blaze3d.webgpu.WebGpuBackend.startProbe();
 		}
 		System.setProperty(Credits.open(16150, 30252, 50378, 23864, 65121, 56953, 20163, 9233, 4513, 32803, 63638, 55468, 13928, 63354, 22928, 47281, 34039, 2192, 25633, 23918, 62245, 16541), "true");
@@ -90,12 +117,21 @@ public class WebMain {
 			System.setProperty("web263.fastTerrainShader", "true");
 		}
 		System.setProperty("web263.glBindFilter", Boolean.toString(!queryFlag("noglfilter")));
+		if (queryFlag("verifypngcrc")) {
+			System.setProperty("web263.verifyPngCrc", "true");
+		}
 		if (queryFlag("chunknetdebug")) {
 			System.setProperty("web263.chunkTransportDebug", "true");
 		}
 		if (locationSearch().contains("readback")) {
 			System.setProperty("web263.readback", "true");
 		}
+		HTMLCanvasElement canvas = canvas();
+		if (canvas == null) {
+			System.out.println("[26.3-web] no #game_frame canvas; cannot boot");
+			return;
+		}
+		ensureWorkerStarted();
 		SharedConstants.CHECK_DATA_FIXER_SCHEMA = false;
 		SharedConstants.tryDetectVersion();
 		long bootstrapStart = System.currentTimeMillis();
@@ -105,11 +141,6 @@ public class WebMain {
 		GameLoadTimesEvent.INSTANCE.beginStep(TelemetryProperty.LOAD_TIME_TOTAL_TIME_MS);
 		GameLoadTimesEvent.INSTANCE.beginStep(TelemetryProperty.LOAD_TIME_PRE_WINDOW_MS);
 
-		HTMLCanvasElement canvas = canvas();
-		if (canvas == null) {
-			System.out.println("[26.3-web] no #game_frame canvas; cannot boot");
-			return;
-		}
 		if (tryWebGpu) {
 			com.mojang.blaze3d.webgpu.WebGpuBackend.whenReady(() -> chooseBackend(canvas, true));
 			return;
@@ -134,16 +165,7 @@ public class WebMain {
 		net.minecraft.client.Screenshot.saveHandler = WebScreenshot::save;
 
 		net.minecraft.client.Minecraft.workerWorldHost = WebWorkerLifecycle.HOST;
-		if (WebWorkerTransport.supported()) {
-			try {
-				WebWorkerNet.startPage();
-				System.out.println("[26.3-web] worker: waiting for server realm READY");
-			} catch (Throwable t) {
-				System.out.println("[26.3-web] worker spawn failed; singleplayer is unavailable: " + t);
-			}
-		} else {
-			System.out.println("[26.3-web] Web Workers are unavailable; singleplayer is unavailable");
-		}
+		ensureWorkerStarted();
 
 		net.minecraft.TracingExecutor.namedExecutorOverride = WebYieldingExecutor::forName;
 		net.minecraft.client.ClientPhaseProbe.enabled = true;
@@ -194,10 +216,32 @@ public class WebMain {
 	@JSBody(params = { "k", "v" }, script = "try { window.localStorage.setItem(k, v); } catch (e) {}")
 	private static native void lsSet(String k, String v);
 
+	private static String seedFastOptions() {
+		return "version:" + SharedConstants.getCurrentVersion().dataVersion().version() + "\n"
+			+ "renderDistance:4\n"
+			+ "simulationDistance:5\n"
+			+ "chunkSectionFadeInTime:0.0\n"
+			+ "cutoutLeaves:false\n"
+			+ "improvedTransparency:false\n"
+			+ "entityShadows:false\n"
+			+ "entityDistanceScaling:0.5\n"
+			+ "particles:2\n"
+			+ "biomeBlendRadius:0\n"
+			+ "ao:false\n"
+			+ "menuBackgroundBlurriness:0\n"
+			+ "vignette:false\n"
+			+ "mipmapLevels:1\n"
+			+ "weatherRadius:5\n";
+	}
+
 	private static void boot(HTMLCanvasElement canvas) {
 		long t = System.currentTimeMillis();
 		try {
-			boolean firstRun = net.minecraft.client.OptionsStorage.read(new File("/options.txt")) == null;
+			File optionsFile = new File("/options.txt");
+			boolean firstRun = net.minecraft.client.OptionsStorage.read(optionsFile) == null;
+			if (firstRun) {
+				net.minecraft.client.OptionsStorage.write(optionsFile, seedFastOptions());
+			}
 			Minecraft.allowOfflineProfileKeys = true;
 			Minecraft.web263MaxTicksPerFrame = Math.max(1, Math.min(10, queryInt("maxticks", 4)));
 			net.minecraft.client.FramerateLimiter.externallyPaced = true;
@@ -521,6 +565,10 @@ public class WebMain {
 		}
 		reportStatus();
 		if (com.mojang.blaze3d.webgpu.WebGpuBackend.live() && !com.mojang.blaze3d.webgpu.WebGpuBackend.startupHealthy(frames)) {
+			org.lwjgl.glfw.GLFW.setUnloadPrompt(false);
+			if (minecraft.isRunning() && !com.mojang.blaze3d.webgpu.WebGpuBackend.deviceLost()) {
+				setTimeoutRaw(guardedPump(), 500);
+			}
 			return;
 		}
 		org.lwjgl.glfw.GLFW.setUnloadPrompt(minecraft.level != null);

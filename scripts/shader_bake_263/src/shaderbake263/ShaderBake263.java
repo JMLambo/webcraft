@@ -16,14 +16,15 @@ import java.io.File;
 import java.io.IOException;
 import java.lang.reflect.Field;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.IntBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -35,7 +36,7 @@ import org.lwjgl.system.MemoryUtil;
 
 public final class ShaderBake263 {
 	public static final int MAGIC = 0x4D435342;
-	public static final int VERSION = 1;
+	public static final int VERSION = 2;
 	static final int MAX_DECORATION = 47;
 
 	private ShaderBake263() {
@@ -66,9 +67,8 @@ public final class ShaderBake263 {
 		boolean drawParams = info.features().shaderDrawParameters();
 		GlPipelineRecompiler recompiler = new GlPipelineRecompiler(null, drawParams);
 
-		List<byte[]> blobs = new ArrayList<>();
-		Map<String, Integer> blobByContent = new LinkedHashMap<>();
-		Map<String, Integer> spvTable = new TreeMap<>();
+		Map<Long, byte[]> spvByHash = new HashMap<>();
+		Map<String, Long> spvTable = new TreeMap<>();
 		Map<String, byte[]> reflTable = new TreeMap<>();
 		Map<String, ReflectionData> reflData = new TreeMap<>();
 		Map<String, String> glslTable = new TreeMap<>();
@@ -86,18 +86,16 @@ public final class ShaderBake263 {
 				stages = null;
 			}
 			for (RecordingGlslCompiler.Call call : recorder.calls) {
-				String content = hex(fnv1a64(call.spv())) + ":" + call.spv().length;
-				Integer blob = blobByContent.get(content);
-				if (blob == null) {
-					blob = blobs.size();
-					blobs.add(call.spv());
-					blobByContent.put(content, blob);
+				long origHash = fnv1a64(call.spv());
+				byte[] prevBytes = spvByHash.putIfAbsent(origHash, call.spv());
+				if (prevBytes != null && !Arrays.equals(prevBytes, call.spv())) {
+					throw new IllegalStateException("FNV-1a64 hash collision for " + call.key());
 				}
-				Integer prev = spvTable.putIfAbsent(call.key(), blob);
-				if (prev != null && !Arrays.equals(blobs.get(prev), call.spv())) {
+				Long prev = spvTable.putIfAbsent(call.key(), origHash);
+				if (prev != null && prev.longValue() != origHash) {
 					throw new IllegalStateException("non-deterministic compile for " + call.key());
 				}
-				String mk = moduleKey(fnv1a64(call.spv()), call.type());
+				String mk = moduleKey(origHash, call.type());
 				if (!reflTable.containsKey(mk)) {
 					ReflectionData rd = reflect(call.spv(), call.type());
 					reflData.put(mk, rd);
@@ -114,11 +112,14 @@ public final class ShaderBake263 {
 				RecordingGlslCompiler.Call call = recorder.calls.get(i);
 				ShaderType type = ShaderType.valueOf(st.type());
 				if (type != call.type()) throw new IllegalStateException("stage order mismatch " + entry.getKey());
-				ReflectionData rd = reflData.get(moduleKey(fnv1a64(call.spv()), type));
+				long origHash = fnv1a64(call.spv());
+				ReflectionData rd = reflData.get(moduleKey(origHash, type));
 				checkOnlyPatchableWordsDiffer(entry.getKey(), call.spv(), st.finalSpv(), rd.patchableWords);
-				String mk = moduleKey(fnv1a64(st.finalSpv()), type);
+				IntBuffer finalWords = ByteBuffer.wrap(st.finalSpv()).order(ByteOrder.LITTLE_ENDIAN).asIntBuffer();
+				long finalStateHash = rd.stateHash(origHash, finalWords);
+				String mk = moduleKey(finalStateHash, type);
 				String prev = glslTable.putIfAbsent(mk, st.glsl());
-				if (prev != null && !prev.equals(st.glsl())) throw new IllegalStateException("GLSL differs for same SPIR-V: " + entry.getKey());
+				if (prev != null && !prev.equals(st.glsl())) throw new IllegalStateException("GLSL differs for same state key: " + entry.getKey());
 			}
 			ok++;
 		}
@@ -130,15 +131,10 @@ public final class ShaderBake263 {
 		out.writeInt((info.isZZeroToOne() ? 1 : 0) | (info.features().shaderDrawParameters() ? 2 : 0)
 			| (info.hintsAndWorkarounds().isExplicitDepthRequired() ? 4 : 0) | (drawParams ? 8 : 0));
 		out.writeInt(pipelines.size());
-		out.writeInt(blobs.size());
-		for (byte[] b : blobs) {
-			out.writeInt(b.length);
-			out.write(b);
-		}
 		out.writeInt(spvTable.size());
-		for (Map.Entry<String, Integer> e : spvTable.entrySet()) {
+		for (Map.Entry<String, Long> e : spvTable.entrySet()) {
 			writeStr(out, e.getKey());
-			out.writeInt(e.getValue());
+			out.writeLong(e.getValue());
 		}
 		out.writeInt(reflTable.size());
 		for (Map.Entry<String, byte[]> e : reflTable.entrySet()) {
@@ -155,10 +151,10 @@ public final class ShaderBake263 {
 		Files.write(output, bos.toByteArray());
 
 		System.out.println("[bake] pipelines: " + pipelines.size() + " (ok " + ok + ", failed " + failed.size() + ")");
-		System.out.println("[bake] SPV entries: " + spvTable.size() + " (" + blobs.size() + " distinct blobs)");
+		System.out.println("[bake] SPV entries: " + spvTable.size() + " (" + spvByHash.size() + " distinct modules, SPIR-V stripped)");
 		System.out.println("[bake] reflection entries: " + reflTable.size());
 		System.out.println("[bake] GLSL entries: " + glslTable.size());
-		System.out.println("[bake] wrote " + output + " (" + bos.size() + " bytes)");
+		System.out.println("[bake] wrote " + output + " (" + bos.size() + " bytes, v" + VERSION + ")");
 		for (String f : failed) System.out.println("[bake] FAILED: " + f);
 		System.exit(0);
 	}
@@ -225,6 +221,57 @@ public final class ShaderBake263 {
 	static final class ReflectionData {
 		byte[] serialized;
 		final Set<Integer> patchableWords = new HashSet<>();
+		int[] inputOffsets;
+		int[] outputOffsets;
+		int[] descSetOffsets;
+		int[] descBindOffsets;
+
+		long stateHash(long originalHash, IntBuffer finalWords) {
+			int[] inLocs = new int[this.inputOffsets.length];
+			for (int i = 0; i < inLocs.length; i++) inLocs[i] = finalWords.get(this.inputOffsets[i]);
+			int[] outLocs = new int[this.outputOffsets.length];
+			for (int i = 0; i < outLocs.length; i++) outLocs[i] = finalWords.get(this.outputOffsets[i]);
+			int[] dSets = new int[this.descSetOffsets.length];
+			int[] dBinds = new int[this.descBindOffsets.length];
+			for (int i = 0; i < dSets.length; i++) {
+				dSets[i] = finalWords.get(this.descSetOffsets[i]);
+				dBinds[i] = finalWords.get(this.descBindOffsets[i]);
+			}
+			return ShaderBake263.stateHash(originalHash, inLocs, outLocs, dSets, dBinds);
+		}
+	}
+
+	public static long stateHash(long originalHash, int[] inputLocations, int[] outputLocations, int[] descSets, int[] descBindings) {
+		long h = 0xcbf29ce484222325L;
+		h = fnv1a64Long(h, originalHash);
+		h = fnv1a64Int(h, inputLocations.length);
+		for (int v : inputLocations) h = fnv1a64Int(h, v);
+		h = fnv1a64Int(h, outputLocations.length);
+		for (int v : outputLocations) h = fnv1a64Int(h, v);
+		h = fnv1a64Int(h, descSets.length);
+		for (int i = 0; i < descSets.length; i++) {
+			h = fnv1a64Int(h, descSets[i]);
+			h = fnv1a64Int(h, descBindings[i]);
+		}
+		return h;
+	}
+
+	private static long fnv1a64Int(long h, int v) {
+		h ^= v & 0xFF;
+		h *= 0x100000001b3L;
+		h ^= (v >>> 8) & 0xFF;
+		h *= 0x100000001b3L;
+		h ^= (v >>> 16) & 0xFF;
+		h *= 0x100000001b3L;
+		h ^= (v >>> 24) & 0xFF;
+		h *= 0x100000001b3L;
+		return h;
+	}
+
+	private static long fnv1a64Long(long h, long v) {
+		h = fnv1a64Int(h, (int) v);
+		h = fnv1a64Int(h, (int) (v >>> 32));
+		return h;
 	}
 
 	private static ReflectionData reflect(byte[] spvBytes, ShaderType type) throws Exception {
@@ -233,18 +280,28 @@ public final class ShaderBake263 {
 		SPIRVModule module = new SPIRVModule(buf, type);
 		try {
 			SpvModule.Reflection r = module.reflect();
-			IntBuffer words = module.spv().asIntBuffer();
+			IntBuffer words = module.spv().duplicate().order(ByteOrder.LITTLE_ENDIAN).asIntBuffer();
 			ReflectionData rd = new ReflectionData();
 			ByteArrayOutputStream bos = new ByteArrayOutputStream();
 			DataOutputStream out = new DataOutputStream(bos);
-			for (List<SpvModule.Reflection.InterfaceVariable> vars : List.of(r.inputs(), r.outputs())) {
+			List<SpvModule.Reflection.InterfaceVariable> inputs = r.inputs();
+			List<SpvModule.Reflection.InterfaceVariable> outputs = r.outputs();
+			rd.inputOffsets = new int[inputs.size()];
+			rd.outputOffsets = new int[outputs.size()];
+			for (int io = 0; io < 2; io++) {
+				List<SpvModule.Reflection.InterfaceVariable> vars = io == 0 ? inputs : outputs;
+				int[] offsets = io == 0 ? rd.inputOffsets : rd.outputOffsets;
 				out.writeInt(vars.size());
-				for (SpvModule.Reflection.InterfaceVariable v : vars) {
+				for (int idx = 0; idx < vars.size(); idx++) {
+					SpvModule.Reflection.InterfaceVariable v = vars.get(idx);
 					writeStr(out, v.name());
 					writeType(out, v.type());
 					int loc = v.location();
 					int off = probe(words, () -> v.location(loc + 0x1234567), () -> v.location(loc));
-					out.writeInt(off);
+					if (words.get(off) != loc) throw new IllegalStateException("initial location mismatch for " + v.name());
+					offsets[idx] = off;
+					rd.patchableWords.add(off);
+					out.writeInt(loc);
 					List<int[]> decs = new ArrayList<>();
 					for (int d = 0; d <= MAX_DECORATION; d++) {
 						int val = v.decoration(d);
@@ -257,6 +314,8 @@ public final class ShaderBake263 {
 					}
 				}
 			}
+			List<Integer> setOffs = new ArrayList<>();
+			List<Integer> bindOffs = new ArrayList<>();
 			out.writeInt(SpvUtil.DESCRIPTOR_TYPES.size());
 			int total = 0;
 			for (int i = 0; i < SpvUtil.DESCRIPTOR_TYPES.size(); i++) {
@@ -272,14 +331,25 @@ public final class ShaderBake263 {
 					int binding = d.binding();
 					int setOff = probe(words, () -> d.descriptorSetIndex(set + 0x1234567), () -> d.descriptorSetIndex(set));
 					int bindOff = probe(words, () -> d.binding(binding + 0x1234567), () -> d.binding(binding));
+					if (words.get(setOff) != set || words.get(bindOff) != binding) {
+						throw new IllegalStateException("initial descriptor set/binding mismatch for " + d.name());
+					}
 					rd.patchableWords.add(setOff);
 					rd.patchableWords.add(bindOff);
-					out.writeInt(setOff);
-					out.writeInt(bindOff);
+					setOffs.add(setOff);
+					bindOffs.add(bindOff);
+					out.writeInt(set);
+					out.writeInt(binding);
 					total++;
 				}
 			}
 			if (total != r.descriptors().size()) throw new IllegalStateException("descriptors() != sum of descriptors(type)");
+			rd.descSetOffsets = new int[total];
+			rd.descBindOffsets = new int[total];
+			for (int i = 0; i < total; i++) {
+				rd.descSetOffsets[i] = setOffs.get(i);
+				rd.descBindOffsets[i] = bindOffs.get(i);
+			}
 			out.writeInt(r.pushConstants().size());
 			for (SpvModule.Reflection.PushConstant pc : r.pushConstants()) out.writeInt(pc.size());
 			out.flush();

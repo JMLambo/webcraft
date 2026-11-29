@@ -128,8 +128,166 @@ public final class WebWorkerServer extends MinecraftServer {
 		return current;
 	}
 
-	public static void open(final WebLifecycleMsg.OpenSpec spec) throws Exception {
-		if (current != null) {
+	@org.teavm.jso.JSFunctor
+	private interface ServerTuneFn extends org.teavm.jso.JSObject {
+		double set(String name, double value);
+	}
+
+	@org.teavm.jso.JSFunctor
+	private interface ServerStatsFn extends org.teavm.jso.JSObject {
+		String stats();
+	}
+
+	// Benchmark hooks of the server worker, called from DevTools on the worker's own console:
+	// self.__minecraftServerTune(name, value) flips a candidate switch without a restart,
+	// self.__minecraftServerStats() reports the chunk pipeline (cumulative chunks sent, chunks
+	// waiting to be sent to players, player tickets in execution, synchronous chunk waits).
+	static void installBenchHooks() {
+		registerBenchHooks((ServerTuneFn) WebWorkerServer::tune, (ServerStatsFn) WebWorkerServer::benchStats,
+			(ServerHashFn) WebWorkerServer::chunkHashes);
+	}
+
+	@org.teavm.jso.JSFunctor
+	private interface ServerHashFn extends org.teavm.jso.JSObject {
+		String hash(int radius);
+	}
+
+	// self.__minecraftServerHash(r): one hash of the block states of every full chunk within r chunks of
+	// the first player (null where a chunk is not full), so two runs can be compared chunk by chunk.
+	@org.teavm.jso.JSBody(params = {"tune", "stats", "hash"}, script = "self.__minecraftServerTune = function(n, v) { return tune(n, +v); };"
+		+ "self.__minecraftServerStats = function() { return JSON.parse(stats()); };"
+		+ "self.__minecraftServerHash = function(r) { return JSON.parse(hash(r | 0)); };")
+	private static native void registerBenchHooks(ServerTuneFn tune, ServerStatsFn stats, ServerHashFn hash);
+
+	private static String chunkHashes(final int radius) {
+		MinecraftServer server = current;
+		if (server == null || server.getPlayerList().getPlayers().isEmpty()) {
+			return "null";
+		}
+		net.minecraft.server.level.ServerPlayer player = server.getPlayerList().getPlayers().get(0);
+		net.minecraft.server.level.ServerChunkCache chunks = player.level().getChunkSource();
+		ChunkPos at = player.chunkPosition();
+		int r = Math.max(0, Math.min(12, radius));
+		StringBuilder out = new StringBuilder(32 + (2 * r + 1) * (2 * r + 1) * 12);
+		out.append("{\"x\":").append(at.x()).append(",\"z\":").append(at.z()).append(",\"r\":").append(r).append(",\"h\":[");
+		for (int dz = -r; dz <= r; dz++) {
+			for (int dx = -r; dx <= r; dx++) {
+				if (dx != -r || dz != -r) {
+					out.append(',');
+				}
+				net.minecraft.world.level.chunk.LevelChunk chunk = chunks.getChunkNow(at.x() + dx, at.z() + dz);
+				if (chunk == null) {
+					out.append("null");
+					continue;
+				}
+				long h = 0xcbf29ce484222325L;
+				for (net.minecraft.world.level.chunk.LevelChunkSection section : chunk.getSections()) {
+					if (section.hasOnlyAir()) {
+						h = (h ^ 0xffffL) * 0x100000001b3L;
+						continue;
+					}
+					for (int y = 0; y < 16; y++) {
+						for (int z = 0; z < 16; z++) {
+							for (int x = 0; x < 16; x++) {
+								h = (h ^ net.minecraft.world.level.block.Block.getId(section.getBlockState(x, y, z))) * 0x100000001b3L;
+							}
+						}
+					}
+				}
+				out.append((int)(h ^ (h >>> 32)));
+			}
+		}
+		return out.append("]}").toString();
+	}
+
+	private static double tune(final String name, final double value) {
+		switch (name) {
+			case "ticketSlots":
+				net.minecraft.server.Web263Lan.localTicketSlots = Math.max(0, Math.min(64, (int)value));
+				return net.minecraft.server.Web263Lan.localTicketSlots;
+			case "tickHold":
+				WebServerPump.tickHold = value != 0;
+				return value != 0 ? 1 : 0;
+			case "releaseOnSend":
+				net.minecraft.server.Web263Lan.localReleaseOnSend = value != 0;
+				return value != 0 ? 1 : 0;
+			case "eagerSaveDelayMs":
+				net.minecraft.server.Web263ServerLoad.eagerSaveDelayMs = Math.max(0, Math.min(60_000, (int)value));
+				return net.minecraft.server.Web263ServerLoad.eagerSaveDelayMs;
+			default:
+				return Double.NaN;
+		}
+	}
+
+	private static String benchStats() {
+		MinecraftServer server = current;
+		int pending = 0;
+		int players = 0;
+		if (server != null) {
+			for (net.minecraft.server.level.ServerPlayer player : server.getPlayerList().getPlayers()) {
+				if (player.connection != null) {
+					pending += player.connection.chunkSender.web263PendingCount();
+					players++;
+				}
+			}
+		}
+		return "{\"sent\":" + net.minecraft.server.Web263ServerTickProbe.totalSent
+			+ ",\"pending\":" + pending
+			+ ",\"players\":" + players
+			+ ",\"inExecution\":" + net.minecraft.server.Web263Lan.ticketsInExecution
+			+ ",\"ticks\":" + (server == null ? 0 : server.getTickCount())
+			+ ",\"chunkWaits\":" + net.minecraft.server.Web263Lan.chunkWaits
+			+ ",\"chunkWaitMs\":" + net.minecraft.server.Web263Lan.chunkWaitNanos / 1_000_000L
+			+ ",\"ticketSlots\":" + net.minecraft.server.Web263Lan.localTicketSlots
+			+ ",\"tickHold\":" + WebServerPump.tickHold
+			+ ",\"holds\":" + WebServerPump.holds
+			+ ",\"holdMs\":" + WebServerPump.holdNanos / 1_000_000L
+			+ ",\"releaseOnSend\":" + net.minecraft.server.Web263Lan.localReleaseOnSend
+			+ ",\"eagerSaveDelayMs\":" + net.minecraft.server.Web263ServerLoad.eagerSaveDelayMs
+			+ ",\"saves\":" + net.minecraft.server.Web263ServerLoad.savesTotal
+			+ ",\"savesEager\":" + net.minecraft.server.Web263ServerLoad.savesEager
+			+ ",\"savesUnload\":" + net.minecraft.server.Web263ServerLoad.savesUnload
+			+ ",\"busyMs\":" + WebServerMain.busyNanos / 1_000_000L
+			+ ",\"gen\":\"" + WebGenLane.stats() + "\"}";
+	}
+
+	private static final class PendingOpen {
+		final int generation;
+		final WebLifecycleMsg.OpenSpec spec;
+		final LevelStorageSource.LevelStorageAccess access;
+		final PackRepository packRepository;
+		final WorldStem stem;
+
+		PendingOpen(
+			final int generation,
+			final WebLifecycleMsg.OpenSpec spec,
+			final LevelStorageSource.LevelStorageAccess access,
+			final PackRepository packRepository,
+			final WorldStem stem
+		) {
+			this.generation = generation;
+			this.spec = spec;
+			this.access = access;
+			this.packRepository = packRepository;
+			this.stem = stem;
+		}
+	}
+
+	private static PendingOpen pendingOpen;
+	private static int openGeneration;
+
+	@org.teavm.jso.JSFunctor
+	private interface YieldCallback extends org.teavm.jso.JSObject {
+		void run();
+	}
+
+	private static final YieldCallback COMPLETE_PENDING_OPEN = WebWorkerServer::completePendingOpen;
+
+	@org.teavm.jso.JSBody(params = {"cb"}, script = "self.setTimeout(function() { cb(); }, 0);")
+	private static native void yieldOnce(YieldCallback cb);
+
+	private static PendingOpen prepareOpen(final WebLifecycleMsg.OpenSpec spec) throws Exception {
+		if (current != null || pendingOpen != null) {
 			throw new IllegalStateException("a world is already open in this worker");
 		}
 		LevelStorageSource levelSource = LevelStorageSource.createDefault(Path.of(WebSaves.SAVES));
@@ -157,28 +315,96 @@ public final class WebWorkerServer extends MinecraftServer {
 			throw e;
 		}
 		if (spec.create) {
-			access.saveDataTag(stem.worldDataAndGenSettings().data());
+			try {
+				access.saveDataTag(stem.worldDataAndGenSettings().data());
+			} catch (Exception e) {
+				try {
+					stem.close();
+				} catch (Throwable ignored) {
+				}
+				access.safeClose();
+				throw e;
+			}
 		}
-		GameProfile host = new GameProfile(spec.playerId, spec.playerName);
+		return new PendingOpen(++openGeneration, spec, access, packRepository, stem);
+	}
+
+	private static void finishOpen(final PendingOpen prepared, final boolean preSpawnAttempted) {
+		GameProfile host = new GameProfile(prepared.spec.playerId, prepared.spec.playerName);
 		ServerProgressRelay listener = new ServerProgressRelay(LoggingLevelLoadListener.forSingleplayer());
 		applyLanFlags(false);
 		WebServerPump.install();
 		try {
 			current = MinecraftServer.spin(thread -> {
-				WebWorkerServer server = new WebWorkerServer(thread, access, packRepository, stem, offlineServices(), listener, host,
-					spec.viewDistance, spec.simulationDistance);
+				WebWorkerServer server = new WebWorkerServer(thread, prepared.access, prepared.packRepository, prepared.stem, offlineServices(), listener, host,
+					prepared.spec.viewDistance, prepared.spec.simulationDistance);
 				listener.bind(server);
 				current = server;
 				return server;
 			});
 		} catch (RuntimeException | Error e) {
 			current = null;
+			WebGenLane.stop();
 			throw e;
 		}
-		WebGenLane.start();
+		if (preSpawnAttempted) {
+			WebGenLane.activate();
+		} else {
+			WebGenLane.start();
+		}
+	}
+
+	private static void closePendingOpen(final PendingOpen prepared) {
+		try {
+			prepared.stem.close();
+		} catch (Throwable ignored) {
+		}
+		prepared.access.safeClose();
+	}
+
+	private static void completeOpen(final PendingOpen prepared, final boolean preSpawnAttempted) {
+		finishOpen(prepared, preSpawnAttempted);
+		MinecraftServer server = current;
+		if (server == null) {
+			reply(WebLifecycleMsg.encodeFatal("the server did not start"));
+			return;
+		}
+		server.getConnection().startMemoryChannel();
+		reply(WebLifecycleMsg.encodeSimple(WebLifecycleMsg.READY));
+	}
+
+	private static void completePendingOpen() {
+		PendingOpen prepared = pendingOpen;
+		if (prepared == null) {
+			return;
+		}
+		pendingOpen = null;
+		if (prepared.generation != openGeneration) {
+			closePendingOpen(prepared);
+			return;
+		}
+		try {
+			completeOpen(prepared, true);
+		} catch (Throwable e) {
+			org.slf4j.LoggerFactory.getLogger("26.3-server").error("world open failed", e);
+			reply(WebLifecycleMsg.encodeFatal(String.valueOf(e)));
+		} finally {
+			WebServerMain.wake();
+		}
+	}
+
+	public static void open(final WebLifecycleMsg.OpenSpec spec) throws Exception {
+		PendingOpen prepared = prepareOpen(spec);
+		finishOpen(prepared, false);
 	}
 
 	public static void stop() {
+		openGeneration++;
+		PendingOpen pending = pendingOpen;
+		pendingOpen = null;
+		if (pending != null) {
+			closePendingOpen(pending);
+		}
 		MinecraftServer server = current;
 		closeLan();
 		current = null;
@@ -186,6 +412,8 @@ public final class WebWorkerServer extends MinecraftServer {
 		if (server != null) {
 			server.halt(false);
 		}
+		discardPrewarm();
+		startPrewarm();
 	}
 
 	static void drainLan() {
@@ -380,14 +608,18 @@ public final class WebWorkerServer extends MinecraftServer {
 					return;
 				}
 				try {
-					open(spec);
-					MinecraftServer server = current;
-					if (server == null) {
-						reply(WebLifecycleMsg.encodeFatal("the server did not start"));
-						return;
+					PendingOpen prepared = prepareOpen(spec);
+					boolean earlyGen = WebWorkerTransport.queryInt("earlygen", 1) != 0;
+					if (earlyGen) {
+						if (WebGenLane.preSpawn()) {
+							pendingOpen = prepared;
+							yieldOnce(COMPLETE_PENDING_OPEN);
+							return;
+						}
+						completeOpen(prepared, true);
+					} else {
+						completeOpen(prepared, false);
 					}
-					server.getConnection().startMemoryChannel();
-					reply(WebLifecycleMsg.encodeSimple(WebLifecycleMsg.READY));
 				} catch (Throwable e) {
 					org.slf4j.LoggerFactory.getLogger("26.3-server").error("world open failed", e);
 					reply(WebLifecycleMsg.encodeFatal(String.valueOf(e)));
@@ -523,10 +755,233 @@ public final class WebWorkerServer extends MinecraftServer {
 		);
 	}
 
+	private static final java.util.ArrayDeque<Runnable> prewarmQueue = new java.util.ArrayDeque<>();
+	private static PrewarmState prewarm;
+
+	private static final class PrewarmState {
+		net.minecraft.server.packs.resources.CloseableResourceManager resources;
+		LayeredRegistryAccess<RegistryLayer> initial;
+		List<Registry.PendingTags<?>> staticTags;
+		net.minecraft.core.RegistryAccess.Frozen worldgen;
+		HolderLookup.Provider worldProvider;
+		net.minecraft.core.RegistryAccess.Frozen datapackDimensions;
+		net.minecraft.core.RegistryAccess.Frozen normalDimensions;
+		net.minecraft.server.ReloadableServerResources dataPackResources;
+		boolean done;
+		boolean cancelled;
+		Throwable failed;
+		long startMillis;
+
+		void closeResources() {
+			if (this.resources != null) {
+				try {
+					this.resources.close();
+				} catch (Throwable ignored) {
+				}
+				this.resources = null;
+			}
+		}
+	}
+
+	static void startPrewarm() {
+		if (current != null || prewarm != null) {
+			return;
+		}
+		if (WebWorkerTransport.queryInt("prewarm", 1) == 0) {
+			return;
+		}
+		PrewarmState p = new PrewarmState();
+		p.startMillis = System.currentTimeMillis();
+		prewarm = p;
+		prewarmQueue.clear();
+		java.util.concurrent.Executor exec = r -> {
+			if (!p.cancelled) {
+				prewarmQueue.add(r);
+			}
+		};
+		exec.execute(() -> {
+			if (p.cancelled) {
+				return;
+			}
+			try {
+				PackRepository vanillaRepo = ServerPacksSource.createVanillaTrustedRepository();
+				WorldLoader.PackConfig packConfig = new WorldLoader.PackConfig(vanillaRepo, WorldDataConfiguration.DEFAULT, false, false);
+				com.mojang.datafixers.util.Pair<WorldDataConfiguration, net.minecraft.server.packs.resources.CloseableResourceManager> opened =
+					packConfig.createResourceManager();
+				WorldDataConfiguration configured = opened.getFirst();
+				p.resources = opened.getSecond();
+				p.initial = RegistryLayer.createRegistryAccess();
+				p.staticTags = net.minecraft.tags.TagLoader.loadTagsForExistingRegistries(p.resources, p.initial.getLayer(RegistryLayer.STATIC));
+				net.minecraft.core.RegistryAccess.Frozen loadContext = p.initial.getAccessForLoading(RegistryLayer.WORLD);
+				List<HolderLookup.RegistryLookup<?>> lookups = net.minecraft.tags.TagLoader.buildUpdatedLookups(loadContext, p.staticTags);
+				net.minecraft.resources.RegistryDataLoader.load(
+					p.resources, lookups, net.minecraft.resources.RegistryDataLoader.WORLD_REGISTRIES, exec
+				).thenComposeAsync(worldgen -> {
+					if (p.cancelled) {
+						return CompletableFuture.completedFuture(null);
+					}
+					p.worldgen = worldgen;
+					List<HolderLookup.RegistryLookup<?>> worldLookups = java.util.stream.Stream.concat(
+						lookups.stream(), worldgen.listRegistries()
+					).toList();
+					p.worldProvider = HolderLookup.Provider.create(worldLookups.stream());
+					return net.minecraft.resources.RegistryDataLoader.load(
+						p.resources, worldLookups, net.minecraft.resources.RegistryDataLoader.DIMENSION_REGISTRIES, exec
+					);
+				}, exec).thenComposeAsync(datapackDims -> {
+					if (p.cancelled || datapackDims == null) {
+						return CompletableFuture.completedFuture(null);
+					}
+					p.datapackDimensions = datapackDims;
+					WorldDimensions normalDims = net.minecraft.world.level.levelgen.presets.WorldPresets.createNormalWorldDimensions(p.worldProvider);
+					WorldDimensions.Complete complete = normalDims.bake(datapackDims.lookupOrThrow(Registries.LEVEL_STEM));
+					p.normalDimensions = complete.dimensionsRegistryAccess();
+					LayeredRegistryAccess<RegistryLayer> registries = p.initial.replaceFrom(RegistryLayer.WORLD, p.worldgen, p.normalDimensions);
+					return net.minecraft.server.ReloadableServerResources.loadResources(
+						p.resources,
+						registries,
+						p.staticTags,
+						configured.enabledFeatures(),
+						Commands.CommandSelection.INTEGRATED,
+						LevelBasedPermissionSet.GAMEMASTER,
+						exec,
+						exec
+					);
+				}, exec).whenComplete((managers, err) -> {
+					if (p.cancelled) {
+						p.closeResources();
+						return;
+					}
+					if (err != null) {
+						p.failed = err;
+						p.closeResources();
+						System.out.println("[26.3-server] vanilla prewarm failed (" + err + "); will load on demand");
+					} else if (managers != null) {
+						p.dataPackResources = managers;
+						p.done = true;
+						System.out.println("[26.3-server] vanilla registries & data packs pre-warmed in "
+							+ (System.currentTimeMillis() - p.startMillis) + "ms");
+					}
+				});
+			} catch (Throwable e) {
+				p.failed = e;
+				p.closeResources();
+				System.out.println("[26.3-server] vanilla prewarm failed (" + e + "); will load on demand");
+			}
+		});
+	}
+
+	static boolean tickPrewarm(final long budgetNanos) {
+		PrewarmState p = prewarm;
+		if (p == null || p.done || p.failed != null || p.cancelled || prewarmQueue.isEmpty()) {
+			return false;
+		}
+		long deadline = System.nanoTime() + budgetNanos;
+		while (!p.done && p.failed == null && !p.cancelled) {
+			Runnable task = prewarmQueue.poll();
+			if (task == null) {
+				return false;
+			}
+			task.run();
+			if (System.nanoTime() >= deadline) {
+				break;
+			}
+		}
+		return !p.done && p.failed == null && !p.cancelled && !prewarmQueue.isEmpty();
+	}
+
+	private static void discardPrewarm() {
+		PrewarmState p = prewarm;
+		prewarm = null;
+		prewarmQueue.clear();
+		if (p != null) {
+			p.cancelled = true;
+			p.closeResources();
+		}
+	}
+
+	private static void drainPrewarmBlocking(final PrewarmState p) {
+		while (!p.done && p.failed == null && !p.cancelled) {
+			Runnable task = prewarmQueue.poll();
+			if (task != null) {
+				task.run();
+			} else if (org.teavm.classlib.impl.Trampoline.hasWork()) {
+				org.teavm.classlib.impl.Trampoline.drainUntil(System.nanoTime() + 50_000_000L);
+			} else {
+				break;
+			}
+		}
+	}
+
+	private static boolean isVanillaDefault(final WorldDataConfiguration config, final PackRepository packRepository) {
+		List<String> enabled = config.dataPacks().getEnabled();
+		java.util.Collection<String> selected = packRepository.getSelectedIds();
+		return enabled.size() == 1 && "vanilla".equals(enabled.get(0))
+			&& selected.size() == 1 && selected.contains("vanilla")
+			&& net.minecraft.world.flag.FeatureFlags.DEFAULT_FLAGS.equals(config.enabledFeatures());
+	}
+
+	private static boolean sameDimensionKeys(
+		final net.minecraft.core.RegistryAccess.Frozen a,
+		final net.minecraft.core.RegistryAccess.Frozen b
+	) {
+		return a.lookupOrThrow(Registries.LEVEL_STEM).registryKeySet()
+			.equals(b.lookupOrThrow(Registries.LEVEL_STEM).registryKeySet());
+	}
+
 	private static WorldStem load(
 		final WorldLoader.PackConfig packConfig,
 		final WorldLoader.WorldDataSupplier<LevelDataAndDimensions.WorldDataAndGenSettings> supplier
 	) throws Exception {
+		PrewarmState p = prewarm;
+		if (p != null && p.failed == null && !p.cancelled) {
+			WorldDataConfiguration actualConfig = MinecraftServer.configurePackRepository(
+				packConfig.packRepository(), packConfig.initialDataConfig(), packConfig.initMode(), packConfig.safeMode());
+			if (isVanillaDefault(actualConfig, packConfig.packRepository())) {
+				prewarm = null;
+				long t0 = System.currentTimeMillis();
+				drainPrewarmBlocking(p);
+				if (p.done && p.failed == null && !p.cancelled && p.resources != null) {
+					try {
+						WorldLoader.DataLoadContext context = new WorldLoader.DataLoadContext(
+							p.resources, actualConfig, p.worldProvider, p.datapackDimensions);
+						WorldLoader.DataLoadOutput<LevelDataAndDimensions.WorldDataAndGenSettings> output = supplier.get(context);
+						LayeredRegistryAccess<RegistryLayer> registries = p.initial.replaceFrom(
+							RegistryLayer.WORLD, p.worldgen, output.finalDimensions());
+						net.minecraft.server.ReloadableServerResources managers;
+						if (sameDimensionKeys(p.normalDimensions, output.finalDimensions())) {
+							managers = p.dataPackResources;
+						} else {
+							managers = net.minecraft.server.ReloadableServerResources.loadResources(
+								p.resources,
+								registries,
+								p.staticTags,
+								actualConfig.enabledFeatures(),
+								Commands.CommandSelection.INTEGRATED,
+								LevelBasedPermissionSet.GAMEMASTER,
+								net.minecraft.util.Util.backgroundExecutor(),
+								Runnable::run
+							).join();
+						}
+						managers.updateComponentsAndStaticRegistryTags();
+						net.minecraft.server.packs.resources.CloseableResourceManager resources = p.resources;
+						p.resources = null;
+						System.out.println("[26.3-server] reused pre-warmed vanilla stem in " + (System.currentTimeMillis() - t0) + "ms");
+						return new WorldStem(resources, managers, registries, output.cookie());
+					} catch (Throwable e) {
+						p.closeResources();
+						System.out.println("[26.3-server] pre-warmed stem reuse failed (" + e + "); falling back to full load");
+					}
+				} else {
+					p.closeResources();
+				}
+			} else {
+				discardPrewarm();
+			}
+		} else {
+			discardPrewarm();
+		}
+
 		WorldLoader.InitConfig config = new WorldLoader.InitConfig(
 			packConfig, Commands.CommandSelection.INTEGRATED, LevelBasedPermissionSet.GAMEMASTER);
 		CompletableFuture<WorldStem> future = WorldLoader.load(

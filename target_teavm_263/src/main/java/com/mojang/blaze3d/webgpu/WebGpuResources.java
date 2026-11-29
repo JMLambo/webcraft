@@ -18,6 +18,7 @@ import com.mojang.renderpearl.backend.common.BaseGpuTextureView;
 import java.nio.ByteBuffer;
 import java.util.OptionalDouble;
 import java.util.OptionalLong;
+import org.jspecify.annotations.Nullable;
 import org.teavm.jso.JSObject;
 
 final class WebGpuIds {
@@ -36,12 +37,28 @@ final class WebGpuTexture extends BaseGpuTexture {
 	final JSObject handle;
 	final int id = WebGpuIds.next();
 	final String wgpuFormat;
+	boolean boundInGroup;
+	boolean pendingClear;
+	boolean pendingClearIsDepth;
+	float clearR;
+	float clearG;
+	float clearB;
+	float clearA;
+	float clearDepth;
+	private int jsId;
 	private boolean closed;
 
 	WebGpuTexture(int usage, String label, GpuFormat format, int width, int height, int depth, int mips, JSObject handle, String wgpuFormat) {
 		super(usage, label, format, width, height, depth, mips);
 		this.handle = handle;
 		this.wgpuFormat = wgpuFormat;
+	}
+
+	int jsId() {
+		if (jsId == 0 && handle != null && !closed) {
+			jsId = WebGpuNatives.put(handle);
+		}
+		return jsId;
 	}
 
 	boolean isCube() {
@@ -52,7 +69,14 @@ final class WebGpuTexture extends BaseGpuTexture {
 	public void close() {
 		if (!closed) {
 			closed = true;
-			WebGpuIds.closeGeneration++;
+			pendingClear = false;
+			if (boundInGroup) {
+				WebGpuIds.closeGeneration++;
+			}
+			if (jsId != 0) {
+				WebGpuNatives.dropLater(jsId);
+				jsId = 0;
+			}
 			WebGpuNatives.destroy(handle);
 		}
 	}
@@ -68,12 +92,21 @@ final class WebGpuTextureView extends BaseGpuTextureView {
 	private JSObject attachmentHandle;
 	final int id = WebGpuIds.next();
 	final WebGpuTexture tex;
+	boolean boundInGroup;
+	private int jsId;
 	private boolean closed;
 
 	WebGpuTextureView(WebGpuTexture texture, int baseMip, int mips) {
 		super(texture, baseMip, mips);
 		this.tex = texture;
 		this.handle = WebGpuNatives.createView(texture.handle, baseMip, mips, texture.isCube() ? "cube" : "2d");
+	}
+
+	int jsId() {
+		if (jsId == 0 && handle != null && !closed) {
+			jsId = WebGpuNatives.put(handle);
+		}
+		return jsId;
 	}
 
 	JSObject attachmentHandle() {
@@ -85,8 +118,16 @@ final class WebGpuTextureView extends BaseGpuTextureView {
 
 	@Override
 	public void close() {
-		closed = true;
-		WebGpuIds.closeGeneration++;
+		if (!closed) {
+			closed = true;
+			if (boundInGroup) {
+				WebGpuIds.closeGeneration++;
+			}
+			if (jsId != 0) {
+				WebGpuNatives.dropLater(jsId);
+				jsId = 0;
+			}
+		}
 	}
 
 	@Override
@@ -96,20 +137,59 @@ final class WebGpuTextureView extends BaseGpuTextureView {
 }
 
 final class WebGpuBuffer extends BaseGpuBuffer {
+	private static final Runnable NOOP = () -> {};
+
+	@Nullable
 	final JSObject handle;
 	final int id = WebGpuIds.next();
 	final int jsId;
 	final boolean owned;
+	final boolean coalesceWrites;
 	byte[] shadow;
 	long cpu;
+	int dirtyLo = Integer.MAX_VALUE;
+	int dirtyHi;
+	boolean dirtyQueued;
+	int lastReadFrame = -1;
+	int stagedFrame = -1;
+	boolean boundInGroup;
 	private boolean closed;
 
-	WebGpuBuffer(int usage, long size, JSObject handle, boolean owned, byte[] shadow) {
+	WebGpuBuffer(int usage, long size, @Nullable JSObject handle, boolean owned, byte[] shadow) {
+		this(usage, size, handle, owned, shadow, false);
+	}
+
+	WebGpuBuffer(int usage, long size, @Nullable JSObject handle, boolean owned, byte[] shadow, boolean coalesceWrites) {
 		super(usage, size);
 		this.handle = handle;
-		this.jsId = WebGpuNatives.put(handle);
+		this.jsId = handle == null ? 0 : WebGpuNatives.put(handle);
 		this.owned = owned;
 		this.shadow = shadow;
+		this.coalesceWrites = coalesceWrites;
+	}
+
+	boolean isDirty() {
+		return dirtyLo < dirtyHi;
+	}
+
+	boolean overlapsDirty(int start, int end) {
+		return dirtyLo < dirtyHi && start < dirtyHi && end > dirtyLo;
+	}
+
+	void flushDirtyNow() {
+		int lo = dirtyLo;
+		int hi = dirtyHi;
+		dirtyLo = Integer.MAX_VALUE;
+		dirtyHi = 0;
+		if (lo >= hi || handle == null) {
+			return;
+		}
+		int len = hi - lo;
+		if (cpu != 0) {
+			WebGpuNatives.writeBufferMem(handle, lo, (int) (cpu + lo), len);
+		} else if (shadow != null) {
+			WebGpuNatives.writeBuffer(handle, lo, WebGpuDevice.toJs(shadow, lo, len));
+		}
 	}
 
 	byte[] shadow() {
@@ -145,15 +225,25 @@ final class WebGpuBuffer extends BaseGpuBuffer {
 	@Override
 	public void close() {
 		if (!closed) {
+			if (dirtyLo < dirtyHi && handle != null) {
+				flushDirtyNow();
+			}
 			closed = true;
-			WebGpuIds.closeGeneration++;
-			WebGpuNatives.dropLater(jsId);
+			if (boundInGroup) {
+				WebGpuIds.closeGeneration++;
+			}
+			if (jsId != 0) {
+				WebGpuNatives.dropLater(jsId);
+			}
 			if (owned) {
-				WebGpuNatives.destroy(handle);
+				if (handle != null) {
+					WebGpuNatives.destroy(handle);
+				}
 				if (cpu != 0) {
 					org.lwjgl.system.MemoryUtil.nmemFree(cpu);
 					cpu = 0;
 				}
+				shadow = null;
 			}
 		}
 	}
@@ -163,14 +253,38 @@ final class WebGpuBuffer extends BaseGpuBuffer {
 		int off = (int) offset;
 		int len = (int) length;
 		if (read) {
+			if (write && handle != null && coalesceWrites) {
+				int start = off & ~3;
+				int end = (off + len + 3) & ~3;
+				boolean stage = WebGpuDevice.prepareMapWrite(this, start, end);
+				ByteBuffer view = cpuView(off, len);
+				return new GpuBufferSlice.MappedView(slice(offset, length), view, () -> {
+					if (!closed) {
+						WebGpuDevice.finishMapWrite(this, start, end, stage);
+					}
+				});
+			}
 			ByteBuffer view = cpuView(off, len);
 			return new GpuBufferSlice.MappedView(slice(offset, length), view, () -> {
-				if (write && !closed) {
+				if (write && !closed && handle != null) {
 					WebGpuDevice.write(this, off, cpuView(off, len));
 				}
 			});
 		}
 		if (cpu != 0) {
+			if (handle == null) {
+				return new GpuBufferSlice.MappedView(slice(offset, length), cpuView(off, len), NOOP);
+			}
+			if (coalesceWrites) {
+				int start = off & ~3;
+				int end = (off + len + 3) & ~3;
+				boolean stage = WebGpuDevice.prepareMapWrite(this, start, end);
+				return new GpuBufferSlice.MappedView(slice(offset, length), cpuView(off, len), () -> {
+					if (!closed) {
+						WebGpuDevice.finishMapWrite(this, start, end, stage);
+					}
+				});
+			}
 			return new GpuBufferSlice.MappedView(slice(offset, length), cpuView(off, len), () -> {
 				if (!closed) {
 					WebGpuDevice.uploadLinear(this, off, cpu + off, len);
@@ -180,13 +294,28 @@ final class WebGpuBuffer extends BaseGpuBuffer {
 		if (org.lwjgl.system.MemoryUtil.LINEAR) {
 			long tmp = org.lwjgl.system.MemoryUtil.nmemAlloc(len);
 			return new GpuBufferSlice.MappedView(slice(offset, length), org.lwjgl.system.MemoryUtil.memByteBuffer(tmp, len), () -> {
-				if (!closed) {
+				if (!closed && handle != null) {
 					WebGpuDevice.uploadLinear(this, off, tmp, len);
 				}
 				org.lwjgl.system.MemoryUtil.nmemFree(tmp);
 			});
 		}
 		if (shadow != null) {
+			if (handle == null) {
+				ByteBuffer view = ByteBuffer.wrap(shadow, off, len).slice().order(java.nio.ByteOrder.LITTLE_ENDIAN);
+				return new GpuBufferSlice.MappedView(slice(offset, length), view, NOOP);
+			}
+			if (coalesceWrites) {
+				int start = off & ~3;
+				int end = (off + len + 3) & ~3;
+				boolean stage = WebGpuDevice.prepareMapWrite(this, start, end);
+				ByteBuffer view = ByteBuffer.wrap(shadow, off, len).slice().order(java.nio.ByteOrder.LITTLE_ENDIAN);
+				return new GpuBufferSlice.MappedView(slice(offset, length), view, () -> {
+					if (!closed) {
+						WebGpuDevice.finishMapWrite(this, start, end, stage);
+					}
+				});
+			}
 			ByteBuffer view = ByteBuffer.wrap(shadow, off, len).slice().order(java.nio.ByteOrder.LITTLE_ENDIAN);
 			return new GpuBufferSlice.MappedView(slice(offset, length), view, () -> {
 				if (!closed) {
@@ -196,7 +325,7 @@ final class WebGpuBuffer extends BaseGpuBuffer {
 		}
 		byte[] data = new byte[len];
 		return new GpuBufferSlice.MappedView(slice(offset, length), ByteBuffer.wrap(data).order(java.nio.ByteOrder.LITTLE_ENDIAN), () -> {
-			if (!closed) {
+			if (!closed && handle != null) {
 				WebGpuDevice.upload(this, off, data, 0, len);
 			}
 		});
@@ -213,6 +342,8 @@ final class WebGpuSampler implements GpuSampler {
 	private final int aniso;
 	private final OptionalDouble lod;
 	final boolean filtering;
+	boolean boundInGroup;
+	private int jsId;
 	private boolean closed;
 
 	WebGpuSampler(AddressMode u, AddressMode v, FilterMode min, FilterMode mag, int aniso, OptionalDouble lod) {
@@ -226,6 +357,13 @@ final class WebGpuSampler implements GpuSampler {
 		this.handle = WebGpuNatives.createSampler(
 			address(u), address(v), filter(mag), filter(min), aniso, lod.isPresent(), lod.isPresent() ? (float) lod.getAsDouble() : 0f
 		);
+	}
+
+	int jsId() {
+		if (jsId == 0 && handle != null && !closed) {
+			jsId = WebGpuNatives.put(handle);
+		}
+		return jsId;
 	}
 
 	private static String address(AddressMode mode) {
@@ -273,8 +411,16 @@ final class WebGpuSampler implements GpuSampler {
 
 	@Override
 	public void close() {
-		closed = true;
-		WebGpuIds.closeGeneration++;
+		if (!closed) {
+			closed = true;
+			if (boundInGroup) {
+				WebGpuIds.closeGeneration++;
+			}
+			if (jsId != 0) {
+				WebGpuNatives.dropLater(jsId);
+				jsId = 0;
+			}
+		}
 	}
 }
 

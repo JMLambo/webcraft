@@ -20,6 +20,8 @@ public final class WebLang {
 	private static @Nullable Map<String, String> hashes;
 	private static String[] assetPaths = new String[0];
 	private static @Nullable Map<String, LanguageInfo> languages;
+	private static @Nullable Map<String, String> lazyAssets;
+	private static boolean hasLazyField;
 
 	private WebLang() {
 	}
@@ -28,6 +30,8 @@ public final class WebLang {
 		if (hashes == null) {
 			Map<String, String> map = new HashMap<>();
 			Map<String, LanguageInfo> langs = new HashMap<>();
+			Map<String, String> lazy = new HashMap<>();
+			boolean lazyPresent = false;
 			langs.put("en_us", new LanguageInfo("US", "English", false));
 			LangIndexJs parsed = fetch();
 			if (parsed != null) {
@@ -50,10 +54,25 @@ public final class WebLang {
 						new LanguageInfo(regions.get(i).stringValue(), names.get(i).stringValue(), "1".equals(rtl.get(i).stringValue()))
 					);
 				}
+
+				lazyPresent = parsed.getHasLazy();
+				if (lazyPresent) {
+					JSArrayReader<JSString> lazyPaths = parsed.getLazyPaths();
+					JSArrayReader<JSString> lazyHashes = parsed.getLazyHashes();
+					for (int i = 0; i < lazyPaths.getLength(); i++) {
+						String sha1 = lazyHashes.get(i).stringValue();
+						if (sha1.length() >= 2) {
+							lazy.put(lazyPaths.get(i).stringValue(), "objects/" + sha1.substring(0, 2) + "/" + sha1);
+						}
+					}
+				}
 			}
 			hashes = map;
 			languages = langs;
-			System.out.println("[26.3-web] lang_index.json: " + langs.size() + " languages, " + map.size() + " fetchable");
+			lazyAssets = lazy;
+			hasLazyField = lazyPresent;
+			System.out.println("[26.3-web] lang_index.json: " + langs.size() + " languages, " + map.size() + " fetchable"
+				+ (lazy.isEmpty() ? "" : ", " + lazy.size() + " lazy assets"));
 		}
 		return hashes;
 	}
@@ -68,12 +87,22 @@ public final class WebLang {
 			return null;
 		}
 		String sha1 = hashes().get(assetPath);
-		return sha1 == null ? null : "objects/" + sha1.substring(0, 2) + "/" + sha1;
+		return sha1 == null || sha1.length() < 2 ? null : "objects/" + sha1.substring(0, 2) + "/" + sha1;
 	}
 
 	public static Map<String, LanguageInfo> languages() {
 		hashes();
 		return languages;
+	}
+
+	public static boolean hasLazyAssets() {
+		hashes();
+		return hasLazyField;
+	}
+
+	public static Map<String, String> lazyAssets() {
+		hashes();
+		return lazyAssets;
 	}
 
 	private static @Nullable LangIndexJs fetch() {
@@ -99,6 +128,15 @@ public final class WebLang {
 
 		@JSProperty
 		JSArrayReader<JSString> getBidirectional();
+
+		@JSProperty
+		boolean getHasLazy();
+
+		@JSProperty
+		JSArrayReader<JSString> getLazyPaths();
+
+		@JSProperty
+		JSArrayReader<JSString> getLazyHashes();
 	}
 
 	@JSBody(params = { "text" }, script = "var o = JSON.parse(text);"
@@ -113,7 +151,13 @@ public final class WebLang {
 		+ "  regions.push(e.region || '');"
 		+ "  bidi.push(e.bidirectional ? '1' : '0');"
 		+ "}"
+		+ "var hasLazy = !!(o.lazy && typeof o.lazy === 'object' && !Array.isArray(o.lazy));"
+		+ "var lz = hasLazy ? o.lazy : {};"
+		+ "var lazyPaths = Object.keys(lz).sort();"
+		+ "var lazyHashes = new Array(lazyPaths.length);"
+		+ "for (var k = 0; k < lazyPaths.length; k++) { lazyHashes[k] = String(lz[lazyPaths[k]] || ''); }"
 		+ "return { codes: codes, hashes: hashes, infoCodes: infoCodes,"
-		+ "         names: names, regions: regions, bidirectional: bidi };")
+		+ "         names: names, regions: regions, bidirectional: bidi,"
+		+ "         hasLazy: hasLazy, lazyPaths: lazyPaths, lazyHashes: lazyHashes };")
 	private static native LangIndexJs parse(String text);
 }

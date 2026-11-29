@@ -14,6 +14,14 @@ public final class Web263Lan {
 	public static int ticketTurnsDone;
 	public static int ticketTurnsCut;
 	public static int ticketsInExecution;
+	// Server tune "ticketSlots" (default 12; 0 falls back to vanilla's 4): player-loading chunks
+	// generated concurrently for a local player, keeping background generation workers fed.
+	public static int localTicketSlots = 12;
+	// Server tune "releaseOnSend" (default true): with no remote guests, a player-loading slot is
+	// freed when its chunk can be sent (the chunk and its 8 neighbours are full / ticking) instead
+	// of when the chunk is entity-ticking (24 neighbours full), so the ring beyond the view distance
+	// is generated last.
+	public static boolean localReleaseOnSend = true;
 
 	public static int chunkWindowStart = 8;
 	public static int chunkWindowMin = 2;

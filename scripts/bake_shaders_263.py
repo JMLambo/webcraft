@@ -5,7 +5,8 @@
 26.3 compiles every render pipeline GLSL -> SPIR-V (ShaderC), reflects it (SPIRV-Cross) and
 decompiles it back to GLSL 330 (SPIRV-Cross). None of that can run in the browser, so this runs
 the real 26.3 classes on the desktop JVM with the real LWJGL natives, for every static pipeline
-and every post-effect pass, and writes one binary table (format documented in
+and every post-effect pass, and writes one compact v2 binary table (reflection metadata + final
+GLSL keyed by mutated location/set/binding state, with raw SPIR-V bytecode stripped; format in
 scripts/shader_bake_263/src/shaderbake263/ShaderBake263.java). The browser twins of
 GlslCompiler / SPIRVModule / GlPipelineRecompiler replay it from
 assets/minecraft/shaders/baked263.bin.

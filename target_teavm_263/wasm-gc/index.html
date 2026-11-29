@@ -12,10 +12,201 @@
 	<script>
 		(function () {
 			var m = /^(.*?\/)(play|r)\/([^\/?#]+)\/?$/.exec(location.pathname);
-			if (!m) { return; }
-			var q = new URLSearchParams(location.search);
-			q.set(m[2] === "play" ? "server" : "world", decodeURIComponent(m[3]));
-			history.replaceState(null, "", m[1] + "?" + q.toString() + location.hash);
+			if (m) {
+				var q = new URLSearchParams(location.search);
+				q.set(m[2] === "play" ? "server" : "world", decodeURIComponent(m[3]));
+				history.replaceState(null, "", m[1] + "?" + q.toString() + location.hash);
+			}
+			var earlyGpuWanted = true;
+			try {
+				var sp = new URLSearchParams(location.search);
+				if ((sp.has("webgl") && sp.get("webgl") !== "0") || sp.get("webgpu") === "0") { earlyGpuWanted = false; }
+				if (sessionStorage.getItem("minecraft-web.webgpuFailed")) { earlyGpuWanted = false; }
+				if (sp.get("webgpushaders") === "0" && localStorage.getItem("minecraft.shaderpack.selected")) { earlyGpuWanted = false; }
+			} catch (e) {}
+			window.__minecraftEarlyWebGpuWanted = earlyGpuWanted;
+			// GPU shader warm-up. The engine links ~120 GL programs during its first resource reload;
+			// starting the warm-up worker right in <head> overlaps shader-warm.json fetch + ANGLE parallel
+			// compilation with script load, WASM compilation, and asset shard unpack. WebGL2 only; ?noshaderwarm disables.
+			var shaderWarmStarted = false;
+			window.__minecraftStartShaderWarm = function () {
+				if (shaderWarmStarted) { return; }
+				if (location.protocol === "file:") { return; }
+				if (/[?&]noshaderwarm(?:[=&]|$)/.test(location.search)) { return; }
+				if (window.__minecraftWebGpuState === "ready") { return; }
+				if (typeof OffscreenCanvas === "undefined" || typeof Worker === "undefined") { return; }
+				shaderWarmStarted = true;
+				var done = "";
+				try {
+					var src = "onmessage = function (e) {\n"
+						+ "  var t0 = performance.now(), skip = e.data.skip;\n"
+						+ "  fetch(e.data.url).then(function (r) { return r.ok ? r.json() : null; }).then(function (w) {\n"
+						+ "    if (!w || w.v !== 1 || !w.programs || !w.programs.length) { postMessage({ n: 0 }); return; }\n"
+						+ "    if (w.id && w.id === skip) { postMessage({ n: 0, id: w.id, skipped: true }); return; }\n"
+						+ "    var gl = new OffscreenCanvas(1, 1).getContext('webgl2', { alpha: false, antialias: false, depth: false, stencil: false, powerPreference: 'high-performance' });\n"
+						+ "    if (!gl) { postMessage({ n: 0 }); return; }\n"
+						+ "    (w.exts || []).forEach(function (x) { try { gl.getExtension(x); } catch (err) {} });\n"
+						+ "    var par = gl.getExtension('KHR_parallel_shader_compile');\n"
+						+ "    var sh = [];\n"
+						+ "    var shader = function (i, type) { if (!sh[i]) { var s = gl.createShader(type); gl.shaderSource(s, w.sources[i]); gl.compileShader(s); sh[i] = s; } return sh[i]; };\n"
+						+ "    var progs = w.programs.map(function (p) {\n"
+						+ "      var pr = gl.createProgram();\n"
+						+ "      gl.attachShader(pr, shader(p.vs, gl.VERTEX_SHADER)); gl.attachShader(pr, shader(p.fs, gl.FRAGMENT_SHADER));\n"
+						+ "      (p.attribs || []).forEach(function (a) { gl.bindAttribLocation(pr, a[0], a[1]); });\n"
+						+ "      if (p.tf) { gl.transformFeedbackVaryings(pr, p.tf[0], p.tf[1]); }\n"
+						+ "      gl.linkProgram(pr); return pr;\n"
+						+ "    });\n"
+						+ "    gl.flush();\n"
+						+ "    var next = 0;\n"
+						+ "    var poll = function () {\n"
+						+ "      if (par) {\n"
+						+ "        while (next < progs.length) {\n"
+						+ "          if (!gl.getProgramParameter(progs[next], 0x91B1)) { setTimeout(poll, 25); return; }\n"
+						+ "          next++;\n"
+						+ "        }\n"
+						+ "      }\n"
+						+ "      var ok = 0; for (var j = 0; j < progs.length; j++) { if (gl.getProgramParameter(progs[j], gl.LINK_STATUS)) { ok++; } }\n"
+						+ "      postMessage({ n: progs.length, ok: ok, id: w.id, ms: Math.round(performance.now() - t0) });\n"
+						+ "      var l = gl.getExtension('WEBGL_lose_context'); if (l) { l.loseContext(); }\n"
+						+ "    };\n"
+						+ "    if (par) { setTimeout(poll, 25); } else { poll(); }\n"
+						+ "  }).catch(function (err) { postMessage({ n: 0, error: String(err) }); });\n"
+						+ "};\n";
+					var url = URL.createObjectURL(new Blob([src], { type: "text/javascript" }));
+					var worker = new Worker(url);
+					var finish = function () { try { worker.terminate(); } catch (e) {} URL.revokeObjectURL(url); };
+					worker.onmessage = function (e) {
+						var d = e.data || {};
+						window.__minecraftShaderWarm = { programs: d.n, linked: d.ok, workerMs: d.ms, doneAt: Math.round(performance.now()) };
+						finish();
+					};
+					worker.onerror = finish;
+					worker.postMessage({ url: new URL("shader-warm.json", location.href).href, skip: done });
+				} catch (e) {}
+			};
+			if (!earlyGpuWanted) {
+				window.__minecraftStartShaderWarm();
+			}
+			window.__minecraftProbeGlRenderer = function () {
+				try {
+					var cached = sessionStorage.getItem("minecraft-web.glRenderer");
+					if (cached !== null) { return cached; }
+				} catch (e) {}
+				var glName = "";
+				try {
+					var probeCanvas = document.createElement("canvas");
+					var probeGl = probeCanvas.getContext("webgl2", { powerPreference: "high-performance" });
+					var dbg = probeGl && probeGl.getExtension("WEBGL_debug_renderer_info");
+					glName = dbg ? String(probeGl.getParameter(dbg.UNMASKED_RENDERER_WEBGL)) : "";
+					var loseP = probeGl && probeGl.getExtension("WEBGL_lose_context");
+					if (loseP) { loseP.loseContext(); }
+				} catch (e) { glName = ""; }
+				try { sessionStorage.setItem("minecraft-web.glRenderer", glName); } catch (e) {}
+				return glName;
+			};
+			// Define WebGPU adapter + device acquisition helper in <head>; boot() schedules it via
+			// setTimeout(..., 0) right after WASM and asset shard fetches are dispatched so cold
+			// D3D12/Dawn startup never blocks <head> parsing / DOMContentLoaded and overlaps cleanly.
+			window.__minecraftEarlyWebGpu = null;
+			window.__minecraftStartEarlyWebGpu = function (onFallback) {
+				if (!earlyGpuWanted || typeof navigator === "undefined" || !navigator.gpu || !navigator.gpu.requestAdapter) {
+					window.__minecraftEarlyWebGpu = null;
+					if (onFallback) { onFallback(); }
+					return null;
+				}
+				if (window.__minecraftWebGpuState) { return window.__minecraftEarlyWebGpu; }
+				window.__minecraftWebGpuState = "probing";
+				var gpuT0 = performance.now();
+				window.__minecraftEarlyWebGpu = navigator.gpu.requestAdapter({ powerPreference: "high-performance" }).then(function (adapter) {
+					if (window.__minecraftWebGpuState !== "probing") { return null; }
+					if (!adapter) { window.__minecraftWebGpuState = "no adapter"; return null; }
+					var limits = {};
+					if (adapter.limits) {
+						for (var k in adapter.limits) { limits[k] = adapter.limits[k]; }
+					}
+					window.__minecraftWebGpuLimits = limits;
+					window.__minecraftWebGpuAdapterInfo = adapter.info || {};
+					if (adapter.isFallbackAdapter) { window.__minecraftWebGpuState = "software fallback adapter"; return null; }
+					var info = window.__minecraftWebGpuAdapterInfo;
+					var gpuDesc = [info.vendor, info.architecture, info.device, info.description].filter(Boolean).join(" ");
+					var isDiscreteRe = /NVIDIA|GeForce|RTX|GTX|Quadro|Radeon\s*(RX|Pro)|Arc\s*A\d|Apple\s*M/i;
+					var isIntegratedRe = /Intel|UHD|HD Graphics|Iris|Radeon\(TM\) Graphics|Vega|Mali|Adreno/i;
+					var forceWebGpu = false;
+					try { var sp2 = new URLSearchParams(location.search); forceWebGpu = sp2.get("webgpu") === "1"; } catch (e) {}
+					if (!forceWebGpu && gpuDesc && isIntegratedRe.test(gpuDesc) && !isDiscreteRe.test(gpuDesc)) {
+						try {
+							var glName = window.__minecraftProbeGlRenderer();
+							if (glName && isDiscreteRe.test(glName)) {
+								console.info("[26.3-gpu] WebGPU selected integrated GPU (" + gpuDesc + ") while discrete GPU (" + glName + ") is available via WebGL2; preferring discrete GPU");
+								window.__minecraftWebGpuState = "discrete-webgl2-preferred: " + glName;
+								return null;
+							}
+						} catch (e) {}
+					}
+					var desc = {};
+					var reqFeatures = [];
+					var wantFeatures = [
+						"indirect-first-instance",
+						"chromium-experimental-multi-draw-indirect",
+						"timestamp-query",
+						"float32-filterable",
+						"float32-blendable",
+						"depth-clip-control",
+						"depth32float-stencil8",
+						"rg11b10ufloat-renderable",
+						"texture-formats-tier1",
+						"bgra8unorm-storage"
+					];
+					if (adapter.features && typeof adapter.features.has === "function") {
+						for (var fi = 0; fi < wantFeatures.length; fi++) {
+							if (adapter.features.has(wantFeatures[fi])) { reqFeatures.push(wantFeatures[fi]); }
+						}
+					}
+					if (reqFeatures.length) { desc.requiredFeatures = reqFeatures; }
+					var reqLimits = {}, hasLimits = false;
+					var desired = {
+						maxBufferSize: 536870912,
+						maxStorageBufferBindingSize: 268435456,
+						maxTextureDimension2D: 16384,
+						maxUniformBufferBindingSize: 262144,
+						maxComputeWorkgroupStorageSize: 32768,
+						maxComputeInvocationsPerWorkgroup: 1024,
+						maxColorAttachments: 8,
+						maxColorAttachmentBytesPerSample: 128,
+						maxDynamicUniformBuffersPerPipelineLayout: 64,
+						maxSampledTexturesPerShaderStage: 64,
+						maxSamplersPerShaderStage: 32,
+						maxInterStageShaderVariables: 32
+					};
+					if (adapter.limits) {
+						for (var lk in desired) {
+							var av = adapter.limits[lk];
+							if (typeof av === "number" && isFinite(av) && av > 0) {
+								reqLimits[lk] = Math.min(desired[lk], av);
+								hasLimits = true;
+							}
+						}
+					}
+					if (hasLimits) { desc.requiredLimits = reqLimits; }
+					return adapter.requestDevice(desc).catch(function () { return adapter.requestDevice(); }).then(function (device) {
+						if (window.__minecraftWebGpuState !== "probing") { try { device.destroy(); } catch (e) {} return null; }
+						window.__minecraftWebGpuDevice = device;
+						window.__minecraftWebGpuState = "ready";
+						window.__minecraftWebGpuProbeMs = Math.round(performance.now() - gpuT0);
+						if (device.lost && typeof device.lost.then === "function") {
+							device.lost.then(function (info) { window.__minecraftWebGpuState = "lost: " + (info ? info.reason : "unknown"); });
+						}
+						return { adapter: adapter, device: device, info: window.__minecraftWebGpuAdapterInfo };
+					});
+				}).catch(function (e) {
+					if (window.__minecraftWebGpuState === "probing") { window.__minecraftWebGpuState = "error: " + e; }
+					return null;
+				}).then(function (res) {
+					if (!res && onFallback) { onFallback(); }
+					return res;
+				});
+				return window.__minecraftEarlyWebGpu;
+			};
 		})();
 	</script>
 	<link rel="stylesheet" href="minecraft-web.css" />
@@ -23,11 +214,8 @@
 	<script src="wasm-gc/classes263.wasm-runtime.js"></script>
 	<script src="minecraft-web-net.js"></script>
 	<script src="minecraft-web-shell.js"></script>
-	<script src="minecraft-web-touch.js"></script>
 	<script src="minecraft-web-mesh.js"></script>
 	<script src="minecraft-web-simd-kernels.js"></script>
-	<script src="minecraft-web-jvm-translator.js"></script>
-	<script src="minecraft-web-jvm-bridge.js"></script>
 </head>
 <body>
 	<canvas id="game_frame" width="854" height="480"></canvas>
@@ -57,8 +245,10 @@
 				].join("\n");
 				proto.shaderSource = function (shader, source) {
 					var text = String(source);
-					text = text.split("floatfloat(").join("float(");
-					text = text.replace(/_frag_output_00\s*\[\s*attachmentIndex\s*\]\s*\[\s*i_1\s*\]\s*=\s*coefficients\s*\[\s*\(\s*attachmentIndex\s*\*\s*4\s*\)\s*\+\s*i_1\s*\]\s*;/g, unrolled);
+					if (text.indexOf("floatfloat(") >= 0) { text = text.split("floatfloat(").join("float("); }
+					if (text.indexOf("_frag_output_00") >= 0) {
+						text = text.replace(/_frag_output_00\s*\[\s*attachmentIndex\s*\]\s*\[\s*i_1\s*\]\s*=\s*coefficients\s*\[\s*\(\s*attachmentIndex\s*\*\s*4\s*\)\s*\+\s*i_1\s*\]\s*;/g, unrolled);
+					}
 					return shaderSource.call(this, shader, text);
 				};
 			}
@@ -94,24 +284,51 @@
 
 			var PHONE_PIXEL_BUDGET = 1150000;
 			var WEAK_GPU_PIXEL_BUDGET = 921600;
+			var WEAK_GPU_RE = /Intel.*\b(U?HD|Iris\(R\) Graphics [56]|GMA)\b|Intel\(R\) Graphics\b|Mesa Intel|Mali|PowerVR|Adreno \(TM\) ([1-5]\d\d|61\d)|Panfrost|Freedreno|Turnip|virgl|V3D|AMD.*(Stoney|Radeon\(TM\) R[2-5]|Vega [1-3]|610M)|SwiftShader|llvmpipe/i;
 			var forcedScale = parseFloat((/[?&]scale=([0-9.]+)/.exec(location.search) || [])[1]);
+			// ?renderscale=0.5 .. 1: the 3D scene is drawn at that fraction of the canvas and stretched, the interface is not
+			var sceneScale = parseFloat((/[?&]renderscale=([0-9.]+)/.exec(location.search) || [])[1]);
+			if (!(sceneScale >= 0.5 && sceneScale < 1)) { sceneScale = 1; }
+			// A weak GPU with a pack selected draws the scene at the pixel count the old whole-canvas 0.5 gave, keeping the interface sharp.
+			window.__minecraftWebSceneScale = function () {
+				if (sceneScale < 1) { return sceneScale; }
+				if (forcedScale >= 0.25 || !isWeakGpu() || !shaderPackSelected()) { return 1; }
+				var c = document.getElementById("game_frame");
+				var r = c ? window.__minecraftWebPixelRatio(c) : 1;
+				return r > 0.5 ? Math.max(0.5, 0.5 / r) : 1;
+			};
 			var weakGpu = null;
+			var glProbeReady = false;
 			function isWeakGpu() {
 				if (weakGpu !== null) { return weakGpu; }
-				weakGpu = false;
+				try {
+					var cachedWeak = sessionStorage.getItem("minecraft-web.weakGpu");
+					if (cachedWeak === "1" || cachedWeak === "0") {
+						weakGpu = cachedWeak === "1";
+						return weakGpu;
+					}
+				} catch (e) {}
 				try {
 					if (typeof navigator !== "undefined" && (/\bCrOS\b/.test(navigator.userAgent || "") || (navigator.deviceMemory > 0 && navigator.deviceMemory <= 4))) {
 						weakGpu = true;
+						try { sessionStorage.setItem("minecraft-web.weakGpu", "1"); } catch (e2) {}
 						return weakGpu;
 					}
-					var gl = document.createElement("canvas").getContext("webgl2");
-					var ext = gl && gl.getExtension("WEBGL_debug_renderer_info");
-					var name = ext ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : "";
-					weakGpu = /Intel.*\b(U?HD|Iris\(R\) Graphics [56]|GMA)\b|Intel\(R\) Graphics\b|Mesa Intel|Mali|PowerVR|Adreno \(TM\) ([1-5]\d\d|61\d)|Panfrost|Freedreno|Turnip|virgl|V3D|AMD.*(Stoney|Radeon\(TM\) R[2-5]|Vega [1-3]|610M)|SwiftShader|llvmpipe/i.test(name);
-					var lose = gl && gl.getExtension("WEBGL_lose_context");
-					if (lose) { lose.loseContext(); }
-				} catch (e) {  }
-				return weakGpu;
+					var gpuInfo = window.__minecraftWebGpuAdapterInfo;
+					if (gpuInfo) {
+						var desc = [gpuInfo.vendor, gpuInfo.architecture, gpuInfo.device, gpuInfo.description].filter(Boolean).join(" ");
+						if (desc) {
+							weakGpu = WEAK_GPU_RE.test(desc);
+							try { sessionStorage.setItem("minecraft-web.weakGpu", weakGpu ? "1" : "0"); } catch (e2) {}
+							return weakGpu;
+						}
+					}
+					if (!glProbeReady) { return false; }
+					var name = window.__minecraftProbeGlRenderer ? window.__minecraftProbeGlRenderer() : "";
+					weakGpu = WEAK_GPU_RE.test(name);
+					try { sessionStorage.setItem("minecraft-web.weakGpu", weakGpu ? "1" : "0"); } catch (e2) {}
+				} catch (e) { weakGpu = false; }
+				return !!weakGpu;
 			}
 			window.__minecraftWebWeakGpu = isWeakGpu;
 			function shaderPackSelected() {
@@ -133,7 +350,6 @@
 						r = Math.min(r, Math.max(0.65, Math.sqrt(WEAK_GPU_PIXEL_BUDGET / css)));
 					}
 				}
-				if (shaderPackSelected() && weak) { r = Math.min(r, 0.5); }
 				return r;
 			};
 			function fitCanvas() {
@@ -165,6 +381,61 @@
 
 			function get(store, key, url, decompress) {
 				return window.__minecraftFetchThenCache(store, key, [url], { decompress: !!decompress });
+			}
+
+			function startShaderWarm() {
+				if (window.__minecraftStartShaderWarm) { window.__minecraftStartShaderWarm(); }
+			}
+
+			// Parallel native C++ createImageBitmap pre-decode for the 6 title panorama faces while WASM
+			// compiles/instantiates. Face order matches CubeMapTexture.SUFFIXES (_1, _3, _5, _4, _0, _2),
+			// vertically flipped (imageOrientation: "flipY") to match vanilla CubeMapTexture copyRect(swapY=true).
+			function predecodePanorama(indexText, assetsBin) {
+				if (typeof createImageBitmap !== "function" || !indexText || !assetsBin || !assetsBin.byteLength) { return; }
+				if (/[?&]nopanoramabitmap(?:[=&]|$)/.test(location.search)) { return; }
+				var suffixOrder = [1, 3, 5, 4, 0, 2];
+				var prefix = '"assets/minecraft/textures/gui/title/background/panorama_';
+				var promises = new Array(6);
+				var opts = { imageOrientation: "flipY", premultiplyAlpha: "none", colorSpaceConversion: "none" };
+				for (var i = 0; i < 6; i++) {
+					var key = prefix + suffixOrder[i] + '.png"';
+					var at = indexText.indexOf(key);
+					if (at < 0) { return; }
+					var m = /^\s*:\s*\[\s*(\d+)\s*,\s*(\d+)\s*\]/.exec(indexText.slice(at + key.length, at + key.length + 48));
+					if (!m) { return; }
+					var off = parseInt(m[1], 10), len = parseInt(m[2], 10);
+					if (!(off >= 0 && len > 0 && off + len <= assetsBin.byteLength)) { return; }
+					var slice = assetsBin.subarray(off, off + len);
+					promises[i] = createImageBitmap(new Blob([slice], { type: "image/png" }), opts);
+				}
+				var state = { promise: null, bitmaps: null, width: 0, height: 0, ready: false, consumed: false };
+				state.promise = Promise.all(promises).then(function (bmps) {
+					if (!bmps || bmps.length !== 6) { return null; }
+					var w = bmps[0] ? (bmps[0].width | 0) : 0;
+					var h = bmps[0] ? (bmps[0].height | 0) : 0;
+					if (!(w > 0 && w === h)) {
+						for (var k = 0; k < bmps.length; k++) { try { if (bmps[k]) { bmps[k].close(); } } catch (e) {} }
+						return null;
+					}
+					for (var j = 1; j < 6; j++) {
+						if (!bmps[j] || (bmps[j].width | 0) !== w || (bmps[j].height | 0) !== h) {
+							for (var k2 = 0; k2 < bmps.length; k2++) { try { if (bmps[k2]) { bmps[k2].close(); } } catch (e) {} }
+							return null;
+						}
+					}
+					if (state.consumed) {
+						for (var k3 = 0; k3 < bmps.length; k3++) { try { if (bmps[k3]) { bmps[k3].close(); } } catch (e) {} }
+						return null;
+					}
+					state.bitmaps = bmps;
+					state.width = w;
+					state.height = h;
+					state.ready = true;
+					return bmps;
+				}, function () {
+					return null;
+				});
+				window.__minecraftPanoramaBitmaps = state;
 			}
 
 			function installObjectShim(bin, map) {
@@ -227,6 +498,21 @@
 					if (this.__eagAsync) { setTimeout(fire, 0); } else { fire(); }
 				};
 			}
+			function loadScriptsOrdered(urls) {
+				var head = document.head || document.documentElement;
+				return Promise.all(urls.map(function (url) {
+					return new Promise(function (resolve) {
+						var s = document.createElement("script");
+						s.src = url;
+						s.async = false;
+						try { s.fetchPriority = "low"; } catch (e) {}
+						s.onload = function () { resolve(true); };
+						s.onerror = function () { console.warn("[minecraft-web] failed to load script:", url); resolve(false); };
+						head.appendChild(s);
+					});
+				}));
+			}
+
 			async function boot() {
 				try {
 					if (!window.TeaVM || !TeaVM.wasmGC) {
@@ -235,7 +521,21 @@
 					if (navigator.storage && navigator.storage.persist) {
 						try { navigator.storage.persist().catch(function () {}); } catch (e) {}
 					}
+					if ((typeof navigator !== "undefined" && navigator.maxTouchPoints > 0) || /[?&]touch=1(?:&|$)/.test(location.search)) {
+						var touchScript = document.createElement("script");
+						touchScript.src = "minecraft-web-touch.js";
+						touchScript.async = true;
+						(document.head || document.documentElement).appendChild(touchScript);
+					}
 					stage("Loading", 2);
+					var metaName = unseal([16136, 30253, 50373, 23855, 65126, 56916, 20175, 9234, 4513, 32876, 63702, 55465, 13951, 63348, 22922]);
+					var metaPromise = fetch(metaName, { cache: "no-store" }).then(function (r) {
+						if (!r.ok) throw new Error("asset list HTTP " + r.status);
+						return r.json();
+					});
+					if (!window.__minecraftEarlyWebGpuWanted) {
+						startShaderWarm();
+					}
 					var wantDeobf = /[?&]deobf=1/.test(location.search);
 					if (typeof WebAssembly === "object" && !WebAssembly.__twitHooked) {
 						WebAssembly.__twitHooked = true;
@@ -379,23 +679,77 @@
 					}
 					var before = Promise.resolve(shell.beforeMain ? shell.beforeMain() : null).catch(function () {});
 					var store = window.__minecraftInstallWebStore();
-					var metaName = unseal([16136, 30253, 50373, 23855, 65126, 56916, 20175, 9234, 4513, 32876, 63702, 55465, 13951, 63348, 22922]);
-					var meta = await fetch(metaName, { cache: "no-store" }).then(function (r) {
-						if (!r.ok) throw new Error("asset list HTTP " + r.status);
-						return r.json();
-					});
+					var meta = await metaPromise;
 					var td = new TextDecoder();
+					var indexShard = get(store, meta.indexSha256, "assets_index.json.gz", true);
+					var assetsShard = get(store, meta.assetsSha256, "assets.bin.gz", true);
+					var decodedAssetsIndexText = null;
+					Promise.all([indexShard, assetsShard]).then(function (pair) {
+						try {
+							decodedAssetsIndexText = td.decode(pair[0]);
+							predecodePanorama(decodedAssetsIndexText, pair[1]);
+						} catch (e) {}
+					}, function () {});
 					var shards = Promise.all([
-						get(store, meta.indexSha256, "assets_index.json.gz", true),
-						get(store, meta.assetsSha256, "assets.bin.gz", true),
+						indexShard,
+						assetsShard,
 						get(store, meta.objectsSha256, "objects.bin.gz", true),
 						get(store, meta.objectsMapSha256, "objects_sha.json", false)
 					]);
+					// Load mod runtime & Modrinth scripts asynchronously after WASM + shard fetches start,
+					// preserving translator -> bridge -> modrinth execution order before WebMods.install().
+					var modScripts = loadScriptsOrdered([
+						"minecraft-web-jvm-translator.js",
+						"minecraft-web-jvm-bridge.js",
+						"minecraft-web-modrinth.js"
+					]);
+					// Load WebGPU shader-pack GLSL->WGSL compiler asynchronously (non-blocking) when WebGPU is wanted.
+					if (window.__minecraftEarlyWebGpuWanted && !window.__minecraftWgslScript) {
+						var wgslScript = document.createElement("script");
+						wgslScript.src = "minecraft-web-wgsl.js";
+						wgslScript.async = true;
+						try { wgslScript.fetchPriority = "low"; } catch (e) {}
+						window.__minecraftWgslScript = new Promise(function (resolve) {
+							wgslScript.onload = function () { resolve(true); };
+							wgslScript.onerror = function () { resolve(false); };
+						});
+						(document.head || document.documentElement).appendChild(wgslScript);
+					}
+					var siteHasWgsl = meta.hasWgsl !== false;
+					if (!siteHasWgsl) {
+						if (window.__minecraftWebGpuDevice) {
+							try { window.__minecraftWebGpuDevice.destroy(); } catch (e) {}
+							window.__minecraftWebGpuDevice = null;
+						}
+						window.__minecraftWebGpuState = "no wgsl";
+						window.__minecraftEarlyWebGpu = null;
+						startShaderWarm();
+					} else if (window.__minecraftEarlyWebGpuWanted) {
+						setTimeout(function () {
+							if (window.__minecraftWebGpuState !== "no wgsl" && window.__minecraftStartEarlyWebGpu) {
+								window.__minecraftStartEarlyWebGpu(window.__minecraftStartShaderWarm);
+							}
+						}, 0);
+					} else {
+						startShaderWarm();
+					}
 					shards.then(function () { shell.mark("assets"); });
 					engine.then(function () { shell.mark("engine"); });
-					var results = await Promise.all([shards, engine, before]);
+					var results = await Promise.all([shards, engine, before, modScripts]);
 					results = results[0].concat([results[1]]);
-					window.__minecraftAssetsIndex = td.decode(results[0]);
+					window.__minecraftAssetsIndex = decodedAssetsIndexText !== null ? decodedAssetsIndexText : td.decode(results[0]);
+					decodedAssetsIndexText = null;
+					if (meta.hasWgsl === undefined && window.__minecraftAssetsIndex.indexOf("assets/minecraft/shaders/wgsl/manifest.json") < 0) {
+						if (window.__minecraftWebGpuDevice) {
+							try { window.__minecraftWebGpuDevice.destroy(); } catch (e) {}
+							window.__minecraftWebGpuDevice = null;
+						}
+						window.__minecraftWebGpuState = "no wgsl";
+						window.__minecraftEarlyWebGpu = null;
+						startShaderWarm();
+					} else if (siteHasWgsl && window.__minecraftEarlyWebGpuWanted && !window.__minecraftWebGpuState && window.__minecraftStartEarlyWebGpu) {
+						window.__minecraftStartEarlyWebGpu(window.__minecraftStartShaderWarm);
+					}
 					window.__minecraftAssetsBinRaw = results[1];
 					window.__minecraftWorkerAssetsRaw = results[1];
 					window.__minecraftWorkerAssetsIndex = window.__minecraftAssetsIndex;
@@ -427,6 +781,7 @@
 							throw new Error("TeaVM WASM-GC module did not export main");
 						}
 						stage("Starting", 100);
+						glProbeReady = true;
 						fitCanvas();
 						shell.engineStarting();
 						try {

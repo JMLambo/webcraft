@@ -20,6 +20,8 @@ import base64
 import hashlib
 from pathlib import Path
 import re
+import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -45,6 +47,11 @@ EXPECTED_WORLDGEN_EXPORTS = (
     "simd_cull_aabb_frustum_fog",
     "simd_sort_translucent_quads",
     "simd_mat4_mul_batch",
+    "simd_perlin_add_to_volume",
+    "simd_smeared_perlin_add_to_volume",
+    "wasm_xxhash32",
+    "wasm_lz4_compress_block",
+    "wasm_lz4_decompress_block",
     "simd_set_scratch",
 )
 
@@ -66,17 +73,40 @@ FORBIDDEN_HTML_XML_RE = re.compile(r"</script|<!--|\]\]>", re.I)
 
 
 def active_js_targets() -> tuple[Path, ...]:
-    if MIRROR_JS.parent.is_dir():
+    if MIRROR_JS.is_file():
         return (PRIMARY_JS, MIRROR_JS)
     return (PRIMARY_JS,)
+
+
+def resolve_wasm_cc(clang: str) -> tuple[list[str], str]:
+    """Return (compiler_prefix_argv, target_flag) for clang or zig cc."""
+    p = Path(clang)
+    if p.name.lower() in ("zig", "zig.exe"):
+        return [clang, "cc"], "--target=wasm32-freestanding"
+    if not p.is_file() and " " in clang:
+        parts = shlex.split(clang)
+        if parts and Path(parts[0]).name.lower() in ("zig", "zig.exe"):
+            if len(parts) == 1 or parts[1] != "cc":
+                parts = [parts[0], "cc", *parts[1:]]
+            return parts, "--target=wasm32-freestanding"
+        return parts, "--target=wasm32"
+    if shutil.which(clang) is None and not p.is_file():
+        for cand in ("clang-21", "zig", "clang"):
+            found = shutil.which(cand)
+            if found:
+                if Path(found).name.lower() in ("zig", "zig.exe"):
+                    return [found, "cc"], "--target=wasm32-freestanding"
+                return [found], "--target=wasm32"
+    return [clang], "--target=wasm32"
 
 
 def compile_wasm_object(src_c: Path, obj_out: Path, clang: str = "clang-21") -> bytes:
     if not src_c.is_file():
         raise FileNotFoundError(f"C kernel source not found: {src_c}")
+    cc_cmd, target_flag = resolve_wasm_cc(clang)
     cmd = [
-        clang,
-        "--target=wasm32",
+        *cc_cmd,
+        target_flag,
         "-msimd128",
         "-O3",
         "-ffreestanding",

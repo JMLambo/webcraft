@@ -36,22 +36,22 @@ typedef uintptr_t mk_ptr_t;
 #define MK_BYTES_TO_PTR(p) ((uintptr_t)(p))
 #endif
 
-/* ---- Arena Limits (~12.2 MiB linear memory, zero .wasm binary .bss bloat) ------------------- */
+/* ---- Arena Limits (~25.0 MiB linear memory, zero .wasm binary .bss bloat) ------------------- */
 
 #define MAX_STATES         65536
 #define MAX_SHAPES         4096
-#define MAX_PARTS          16384
-#define MAX_MODELS         24576
-#define MAX_MODEL_CHILDREN 49152
+#define MAX_PARTS          24576
+#define MAX_MODELS         32768
+#define MAX_MODEL_CHILDREN 65536
 #define MAX_FLUID_MODELS   256
-#define MAX_QUADS          32768
+#define MAX_QUADS          65536
 #define MAX_SPRITES        2048
 #define MAX_PARTS_STACK    256
 
 #define IN_BUF_CAP         (544 * 1024)       /* 544 KiB: fits 65536-state TAGS + 248 KiB JOB */
-#define OUT_BUF_WORDS      (1024 * 1024)      /* 4.0 MiB packed output + SOLID staging (37k quads) */
-#define CUTOUT_BUF_WORDS   (512 * 1024)       /* 2.0 MiB CUTOUT arena (18k quads) */
-#define TRANSL_BUF_WORDS   (512 * 1024)       /* 2.0 MiB TRANSLUCENT arena (18k quads) */
+#define OUT_BUF_WORDS      (1536 * 1024)      /* 6.0 MiB packed output + SOLID staging (56.1k quads) */
+#define CUTOUT_BUF_WORDS   (1024 * 1024)      /* 4.0 MiB CUTOUT arena (37.4k quads: fits 4096x6 Fancy leaves) */
+#define TRANSL_BUF_WORDS   (512 * 1024)       /* 2.0 MiB TRANSLUCENT arena (18.7k quads) */
 #define SOLID_PREFIX_WORDS (16 + MAX_SPRITES) /* 64B header + up to 2048 sprite ids before SOLID */
 
 /* Placed safely above wasm_link_single.py's stack (64 KiB) + small .rodata/.data (~1 KiB) */
@@ -513,7 +513,9 @@ static inline void add_sprite(uint16_t id) {
         uint32_t mask = 1u << ((uint32_t)id & 31u);
         if ((A->sprite_bits[w] & mask) == 0u) {
             A->sprite_bits[w] |= mask;
-            A->sprite_list[g_sprite_count++] = id;
+            if (g_sprite_count < MAX_SPRITES) {
+                A->sprite_list[g_sprite_count++] = id;
+            }
         }
     } else {
         for (int32_t i = 0; i < g_sprite_count; i++) {
@@ -654,7 +656,7 @@ static void put_quad(int32_t q, float fx, float fy, float fz, int32_t force_opaq
     int32_t l0 = A->q_light[0], l1 = A->q_light[1], l2 = A->q_light[2], l3 = A->q_light[3];
     int flat = (c0 == c1 && c0 == c2 && c0 == c3 && l0 == l1 && l0 == l2 && l0 == l3);
 
-    if (tint_index != -1) {
+    if (tint_index >= 0) {
         int32_t tint = -1;
         if (tint_index < g_tint_count) {
             if (tint_base < 0) {
@@ -1882,15 +1884,20 @@ int32_t wasm_run_job(mk_ptr_t ptr, int32_t len) {
 
     int32_t opaque = 0;
     if (!g_declined) {
+        /* Validate halo + center states up front so an unknown halo neighbor never reads zero shade/flags. */
+        for (int32_t c = 0; c < cells; c++) {
+            if (!A->s_known[g_states[c]]) {
+                g_declined = DECLINE_UNKNOWN_STATE;
+                break;
+            }
+        }
+    }
+    if (!g_declined) {
         for (int32_t z = 0; z < 16 && !g_declined; z++) {
             for (int32_t y = 0; y < 16 && !g_declined; y++) {
                 int32_t cell = ((y + g_PAD) * g_H + (z + g_PAD)) * g_H + g_PAD;
                 for (int32_t x = 0; x < 16; x++, cell++) {
                     uint16_t sid = g_states[cell];
-                    if (!A->s_known[sid]) {
-                        g_declined = DECLINE_UNKNOWN_STATE;
-                        break;
-                    }
                     int32_t fl = A->s_flags[sid];
                     if (fl & F_AIR) continue;
                     if (fl & F_SOLID_RENDER) {

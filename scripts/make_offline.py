@@ -2,16 +2,23 @@
 # minecraft-web by chiikabu (https://github.com/chiikabu)
 """Pack the staged 26.3 WASM-GC game into single offline files that open from disk.
 
-Reads what target_teavm_263/javascript-wasm-gc serves (the page scripts, the linked client
-engine, the asset shards) and writes self-contained files that run from file:// with no server
-and no network (multiplayer still needs a relay or a ws:// server):
+Reads what site/ serves (the page scripts, the linked client engine, the asset shards)
+and writes self-contained files that run from file:// with no server and no network
+(multiplayer still needs a relay or a ws:// server):
 
-  * one XZ archive holds the client runtime + module, assets.bin, the asset index, the object
-    pack (sounds, languages) and the small JSON catalogs; a tiny WASM xz decoder unpacks it;
-  * the server worker runs the same client module, started via WebWorkerTransport's embedded path;
-  * the chunk mesh worker starts from a blob: URL.
+  * two parallel XZ archives hold (1) the client WASM module (`p-wasm`) and (2) assets.bin,
+    the asset index, the object pack (sounds, languages), small JSON catalogs, the TeaVM
+    runtime, and large non-boot page scripts (`p-rest`); a tiny WASM xz decoder unpacks both
+    in parallel across 2 inline Web Workers while overlapping WebAssembly.compile;
+  * `html` uses Base122-HTML (`--encoding b122`, default, +14.29% UTF-8 HTTP-safe overhead)
+    or Win1252-HTML (`--encoding win1252`, +1.18% overhead, `<meta charset="windows-1252">`
+    for ultra-compact `file://` HTML); `xhtml`, `xml`, and `svg` use XML-UTF8-hybrid
+    (+17.77% UTF-8 overhead, strictly XML 1.0 & expat-safe);
+  * the server worker runs the same client module, started via WebWorkerTransport's embedded
+    or shared-module path;
+  * the chunk mesh worker starts from a blob: URL unpacked from `p-rest`.
 
-Formats (one archive, several containers):
+Formats (one archive pair, several containers):
 
   html   ordinary HTML page
   xhtml  the same page as XHTML (application/xhtml+xml)
@@ -30,27 +37,55 @@ past what a browser will hold as one string); "silent" embeds none.
 
 import argparse
 import base64
+import concurrent.futures
 import gzip
 import hashlib
+import io
 import json
 import os
 import re
 import struct
 import sys
 import time
+import zipfile
+import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from minecraft_xz import container as xz_container, html85, unpack_container
+from minecraft_xz import (
+    base122_html_decode,
+    base122_html_encode,
+    container as xz_container,
+    html85,
+    unpack_container,
+    win1252_bytes_to_str,
+    win1252_html_decode,
+    win1252_html_encode,
+    xml_utf8_decode,
+    xml_utf8_encode,
+)
 from build_xz_decoder import build as build_decoder
+from ogvp_v4 import encode_ogg_pack
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SRC = os.path.join(REPO, "target_teavm_263", "javascript-wasm-gc")
+SRC = os.path.join(REPO, "site")
 MC_OBJECTS = os.path.join(os.path.expanduser("~"), "AppData", "Roaming", ".minecraft", "assets", "objects")
 DEFAULT_ZIG = os.environ.get("ZIG", "")
 MESH_WORKER_SPAWN = 'new Worker(new URL("minecraft-web-mesh-worker.js", location.href))'
-PAGE_SCRIPTS = ("minecraft_blobstore.js", "minecraft-web-net.js", "minecraft-web-shell.js",
-                "minecraft-web-touch.js", "minecraft-web-mesh.js", "minecraft-web-simd-kernels.js",
-                "minecraft-web-jvm-translator.js", "minecraft-web-jvm-bridge.js")
+PAGE_SCRIPTS = (
+    "minecraft_blobstore.js",
+    "minecraft-web-net.js",
+    "minecraft-web-shell.js",
+    "minecraft-web-touch.js",
+    "minecraft-web-mesh.js",
+)
+PACKED_SCRIPTS = (
+    ("js_translator", "minecraft-web-jvm-translator.js"),
+    ("js_bridge", "minecraft-web-jvm-bridge.js"),
+    ("js_modrinth", "minecraft-web-modrinth.js"),
+    ("js_mesh_worker", "minecraft-web-mesh-worker.js"),
+    ("js_simd_kernels", "minecraft-web-simd-kernels.js"),
+    ("js_wgsl", "minecraft-web-wgsl.js"),
+)
 FORMATS = ("html", "xhtml", "xml", "svg")
 VARIANTS = {"sound": "sfx", "silent": "none"}
 XHTML_NS = "http://www.w3.org/1999/xhtml"
@@ -69,41 +104,162 @@ def sha256(data):
 def data_uri(path, mime):
     return "data:%s;base64,%s" % (mime, base64.b64encode(read(path)).decode("ascii"))
 
-def object_pack(sounds_mode):
+def _opt_nbt(data):
+    if len(data) < 2 or data[:2] != b"\x1f\x8b":
+        return data, False
+    try:
+        raw = gzip.decompress(data)
+        co = zlib.compressobj(0, zlib.DEFLATED, 31)
+        repacked = co.compress(raw) + co.flush()
+        return repacked, True
+    except Exception:
+        return data, False
+
+def _opt_zip(data):
+    if len(data) < 4 or data[:2] != b"PK":
+        return data, False
+    try:
+        src_buf = io.BytesIO(data)
+        dst_buf = io.BytesIO()
+        with zipfile.ZipFile(src_buf, "r") as zin, zipfile.ZipFile(dst_buf, "w", compression=zipfile.ZIP_STORED) as zout:
+            for info in zin.infolist():
+                payload = zin.read(info.filename)
+                out_info = zipfile.ZipInfo(filename=info.filename, date_time=(1980, 1, 1, 0, 0, 0))
+                out_info.compress_type = zipfile.ZIP_STORED
+                out_info.external_attr = info.external_attr
+                zout.writestr(out_info, payload)
+        return dst_buf.getvalue(), True
+    except Exception:
+        return data, False
+
+def _opt_png(data):
+    if len(data) < 33 or data[:8] != b"\x89PNG\r\n\x1a\n":
+        return data, False
+    try:
+        pos = 8
+        n = len(data)
+        chunks = []
+        idat_indices = []
+        while pos + 12 <= n:
+            clen = struct.unpack_from(">I", data, pos)[0]
+            ctype = data[pos + 4:pos + 8]
+            end = pos + 12 + clen
+            if end > n:
+                return data, False
+            if ctype == b"IDAT":
+                idat_indices.append(len(chunks))
+            chunks.append((ctype, data[pos + 8:pos + 8 + clen], data[pos:end]))
+            pos = end
+        if pos != n or not idat_indices:
+            return data, False
+        first_idat, last_idat = idat_indices[0], idat_indices[-1]
+        if last_idat - first_idat + 1 != len(idat_indices):
+            return data, False
+        idat_zlib = b"".join(chunks[i][1] for i in idat_indices)
+        raw_scanlines = zlib.decompress(idat_zlib)
+        repacked_idat = zlib.compress(raw_scanlines, level=0)
+        crc = zlib.crc32(b"IDAT" + repacked_idat) & 0xFFFFFFFF
+        new_idat = struct.pack(">I", len(repacked_idat)) + b"IDAT" + repacked_idat + struct.pack(">I", crc)
+        parts = [b"\x89PNG\r\n\x1a\n"]
+        for c in chunks[:first_idat]:
+            parts.append(c[2])
+        parts.append(new_idat)
+        for c in chunks[last_idat + 1:]:
+            parts.append(c[2])
+        return b"".join(parts), True
+    except Exception:
+        return data, False
+
+def _opt_json(data):
+    try:
+        parsed = json.loads(data.decode("utf-8"))
+        minified = json.dumps(parsed, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        if len(minified) < len(data):
+            return minified, True
+        return data, False
+    except Exception:
+        return data, False
+
+def optimize_assets_bundle(assets_bytes, index_bytes):
+    """Losslessly pre-unpack gzipped .nbt, .zip, PNG IDAT zlib streams, and minify .json inside assets.bin."""
+    index = json.loads(index_bytes.decode("utf-8"))
+    out_chunks = []
+    new_index = {}
+    cursor = 0
+    counts = {"nbt": 0, "zip": 0, "png": 0, "json": 0}
+    for path, (off, length) in sorted(index.items(), key=lambda kv: (kv[1][0], kv[0])):
+        data = assets_bytes[off:off + length]
+        low = path.lower()
+        if low.endswith(".nbt"):
+            data, ok = _opt_nbt(data)
+            if ok:
+                counts["nbt"] += 1
+        elif low.endswith(".zip"):
+            data, ok = _opt_zip(data)
+            if ok:
+                counts["zip"] += 1
+        elif low.endswith(".png"):
+            data, ok = _opt_png(data)
+            if ok:
+                counts["png"] += 1
+        elif low.endswith(".json"):
+            data, ok = _opt_json(data)
+            if ok:
+                counts["json"] += 1
+        new_index[path] = [cursor, len(data)]
+        out_chunks.append(data)
+        cursor += len(data)
+    new_index_bytes = json.dumps(new_index, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return b"".join(out_chunks), new_index_bytes, counts
+
+def object_pack(sounds_mode, use_ogvp=True, zig="zig"):
     served = gzip.decompress(read(os.path.join(SRC, "objects.bin.gz")))
     served_map = json.loads(text(os.path.join(SRC, "objects_sha.json")))
     sounds = json.loads(text(os.path.join(SRC, "sounds_index.json")))
     languages = json.loads(text(os.path.join(SRC, "lang_index.json")))
     chunks, sha_map, offset = [], {}, 0
     for sha, (start, length) in served_map.items():
-        chunks.append(served[start:start + length])
-        sha_map[sha] = [offset, length]
-        offset += length
+        raw, _ = _opt_json(served[start:start + length])
+        chunks.append(raw)
+        sha_map[sha] = [offset, len(raw)]
+        offset += len(raw)
     missing = 0
+    ogvp_paths = {}
     if sounds_mode != "none":
         for name, sha in sorted(sounds.items()):
-            if sha in sha_map:
+            if sha in sha_map or sha in ogvp_paths:
                 continue
             if sounds_mode == "sfx" and ("/music/" in name or "/records/" in name):
                 continue
-            path = os.path.join(MC_OBJECTS, sha[:2], sha)
+            path = os.path.join(SRC, "objects", sha[:2], sha)
+            if not os.path.isfile(path):
+                path = os.path.join(MC_OBJECTS, sha[:2], sha)
             if not os.path.isfile(path):
                 missing += 1
                 continue
             data = read(path)
             if hashlib.sha1(data).hexdigest() != sha:
                 raise ValueError("object %s does not match its hash" % path)
-            chunks.append(data)
-            sha_map[sha] = [offset, len(data)]
-            offset += len(data)
+            if use_ogvp and len(data) >= 64 and data[:4] == b"OggS":
+                ogvp_paths[sha] = path
+            else:
+                chunks.append(data)
+                sha_map[sha] = [offset, len(data)]
+                offset += len(data)
     if missing:
         print("warning: %d sound objects missing from %s" % (missing, MC_OBJECTS))
 
-    sounds = {name: sha for name, sha in sounds.items() if sha in sha_map}
+    ogvp_meta, ogvp_audio, ogvp_wasm = b"", b"", b""
+    if ogvp_paths:
+        ogvp_meta, ogvp_audio, ogvp_wasm = encode_ogg_pack(ogvp_paths, zig=zig)
+
+    present = set(sha_map) | set(ogvp_paths)
+    sounds = {name: sha for name, sha in sounds.items() if sha in present}
     languages["files"] = {name: sha for name, sha in languages["files"].items() if sha in sha_map}
     languages["languages"] = {name: info for name, info in languages["languages"].items()
                               if name == "en_us" or name in languages["files"]}
-    return b"".join(chunks), sha_map, sounds, languages
+    languages.pop("lazy", None)
+    return b"".join(chunks), sha_map, sounds, languages, ogvp_meta, ogvp_audio, ogvp_wasm
 
 XML_PRELUDE = r"""(function () {
 	var X = "http://www.w3.org/1999/xhtml";
@@ -128,6 +284,116 @@ XML_PRELUDE = r"""(function () {
 
 BOOT = r""""use strict";
 (function () {
+	window.__minecraftProbeGlRenderer = function () {
+		try {
+			var cached = sessionStorage.getItem("minecraft-web.glRenderer");
+			if (cached !== null) { return cached; }
+		} catch (e) {}
+		var glName = "";
+		try {
+			var probeCanvas = document.createElement("canvas");
+			var probeGl = probeCanvas.getContext("webgl2", { powerPreference: "high-performance" });
+			var dbg = probeGl && probeGl.getExtension("WEBGL_debug_renderer_info");
+			glName = dbg ? String(probeGl.getParameter(dbg.UNMASKED_RENDERER_WEBGL)) : "";
+			var loseP = probeGl && probeGl.getExtension("WEBGL_lose_context");
+			if (loseP) { loseP.loseContext(); }
+		} catch (e) { glName = ""; }
+		try { sessionStorage.setItem("minecraft-web.glRenderer", glName); } catch (e) {}
+		return glName;
+	};
+	var earlyGpuWanted = true;
+	try {
+		var sp = new URLSearchParams(location.search);
+		if ((sp.has("webgl") && sp.get("webgl") !== "0") || sp.get("webgpu") === "0") { earlyGpuWanted = false; }
+		if (sessionStorage.getItem("minecraft-web.webgpuFailed")) { earlyGpuWanted = false; }
+		if (sp.get("webgpushaders") === "0" && localStorage.getItem("minecraft.shaderpack.selected")) { earlyGpuWanted = false; }
+	} catch (e) {}
+	window.__minecraftEarlyWebGpu = null;
+	if (earlyGpuWanted && typeof navigator !== "undefined" && navigator.gpu && navigator.gpu.requestAdapter && !window.__minecraftWebGpuState) {
+		window.__minecraftWebGpuState = "probing";
+		var gpuT0 = performance.now();
+		window.__minecraftEarlyWebGpu = new Promise(function (resolve) {
+			setTimeout(function () {
+				if (window.__minecraftWebGpuState !== "probing") { resolve(null); return; }
+				navigator.gpu.requestAdapter({ powerPreference: "high-performance" }).then(function (adapter) {
+					if (window.__minecraftWebGpuState !== "probing") { return null; }
+					if (!adapter) { window.__minecraftWebGpuState = "no adapter"; return null; }
+					var limits = {};
+					if (adapter.limits) {
+						for (var k in adapter.limits) { limits[k] = adapter.limits[k]; }
+					}
+					window.__minecraftWebGpuLimits = limits;
+					window.__minecraftWebGpuAdapterInfo = adapter.info || {};
+					if (adapter.isFallbackAdapter) { window.__minecraftWebGpuState = "software fallback adapter"; return null; }
+					var info = window.__minecraftWebGpuAdapterInfo;
+					var gpuDesc = [info.vendor, info.architecture, info.device, info.description].filter(Boolean).join(" ");
+					var isDiscreteRe = /NVIDIA|GeForce|RTX|GTX|Quadro|Radeon\s*(RX|Pro)|Arc\s*A\d|Apple\s*M/i;
+					var isIntegratedRe = /Intel|UHD|HD Graphics|Iris|Radeon\(TM\) Graphics|Vega|Mali|Adreno/i;
+					var forceWebGpu = false;
+					try { var sp2 = new URLSearchParams(location.search); forceWebGpu = sp2.get("webgpu") === "1"; } catch (e) {}
+					if (!forceWebGpu && gpuDesc && isIntegratedRe.test(gpuDesc) && !isDiscreteRe.test(gpuDesc)) {
+						try {
+							var glName = window.__minecraftProbeGlRenderer();
+							if (glName && isDiscreteRe.test(glName)) {
+								console.info("[26.3-gpu] WebGPU selected integrated GPU (" + gpuDesc + ") while discrete GPU (" + glName + ") is available via WebGL2; preferring discrete GPU");
+								window.__minecraftWebGpuState = "discrete-webgl2-preferred: " + glName;
+								return null;
+							}
+						} catch (e) {}
+					}
+					var desc = {};
+					var reqFeatures = [];
+					var wantFeatures = [
+						"indirect-first-instance", "chromium-experimental-multi-draw-indirect",
+						"timestamp-query", "float32-filterable", "float32-blendable",
+						"depth-clip-control", "depth32float-stencil8", "rg11b10ufloat-renderable",
+						"texture-formats-tier1", "bgra8unorm-storage"
+					];
+					if (adapter.features && typeof adapter.features.has === "function") {
+						for (var fi = 0; fi < wantFeatures.length; fi++) {
+							if (adapter.features.has(wantFeatures[fi])) { reqFeatures.push(wantFeatures[fi]); }
+						}
+					}
+					if (reqFeatures.length) { desc.requiredFeatures = reqFeatures; }
+					var reqLimits = {}, hasLimits = false;
+					var desired = {
+						maxBufferSize: 536870912, maxStorageBufferBindingSize: 268435456,
+						maxTextureDimension2D: 16384, maxUniformBufferBindingSize: 262144,
+						maxComputeWorkgroupStorageSize: 32768, maxComputeInvocationsPerWorkgroup: 1024,
+						maxColorAttachments: 8, maxColorAttachmentBytesPerSample: 128,
+						maxDynamicUniformBuffersPerPipelineLayout: 64,
+						maxSampledTexturesPerShaderStage: 64, maxSamplersPerShaderStage: 32,
+						maxInterStageShaderVariables: 32
+					};
+					if (adapter.limits) {
+						for (var lk in desired) {
+							var av = adapter.limits[lk];
+							if (typeof av === "number" && isFinite(av) && av > 0) {
+								reqLimits[lk] = Math.min(desired[lk], av);
+								hasLimits = true;
+							}
+						}
+					}
+					if (hasLimits) { desc.requiredLimits = reqLimits; }
+					return adapter.requestDevice(desc).catch(function () { return adapter.requestDevice(); }).then(function (device) {
+						if (window.__minecraftWebGpuState !== "probing") { try { device.destroy(); } catch (e) {} return null; }
+						window.__minecraftWebGpuDevice = device;
+						window.__minecraftWebGpuState = "ready";
+						window.__minecraftWebGpuProbeMs = Math.round(performance.now() - gpuT0);
+						if (device.lost && typeof device.lost.then === "function") {
+							device.lost.then(function (info) { window.__minecraftWebGpuState = "lost: " + (info ? info.reason : "unknown"); });
+						}
+						return { adapter: adapter, device: device, info: window.__minecraftWebGpuAdapterInfo };
+					});
+				}).catch(function (e) {
+					if (window.__minecraftWebGpuState === "probing") { window.__minecraftWebGpuState = "error: " + e; }
+					return null;
+				}).then(resolve);
+			}, 0);
+		});
+	}
+})();
+(function () {
 	if (typeof WebGL2RenderingContext !== "undefined") {
 		// 26.3's compiler emits two forms WebGL2 rejects (same fix as the served index.html).
 		var proto = WebGL2RenderingContext.prototype;
@@ -140,8 +406,10 @@ BOOT = r""""use strict";
 		].join("\n");
 		proto.shaderSource = function (shader, source) {
 			var t = String(source);
-			t = t.split("floatfloat(").join("float(");
-			t = t.replace(/_frag_output_00\s*\[\s*attachmentIndex\s*\]\s*\[\s*i_1\s*\]\s*=\s*coefficients\s*\[\s*\(\s*attachmentIndex\s*\*\s*4\s*\)\s*\+\s*i_1\s*\]\s*;/g, unrolled);
+			if (t.indexOf("floatfloat(") >= 0) { t = t.split("floatfloat(").join("float("); }
+			if (t.indexOf("_frag_output_00") >= 0) {
+				t = t.replace(/_frag_output_00\s*\[\s*attachmentIndex\s*\]\s*\[\s*i_1\s*\]\s*=\s*coefficients\s*\[\s*\(\s*attachmentIndex\s*\*\s*4\s*\)\s*\+\s*i_1\s*\]\s*;/g, unrolled);
+			}
 			return shaderSource.call(this, shader, t);
 		};
 	}
@@ -154,26 +422,53 @@ BOOT = r""""use strict";
 
 	var PHONE_PIXEL_BUDGET = 1150000;
 	var WEAK_GPU_PIXEL_BUDGET = 921600;
+	var WEAK_GPU_RE = /Intel.*\b(U?HD|Iris\(R\) Graphics [56]|GMA)\b|Intel\(R\) Graphics\b|Mesa Intel|Mali|PowerVR|Adreno \(TM\) ([1-5]\d\d|61\d)|Panfrost|Freedreno|Turnip|virgl|V3D|AMD.*(Stoney|Radeon\(TM\) R[2-5]|Vega [1-3]|610M)|SwiftShader|llvmpipe/i;
 	var forcedScale = parseFloat((/[?&]scale=([0-9.]+)/.exec(location.search) || [])[1]);
+	// ?renderscale=0.5 .. 1: the 3D scene is drawn at that fraction of the canvas and stretched, the interface is not
+	var sceneScale = parseFloat((/[?&]renderscale=([0-9.]+)/.exec(location.search) || [])[1]);
+	if (!(sceneScale >= 0.5 && sceneScale < 1)) { sceneScale = 1; }
+	// A weak GPU with a pack selected draws the scene at the pixel count the old whole-canvas 0.5 gave, keeping the interface sharp.
+	window.__minecraftWebSceneScale = function () {
+		if (sceneScale < 1) { return sceneScale; }
+		if (forcedScale >= 0.25 || !isWeakGpu() || !shaderPackSelected()) { return 1; }
+		var c = document.getElementById("game_frame");
+		var r = c ? window.__minecraftWebPixelRatio(c) : 1;
+		return r > 0.5 ? Math.max(0.5, 0.5 / r) : 1;
+	};
 	// Same as index.html: laptops with weak integrated GPUs stay within WEAK_GPU_PIXEL_BUDGET (~720p)
-	// and avoid HiDPI over-rendering. Touch devices keep the phone budget below. ?scale overrides.
+	// and avoid HiDPI over-rendering. Avoid blocking cold unpack with a throwaway WebGL2 context.
 	var weakGpu = null;
+	var glProbeReady = false;
 	function isWeakGpu() {
 		if (weakGpu !== null) { return weakGpu; }
-		weakGpu = false;
+		try {
+			var cachedWeak = sessionStorage.getItem("minecraft-web.weakGpu");
+			if (cachedWeak === "1" || cachedWeak === "0") {
+				weakGpu = cachedWeak === "1";
+				return weakGpu;
+			}
+		} catch (e) {}
 		try {
 			if (typeof navigator !== "undefined" && (/\bCrOS\b/.test(navigator.userAgent || "") || (navigator.deviceMemory > 0 && navigator.deviceMemory <= 4))) {
 				weakGpu = true;
+				try { sessionStorage.setItem("minecraft-web.weakGpu", "1"); } catch (e2) {}
 				return weakGpu;
 			}
-			var gl = document.createElement("canvas").getContext("webgl2");
-			var ext = gl && gl.getExtension("WEBGL_debug_renderer_info");
-			var name = ext ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : "";
-			weakGpu = /Intel.*\b(U?HD|Iris\(R\) Graphics [56]|GMA)\b|Intel\(R\) Graphics\b|Mesa Intel|Mali|PowerVR|Adreno \(TM\) ([1-5]\d\d|61\d)|Panfrost|Freedreno|Turnip|virgl|V3D|AMD.*(Stoney|Radeon\(TM\) R[2-5]|Vega [1-3]|610M)|SwiftShader|llvmpipe/i.test(name);
-			var lose = gl && gl.getExtension("WEBGL_lose_context");
-			if (lose) { lose.loseContext(); }
-		} catch (e) { /* keep devicePixelRatio */ }
-		return weakGpu;
+			var gpuInfo = window.__minecraftWebGpuAdapterInfo;
+			if (gpuInfo) {
+				var desc = [gpuInfo.vendor, gpuInfo.architecture, gpuInfo.device, gpuInfo.description].filter(Boolean).join(" ");
+				if (desc) {
+					weakGpu = WEAK_GPU_RE.test(desc);
+					try { sessionStorage.setItem("minecraft-web.weakGpu", weakGpu ? "1" : "0"); } catch (e2) {}
+					return weakGpu;
+				}
+			}
+			if (!glProbeReady) { return false; }
+			var name = window.__minecraftProbeGlRenderer ? window.__minecraftProbeGlRenderer() : "";
+			weakGpu = WEAK_GPU_RE.test(name);
+			try { sessionStorage.setItem("minecraft-web.weakGpu", weakGpu ? "1" : "0"); } catch (e2) {}
+		} catch (e) { weakGpu = false; }
+		return !!weakGpu;
 	}
 	window.__minecraftWebWeakGpu = isWeakGpu;
 	// The game mirrors its shader pack choice here (ShaderPacks.LS_SELECTED).
@@ -196,9 +491,6 @@ BOOT = r""""use strict";
 				r = Math.min(r, Math.max(0.65, Math.sqrt(WEAK_GPU_PIXEL_BUDGET / css)));
 			}
 		}
-		// Shader packs draw several full-screen passes per frame, so a weak GPU is fill-rate
-		// bound: render at half resolution (a quarter of the pixels) while a pack is selected.
-		if (shaderPackSelected() && weak) { r = Math.min(r, 0.5); }
 		return r;
 	};
 	function fitCanvas() {
@@ -224,11 +516,118 @@ BOOT = r""""use strict";
 	if (window.visualViewport) { window.visualViewport.addEventListener("resize", fitCanvas); }
 	fitCanvas();
 
+	var shaderWarmStarted = false;
+	function startShaderWarm(warmBytes) {
+		if (shaderWarmStarted || !warmBytes || !warmBytes.length) { return; }
+		if (/[?&]noshaderwarm(?:[=&]|$)/.test(location.search)) { return; }
+		if (window.__minecraftWebGpuState === "ready") { return; }
+		if (typeof OffscreenCanvas === "undefined" || typeof Worker === "undefined") { return; }
+		shaderWarmStarted = true;
+		try {
+			var src = "onmessage = function (e) {\n"
+				+ "  var t0 = performance.now();\n"
+				+ "  try {\n"
+				+ "    var w = JSON.parse(new TextDecoder().decode(new Uint8Array(e.data.buf)));\n"
+				+ "    if (!w || w.v !== 1 || !w.programs || !w.programs.length) { postMessage({ n: 0 }); return; }\n"
+				+ "    var gl = new OffscreenCanvas(1, 1).getContext('webgl2', { alpha: false, antialias: false, depth: false, stencil: false, powerPreference: 'high-performance' });\n"
+				+ "    if (!gl) { postMessage({ n: 0 }); return; }\n"
+				+ "    (w.exts || []).forEach(function (x) { try { gl.getExtension(x); } catch (err) {} });\n"
+				+ "    var par = gl.getExtension('KHR_parallel_shader_compile');\n"
+				+ "    var sh = [];\n"
+				+ "    var shader = function (i, type) { if (!sh[i]) { var s = gl.createShader(type); gl.shaderSource(s, w.sources[i]); gl.compileShader(s); sh[i] = s; } return sh[i]; };\n"
+				+ "    var progs = w.programs.map(function (p) {\n"
+				+ "      var pr = gl.createProgram();\n"
+				+ "      gl.attachShader(pr, shader(p.vs, gl.VERTEX_SHADER)); gl.attachShader(pr, shader(p.fs, gl.FRAGMENT_SHADER));\n"
+				+ "      (p.attribs || []).forEach(function (a) { gl.bindAttribLocation(pr, a[0], a[1]); });\n"
+				+ "      if (p.tf) { gl.transformFeedbackVaryings(pr, p.tf[0], p.tf[1]); }\n"
+				+ "      gl.linkProgram(pr); return pr;\n"
+				+ "    });\n"
+				+ "    gl.flush();\n"
+				+ "    var next = 0;\n"
+				+ "    var poll = function () {\n"
+				+ "      if (par) {\n"
+				+ "        while (next < progs.length) {\n"
+				+ "          if (!gl.getProgramParameter(progs[next], 0x91B1)) { setTimeout(poll, 25); return; }\n"
+				+ "          next++;\n"
+				+ "        }\n"
+				+ "      }\n"
+				+ "      var ok = 0; for (var j = 0; j < progs.length; j++) { if (gl.getProgramParameter(progs[j], gl.LINK_STATUS)) { ok++; } }\n"
+				+ "      postMessage({ n: progs.length, ok: ok, id: w.id, ms: Math.round(performance.now() - t0) });\n"
+				+ "      var l = gl.getExtension('WEBGL_lose_context'); if (l) { l.loseContext(); }\n"
+				+ "    };\n"
+				+ "    if (par) { setTimeout(poll, 25); } else { poll(); }\n"
+				+ "  } catch (err) { postMessage({ n: 0, error: String(err) }); }\n"
+				+ "};\n";
+			var url = URL.createObjectURL(new Blob([src], { type: "text/javascript" }));
+			var worker = new Worker(url);
+			var finish = function () { try { worker.terminate(); } catch (e) {} URL.revokeObjectURL(url); };
+			worker.onmessage = function (e) {
+				var d = e.data || {};
+				window.__minecraftShaderWarm = { programs: d.n, linked: d.ok, workerMs: d.ms, doneAt: Math.round(performance.now()) };
+				finish();
+			};
+			worker.onerror = finish;
+			var copy = warmBytes.slice();
+			worker.postMessage({ buf: copy.buffer }, [copy.buffer]);
+		} catch (e) {}
+	}
+
+	function predecodePanorama(indexText, assetsBin) {
+		if (typeof createImageBitmap !== "function" || !indexText || !assetsBin || !assetsBin.byteLength) { return; }
+		if (/[?&]nopanoramabitmap(?:[=&]|$)/.test(location.search)) { return; }
+		var suffixOrder = [1, 3, 5, 4, 0, 2];
+		var prefix = '"assets/minecraft/textures/gui/title/background/panorama_';
+		var promises = new Array(6);
+		var opts = { imageOrientation: "flipY", premultiplyAlpha: "none", colorSpaceConversion: "none" };
+		for (var i = 0; i < 6; i++) {
+			var key = prefix + suffixOrder[i] + '.png"';
+			var at = indexText.indexOf(key);
+			if (at < 0) { return; }
+			var m = /^\s*:\s*\[\s*(\d+)\s*,\s*(\d+)\s*\]/.exec(indexText.slice(at + key.length, at + key.length + 48));
+			if (!m) { return; }
+			var off = parseInt(m[1], 10), len = parseInt(m[2], 10);
+			if (!(off >= 0 && len > 0 && off + len <= assetsBin.byteLength)) { return; }
+			var slice = assetsBin.subarray(off, off + len);
+			promises[i] = createImageBitmap(new Blob([slice], { type: "image/png" }), opts);
+		}
+		var state = { promise: null, bitmaps: null, width: 0, height: 0, ready: false, consumed: false };
+		state.promise = Promise.all(promises).then(function (bmps) {
+			if (!bmps || bmps.length !== 6) { return null; }
+			var w = bmps[0] ? (bmps[0].width | 0) : 0;
+			var h = bmps[0] ? (bmps[0].height | 0) : 0;
+			if (!(w > 0 && w === h)) {
+				for (var k = 0; k < bmps.length; k++) { try { if (bmps[k]) { bmps[k].close(); } } catch (e) {} }
+				return null;
+			}
+			for (var j = 1; j < 6; j++) {
+				if (!bmps[j] || (bmps[j].width | 0) !== w || (bmps[j].height | 0) !== h) {
+					for (var k2 = 0; k2 < bmps.length; k2++) { try { if (bmps[k2]) { bmps[k2].close(); } } catch (e) {} }
+					return null;
+				}
+			}
+			if (state.consumed) {
+				for (var k3 = 0; k3 < bmps.length; k3++) { try { if (bmps[k3]) { bmps[k3].close(); } } catch (e) {} }
+				return null;
+			}
+			state.bitmaps = bmps;
+			state.width = w;
+			state.height = h;
+			state.ready = true;
+			return bmps;
+		}, function () {
+			return null;
+		});
+		window.__minecraftPanoramaBitmaps = state;
+	}
+
 	function payload(id) {
 		var el = document.getElementById(id);
 		var t = el ? el.textContent : null;
-		if (el) { el.parentNode.removeChild(el); }
+		if (el && el.parentNode) { el.parentNode.removeChild(el); }
 		return t;
+	}
+	function removeEl(el) {
+		if (el && el.parentNode) { el.parentNode.removeChild(el); }
 	}
 	function b64(s) {
 		s = String(s || "").replace(/\s+/g, "");
@@ -245,8 +644,84 @@ BOOT = r""""use strict";
 			setTimeout(r, 100); // hidden tabs pause animation frames
 		});
 	}
+	function getCacheKey() {
+		var metaEl = document.querySelector('meta[name="minecraft-cache-key"]');
+		if (metaEl && metaEl.content) { return metaEl.content; }
+		var buildEl = document.querySelector('meta[name="minecraft-build"]');
+		return buildEl && buildEl.content ? buildEl.content : "";
+	}
+	function isWasmMagic(b) {
+		return b && b.length >= 8 && b[0] === 0 && b[1] === 97 && b[2] === 115 && b[3] === 109;
+	}
 
-	function installObjectShim(bin, map) {
+	async function createOgvpDecoder(wasmBytes, metaBytes, audioBytes) {
+		if (!wasmBytes || !metaBytes || !audioBytes || !wasmBytes.length || !metaBytes.length) { return null; }
+		var loaded = await WebAssembly.instantiate(wasmBytes, {});
+		var ex = loaded.instance.exports;
+		if (typeof ex._initialize === "function") { ex._initialize(); }
+		var dv = new DataView(metaBytes.buffer, metaBytes.byteOffset, metaBytes.byteLength);
+		var magic = "";
+		for (var mi = 0; mi < 8; mi++) { magic += String.fromCharCode(metaBytes[mi]); }
+		if (magic !== "OGVP4M01") { throw new Error("Invalid OGVP4M01 header"); }
+		var numSetups = dv.getUint32(8, true);
+		var numEntries = dv.getUint32(12, true);
+		var priorSize = dv.getUint32(16, true);
+		var off = 20;
+		for (var sid = 0; sid < numSetups; sid++) {
+			var il = dv.getUint16(off, true), sl = dv.getUint16(off + 2, true);
+			off += 4;
+			var idB = metaBytes.subarray(off, off + il); off += il;
+			var suB = metaBytes.subarray(off, off + sl); off += sl;
+			var prB = metaBytes.subarray(off, off + priorSize); off += priorSize;
+			var pId = ex.malloc(il) >>> 0, pSu = ex.malloc(sl) >>> 0, pPr = ex.malloc(priorSize) >>> 0;
+			var mem = new Uint8Array(ex.memory.buffer);
+			mem.set(idB, pId); mem.set(suB, pSu); mem.set(prB, pPr);
+			var rc = ex.ogvp_init_setup(sid, pId, il, pSu, sl, pPr);
+			ex.free(pId); ex.free(pSu); ex.free(pPr);
+			if (rc !== 0) { throw new Error("OGVP setup init failed: " + rc); }
+		}
+		var HEX = "0123456789abcdef";
+		var entries = Object.create(null);
+		for (var ei = 0; ei < numEntries; ei++) {
+			var sha = "";
+			for (var hi = 0; hi < 20; hi++) {
+				var b = metaBytes[off + hi];
+				sha += HEX[(b >>> 4) & 15] + HEX[b & 15];
+			}
+			off += 20;
+			var origLen = dv.getUint32(off, true); off += 4;
+			var aOff = dv.getUint32(off, true); off += 4;
+			var aLen = dv.getUint32(off, true); off += 4;
+			var mLen = dv.getUint32(off, true); off += 4;
+			entries[sha] = [origLen, aOff, aLen, off, mLen];
+			off += mLen;
+		}
+		var pM = 0, capM = 0, pA = 0, capA = 0, pO = 0, capO = 0;
+		return {
+			count: numEntries,
+			decode: function (sha) {
+				var e = entries[sha];
+				if (!e) { return null; }
+				var origLen = e[0], aOff = e[1], aLen = e[2], mOff = e[3], mLen = e[4];
+				var needO = origLen + 4096;
+				if (mLen > capM) { if (pM) { ex.free(pM); } capM = Math.max(4096, mLen); pM = ex.malloc(capM) >>> 0; }
+				if (aLen > capA) { if (pA) { ex.free(pA); } capA = Math.max(65536, aLen); pA = ex.malloc(capA) >>> 0; }
+				if (needO > capO) { if (pO) { ex.free(pO); } capO = Math.max(131072, needO); pO = ex.malloc(capO) >>> 0; }
+				var mem = new Uint8Array(ex.memory.buffer);
+				mem.set(metaBytes.subarray(mOff, mOff + mLen), pM);
+				mem.set(audioBytes.subarray(aOff, aOff + aLen), pA);
+				var outLen = ex.ogvp_decode_split(pM, mLen, pA, aLen, pO, capO);
+				if (outLen !== origLen) {
+					console.error("[26.3-offline] OGVP decode error for " + sha + ": " + outLen + " vs " + origLen);
+					return null;
+				}
+				mem = new Uint8Array(ex.memory.buffer);
+				return mem.slice(pO, pO + outLen);
+			}
+		};
+	}
+
+	function installObjectShim(bin, map, ogvp) {
 		var files = null;
 		var objectUrls = {};
 		var textFor = function (url) {
@@ -259,8 +734,10 @@ BOOT = r""""use strict";
 		var sliceFor = function (url) {
 			var m = /objects\/[0-9a-f]{2}\/([0-9a-f]{40})/.exec(url || "");
 			if (!m) { return null; }
-			var span = map[m[1]];
-			return span ? bin.subarray(span[0], span[0] + span[1]) : null;
+			var sha = m[1];
+			var span = map[sha];
+			if (span) { return bin.subarray(span[0], span[0] + span[1]); }
+			return ogvp ? ogvp.decode(sha) : null;
 		};
 		window.__minecraftObjectUrl = function (url) {
 			var m = /objects\/[0-9a-f]{2}\/([0-9a-f]{40})/.exec(url || "");
@@ -361,41 +838,179 @@ BOOT = r""""use strict";
 			if (navigator.storage && navigator.storage.persist) { try { navigator.storage.persist().catch(function () {}); } catch (e) {} }
 			stage("Unpacking", 3);
 			await idle();
-			var packed = window.__minecraftHTML85Decode(payload("p-xz"));
-			var loader = b64(payload("p-loader"));
-			stage("Unpacking", 10);
-			await idle();
-			var archive = await window.__minecraftXZDecode(packed, loader);
-			packed = loader = null;
+
+			var wasmEl = document.getElementById("p-wasm");
+			var restEl = document.getElementById("p-rest");
 			var td = new TextDecoder();
-			var runtime = td.decode(archive.runtime);
+			var wasm = null;
+			var rest = null;
+			var compilePromise = null;
+
+			if (wasmEl && restEl) {
+				var cacheKey = getCacheKey();
+				var skipCache = /[?&]nocache=1(?:[&]|$)/.test(location.search || "");
+				var offlineCache = (!skipCache && cacheKey && window.__minecraftInstallOfflineCache)
+					? window.__minecraftInstallOfflineCache() : null;
+				var wasmKey = cacheKey + ":wasm";
+				var restKey = cacheKey + ":rest";
+				var warmHit = false;
+
+				if (offlineCache) {
+					try {
+						var cachedWasmP = Promise.resolve(offlineCache.get(wasmKey)).catch(function () { return null; }).then(function (w) {
+							if (isWasmMagic(w)) {
+								compilePromise = WebAssembly.compile(w, { builtins: ["js-string"] });
+								return w;
+							}
+							return null;
+						});
+						var cachedRestP = Promise.resolve(offlineCache.get(restKey)).catch(function () { return null; });
+						var cachedPair = await Promise.all([cachedWasmP, cachedRestP]);
+						if (cachedPair[0] && cachedPair[1] && cachedPair[1].length) {
+							rest = window.__minecraftArchiveUnpack(cachedPair[1]);
+							wasm = cachedPair[0];
+							warmHit = true;
+							removeEl(wasmEl);
+							removeEl(restEl);
+							removeEl(document.getElementById("p-loader"));
+							stage("Compiling", 40);
+							console.info("[26.3-offline] warm-boot hit from IndexedDB cache");
+						} else if (compilePromise) {
+							compilePromise.catch(function () {});
+							compilePromise = null;
+						}
+					} catch (cacheErr) {
+						if (compilePromise) { compilePromise.catch(function () {}); }
+						warmHit = false;
+						wasm = null;
+						rest = null;
+						compilePromise = null;
+					}
+				}
+
+				if (!warmHit) {
+					stage("Unpacking", 10);
+					var loaderB64 = payload("p-loader");
+					var unpack = window.__minecraftParallelUnpack(wasmEl, restEl, loaderB64, function (kind, data, rawRestBytes) {
+						if (kind === "wasm") {
+							wasm = data;
+							compilePromise = WebAssembly.compile(wasm, { builtins: ["js-string"] });
+							stage("Compiling", 35);
+							if (offlineCache) {
+								try { Promise.resolve(offlineCache.put(wasmKey, wasm)).catch(function () {}); } catch (e) {}
+							}
+						} else if (kind === "rest") {
+							if (offlineCache && rawRestBytes) {
+								try {
+									Promise.resolve(offlineCache.put(restKey, rawRestBytes)).then(function () {
+										if (window.__minecraftPruneStore) {
+											return window.__minecraftPruneStore(offlineCache, [wasmKey, restKey]);
+										}
+									}).catch(function () {});
+								} catch (e) {}
+							}
+						}
+					});
+					var unpacked = await unpack;
+					wasm = unpacked.wasm;
+					rest = unpacked.rest;
+					if (!compilePromise) {
+						compilePromise = WebAssembly.compile(wasm, { builtins: ["js-string"] });
+					}
+				}
+			} else {
+				var xzEl = document.getElementById("p-xz");
+				var packed = window.__minecraftPayloadDecode(xzEl);
+				removeEl(xzEl);
+				var loader = b64(payload("p-loader"));
+				stage("Unpacking", 10);
+				await idle();
+				var singleArchive = await window.__minecraftXZDecode(packed, loader);
+				packed = loader = null;
+				wasm = singleArchive.wasm.slice();
+				compilePromise = WebAssembly.compile(wasm, { builtins: ["js-string"] });
+				rest = singleArchive;
+			}
+
+			var simdSrc = "";
+			if (rest.js_mesh_worker && rest.js_mesh_worker.length) {
+				window.__minecraftWebMeshWorkerUrl = URL.createObjectURL(
+					new Blob([rest.js_mesh_worker], { type: "text/javascript" })
+				);
+			}
+			if (rest.js_simd_kernels && rest.js_simd_kernels.length) {
+				simdSrc = td.decode(rest.js_simd_kernels);
+				window.__minecraftWebSimdKernelsText = simdSrc;
+				(0, eval)(simdSrc);
+			} else {
+				var simdEl = document.getElementById("simd-kernels-src");
+				if (simdEl) { simdSrc = simdEl.textContent; }
+			}
+			var runtime = td.decode(rest.runtime);
 			(0, eval)(runtime);
 			if (!window.TeaVM || !TeaVM.wasmGC) { throw new Error("TeaVM WASM-GC runtime did not load"); }
-			var meta = JSON.parse(td.decode(archive.meta));
+			if (rest.js_translator && rest.js_translator.length) { (0, eval)(td.decode(rest.js_translator)); }
+			if (rest.js_bridge && rest.js_bridge.length) { (0, eval)(td.decode(rest.js_bridge)); }
+			if (rest.js_modrinth && rest.js_modrinth.length) { (0, eval)(td.decode(rest.js_modrinth)); }
+			if (rest.js_wgsl && rest.js_wgsl.length) { (0, eval)(td.decode(rest.js_wgsl)); }
+			if (rest.wgsl_wasm && rest.wgsl_wasm.length) { window.__minecraftWgslTranslatorBytes = rest.wgsl_wasm.slice(); }
+
+			var meta = JSON.parse(td.decode(rest.meta));
 			window.__minecraftFiles = JSON.stringify(meta.files);
-			window.__minecraftAssetsIndex = td.decode(archive.index);
-			// Own buffers: subarrays would pin the whole decoder memory for the session.
-			var assets = archive.assets.slice();
-			var objects = archive.objects.slice();
-			var wasm = archive.wasm.slice();
-			var shaderPacks = archive.shaderpacks ? archive.shaderpacks.slice() : null;
-			archive = null;
+			window.__minecraftAssetsIndex = td.decode(rest.index);
+			// Own buffers: subarrays would pin the whole archive buffer for the session.
+			var assets = rest.assets.slice();
+			predecodePanorama(window.__minecraftAssetsIndex, assets);
+			var objects = rest.objects.slice();
+			var shaderPacks = rest.shaderpacks ? rest.shaderpacks.slice() : null;
+			var shaderWarm = rest.shader_warm ? rest.shader_warm.slice() : null;
+			var ogvpWasm = rest.ogvp_wasm ? rest.ogvp_wasm.slice() : null;
+			var ogvpMeta = rest.ogvp_meta ? rest.ogvp_meta.slice() : null;
+			rest = null;
+			var hasWgsl = window.__minecraftAssetsIndex.indexOf("assets/minecraft/shaders/wgsl/manifest.json") >= 0;
+			if (!hasWgsl) {
+				if (window.__minecraftWebGpuDevice) {
+					try { window.__minecraftWebGpuDevice.destroy(); } catch (e) {}
+					window.__minecraftWebGpuDevice = null;
+				}
+				window.__minecraftWebGpuState = "no wgsl";
+				window.__minecraftEarlyWebGpu = null;
+				startShaderWarm(shaderWarm);
+			} else if (!window.__minecraftEarlyWebGpu) {
+				startShaderWarm(shaderWarm);
+			} else if (shaderWarm) {
+				var warmForFallback = shaderWarm;
+				window.__minecraftEarlyWebGpu.then(function (res) {
+					if (!res) { startShaderWarm(warmForFallback); }
+				}, function () { startShaderWarm(warmForFallback); });
+			}
+			shaderWarm = null;
+			var ogvp = null;
+			var sfxEl = document.getElementById("p-sfx");
+			if (sfxEl && ogvpWasm && ogvpMeta) {
+				var sfxT0 = performance.now();
+				var ogvpAudio = window.__minecraftPayloadDecode(sfxEl);
+				removeEl(sfxEl);
+				ogvp = await createOgvpDecoder(ogvpWasm, ogvpMeta, ogvpAudio);
+				ogvpWasm = null;
+				console.info("[26.3-offline] OGVP-V4 lazy audio decoder ready (" + (ogvp ? ogvp.count : 0) + " sounds, " + Math.round(performance.now() - sfxT0) + "ms)");
+			} else if (sfxEl) {
+				removeEl(sfxEl);
+			}
 			window.__minecraftAssetsBinRaw = assets;
 			window.__minecraftWorkerAssetsRaw = assets;
 			window.__minecraftWorkerAssetsIndex = window.__minecraftAssetsIndex;
-			installObjectShim(objects, meta.objects);
+			installObjectShim(objects, meta.objects, ogvp);
 			shell.mark("assets");
 
-			stage("Compiling", 40);
-			await idle();
-			var module = await WebAssembly.compile(wasm, { builtins: ["js-string"] });
+			stage("Compiling", 45);
+			var module = await compilePromise;
 			shell.mark("engine");
+			window.__minecraftWebSharedModule = module;
 			window.__minecraftClientModule = module;
 			// The server worker runs this same module (the served page shares it the same way);
-			// WebWorkerTransport.spawnWithEmbeddedAssets transfers these bytes to it.
+			// WebWorkerTransport can reuse __minecraftWebSharedModule or transfer __minecraftWorkerServerWasm.
 			// Prepend the offline WASM-SIMD128 kernels and auto-bind hook so server and gen workers get self.__mcWebSimd too.
-			var simdEl = document.getElementById("simd-kernels-src");
-			var simdSrc = simdEl ? simdEl.textContent : "";
 			var simdBindHook = "\n;(function(){var G=typeof globalThis!=='undefined'?globalThis:self;"
 				+ "var T=G.TeaVM&&G.TeaVM.wasmGC;if(T&&T.load&&!T.__mcWebSimdHook){T.__mcWebSimdHook=1;"
 				+ "var origLoad=T.load;T.load=function(){return Promise.resolve(origLoad.apply(this,arguments)).then(function(inst){"
@@ -416,6 +1031,7 @@ BOOT = r""""use strict";
 				var simdMem = window.__teavmMemory || teavm.exports["teavm.memory"];
 				if (simdMem) { simd.bind(simdMem); }
 			}
+			glProbeReady = true;
 			stage("Starting", 100);
 			fitCanvas();
 			shell.engineStarting();
@@ -439,6 +1055,7 @@ def shader_pack_bundle(folder):
         data = read(os.path.join(folder, entry["file"]))
         if data[:2] != b"PK":
             raise ValueError("%s is not a zip" % entry["file"])
+        data, _ = _opt_zip(data)
         spans.append({"file": entry["file"], "offset": len(blob), "size": len(data)})
         blob += data
     return bytes(blob), spans
@@ -447,26 +1064,65 @@ def _check_index_html():
     index_html = text(os.path.join(SRC, "index.html"))
     for needle in ("floatfloat(", "_frag_output_00", "classes263.wasm-runtime.js", "minecraft-web-mesh.js",
                    "minecraft-web-simd-kernels.js",
-                   "minecraft-web-jvm-translator.js", "minecraft-web-jvm-bridge.js", "WEAK_GPU_PIXEL_BUDGET"):
+                   "minecraft-web-jvm-translator.js", "minecraft-web-jvm-bridge.js",
+                   "minecraft-web-modrinth.js", "WEAK_GPU_PIXEL_BUDGET"):
         if needle not in index_html:
             raise ValueError("served index.html changed (%s missing); update this packager's BOOT" % needle)
 
-def _extract_script_payload(doc, script_id):
-    pattern = r'<script\s+type="application/octet-stream"\s+id="%s">(.*?)</script>' % re.escape(script_id)
+def _extract_script_payload_with_enc(doc, script_id):
+    pattern = r'<script\s+([^>]*\bid="%s"[^>]*)>(.*?)</script>' % re.escape(script_id)
     match = re.search(pattern, doc, re.S)
     if not match:
-        raise ValueError("script#%s not found in source offline bundle" % script_id)
-    body = match.group(1).strip()
+        return None, None
+    attrs, body = match.group(1), match.group(2)
+    enc_match = re.search(r'\bdata-enc="([^"]+)"', attrs)
+    enc = enc_match.group(1) if enc_match else "h85"
     if body.startswith("<![CDATA[") and body.endswith("]]>"):
         body = body[9:-3].replace("]]]]><![CDATA[>", "]]>")
+    elif script_id == "p-loader" or enc == "h85":
+        body = body.strip()
+    return body, enc
+
+def _extract_script_payload(doc, script_id):
+    body, _ = _extract_script_payload_with_enc(doc, script_id)
+    if body is None:
+        raise ValueError("script#%s not found in source offline bundle" % script_id)
     return body
+
+def _decode_payload_text(body, enc):
+    if enc == "b122":
+        return base122_html_decode(body)
+    if enc == "xutf":
+        return xml_utf8_decode(body)
+    if enc == "win1252":
+        return win1252_html_decode(body)
+    if enc == "h85":
+        cleaned = re.sub(r"[\t\n\f\r ]+", "", body)
+        return base64.b85decode(cleaned.replace(".", "<"))
+    raise ValueError("unknown payload encoding: %s" % enc)
+
+def _read_bundle_text(path):
+    raw = read(path)
+    head = raw[:2048].lower()
+    if b'charset="windows-1252"' in head or b"charset=windows-1252" in head:
+        return win1252_bytes_to_str(raw)
+    return raw.decode("utf-8")
+
+def _check_container_header(packed, label):
+    if len(packed) < 16 or packed[:8] not in (b"MCXC001\x00", b"MCGC001\x00"):
+        raise ValueError("%s has invalid compressed container magic" % label)
+    raw_size, packed_size = struct.unpack_from("<II", packed, 8)
+    if raw_size < 12 or packed_size != len(packed) - 16 or raw_size + packed_size > 1024 * 1024 * 1024:
+        raise ValueError("%s failed container size check (raw=%d, packed=%d, len=%d)" % (
+            label, raw_size, packed_size, len(packed)))
+    return raw_size, packed_size
 
 def load_prebuilt_decoder(path):
     """Load the compiled XZ decoder WASM from a .wasm file or an existing offline HTML/XML/SVG bundle."""
     raw = read(path)
     if raw[:4] == b"\x00asm":
         return raw
-    doc = raw.decode("utf-8")
+    doc = _read_bundle_text(path)
     loader_b64 = _extract_script_payload(doc, "p-loader")
     wasm = base64.b64decode(loader_b64)
     if wasm[:4] != b"\x00asm":
@@ -474,25 +1130,14 @@ def load_prebuilt_decoder(path):
     return wasm
 
 def load_archive_from_bundle(path, verify_archive=False):
-    """Reuse the verified XZ archive + WASM XZ decoder from an existing offline bundle (<2s rebuild)."""
+    """Reuse the verified XZ archive(s) + WASM XZ decoder from an existing offline bundle (<2s rebuild)."""
     started = time.time()
     _check_index_html()
-    doc = text(path)
+    doc = _read_bundle_text(path)
     loader_b64 = _extract_script_payload(doc, "p-loader")
     loader_wasm = base64.b64decode(loader_b64)
     if loader_wasm[:4] != b"\x00asm":
         raise ValueError("p-loader in %s is not a valid WebAssembly module" % path)
-    xz_b85 = _extract_script_payload(doc, "p-xz")
-    if len(xz_b85) < 20 or len(xz_b85) % 5 == 1:
-        raise ValueError("p-xz in %s has invalid HTML85 payload length (%d)" % (path, len(xz_b85)))
-    header = base64.b85decode(xz_b85[:20].replace(".", "<"))
-    if len(header) != 16 or header[:8] not in (b"MCXC001\x00", b"MCGC001\x00"):
-        raise ValueError("p-xz in %s has invalid compressed container magic" % path)
-    raw_size, packed_size = struct.unpack_from("<II", header, 8)
-    decoded_len = (len(xz_b85) * 4) // 5
-    if raw_size < 12 or packed_size != decoded_len - 16 or raw_size + packed_size > 1024 * 1024 * 1024:
-        raise ValueError("p-xz in %s failed container size check (raw=%d, packed=%d, decoded=%d)" % (
-            path, raw_size, packed_size, decoded_len))
 
     version = json.loads(text(os.path.join(SRC, "version.json")))["id"]
     wasm_sha = ""
@@ -504,31 +1149,70 @@ def load_archive_from_bundle(path, verify_archive=False):
             version = build_match.group(1)
             wasm_sha = build_match.group(2)
             inferred_variant = build_match.group(3)
+    cache_match = re.search(r'<meta\s+name="minecraft-cache-key"\s+content="([0-9a-f]+)(?:_[0-9a-f]+)?_([^"_]+)"', doc)
+    if cache_match:
+        if len(cache_match.group(1)) >= len(wasm_sha):
+            wasm_sha = cache_match.group(1)
+        inferred_variant = cache_match.group(2)
 
+    wasm_body, wasm_enc = _extract_script_payload_with_enc(doc, "p-wasm")
+    rest_body, rest_enc = _extract_script_payload_with_enc(doc, "p-rest")
+    if wasm_body is not None and rest_body is not None:
+        wasm_packed = _decode_payload_text(wasm_body, wasm_enc)
+        rest_packed = _decode_payload_text(rest_body, rest_enc)
+        w_raw, _ = _check_container_header(wasm_packed, "p-wasm in " + path)
+        r_raw, _ = _check_container_header(rest_packed, "p-rest in " + path)
+        meta = {"version": version, "wasmSha256": wasm_sha}
+        if verify_archive:
+            unpack_container(wasm_packed)
+            rest_entries = unpack_container(rest_packed)
+            meta = json.loads(rest_entries["meta"].decode("utf-8"))
+            version = meta.get("version", version)
+            wasm_sha = meta.get("wasmSha256", wasm_sha)
+        else:
+            wasm_path = os.path.join(SRC, "wasm-gc", "classes263.wasm")
+            if os.path.isfile(wasm_path):
+                cur_sha = sha256(read(wasm_path))
+                if wasm_sha and not cur_sha.startswith(wasm_sha):
+                    print("warning: staged classes263.wasm (%s) differs from reused archive (%s)" % (
+                        cur_sha[:12], wasm_sha[:12]), flush=True)
+                elif not wasm_sha:
+                    meta["wasmSha256"] = cur_sha
+        print("[reuse] loaded 2-stream archive from %s (loader %d B, wasm %.1f MB + rest %.1f MB -> %.1f MB raw) in %.2fs" % (
+            os.path.relpath(path, REPO), len(loader_wasm), len(wasm_packed) / 1e6, len(rest_packed) / 1e6,
+            (w_raw + r_raw) / 1e6, time.time() - started), flush=True)
+        out = {"version": version, "meta": meta, "wasm_packed": wasm_packed, "rest_packed": rest_packed,
+               "loader": loader_b64, "variant": inferred_variant}
+        if wasm_enc in ("b122", "xutf"):
+            out["wasm_" + wasm_enc] = wasm_body
+        if rest_enc in ("b122", "xutf"):
+            out["rest_" + rest_enc] = rest_body
+        sfx_body, sfx_enc = _extract_script_payload_with_enc(doc, "p-sfx")
+        if sfx_body is not None:
+            out["sfx_packed"] = _decode_payload_text(sfx_body, sfx_enc)
+            if sfx_enc in ("b122", "xutf"):
+                out["sfx_" + sfx_enc] = sfx_body
+        return out
+
+    # Legacy single-stream bundle reuse
+    xz_body, xz_enc = _extract_script_payload_with_enc(doc, "p-xz")
+    if xz_body is None:
+        raise ValueError("neither p-wasm/p-rest nor p-xz found in %s" % path)
+    packed_bytes = _decode_payload_text(xz_body, xz_enc)
+    raw_size, _ = _check_container_header(packed_bytes, "p-xz in " + path)
     meta = {"version": version, "wasmSha256": wasm_sha}
     if verify_archive:
-        packed_bytes = base64.b85decode(xz_b85.replace(".", "<"))
         entries = unpack_container(packed_bytes)
         meta = json.loads(entries["meta"].decode("utf-8"))
         version = meta.get("version", version)
         wasm_sha = meta.get("wasmSha256", wasm_sha)
-    else:
-        wasm_path = os.path.join(SRC, "wasm-gc", "classes263.wasm")
-        if os.path.isfile(wasm_path):
-            cur_sha = sha256(read(wasm_path))
-            if wasm_sha and not cur_sha.startswith(wasm_sha):
-                print("warning: staged classes263.wasm (%s) differs from reused archive (%s)" % (
-                    cur_sha[:12], wasm_sha[:12]), flush=True)
-            elif not wasm_sha:
-                meta["wasmSha256"] = cur_sha
-
-    print("[reuse] loaded archive from %s (loader %d B, container %.1f MB -> %.1f MB raw) in %.2fs" % (
-        os.path.relpath(path, REPO), len(loader_wasm), decoded_len / 1e6, raw_size / 1e6,
+    print("[reuse] loaded legacy archive from %s (loader %d B, container %.1f MB -> %.1f MB raw) in %.2fs" % (
+        os.path.relpath(path, REPO), len(loader_wasm), len(packed_bytes) / 1e6, raw_size / 1e6,
         time.time() - started), flush=True)
-    return {"version": version, "meta": meta, "xz": xz_b85, "loader": loader_b64,
+    return {"version": version, "meta": meta, "xz": xz_body, "xz_enc": xz_enc, "loader": loader_b64,
             "variant": inferred_variant}
 
-def build_archive(sounds_mode, xz_preset, xz_extreme, zig, shaderpacks_dir=None, prebuilt_decoder=None):
+def build_archive(sounds_mode, xz_preset, xz_extreme, zig, shaderpacks_dir=None, prebuilt_decoder=None, use_ogvp=True):
     started = time.time()
     wasm_dir = os.path.join(SRC, "wasm-gc")
     wasm = read(os.path.join(wasm_dir, "classes263.wasm"))
@@ -539,51 +1223,135 @@ def build_archive(sounds_mode, xz_preset, xz_extreme, zig, shaderpacks_dir=None,
         raise ValueError("classes263.wasm-runtime.js is unpatched (patchWasmGCRuntime did not run)")
     _check_index_html()
 
-    assets = gzip.decompress(read(os.path.join(SRC, "assets.bin.gz")))
-    index = gzip.decompress(read(os.path.join(SRC, "assets_index.json.gz")))
-    objects, sha_map, sounds, languages = object_pack(sounds_mode)
+    raw_assets = gzip.decompress(read(os.path.join(SRC, "assets.bin.gz")))
+    raw_index = gzip.decompress(read(os.path.join(SRC, "assets_index.json.gz")))
+    lazy_path = os.path.join(SRC, "lazy_assets.json")
+    if os.path.isfile(lazy_path):
+        lazy_map = json.loads(text(lazy_path))
+        if lazy_map:
+            idx_obj = json.loads(raw_index.decode("utf-8"))
+            extra = []
+            cursor = len(raw_assets)
+            for asset_path, sha in sorted(lazy_map.items()):
+                if asset_path in idx_obj:
+                    continue
+                obj_path = os.path.join(SRC, "objects", sha[:2], sha)
+                if not os.path.isfile(obj_path):
+                    obj_path = os.path.join(MC_OBJECTS, sha[:2], sha)
+                if not os.path.isfile(obj_path):
+                    raise FileNotFoundError("lazy asset %s (%s) missing from %s" % (asset_path, sha, SRC))
+                blob = read(obj_path)
+                if hashlib.sha1(blob).hexdigest() != sha:
+                    raise ValueError("lazy asset %s does not match its hash" % obj_path)
+                idx_obj[asset_path] = [cursor, len(blob)]
+                extra.append(blob)
+                cursor += len(blob)
+            if extra:
+                raw_assets = raw_assets + b"".join(extra)
+                raw_index = json.dumps(idx_obj, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    assets, index, opt_counts = optimize_assets_bundle(raw_assets, raw_index)
+    print("[%s] OPT pre-unpack: assets %.1f MB -> %.1f MB (nbt=%d, zip=%d, png=%d, json=%d)" % (
+        sounds_mode, len(raw_assets) / 1e6, len(assets) / 1e6,
+        opt_counts["nbt"], opt_counts["zip"], opt_counts["png"], opt_counts["json"]), flush=True)
+
+    objects, sha_map, sounds, languages, ogvp_meta, ogvp_audio, ogvp_wasm = object_pack(
+        sounds_mode, use_ogvp=use_ogvp, zig=zig)
     version = json.loads(text(os.path.join(SRC, "version.json")))["id"]
+    pipelines_path = os.path.join(SRC, "pipelines.json")
     files = {
         "sounds_index.json": json.dumps(sounds, separators=(",", ":")),
         "lang_index.json": json.dumps(languages, separators=(",", ":")),
         "version.json": text(os.path.join(SRC, "version.json")),
-        "sounds.json": text(os.path.join(SRC, "sounds.json")),
-        "pipelines.json": text(os.path.join(SRC, "pipelines.json")),
+        "sounds.json": "{}" if sounds_mode == "none" else text(os.path.join(SRC, "sounds.json")),
+        "pipelines.json": text(pipelines_path) if os.path.isfile(pipelines_path) else "[]",
     }
     meta = {"version": version, "files": files, "objects": sha_map, "sounds": sounds_mode,
             "wasmSha256": sha256(wasm), "runtimeSha256": sha256(runtime), "assetsSha256": sha256(assets),
             "built": time.strftime("%Y-%m-%dT%H:%M:%S")}
+    if ogvp_audio:
+        meta["ogvp"] = "v4"
+        meta["sfxSha256"] = sha256(ogvp_audio)
     packs, pack_spans = shader_pack_bundle(shaderpacks_dir)
     if pack_spans:
         meta["shaderpacks"] = pack_spans
-    entries = {"meta": json.dumps(meta, separators=(",", ":")).encode(), "index": index,
-               "runtime": runtime, "assets": assets, "objects": objects, "wasm": wasm}
+
+    wasm_entries = {"wasm": wasm}
+    rest_entries = {
+        "meta": json.dumps(meta, separators=(",", ":")).encode("utf-8"),
+        "index": index,
+        "runtime": runtime,
+        "assets": assets,
+        "objects": objects,
+    }
+    shader_warm_path = os.path.join(SRC, "shader-warm.json")
+    if os.path.isfile(shader_warm_path):
+        sw_bytes, _ = _opt_json(read(shader_warm_path))
+        rest_entries["shader_warm"] = sw_bytes
+    if ogvp_meta and ogvp_wasm:
+        rest_entries["ogvp_wasm"] = ogvp_wasm
+        rest_entries["ogvp_meta"] = ogvp_meta
+    for entry_key, filename in PACKED_SCRIPTS:
+        script_path = os.path.join(SRC, filename)
+        if os.path.isfile(script_path):
+            rest_entries[entry_key] = read(script_path)
+    wgsl_wasm_path = os.path.join(wasm_dir, "minecraft_web_wgsl.wasm")
+    if os.path.isfile(wgsl_wasm_path):
+        rest_entries["wgsl_wasm"] = read(wgsl_wasm_path)
     if pack_spans:
-        entries["shaderpacks"] = packs
+        rest_entries["shaderpacks"] = packs
         print("[%s] shader packs: %d, %.1f MB" % (sounds_mode, len(pack_spans), len(packs) / 1e6), flush=True)
-    print("[%s] archive: wasm %.1f MB, assets %.1f MB, objects %.1f MB (%d sounds); xz -%d%s ..." % (
+
+    print("[%s] 2-stream archive: wasm %.1f MB | rest: assets %.1f MB, objects %.1f MB (%d sounds%s), %d packed JS; xz -%d%s ..." % (
         sounds_mode, len(wasm) / 1e6, len(assets) / 1e6, len(objects) / 1e6, len(sounds),
-        xz_preset, "e" if xz_extreme else ""), flush=True)
+        (", OGVP-V4 %.2f MB raw audio" % (len(ogvp_audio) / 1e6)) if ogvp_audio else "",
+        len(PACKED_SCRIPTS), xz_preset, "e" if xz_extreme else ""), flush=True)
     loader_wasm = load_prebuilt_decoder(prebuilt_decoder) if prebuilt_decoder else build_decoder(zig)
-    packed, raw_bytes, packed_bytes = xz_container(entries, xz_preset, xz_extreme, 128)
-    unpacked = unpack_container(packed)
-    if unpacked["wasm"] != wasm or unpacked["assets"] != assets or unpacked["objects"] != objects \
-            or (pack_spans and unpacked["shaderpacks"] != packs):
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        f_wasm = pool.submit(xz_container, wasm_entries, xz_preset, xz_extreme, 128)
+        f_rest = pool.submit(xz_container, rest_entries, xz_preset, xz_extreme, 128)
+        wasm_packed, wasm_raw_b, wasm_packed_b = f_wasm.result()
+        rest_packed, rest_raw_b, rest_packed_b = f_rest.result()
+
+    unpacked_wasm = unpack_container(wasm_packed)
+    unpacked_rest = unpack_container(rest_packed)
+    if unpacked_wasm["wasm"] != wasm or unpacked_rest["assets"] != assets or unpacked_rest["objects"] != objects \
+            or (pack_spans and unpacked_rest["shaderpacks"] != packs) \
+            or ("shader_warm" in rest_entries and unpacked_rest["shader_warm"] != rest_entries["shader_warm"]) \
+            or (ogvp_meta and (unpacked_rest["ogvp_meta"] != ogvp_meta or unpacked_rest["ogvp_wasm"] != ogvp_wasm)):
         raise ValueError("archive round trip failed")
-    print("[%s] compressed %.1f MB -> %.1f MB in %.0fs" % (sounds_mode, raw_bytes / 1e6, packed_bytes / 1e6,
-                                                          time.time() - started), flush=True)
-    return {"version": version, "meta": meta, "xz": html85(packed),
-            "loader": base64.b64encode(loader_wasm).decode("ascii")}
+    for entry_key, _ in PACKED_SCRIPTS:
+        if entry_key in rest_entries and unpacked_rest[entry_key] != rest_entries[entry_key]:
+            raise ValueError("packed script round trip failed: " + entry_key)
+    if "wgsl_wasm" in rest_entries and unpacked_rest["wgsl_wasm"] != rest_entries["wgsl_wasm"]:
+        raise ValueError("wgsl_wasm round trip failed")
+
+    print("[%s] compressed %.1f MB -> %.1f MB (wasm %.1f MB + rest %.1f MB%s) in %.0fs" % (
+        sounds_mode, (wasm_raw_b + rest_raw_b) / 1e6,
+        (wasm_packed_b + rest_packed_b + len(ogvp_audio)) / 1e6,
+        wasm_packed_b / 1e6, rest_packed_b / 1e6,
+        (" + ogvp-v4 %.1f MB" % (len(ogvp_audio) / 1e6)) if ogvp_audio else "",
+        time.time() - started), flush=True)
+    res = {
+        "version": version,
+        "meta": meta,
+        "wasm_packed": wasm_packed,
+        "rest_packed": rest_packed,
+        "loader": base64.b64encode(loader_wasm).decode("ascii"),
+    }
+    if ogvp_audio:
+        res["sfx_packed"] = ogvp_audio
+    return res
 
 def page_parts():
     mesh = text(os.path.join(SRC, "minecraft-web-mesh.js"))
-    if mesh.count(MESH_WORKER_SPAWN) != 1:
+    mesh_re = re.compile(r'new Worker\(\s*new URL\(\s*["\']minecraft-web-mesh-worker\.js["\']\s*,\s*location\.href\s*\)\s*\)')
+    mesh, mesh_subs = mesh_re.subn(
+        'new Worker(window.__minecraftWebMeshWorkerUrl || new URL("minecraft-web-mesh-worker.js", location.href))',
+        mesh)
+    if mesh_subs != 1:
         raise ValueError("minecraft-web-mesh.js no longer spawns its worker the expected way")
-    mesh = mesh.replace(MESH_WORKER_SPAWN,
-                        'new Worker(window.__minecraftWebMeshWorkerUrl || new URL("minecraft-web-mesh-worker.js", location.href))')
     scripts = [("minecraft_xz_loader.js", text(os.path.join(REPO, "scripts", "minecraft_xz_loader.js")))]
-    scripts.append(("mesh worker url", 'window.__minecraftWebMeshWorkerUrl = URL.createObjectURL(new Blob('
-                    '[document.getElementById("mesh-worker-src").textContent], {type: "text/javascript"}));'))
     for name in PAGE_SCRIPTS:
         scripts.append((name, mesh if name == "minecraft-web-mesh.js" else text(os.path.join(SRC, name))))
     for required in ("boot-logo.png", "favicon.png"):
@@ -591,7 +1359,6 @@ def page_parts():
             raise ValueError("%s missing from %s: stage the site first" % (required, SRC))
     return {
         "css": text(os.path.join(SRC, "minecraft-web.css")),
-        "mesh_worker": text(os.path.join(SRC, "minecraft-web-mesh-worker.js")),
         "scripts": scripts,
         "logo": data_uri(os.path.join(SRC, "boot-logo.png"), "image/png"),
         "icon": data_uri(os.path.join(SRC, "favicon.png"), "image/png"),
@@ -602,65 +1369,125 @@ def html_raw(source, name):
         raise ValueError("%s cannot be inlined into HTML: contains </script or <!--" % name)
     return source
 
+def _js_escape_non_ascii(source):
+    def repl(m):
+        cp = ord(m.group(0))
+        if cp <= 0xFFFF:
+            return "\\u%04x" % cp
+        cp -= 0x10000
+        return "\\u%04x\\u%04x" % (0xD800 + (cp >> 10), 0xDC00 + (cp & 0x3FF))
+    return re.sub(r"[^\x00-\x7f]", repl, source)
+
 def cdata(source):
     return "<![CDATA[" + source.replace("]]>", "]]]]><![CDATA[>") + "]]>"
 
-def render(fmt, parts, archive, variant):
+def _encode_stream(archive, key, fmt, html_encoding="b122"):
+    enc = html_encoding if fmt == "html" else "xutf"
+    cache_field = "%s_%s" % (key, enc)
+    if cache_field in archive:
+        return archive[cache_field], enc
+    raw = archive[key + "_packed"]
+    if enc == "b122":
+        encoded = base122_html_encode(raw)
+    elif enc == "win1252":
+        encoded = win1252_html_encode(raw)
+    else:
+        encoded = xml_utf8_encode(raw)
+    archive[cache_field] = encoded
+    return encoded, enc
+
+def render(fmt, parts, archive, variant, html_encoding="b122"):
     xml = fmt != "html"
-    build_tag = "%s offline, engine %s, %s" % (archive["version"], archive["meta"]["wasmSha256"][:12], variant)
+    use_win1252 = (fmt == "html" and html_encoding == "win1252")
+    wasm_sha = archive["meta"]["wasmSha256"]
+    rest_sha = sha256(archive["rest_packed"])[:16] if "rest_packed" in archive else ""
+    build_tag = "%s offline, engine %s, %s" % (archive["version"], wasm_sha[:12], variant)
+    cache_key = "%s_%s_%s" % (wasm_sha[:32], rest_sha, variant) if rest_sha else "%s_%s" % (wasm_sha, variant)
 
     def script(source, name, attrs=""):
+        if use_win1252:
+            source = _js_escape_non_ascii(source)
         body = cdata("\n" + source + "\n") if xml else "\n" + html_raw(source, name) + "\n"
         return "<script%s>%s</script>" % (attrs, body)
 
-    def data(sid, payload):
-        body = cdata(payload) if xml else payload
-        if not xml and "</script" in payload:
-            raise ValueError("payload %s contains </script" % sid)
-        return '<script type="application/octet-stream" id="%s">%s</script>' % (sid, body)
+    def data(sid, payload, enc=None):
+        enc_attr = (' data-enc="%s"' % enc) if enc else ""
+        if isinstance(payload, (bytes, bytearray)):
+            if b"\x00" in payload or b"\x0d" in payload or re.search(rb"</script|<!--", payload, re.I):
+                raise ValueError("binary payload %s contains forbidden HTML sequence" % sid)
+            return (('<script type="application/octet-stream" id="%s"%s>' % (sid, enc_attr)).encode("ascii")
+                    + bytes(payload) + b"</script>")
+        if re.search(r"</script|<!--", payload, re.I):
+            raise ValueError("payload %s contains </script or <!--" % sid)
+        if xml and enc == "xutf":
+            if "<" in payload or "&" in payload or "]]>" in payload:
+                raise ValueError("xutf payload %s contains forbidden XML sequence" % sid)
+            body = payload
+        else:
+            body = cdata(payload) if xml else payload
+        return '<script type="application/octet-stream" id="%s"%s>%s</script>' % (sid, enc_attr, body)
 
     css = parts["css"]
     if "</style" in css:
         raise ValueError("minecraft-web.css contains </style")
+    if use_win1252:
+        css = re.sub(r"[^\x00-\x7f]", lambda m: "\\%x " % ord(m.group(0)), css)
     style = "<style>%s</style>" % (("/*" + cdata("*/\n" + css + "\n/*") + "*/") if xml else "\n" + css + "\n")
+    charset = "windows-1252" if use_win1252 else "UTF-8"
     head = [
-        '<meta charset="UTF-8" />',
+        '<meta charset="%s" />' % charset,
         '<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover" />',
         '<title>Minecraft</title>',
         '<meta name="author" content="chiikabu (github.com/chiikabu)" />',
         '<meta name="theme-color" content="%s" />' % BG,
         '<meta name="minecraft-build" content="%s" />' % build_tag,
+        '<meta name="minecraft-cache-key" content="%s" />' % cache_key,
         '<link rel="icon" href="%s" />' % parts["icon"],
         style,
     ]
     if xml:
         head.append(script(XML_PRELUDE, "xml prelude"))
-    head.append(script(parts["scripts"][0][1], parts["scripts"][0][0]))
+    for name, source in parts["scripts"]:
+        head.append(script(source, name))
 
-    worker = parts["mesh_worker"]
-    if not xml and re.search(r"</script|<!--", worker, re.I):
-        raise ValueError("minecraft-web-mesh-worker.js contains </script")
-    head.append('<script type="text/plain" id="mesh-worker-src">%s</script>' % (cdata(worker) if xml else worker))
-    head += [
-        script(source, name, ' id="simd-kernels-src"' if name == "minecraft-web-simd-kernels.js" else "")
-        for name, source in parts["scripts"][1:]
-    ]
     body = [
         '<canvas id="game_frame" width="854" height="480"></canvas>',
         '<div id="log"></div>',
         '<div id="boot" role="progressbar" aria-label="Loading Minecraft" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">',
         '<img id="logo" src="%s" alt="Mojang Studios" />' % parts["logo"],
         '<div id="bar"><div id="fill"></div></div>',
-
         '<div id="stage">Loading. If this stays here, open the file with Chrome, Edge or Safari instead of a file viewer.</div>',
         '<div id="joining" hidden="hidden"></div>',
         '<div id="credit"><span>minecraft-web</span> by <a href="https://github.com/chiikabu">chiikabu</a></div>',
         '</div>',
         data("p-loader", archive["loader"]),
-        data("p-xz", archive["xz"]),
-        script(BOOT, "boot"),
     ]
+    if "wasm_packed" in archive and "rest_packed" in archive:
+        wasm_text, wasm_enc = _encode_stream(archive, "wasm", fmt, html_encoding)
+        rest_text, rest_enc = _encode_stream(archive, "rest", fmt, html_encoding)
+        body.append(data("p-wasm", wasm_text, wasm_enc))
+        body.append(data("p-rest", rest_text, rest_enc))
+        if archive.get("sfx_packed"):
+            sfx_text, sfx_enc = _encode_stream(archive, "sfx", fmt, html_encoding)
+            body.append(data("p-sfx", sfx_text, sfx_enc))
+    else:
+        body.append(data("p-xz", archive["xz"], archive.get("xz_enc", "h85")))
+    body.append(script(BOOT, "boot"))
+
     html_attrs = 'lang="en" style="width:100%%;height:100%%;margin:0;background:%s;"' % BG
+    if use_win1252:
+        out_parts = [
+            ("<!DOCTYPE html>\n<html %s>\n<head>\n" % html_attrs).encode("ascii"),
+            ("\n".join(head)).encode("ascii"),
+            b"\n</head>\n<body>\n",
+        ]
+        for idx, item in enumerate(body):
+            if idx:
+                out_parts.append(b"\n")
+            out_parts.append(item if isinstance(item, bytes) else item.encode("ascii"))
+        out_parts.append(b"\n</body>\n</html>\n")
+        return b"".join(out_parts)
+
     page = "<head>\n%s\n</head>\n<body>\n%s\n</body>" % ("\n".join(head), "\n".join(body))
     if fmt == "html":
         return "<!DOCTYPE html>\n<html %s>\n%s\n</html>\n" % (html_attrs, page)
@@ -688,14 +1515,18 @@ def check_xml(path):
 def main():
     global SRC
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--web", help="the staged site folder to pack (default: target_teavm_263/javascript-wasm-gc)")
+    parser.add_argument("--web", help="the staged site folder to pack (default: site)")
     parser.add_argument("--out-dir", default=os.path.join(REPO, "dist"))
     parser.add_argument("--out", metavar="FILE",
                         help="write a single output file to this exact path (requires one format and one variant)")
     parser.add_argument("--formats", nargs="+", choices=FORMATS, default=list(FORMATS))
     parser.add_argument("--variants", nargs="+", choices=sorted(VARIANTS), default=None)
+    parser.add_argument("--encoding", choices=("b122", "win1252"), default="b122",
+                        help="HTML payload encoding: b122 (UTF-8 HTTP-safe, default) or win1252 (ultra-compact +1.18%% file:// HTML)")
     parser.add_argument("--xz-preset", type=int, choices=range(0, 10), default=8)
     parser.add_argument("--no-xz-extreme", action="store_true")
+    parser.add_argument("--no-ogvp", action="store_true",
+                        help="disable OGVP-V4 lossless Vorbis bitstream re-coding for sound variants")
     parser.add_argument("--zig", default=DEFAULT_ZIG if os.path.isfile(DEFAULT_ZIG) else "zig")
     parser.add_argument("--prebuilt-decoder", metavar="PATH",
                         help="use a prebuilt XZ decoder .wasm or extract p-loader from an existing offline bundle instead of running zig")
@@ -704,8 +1535,14 @@ def main():
     parser.add_argument("--verify-archive", action="store_true",
                         help="with --reuse-archive-from, fully decompress and verify the reused XZ archive before writing")
     parser.add_argument("--shaderpacks", metavar="DIR",
-                        help="bundle the shader packs listed in DIR/packs.json; added to the game on first start")
+                        help="bundle the shader packs listed in DIR/packs.json; defaults to build/shaderpacks if present")
+    parser.add_argument("--no-shaderpacks", action="store_true",
+                        help="do not bundle any default shader packs even if build/shaderpacks/packs.json exists")
     args = parser.parse_args()
+    if not args.shaderpacks and not args.no_shaderpacks:
+        default_sp = os.path.join(REPO, "build", "shaderpacks")
+        if os.path.isfile(os.path.join(default_sp, "packs.json")):
+            args.shaderpacks = default_sp
     if args.web:
         SRC = os.path.abspath(args.web)
     parts = page_parts()
@@ -724,7 +1561,8 @@ def main():
             parser.error("--out requires exactly one format and one variant")
         archive_iter = (
             (variant, build_archive(VARIANTS[variant], args.xz_preset, not args.no_xz_extreme, args.zig,
-                                    args.shaderpacks, prebuilt_decoder=args.prebuilt_decoder))
+                                    args.shaderpacks, prebuilt_decoder=args.prebuilt_decoder,
+                                    use_ogvp=(not args.no_ogvp)))
             for variant in variants
         )
 
@@ -737,10 +1575,14 @@ def main():
         for fmt in args.formats:
             out = os.path.abspath(args.out) if args.out else os.path.join(
                 args.out_dir, "minecraft-%s-offline-%s.%s" % (archive["version"], variant, fmt))
-            document = render(fmt, parts, archive, variant)
+            document = render(fmt, parts, archive, variant, html_encoding=args.encoding)
             tmp = out + ".tmp"
-            with open(tmp, "w", encoding="utf-8", newline="\n") as handle:
-                handle.write(document)
+            if isinstance(document, bytes):
+                with open(tmp, "wb") as handle:
+                    handle.write(document)
+            else:
+                with open(tmp, "w", encoding="utf-8", newline="\n") as handle:
+                    handle.write(document)
             if fmt != "html":
                 check_xml(tmp)
             os.replace(tmp, out)

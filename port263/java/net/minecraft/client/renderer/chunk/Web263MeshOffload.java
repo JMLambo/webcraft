@@ -87,6 +87,13 @@ public final class Web263MeshOffload {
       void web263Complete(long resultAddress);
    }
 
+   @FunctionalInterface
+   public interface TranslucentSortHook {
+      VertexSorting wrap(MeshData mesh, VertexSorting sorting);
+   }
+
+   public static TranslucentSortHook translucentSortHook;
+
    public static final int CAP_ACTIVE = 1;
    public static final int CAP_VERIFY = 2;
    public static final int CAP_AO = 4;
@@ -184,10 +191,30 @@ public final class Web263MeshOffload {
    private static final int[] extraCells = new int[4096];
    private static BlockTintSource[][] stateTints = new BlockTintSource[0][];
    private static BlockTintSource[] stateFluidTint = new BlockTintSource[0];
+   private static byte[] stateTint2dMask = new byte[0];
    private static int uniformTintGeneration = 1;
    private static int[] stateUniformTintGen = new int[0];
    private static int[] stateUniformTint0 = new int[0];
    private static int[] stateUniformFluidTint = new int[0];
+   private static final int TINT2D_SLOTS = 8;
+   private static final int TINT2D_BIOME_SLOTS = 4;
+   private static final int STENCIL_MAX_SPAN = 12;
+   private static final Object[] stencilColBiome = new Object[STENCIL_MAX_SPAN * STENCIL_MAX_SPAN];
+   private static final net.minecraft.world.level.chunk.ChunkAccess[] stencilChunks = new net.minecraft.world.level.chunk.ChunkAccess[9];
+   private static int tint2dDist;
+   private static int tint2dQMin;
+   private static int tint2dQSpan;
+   private static int col2dGeneration = 1;
+   private static final int[] col2dMaskGen = new int[256];
+   private static final byte[] col2dUniform = new byte[256];
+   private static final Object[] col2dBiome = new Object[256];
+   private static final BlockTintSource[] tint2dSlotSource = new BlockTintSource[TINT2D_SLOTS];
+   private static final int[] tint2dSlotGen = new int[TINT2D_SLOTS];
+   private static final int[][] tint2dVal = new int[TINT2D_SLOTS][256];
+   private static final int[][] tint2dValGen = new int[TINT2D_SLOTS][256];
+   private static final Object[][] tint2dSlotBiomeKey = new Object[TINT2D_SLOTS][TINT2D_BIOME_SLOTS];
+   private static final int[][] tint2dSlotBiomeVal = new int[TINT2D_SLOTS][TINT2D_BIOME_SLOTS];
+   private static final int[] tint2dSlotBiomeCount = new int[TINT2D_SLOTS];
    private static int airId = -1;
    private static final IdentityHashMap<BlockStateModelPart, Integer> partIds = new IdentityHashMap<>();
    private static final IdentityHashMap<BlockStateModel, Integer> modelIds = new IdentityHashMap<>();
@@ -247,7 +274,8 @@ public final class Web263MeshOffload {
       }
    }
 
-   private static final long PUBLISH_BUDGET_NANOS = 3_500_000L;
+   private static final long PUBLISH_BUDGET_NANOS = 6_000_000L;
+   private static final long PUBLISH_BURST_BUDGET_NANOS = 14_000_000L;
 
    private static boolean isThroughputMode() {
       net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
@@ -265,7 +293,8 @@ public final class Web263MeshOffload {
       }
 
       boolean bounded = !isThroughputMode();
-      long deadline = bounded ? System.nanoTime() + PUBLISH_BUDGET_NANOS : Long.MAX_VALUE;
+      long budget = pending.size() >= 16 ? PUBLISH_BURST_BUDGET_NANOS : PUBLISH_BUDGET_NANOS;
+      long deadline = bounded ? System.nanoTime() + budget : Long.MAX_VALUE;
       int published = 0;
 
       int length;
@@ -311,6 +340,14 @@ public final class Web263MeshOffload {
          } catch (Throwable t) {
             System.out.println("[26.3-web] mesh worker: publishing job " + jobId + " failed: " + t);
             b.note(NOTE_ERROR, jobId, 1);
+            if (usable && !p.job.web263Cancelled()) {
+               try {
+                  p.job.web263Complete(0L);
+               } catch (Throwable fallbackErr) {
+                  System.out.println("[26.3-web] mesh worker: fallback compile for job " + jobId + " failed: " + fallbackErr);
+                  b.note(NOTE_ERROR, jobId, 3);
+               }
+            }
          } finally {
             current = null;
          }
@@ -513,10 +550,15 @@ public final class Web263MeshOffload {
          return false;
       }
 
-      boolean uniformBiome = extraCount > 1 && isUniformNonSwampBiome(sections);
+      int tintMode = extraCount > 1 ? prepareBiomeTintMode(sectionPos, sections) : 0;
       int tintGen = 0;
-      if (uniformBiome) {
-         tintGen = ++uniformTintGeneration;
+      boolean tint2dActive = tintMode == 2;
+      if (tintMode == 1) {
+         if (++uniformTintGeneration == Integer.MAX_VALUE) {
+            uniformTintGeneration = 1;
+            java.util.Arrays.fill(stateUniformTintGen, 0);
+         }
+         tintGen = uniformTintGeneration;
          if (stateUniformTintGen.length < stateTints.length) {
             int grown = stateTints.length;
             stateUniformTintGen = java.util.Arrays.copyOf(stateUniformTintGen, grown);
@@ -535,7 +577,7 @@ public final class Web263MeshOffload {
             continue;
          }
 
-         extraAt = writeExtra(extraAt, id, centerFlat[ly << 8 | lz << 4 | lx], cell, region, pos.set(originX + lx, originY + ly, originZ + lz), tintGen);
+         extraAt = writeExtra(extraAt, id, centerFlat[ly << 8 | lz << 4 | lx], cell, region, pos.set(originX + lx, originY + ly, originZ + lz), tintGen, tint2dActive);
       }
 
       writeLight(lightAt, region, pad);
@@ -596,10 +638,14 @@ public final class Web263MeshOffload {
          && (up != id || down != id && !downFull || north != id && !northFull || south != id && !southFull || west != id && !westFull || east != id && !eastFull);
    }
 
+   private static boolean isSwampBiome(final net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> b) {
+      return b.value().getSpecialEffects().grassColorModifier()
+         == net.minecraft.world.level.biome.BiomeSpecialEffects.GrassColorModifier.SWAMP;
+   }
+
    private static boolean isUniformNonSwampBiome(final SectionCopy[] sections) {
       net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> b = sections[13].web263SingleBiome();
-      if (b == null
-         || b.value().getSpecialEffects().grassColorModifier() == net.minecraft.world.level.biome.BiomeSpecialEffects.GrassColorModifier.SWAMP) {
+      if (b == null || isSwampBiome(b)) {
          return false;
       }
       for (int i = 0; i < 27; i++) {
@@ -610,8 +656,251 @@ public final class Web263MeshOffload {
       return true;
    }
 
+   private static int prepareBiomeTintMode(final SectionPos sectionPos, final SectionCopy[] sections) {
+      if (isUniformNonSwampBiome(sections)) {
+         return 1;
+      }
+      net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
+      if (mc == null || mc.level == null || mc.options == null) {
+         return 0;
+      }
+      int dist = mc.options.biomeBlendRadius().get();
+      if (dist < 0 || dist > 7) {
+         return 0;
+      }
+
+      int qMin = (-dist - 2) >> 2;
+      int qMax = ((15 + dist - 2) >> 2) + 1;
+      int qSpan = qMax - qMin + 1;
+      if (qSpan > STENCIL_MAX_SPAN) {
+         return 0;
+      }
+
+      int secX = sectionPos.x();
+      int secY = sectionPos.y();
+      int secZ = sectionPos.z();
+      int minSecX = secX - 1;
+      int minSecZ = secZ - 1;
+      int qBaseX = secX << 2;
+      int qBaseY = secY << 2;
+      int qBaseZ = secZ << 2;
+      int qyMin = qBaseY - 1;
+      int qyMax = qBaseY + 4;
+
+      net.minecraft.client.multiplayer.ClientChunkCache chunkSource = mc.level.getChunkSource();
+      for (int i = 0; i < 9; i++) {
+         stencilChunks[i] = null;
+      }
+
+      int minSc = (qMin + 4) >> 2;
+      int maxSc = (qMax + 4) >> 2;
+      for (int sz = minSc; sz <= maxSc; sz++) {
+         for (int sx = minSc; sx <= maxSc; sx++) {
+            net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> b0 = sections[sx + sz * 9].web263SingleBiome();
+            if (b0 != null && b0 == sections[sx + 3 + sz * 9].web263SingleBiome() && b0 == sections[sx + 6 + sz * 9].web263SingleBiome()) {
+               continue;
+            }
+            net.minecraft.world.level.chunk.ChunkAccess chunk = chunkSource.getChunk(
+               minSecX + sx, minSecZ + sz, net.minecraft.world.level.chunk.status.ChunkStatus.BIOMES, false
+            );
+            if (chunk != null && !(chunk instanceof net.minecraft.world.level.chunk.EmptyLevelChunk)) {
+               stencilChunks[sx + sz * 3] = chunk;
+            }
+         }
+      }
+
+      boolean anyUniformCol = false;
+      net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> allSame = null;
+      boolean allSameValid = true;
+
+      for (int rqz = qMin; rqz <= qMax; rqz++) {
+         int sz = (rqz + 4) >> 2;
+         int rowOff = (rqz - qMin) * qSpan;
+         for (int rqx = qMin; rqx <= qMax; rqx++) {
+            int sx = (rqx + 4) >> 2;
+            int cIdx = sx + sz * 3;
+            net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> colB = null;
+            net.minecraft.world.level.chunk.ChunkAccess chunk = stencilChunks[cIdx];
+            if (chunk == null) {
+               net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> b0 = sections[sx + sz * 9].web263SingleBiome();
+               if (b0 != null && b0 == sections[sx + 3 + sz * 9].web263SingleBiome() && b0 == sections[sx + 6 + sz * 9].web263SingleBiome()) {
+                  colB = b0;
+               }
+            } else {
+               net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> sLow = chunk.web263SingleSectionBiome(qyMin);
+               net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> sMid = chunk.web263SingleSectionBiome(qBaseY);
+               net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> sHigh = chunk.web263SingleSectionBiome(qyMax);
+               if (sLow != null && sLow == sMid && sLow == sHigh) {
+                  colB = sLow;
+               } else {
+                  int wqx = qBaseX + rqx;
+                  int wqz = qBaseZ + rqz;
+                  net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> first = sLow != null ? sLow : chunk.getNoiseBiome(wqx, qyMin, wqz);
+                  if (first != null) {
+                     boolean ySame = true;
+                     if (sMid != null) {
+                        if (sMid != first) {
+                           ySame = false;
+                        }
+                     } else {
+                        for (int qy = qBaseY; qy <= qBaseY + 3; qy++) {
+                           if (chunk.getNoiseBiome(wqx, qy, wqz) != first) {
+                              ySame = false;
+                              break;
+                           }
+                        }
+                     }
+                     if (ySame) {
+                        net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> top = sHigh != null ? sHigh : chunk.getNoiseBiome(wqx, qyMax, wqz);
+                        if (top == first) {
+                           colB = first;
+                        }
+                     }
+                  }
+               }
+            }
+
+            stencilColBiome[rowOff + (rqx - qMin)] = colB;
+            if (colB == null) {
+               allSameValid = false;
+            } else {
+               anyUniformCol = true;
+               if (allSameValid) {
+                  if (allSame == null) {
+                     allSame = colB;
+                  } else if (allSame != colB) {
+                     allSameValid = false;
+                  }
+               }
+            }
+         }
+      }
+
+      for (int i = 0; i < 9; i++) {
+         stencilChunks[i] = null;
+      }
+
+      if (allSameValid && allSame != null && !isSwampBiome(allSame)) {
+         return 1;
+      }
+      if (!anyUniformCol) {
+         return 0;
+      }
+
+      tint2dDist = dist;
+      tint2dQMin = qMin;
+      tint2dQSpan = qSpan;
+      if (++col2dGeneration == Integer.MAX_VALUE) {
+         col2dGeneration = 1;
+         java.util.Arrays.fill(col2dMaskGen, 0);
+         java.util.Arrays.fill(tint2dSlotGen, 0);
+         for (int s = 0; s < TINT2D_SLOTS; s++) {
+            java.util.Arrays.fill(tint2dValGen[s], 0);
+         }
+      }
+      return 2;
+   }
+
+   @SuppressWarnings("unchecked")
+   private static int lookupTint2d(
+      final BlockTintSource tint, final BlockState s, final RenderSectionRegion region, final BlockPos pos, final int lx, final int lz
+   ) {
+      int xz = lz << 4 | lx;
+      int gen = col2dGeneration;
+      if (col2dMaskGen[xz] != gen) {
+         col2dMaskGen[xz] = gen;
+         int dist = tint2dDist;
+         int qMin = tint2dQMin;
+         int qSpan = tint2dQSpan;
+         int rx0 = ((lx - dist - 2) >> 2) - qMin;
+         int rx1 = (((lx + dist - 2) >> 2) + 1) - qMin;
+         int rz0 = ((lz - dist - 2) >> 2) - qMin;
+         int rz1 = (((lz + dist - 2) >> 2) + 1) - qMin;
+         Object first = null;
+         boolean ok = true;
+         for (int rz = rz0; rz <= rz1 && ok; rz++) {
+            int rowOff = rz * qSpan;
+            for (int rx = rx0; rx <= rx1; rx++) {
+               Object b = stencilColBiome[rowOff + rx];
+               if (b == null) {
+                  ok = false;
+                  break;
+               }
+               if (first == null) {
+                  first = b;
+               } else if (first != b) {
+                  ok = false;
+                  break;
+               }
+            }
+         }
+         if (ok && first != null && !isSwampBiome((net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>)first)) {
+            col2dUniform[xz] = 1;
+            col2dBiome[xz] = first;
+         } else {
+            col2dUniform[xz] = 0;
+            col2dBiome[xz] = null;
+         }
+      }
+
+      if (col2dUniform[xz] == 0) {
+         return tint.colorInWorld(s, region, pos);
+      }
+
+      int slot = -1;
+      for (int i = 0; i < TINT2D_SLOTS; i++) {
+         if (tint2dSlotGen[i] == gen) {
+            if (tint2dSlotSource[i] == tint) {
+               slot = i;
+               break;
+            }
+         } else {
+            slot = i;
+            tint2dSlotGen[i] = gen;
+            tint2dSlotSource[i] = tint;
+            tint2dSlotBiomeCount[i] = 0;
+            break;
+         }
+      }
+      if (slot < 0) {
+         return tint.colorInWorld(s, region, pos);
+      }
+      if (tint2dValGen[slot][xz] == gen) {
+         return tint2dVal[slot][xz];
+      }
+
+      Object biome = col2dBiome[xz];
+      int bCount = tint2dSlotBiomeCount[slot];
+      Object[] bKeys = tint2dSlotBiomeKey[slot];
+      for (int k = 0; k < bCount; k++) {
+         if (bKeys[k] == biome) {
+            int cached = tint2dSlotBiomeVal[slot][k];
+            tint2dVal[slot][xz] = cached;
+            tint2dValGen[slot][xz] = gen;
+            return cached;
+         }
+      }
+
+      int color = tint.colorInWorld(s, region, pos);
+      if (bCount < TINT2D_BIOME_SLOTS) {
+         bKeys[bCount] = biome;
+         tint2dSlotBiomeVal[slot][bCount] = color;
+         tint2dSlotBiomeCount[slot] = bCount + 1;
+      }
+      tint2dVal[slot][xz] = color;
+      tint2dValGen[slot][xz] = gen;
+      return color;
+   }
+
    private static long writeExtra(
-      long at, final int id, final BlockState s, final int cell, final RenderSectionRegion region, final BlockPos pos, final int tintGen
+      long at,
+      final int id,
+      final BlockState s,
+      final int cell,
+      final RenderSectionRegion region,
+      final BlockPos pos,
+      final int tintGen,
+      final boolean tint2dActive
    ) {
       int extra = stateExtra[id];
       BlockTintSource[] tints = stateTints[id];
@@ -663,6 +952,30 @@ public final class Web263MeshOffload {
          stateUniformTint0[id] = c0;
          stateUniformFluidTint[id] = cf;
          stateUniformTintGen[id] = tintGen;
+         return at;
+      }
+
+      int mask2d = tint2dActive ? (stateTint2dMask[id] & 255) : 0;
+      if (mask2d != 0) {
+         int lx = cell & 15;
+         int lz = cell >> 4 & 15;
+         for (int ti = 0; ti < tints.length; ti++) {
+            BlockTintSource tint = tints[ti];
+            int color = (mask2d & (1 << ti)) != 0
+               ? lookupTint2d(tint, s, region, pos, lx, lz)
+               : tint.colorInWorld(s, region, pos);
+            MemoryUtil.memPutInt(at, color);
+            at += 4L;
+         }
+
+         if (fluidTint != null) {
+            int color = (mask2d & 128) != 0
+               ? lookupTint2d(fluidTint, s, region, pos, lx, lz)
+               : fluidTint.colorInWorld(s, region, pos);
+            MemoryUtil.memPutInt(at, color);
+            at += 4L;
+         }
+
          return at;
       }
 
@@ -903,7 +1216,9 @@ public final class Web263MeshOffload {
                new MeshData.DrawState(format, vertices, PrimitiveTopology.QUADS.indexCount(vertices), PrimitiveTopology.QUADS, IndexType.least(vertices))
             );
             if (layer == ChunkSectionLayer.TRANSLUCENT) {
-               results.transparencyState = mesh.sortQuads(builder, sorting);
+               TranslucentSortHook sortHook = translucentSortHook;
+               VertexSorting effectiveSorting = sortHook != null ? sortHook.wrap(mesh, sorting) : sorting;
+               results.transparencyState = mesh.sortQuads(builder, effectiveSorting);
             }
 
             results.renderedLayers.put(layer, mesh);
@@ -1003,6 +1318,14 @@ public final class Web263MeshOffload {
       stateUnculled = new byte[states];
       stateTints = new BlockTintSource[states][];
       stateFluidTint = new BlockTintSource[states];
+      stateTint2dMask = new byte[states];
+      java.util.Arrays.fill(stencilColBiome, null);
+      java.util.Arrays.fill(col2dBiome, null);
+      java.util.Arrays.fill(tint2dSlotSource, null);
+      for (int s = 0; s < TINT2D_SLOTS; s++) {
+         java.util.Arrays.fill(tint2dSlotBiomeKey[s], null);
+         tint2dSlotBiomeCount[s] = 0;
+      }
       partIds.clear();
       modelIds.clear();
       modelTraits.clear();
@@ -1243,6 +1566,16 @@ public final class Web263MeshOffload {
       stateUnculled[id] = (byte)(unculled ? 1 : 0);
       stateTints[id] = tints;
       stateFluidTint[id] = fluidTint;
+      int tint2dMask = 0;
+      for (int ti = 0; ti < tints.length; ti++) {
+         if (tints[ti].relevantProperties().isEmpty()) {
+            tint2dMask |= 1 << ti;
+         }
+      }
+      if (fluidTint != null && fluidTint.relevantProperties().isEmpty()) {
+         tint2dMask |= 1 << 7;
+      }
+      stateTint2dMask[id] = (byte)tint2dMask;
       byte[] name = s.toString().getBytes(StandardCharsets.UTF_8);
       if (name.length > 200) {
          name = java.util.Arrays.copyOf(name, 200);

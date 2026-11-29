@@ -195,6 +195,8 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
                         result = componentType.isArray() ? "[" + componentName : "[L" + componentName + ";";
                         setNameImpl(result);
                     }
+                } else {
+                    result = "$lambda";
                 }
             }
             return result;

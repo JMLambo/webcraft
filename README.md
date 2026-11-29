@@ -19,6 +19,9 @@ from the official launcher's folder on your machine and compiles the site from t
 - JDK 17 and JDK 25 (Temurin is what this was built with)
 - Python 3.10+ with Pillow (`pip install pillow`), Git and Node.js
 - 16 GB of RAM; the link step alone takes about 12
+- Optional: [Binaryen](https://github.com/WebAssembly/binaryen)'s `wasm-opt`, on the path, in
+  `$BINARYEN/bin` or in an emsdk install. The link step then optimizes the engine, which makes its
+  download 12% smaller, for 3 more minutes
 
 ## Build
 
@@ -27,13 +30,20 @@ python build.py all --jdk17 /path/to/jdk-17 --jdk25 /path/to/jdk-25
 ```
 
 The launcher folder is found automatically; pass `--minecraft-dir` if yours is somewhere else.
-A full build takes around half an hour, most of it in the link step. When it finishes:
+A full build takes around half an hour, most of it in the link step. `--no-wasm-opt` skips the
+engine optimization, for quicker development builds; `--brotli-quality 11` makes the engine
+download another 14% smaller, for 4 more minutes, which is worth it for a release. When it finishes:
 
 ```sh
 python scripts/serve_minecraft_web.py --web site
 ```
 
 and open http://127.0.0.1:8262.
+
+A first visit spends seconds waiting on GPU shader compiles. With the site served, `node
+scripts/capture_shader_warm.mjs --url http://127.0.0.1:8262/ --out site/shader-warm.json` records
+the shaders the engine compiles; the page then compiles them in the background while the engine
+starts. Redo it after each link.
 
 The steps can be run one at a time (`sources`, `jar`, `compiler`, `link`, `site`); `python
 build.py -h` says what each does. `python scripts/make_offline.py --web site`

@@ -2,6 +2,8 @@
 
 package net.minecraft.client.web.shaderpack;
 
+import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.renderpearl.api.device.GpuDevice;
 import com.mojang.renderpearl.backend.opengl.GlApi;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
 import java.util.ArrayList;
@@ -24,16 +26,22 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.item.BlockItem;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.dimension.DimensionType;
 import net.minecraft.world.level.material.FogType;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
+import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.phys.shapes.CollisionContext;
 import org.joml.Matrix3f;
 import org.joml.Matrix4f;
 import org.joml.Vector3fc;
 import org.joml.Vector4f;
+import org.lwjgl.system.MemoryUtil;
 
 /**
  * The OptiFine/Iris uniform set, computed once a frame from the extracted render state, plus the
@@ -41,10 +49,26 @@ import org.joml.Vector4f;
  *
  * <p>26.3 renders with reversed depth: its projection maps near to 1 and far to 0. On WebGL2
  * (no clip control) that projection is the OpenGL one with the z row negated, so
- * {@code gbufferProjection = diag(1, 1, -1, 1) * vanilla}; the runtime converts the depth
- * buffer with {@code 1 - d} to match, and packs see the depth convention they were written for.
+ * {@code gbufferProjection = diag(1, 1, -1, 1) * vanilla}; on WebGPU ({@code isZZeroToOne() == true}),
+ * reversed-Z maps {@code near -> +1, far -> 0}, so {@code gbufferProjection = Z_REV01_TO_GL * vanilla}
+ * ({@code z_gl = -2 * z_rev01 + w}) recovers exact OpenGL {@code [-1, +1]} depth ({@code near -> -1, far -> +1}).
  */
 public final class ShaderUniforms {
+	// Type kind constants for zero-alloc linear UBO packing (packSlotToLinear)
+	public static final int KIND_FLOAT = 1;
+	public static final int KIND_INT = 2;
+	public static final int KIND_UINT = 3;
+	public static final int KIND_BOOL = 4;
+	public static final int KIND_VEC2 = 5;
+	public static final int KIND_VEC3 = 6;
+	public static final int KIND_VEC4 = 7;
+	public static final int KIND_IVEC2 = 8;
+	public static final int KIND_IVEC3 = 9;
+	public static final int KIND_IVEC4 = 10;
+	public static final int KIND_MAT2 = 11;
+	public static final int KIND_MAT3 = 12;
+	public static final int KIND_MAT4 = 13;
+
 	// Iris MC_RENDER_STAGE_* indices (matches PackPrograms.standardMacros)
 	public static final int STAGE_NONE = 0;
 	public static final int STAGE_SKY = 1;
@@ -76,12 +100,11 @@ public final class ShaderUniforms {
 	 * so per-pass uniform application skips unchanged values in a single integer comparison with
 	 * zero allocations and zero array comparisons.
 	 */
-	static final class Slot {
-		float[] value;
+	static final class Slot extends PackExpression.Slot {
 		int version;
 
 		Slot(final int length) {
-			this.value = new float[length];
+			super(length);
 		}
 	}
 
@@ -157,6 +180,8 @@ public final class ShaderUniforms {
 	}
 
 	private static final Matrix4f IDENTITY_MAT4 = new Matrix4f();
+	/** Converts WebGPU reversed-Z [0, 1] (near = +1, far = 0) to OpenGL [-1, +1] (near = -1, far = +1): z_gl = -2 * z_rev01 + w. */
+	private static final Matrix4f Z_REV01_TO_GL = new Matrix4f().m22(-2.0F).m32(1.0F);
 	/** Standard glOrtho(0, 1, 0, 1, 0, 1): m00=2, m11=2, m22=-2, m30=-1, m31=-1, m32=-1, m33=1. */
 	private static final Matrix4f ORTHO_MAT4 = new Matrix4f().setOrtho(0.0F, 1.0F, 0.0F, 1.0F, 0.0F, 1.0F);
 	private static final Matrix4f ORTHO_MAT4_INV = new Matrix4f(ORTHO_MAT4).invert();
@@ -215,11 +240,149 @@ public final class ShaderUniforms {
 	private final float[] scratchMat16 = new float[16];
 	private final float[] scratchMat9 = new float[9];
 
-	// Pre-bound frequently updated slots (zero HashMap lookups for per-draw updates)
+	// Pre-bound frequently updated slots (zero HashMap lookups for per-frame & per-draw updates)
 	private final Slot renderStageSlot;
 	private final Slot alphaTestRefSlot;
 	private final Slot entityColorSlot;
 	private final Slot colorModulatorSlot;
+
+	// Direct cached Slot references for built-in uniforms (zero HashMap.get in update())
+	private final Slot s_gbufferModelView;
+	private final Slot s_gbufferModelViewInverse;
+	private final Slot s_gbufferProjection;
+	private final Slot s_gbufferProjectionInverse;
+	private final Slot s_iris_gbModelView;
+	private final Slot s_iris_gbModelViewInverse;
+	private final Slot s_iris_gbProjection;
+	private final Slot s_iris_gbProjectionInverse;
+	private final Slot s_iris_gbModelViewProjection;
+	private final Slot s_iris_gbNormalMatrix;
+	private final Slot s_gbufferPreviousModelView;
+	private final Slot s_gbufferPreviousProjection;
+	private final Slot s_shadowModelView;
+	private final Slot s_shadowModelViewInverse;
+	private final Slot s_shadowProjection;
+	private final Slot s_shadowProjectionInverse;
+	private final Slot s_iris_shModelViewProjection;
+	private final Slot s_iris_shNormalMatrix;
+	private final Slot s_cameraPosition;
+	private final Slot s_previousCameraPosition;
+	private final Slot s_cameraPositionInt;
+	private final Slot s_cameraPositionFract;
+	private final Slot s_previousCameraPositionInt;
+	private final Slot s_previousCameraPositionFract;
+	private final Slot s_eyeAltitude;
+	private final Slot s_sunAngle;
+	private final Slot s_shadowAngle;
+	private final Slot s_sunPosition;
+	private final Slot s_moonPosition;
+	private final Slot s_shadowLightPosition;
+	private final Slot s_upPosition;
+	private final Slot s_worldTime;
+	private final Slot s_worldDay;
+	private final Slot s_moonPhase;
+	private final Slot s_frameCounter;
+	private final Slot s_frameTime;
+	private final Slot s_frameTimeCounter;
+	private final Slot s_viewWidth;
+	private final Slot s_viewHeight;
+	private final Slot s_aspectRatio;
+	private final Slot s_near;
+	private final Slot s_far;
+	private final Slot s_rainStrength;
+	private final Slot s_thunderStrength;
+	private final Slot s_wetness;
+	private final Slot s_isEyeInWater;
+	private final Slot s_eyeBrightness;
+	private final Slot s_eyeBrightnessSmooth;
+	private final Slot s_fogColor;
+	private final Slot s_skyColor;
+	private final Slot s_fogStart;
+	private final Slot s_fogEnd;
+	private final Slot s_fogDensity;
+	private final Slot s_fogMode;
+	private final Slot s_fogShape;
+	private final Slot s_is_on_ground;
+	private final Slot s_is_sneaking;
+	private final Slot s_is_sprinting;
+	private final Slot s_is_burning;
+	private final Slot s_is_invisible;
+	private final Slot s_is_hurt;
+	private final Slot s_is_alive;
+	private final Slot s_is_in_water;
+	private final Slot s_currentPlayerHealth;
+	private final Slot s_maxPlayerHealth;
+	private final Slot s_currentPlayerHunger;
+	private final Slot s_currentPlayerAir;
+	private final Slot s_eyePosition;
+	private final Slot s_relativeEyePosition;
+	private final Slot s_playerLookVector;
+	private final Slot s_isElytraFlying;
+	private final Slot s_nightVision;
+	private final Slot s_blindness;
+	private final Slot s_darknessFactor;
+	private final Slot s_darknessLightFactor;
+	private final Slot s_screenBrightness;
+	private final Slot s_hideGUI;
+	private final Slot s_heldItemId;
+	private final Slot s_heldItemId2;
+	private final Slot s_heldBlockLightValue;
+	private final Slot s_heldBlockLightValue2;
+	private final Slot s_playerMood;
+	private final Slot s_endFlashIntensity;
+	private final Slot s_endFlashPosition;
+	private final Slot s_bedrockLevel;
+	private final Slot s_heightLimit;
+	private final Slot s_logicalHeightLimit;
+	private final Slot s_hasSkylight;
+	private final Slot s_hasCeiling;
+	private final Slot s_cloudHeight;
+	private final Slot s_biome;
+	private final Slot s_biome_category;
+	private final Slot s_biome_precipitation;
+	private final Slot s_temperature;
+	private final Slot s_rainfall;
+	private final Slot s_atlasSize;
+	private final Slot s_lightningBoltPosition;
+	private final Slot s_entityId;
+	private final Slot s_blockEntityId;
+	private final Slot s_currentRenderedItemId;
+	private final Slot s_dhNearPlane;
+	private final Slot s_dhFarPlane;
+	private final Slot s_dhRenderDistance;
+	private final Slot s_centerDepthSmooth;
+	private final Slot s_iris_FogColor;
+	private final Slot s_iris_FogStart;
+	private final Slot s_iris_FogEnd;
+	private final Slot s_iris_FogDensity;
+	private final Slot s_iris_FogScale;
+	private final Slot s_iris_KeepSky;
+	private final Slot s_iris_DirectScene;
+
+	// Active-uniform demand flags (all true until configureActiveUniforms narrows them)
+	private boolean needsCenterDepth = true;
+	private boolean needsModelViewInv = true;
+	private boolean needsNormalMatrix = true;
+	private boolean needsGbMvp = true;
+	private boolean needsCelestial = true;
+	private boolean needsShadowUniforms = true;
+	private boolean needsShadowMVInv = true;
+	private boolean needsShadowNormalMat = true;
+	private boolean needsBiome = true;
+	private boolean needsEyeLight = true;
+	private boolean needsAtlasSize = true;
+	private boolean needsPlayerUniforms = true;
+
+	// 20 Hz throttle for centerDepthSmooth raycast + block-pos cache for biome lookup
+	private long lastCenterDepthNanos;
+	private float lastCenterDepthTarget = 1.0F;
+	private int cachedBiomeX = Integer.MIN_VALUE;
+	private int cachedBiomeY = Integer.MIN_VALUE;
+	private int cachedBiomeZ = Integer.MIN_VALUE;
+	private float cachedBiomeId = -1.0F;
+	private float cachedTemperature = 0.8F;
+	private float cachedPrecipitation;
+	private float cachedRainfall = 0.4F;
 
 	/** Set by the runtime before {@link #update}: this frame reads the shadow map drawn earlier. */
 	public boolean reuseShadow;
@@ -256,6 +419,119 @@ public final class ShaderUniforms {
 		this.colorModulatorSlot = this.slot("iris_ColorModulator", 4);
 		this.slots.put("colorModulator", this.colorModulatorSlot);
 
+		// Cache direct references to every built-in Slot
+		this.s_gbufferModelView = this.slot("gbufferModelView", 16);
+		this.s_gbufferModelViewInverse = this.slot("gbufferModelViewInverse", 16);
+		this.s_gbufferProjection = this.slot("gbufferProjection", 16);
+		this.s_gbufferProjectionInverse = this.slot("gbufferProjectionInverse", 16);
+		this.s_iris_gbModelView = this.slot("iris_gbModelView", 16);
+		this.s_iris_gbModelViewInverse = this.slot("iris_gbModelViewInverse", 16);
+		this.s_iris_gbProjection = this.slot("iris_gbProjection", 16);
+		this.s_iris_gbProjectionInverse = this.slot("iris_gbProjectionInverse", 16);
+		this.s_iris_gbModelViewProjection = this.slot("iris_gbModelViewProjection", 16);
+		this.s_iris_gbNormalMatrix = this.slot("iris_gbNormalMatrix", 9);
+		this.s_gbufferPreviousModelView = this.slot("gbufferPreviousModelView", 16);
+		this.s_gbufferPreviousProjection = this.slot("gbufferPreviousProjection", 16);
+		this.s_shadowModelView = this.slot("shadowModelView", 16);
+		this.s_shadowModelViewInverse = this.slot("shadowModelViewInverse", 16);
+		this.s_shadowProjection = this.slot("shadowProjection", 16);
+		this.s_shadowProjectionInverse = this.slot("shadowProjectionInverse", 16);
+		this.s_iris_shModelViewProjection = this.slot("iris_shModelViewProjection", 16);
+		this.s_iris_shNormalMatrix = this.slot("iris_shNormalMatrix", 9);
+		this.s_cameraPosition = this.slot("cameraPosition", 3);
+		this.s_previousCameraPosition = this.slot("previousCameraPosition", 3);
+		this.s_cameraPositionInt = this.slot("cameraPositionInt", 3);
+		this.s_cameraPositionFract = this.slot("cameraPositionFract", 3);
+		this.s_previousCameraPositionInt = this.slot("previousCameraPositionInt", 3);
+		this.s_previousCameraPositionFract = this.slot("previousCameraPositionFract", 3);
+		this.s_eyeAltitude = this.slot("eyeAltitude", 1);
+		this.s_sunAngle = this.slot("sunAngle", 1);
+		this.s_shadowAngle = this.slot("shadowAngle", 1);
+		this.s_sunPosition = this.slot("sunPosition", 3);
+		this.s_moonPosition = this.slot("moonPosition", 3);
+		this.s_shadowLightPosition = this.slot("shadowLightPosition", 3);
+		this.s_upPosition = this.slot("upPosition", 3);
+		this.s_worldTime = this.slot("worldTime", 1);
+		this.s_worldDay = this.slot("worldDay", 1);
+		this.s_moonPhase = this.slot("moonPhase", 1);
+		this.s_frameCounter = this.slot("frameCounter", 1);
+		this.s_frameTime = this.slot("frameTime", 1);
+		this.s_frameTimeCounter = this.slot("frameTimeCounter", 1);
+		this.s_viewWidth = this.slot("viewWidth", 1);
+		this.s_viewHeight = this.slot("viewHeight", 1);
+		this.s_aspectRatio = this.slot("aspectRatio", 1);
+		this.s_near = this.slot("near", 1);
+		this.s_far = this.slot("far", 1);
+		this.s_rainStrength = this.slot("rainStrength", 1);
+		this.s_thunderStrength = this.slot("thunderStrength", 1);
+		this.s_wetness = this.slot("wetness", 1);
+		this.s_isEyeInWater = this.slot("isEyeInWater", 1);
+		this.s_eyeBrightness = this.slot("eyeBrightness", 2);
+		this.s_eyeBrightnessSmooth = this.slot("eyeBrightnessSmooth", 2);
+		this.s_fogColor = this.slot("fogColor", 3);
+		this.s_skyColor = this.slot("skyColor", 3);
+		this.s_fogStart = this.slot("fogStart", 1);
+		this.s_fogEnd = this.slot("fogEnd", 1);
+		this.s_fogDensity = this.slot("fogDensity", 1);
+		this.s_fogMode = this.slot("fogMode", 1);
+		this.s_fogShape = this.slot("fogShape", 1);
+		this.s_is_on_ground = this.slot("is_on_ground", 1);
+		this.s_is_sneaking = this.slot("is_sneaking", 1);
+		this.s_is_sprinting = this.slot("is_sprinting", 1);
+		this.s_is_burning = this.slot("is_burning", 1);
+		this.s_is_invisible = this.slot("is_invisible", 1);
+		this.s_is_hurt = this.slot("is_hurt", 1);
+		this.s_is_alive = this.slot("is_alive", 1);
+		this.s_is_in_water = this.slot("is_in_water", 1);
+		this.s_currentPlayerHealth = this.slot("currentPlayerHealth", 1);
+		this.s_maxPlayerHealth = this.slot("maxPlayerHealth", 1);
+		this.s_currentPlayerHunger = this.slot("currentPlayerHunger", 1);
+		this.s_currentPlayerAir = this.slot("currentPlayerAir", 1);
+		this.s_eyePosition = this.slot("eyePosition", 3);
+		this.s_relativeEyePosition = this.slot("relativeEyePosition", 3);
+		this.s_playerLookVector = this.slot("playerLookVector", 3);
+		this.s_isElytraFlying = this.slot("isElytraFlying", 1);
+		this.s_nightVision = this.slot("nightVision", 1);
+		this.s_blindness = this.slot("blindness", 1);
+		this.s_darknessFactor = this.slot("darknessFactor", 1);
+		this.s_darknessLightFactor = this.slot("darknessLightFactor", 1);
+		this.s_screenBrightness = this.slot("screenBrightness", 1);
+		this.s_hideGUI = this.slot("hideGUI", 1);
+		this.s_heldItemId = this.slot("heldItemId", 1);
+		this.s_heldItemId2 = this.slot("heldItemId2", 1);
+		this.s_heldBlockLightValue = this.slot("heldBlockLightValue", 1);
+		this.s_heldBlockLightValue2 = this.slot("heldBlockLightValue2", 1);
+		this.s_playerMood = this.slot("playerMood", 1);
+		this.s_endFlashIntensity = this.slot("endFlashIntensity", 1);
+		this.s_endFlashPosition = this.slot("endFlashPosition", 3);
+		this.s_bedrockLevel = this.slot("bedrockLevel", 1);
+		this.s_heightLimit = this.slot("heightLimit", 1);
+		this.s_logicalHeightLimit = this.slot("logicalHeightLimit", 1);
+		this.s_hasSkylight = this.slot("hasSkylight", 1);
+		this.s_hasCeiling = this.slot("hasCeiling", 1);
+		this.s_cloudHeight = this.slot("cloudHeight", 1);
+		this.s_biome = this.slot("biome", 1);
+		this.s_biome_category = this.slot("biome_category", 1);
+		this.s_biome_precipitation = this.slot("biome_precipitation", 1);
+		this.s_temperature = this.slot("temperature", 1);
+		this.s_rainfall = this.slot("rainfall", 1);
+		this.s_atlasSize = this.slot("atlasSize", 2);
+		this.s_lightningBoltPosition = this.slot("lightningBoltPosition", 4);
+		this.s_entityId = this.slot("entityId", 1);
+		this.s_blockEntityId = this.slot("blockEntityId", 1);
+		this.s_currentRenderedItemId = this.slot("currentRenderedItemId", 1);
+		this.s_dhNearPlane = this.slot("dhNearPlane", 1);
+		this.s_dhFarPlane = this.slot("dhFarPlane", 1);
+		this.s_dhRenderDistance = this.slot("dhRenderDistance", 1);
+		this.s_centerDepthSmooth = this.slot("centerDepthSmooth", 1);
+		this.s_iris_FogColor = this.slot("iris_FogColor", 4);
+		this.s_iris_FogStart = this.slot("iris_FogStart", 1);
+		this.s_iris_FogEnd = this.slot("iris_FogEnd", 1);
+		this.s_iris_FogDensity = this.slot("iris_FogDensity", 1);
+		this.s_iris_FogScale = this.slot("iris_FogScale", 1);
+		this.s_iris_KeepSky = this.slot("iris_KeepSky", 1);
+		this.s_iris_DirectScene = this.slot("iris_DirectScene", 1);
+
 		// Parse custom uniform.* / variable.* and topologically sort by referencedVars()
 		Map<String, CustomEntry> parsedMap = new LinkedHashMap<>();
 		for (Map.Entry<String, String> e : programs.properties.asMap().entrySet()) {
@@ -280,18 +556,163 @@ public final class ShaderUniforms {
 		}
 		this.topologicalSortCustoms(parsedMap);
 
+		// Pre-bind every custom expression's Var -> Slot and Smooth -> inline float[] (zero per-frame allocations)
+		PackExpression.SlotResolver resolver = this.slots::get;
+		for (int i = 0, n = this.customs.size(); i < n; i++) {
+			this.customs.get(i).expr.bind(resolver);
+		}
+		for (int i = 0, n = programs.programs.size(); i < n; i++) {
+			PackExpression en = programs.programs.get(i).enabledExpr;
+			if (en != null && !en.isBound()) {
+				en.bind(resolver);
+			}
+		}
+
 		this.context.scope = name -> {
 			Slot s = this.slots.get(name);
 			return s == null ? null : s.value;
 		};
 	}
 
+	/**
+	 * Narrows per-frame uniform calculations to only the uniforms referenced by linked passes,
+	 * custom expressions, or {@code program.*.enabled} expressions.
+	 */
+	public void configureActiveUniforms(final Set<String> activeNames, final boolean hasShadowPass) {
+		this.needsCenterDepth = false;
+		this.needsModelViewInv = false;
+		this.needsNormalMatrix = false;
+		this.needsGbMvp = false;
+		this.needsCelestial = false;
+		this.needsShadowUniforms = hasShadowPass;
+		this.needsShadowMVInv = false;
+		this.needsShadowNormalMat = false;
+		this.needsBiome = false;
+		this.needsEyeLight = false;
+		this.needsAtlasSize = false;
+		this.needsPlayerUniforms = false;
+		if (activeNames != null) {
+			for (String name : activeNames) {
+				this.markUniformNeeded(name);
+			}
+		}
+		for (int i = 0, n = this.customs.size(); i < n; i++) {
+			for (String dep : this.customs.get(i).expr.referencedVars()) {
+				this.markUniformNeeded(dep);
+			}
+		}
+		if (this.needsCenterDepth) {
+			this.needsModelViewInv = true;
+		}
+	}
+
+	/** Records uniforms from a lazily-linked entity variant so any newly-needed computation activates. */
+	void registerPassUniforms(final List<UniformEntry> passUniforms) {
+		if (passUniforms == null) {
+			return;
+		}
+		for (int i = 0, n = passUniforms.size(); i < n; i++) {
+			this.markUniformNeeded(passUniforms.get(i).name);
+		}
+		if (this.needsCenterDepth) {
+			this.needsModelViewInv = true;
+		}
+	}
+
+	private void markUniformNeeded(final String name) {
+		if (name == null) {
+			return;
+		}
+		switch (name) {
+			case "centerDepthSmooth":
+				this.needsCenterDepth = true;
+				this.needsModelViewInv = true;
+				break;
+			case "gbufferModelViewInverse":
+			case "iris_gbModelViewInverse":
+			case "modelViewMatrixInverse":
+				this.needsModelViewInv = true;
+				break;
+			case "iris_gbNormalMatrix":
+			case "normalMatrix":
+				this.needsNormalMatrix = true;
+				break;
+			case "iris_gbModelViewProjection":
+			case "modelViewProjectionMatrix":
+				this.needsGbMvp = true;
+				break;
+			case "sunPosition":
+			case "moonPosition":
+			case "shadowLightPosition":
+			case "upPosition":
+				this.needsCelestial = true;
+				break;
+			case "shadowModelView":
+			case "iris_shModelView":
+			case "iris_shModelViewProjection":
+				this.needsShadowUniforms = true;
+				break;
+			case "shadowModelViewInverse":
+			case "iris_shModelViewInverse":
+				this.needsShadowUniforms = true;
+				this.needsShadowMVInv = true;
+				break;
+			case "iris_shNormalMatrix":
+				this.needsShadowUniforms = true;
+				this.needsShadowNormalMat = true;
+				break;
+			case "biome":
+			case "biome_category":
+			case "biome_precipitation":
+			case "temperature":
+			case "rainfall":
+				this.needsBiome = true;
+				break;
+			case "eyeBrightness":
+			case "eyeBrightnessSmooth":
+				this.needsEyeLight = true;
+				break;
+			case "atlasSize":
+				this.needsAtlasSize = true;
+				break;
+			case "is_on_ground":
+			case "is_sneaking":
+			case "is_sprinting":
+			case "is_burning":
+			case "is_invisible":
+			case "is_hurt":
+			case "is_alive":
+			case "is_in_water":
+			case "currentPlayerHealth":
+			case "maxPlayerHealth":
+			case "currentPlayerHunger":
+			case "currentPlayerAir":
+			case "eyePosition":
+			case "relativeEyePosition":
+			case "playerLookVector":
+			case "isElytraFlying":
+			case "nightVision":
+			case "blindness":
+			case "darknessFactor":
+			case "heldBlockLightValue":
+			case "heldBlockLightValue2":
+				this.needsPlayerUniforms = true;
+				break;
+			default:
+				break;
+		}
+	}
+
 	private void initAliasesAndStatics() {
-		// Matrix aliases: computed ONCE per frame, shared across Iris/OptiFine/Core/DH names
-		alias("gbufferModelView", 16, "iris_gbModelView", "modelViewMatrix");
-		alias("gbufferModelViewInverse", 16, "iris_gbModelViewInverse", "modelViewMatrixInverse");
-		alias("gbufferProjection", 16, "iris_gbProjection", "projectionMatrix", "dhProjection");
-		alias("gbufferProjectionInverse", 16, "iris_gbProjectionInverse", "projectionMatrixInverse", "dhProjectionInverse");
+		// Matrix aliases: keep iris_gb*/modelViewMatrix/projectionMatrix distinct from gbuffer*
+		// so shadow-pass remapping (shadowRemap=true) swaps gl_ModelViewMatrix/modelViewMatrix to
+		// shadowModelView without overwriting explicit gbufferModelView/gbufferModelViewInverse!
+		alias("gbufferProjection", 16, "dhProjection");
+		alias("gbufferProjectionInverse", 16, "dhProjectionInverse");
+		alias("iris_gbModelView", 16, "modelViewMatrix");
+		alias("iris_gbModelViewInverse", 16, "modelViewMatrixInverse");
+		alias("iris_gbProjection", 16, "projectionMatrix");
+		alias("iris_gbProjectionInverse", 16, "projectionMatrixInverse");
 		alias("iris_gbModelViewProjection", 16, "modelViewProjectionMatrix");
 		alias("iris_gbNormalMatrix", 9, "normalMatrix");
 		alias("gbufferPreviousProjection", 16, "dhPreviousProjection");
@@ -401,16 +822,14 @@ public final class ShaderUniforms {
 		return s;
 	}
 
-	private void put1(final String name, final float x) {
-		Slot s = this.slot(name, 1);
+	private static void write1(final Slot s, final float x) {
 		if (s.version == 0 || s.value[0] != x) {
 			s.value[0] = x;
 			s.version++;
 		}
 	}
 
-	private void put2(final String name, final float x, final float y) {
-		Slot s = this.slot(name, 2);
+	private static void write2(final Slot s, final float x, final float y) {
 		float[] v = s.value;
 		if (s.version == 0 || v[0] != x || v[1] != y) {
 			v[0] = x;
@@ -419,8 +838,7 @@ public final class ShaderUniforms {
 		}
 	}
 
-	private void put3(final String name, final float x, final float y, final float z) {
-		Slot s = this.slot(name, 3);
+	private static void write3(final Slot s, final float x, final float y, final float z) {
 		float[] v = s.value;
 		if (s.version == 0 || v[0] != x || v[1] != y || v[2] != z) {
 			v[0] = x;
@@ -430,8 +848,7 @@ public final class ShaderUniforms {
 		}
 	}
 
-	private void put4(final String name, final float x, final float y, final float z, final float w) {
-		Slot s = this.slot(name, 4);
+	private static void write4(final Slot s, final float x, final float y, final float z, final float w) {
 		float[] v = s.value;
 		if (s.version == 0 || v[0] != x || v[1] != y || v[2] != z || v[3] != w) {
 			v[0] = x;
@@ -442,8 +859,7 @@ public final class ShaderUniforms {
 		}
 	}
 
-	private void putMat4(final String name, final Matrix4f m) {
-		Slot s = this.slot(name, 16);
+	private void writeMat4(final Slot s, final Matrix4f m) {
 		m.get(this.scratchMat16);
 		float[] v = s.value;
 		boolean diff = s.version == 0;
@@ -458,8 +874,7 @@ public final class ShaderUniforms {
 		}
 	}
 
-	private void putMat3(final String name, final Matrix3f m) {
-		Slot s = this.slot(name, 9);
+	private void writeMat3(final Slot s, final Matrix3f m) {
 		m.get(this.scratchMat9);
 		float[] v = s.value;
 		boolean diff = s.version == 0;
@@ -472,6 +887,22 @@ public final class ShaderUniforms {
 		if (diff) {
 			s.version++;
 		}
+	}
+
+	private void put1(final String name, final float x) {
+		write1(this.slot(name, 1), x);
+	}
+
+	private void put4(final String name, final float x, final float y, final float z, final float w) {
+		write4(this.slot(name, 4), x, y, z, w);
+	}
+
+	private void putMat4(final String name, final Matrix4f m) {
+		this.writeMat4(this.slot(name, 16), m);
+	}
+
+	private void putMat3(final String name, final Matrix3f m) {
+		this.writeMat3(this.slot(name, 9), m);
 	}
 
 	/** Monotonic frame id incremented per {@link #update}, used to skip redundant uniform loops. */
@@ -499,10 +930,31 @@ public final class ShaderUniforms {
 	}
 
 	private static float heldBlockLight(final ItemStack stack) {
-		if (stack != null && !stack.isEmpty() && stack.getItem() instanceof BlockItem blockItem) {
+		if (stack == null || stack.isEmpty()) {
+			return 0.0F;
+		}
+		Item item = stack.getItem();
+		if (item == Items.LAVA_BUCKET) {
+			return 15.0F;
+		}
+		if (item == Items.GLOW_BERRIES) {
+			return 14.0F;
+		}
+		if (item == Items.BLAZE_ROD) {
+			return 10.0F;
+		}
+		if (item == Items.GLOW_INK_SAC || item == Items.SPECTRAL_ARROW) {
+			return 8.0F;
+		}
+		if (item instanceof BlockItem blockItem) {
 			return (float) blockItem.getBlock().defaultBlockState().getLightEmission();
 		}
 		return 0.0F;
+	}
+
+	private static boolean isZZeroToOne() {
+		GpuDevice device = RenderSystem.tryGetDevice();
+		return device != null && device.getDeviceInfo().isZZeroToOne();
 	}
 
 	/** Computes every value for this frame. {@code projection} is vanilla's (bobbing included). */
@@ -521,36 +973,52 @@ public final class ShaderUniforms {
 		LocalPlayer player = mc.player;
 		float partial = state.levelRenderState.worldPartialTicks;
 
-		// Split view bobbing out of projection into modelView (zero allocations)
-		this.scratchBobbed.scaling(1.0F, 1.0F, -1.0F).mul(projection);
+		// Split view bobbing out of projection into modelView (zero allocations).
+		// WebGPU reversed-Z uses [0, 1] (near = +1, far = 0); left-multiplying by Z_REV01_TO_GL
+		// maps z_gl = -2 * z_rev01 + w so packs see exact OpenGL [-1, +1] (near = -1, far = +1).
+		if (isZZeroToOne()) {
+			this.scratchBobbed.set(Z_REV01_TO_GL).mul(projection);
+		} else {
+			this.scratchBobbed.scaling(1.0F, 1.0F, -1.0F).mul(projection);
+		}
 		purePerspectiveInto(this.scratchBobbed, this.scratchProj, this.scratchRow0, this.scratchRow1, this.scratchRow2, this.scratchRow3);
 		this.scratchProjInv.set(this.scratchProj).invert();
 		this.scratchBob.set(this.scratchProjInv).mul(this.scratchBobbed);
 		this.scratchModelView.set(this.scratchBob).mul(camera.viewRotationMatrix);
-		this.scratchModelViewInv.set(this.scratchModelView).invert();
-		this.scratchGbMvp.set(this.scratchProj).mul(this.scratchModelView);
 
 		if (this.first) {
 			this.prevModelView.set(this.scratchModelView);
 			this.prevProjection.set(this.scratchProj);
 		}
-		// Aliased: updates gbufferModelView, iris_gbModelView, modelViewMatrix (and inverses, proj, DH)
-		putMat4("gbufferModelView", this.scratchModelView);
-		putMat4("gbufferModelViewInverse", this.scratchModelViewInv);
-		putMat4("gbufferProjection", this.scratchProj);
-		putMat4("gbufferProjectionInverse", this.scratchProjInv);
-		putMat4("iris_gbModelViewProjection", this.scratchGbMvp);
+		// Updates gbuffer* (player camera) and iris_gb*/core-profile aliases (remapped to shadow* during shadow passes)
+		this.writeMat4(this.s_gbufferModelView, this.scratchModelView);
+		this.writeMat4(this.s_iris_gbModelView, this.scratchModelView);
+		if (this.needsModelViewInv) {
+			this.scratchModelViewInv.set(this.scratchModelView).invert();
+			this.writeMat4(this.s_gbufferModelViewInverse, this.scratchModelViewInv);
+			this.writeMat4(this.s_iris_gbModelViewInverse, this.scratchModelViewInv);
+		}
+		this.writeMat4(this.s_gbufferProjection, this.scratchProj);
+		this.writeMat4(this.s_iris_gbProjection, this.scratchProj);
+		this.writeMat4(this.s_gbufferProjectionInverse, this.scratchProjInv);
+		this.writeMat4(this.s_iris_gbProjectionInverse, this.scratchProjInv);
+		if (this.needsGbMvp) {
+			this.scratchGbMvp.set(this.scratchProj).mul(this.scratchModelView);
+			this.writeMat4(this.s_iris_gbModelViewProjection, this.scratchGbMvp);
+		}
 
 		// Upper 3x3 inverse-transpose of modelView for normalMatrix / iris_gbNormalMatrix
-		this.scratchMat3.set(this.scratchModelView);
-		if (Math.abs(this.scratchMat3.determinant()) > 1.0E-8F) {
-			this.scratchMat3.invert().transpose();
+		if (this.needsNormalMatrix) {
+			this.scratchMat3.set(this.scratchModelView);
+			if (Math.abs(this.scratchMat3.determinant()) > 1.0E-8F) {
+				this.scratchMat3.invert().transpose();
+			}
+			this.writeMat3(this.s_iris_gbNormalMatrix, this.scratchMat3);
 		}
-		putMat3("iris_gbNormalMatrix", this.scratchMat3);
 
 		// Write previous matrices (including dhPreviousProjection alias) BEFORE overwriting prev*
-		putMat4("gbufferPreviousModelView", this.prevModelView);
-		putMat4("gbufferPreviousProjection", this.prevProjection);
+		this.writeMat4(this.s_gbufferPreviousModelView, this.prevModelView);
+		this.writeMat4(this.s_gbufferPreviousProjection, this.prevProjection);
 		this.prevModelView.set(this.scratchModelView);
 		this.prevProjection.set(this.scratchProj);
 
@@ -575,16 +1043,16 @@ public final class ShaderUniforms {
 		double prevIntX = Math.floor(this.prevCamX);
 		double prevIntY = Math.floor(this.prevCamY);
 		double prevIntZ = Math.floor(this.prevCamZ);
-		put3("cameraPosition", (float) camX, (float) camY, (float) camZ);
-		put3("previousCameraPosition", (float) this.prevCamX, (float) this.prevCamY, (float) this.prevCamZ);
-		put3("cameraPositionInt", (float) camIntX, (float) camIntY, (float) camIntZ);
-		put3("cameraPositionFract", (float) (camX - camIntX), (float) (camY - camIntY), (float) (camZ - camIntZ));
-		put3("previousCameraPositionInt", (float) prevIntX, (float) prevIntY, (float) prevIntZ);
-		put3("previousCameraPositionFract", (float) (this.prevCamX - prevIntX), (float) (this.prevCamY - prevIntY), (float) (this.prevCamZ - prevIntZ));
+		write3(this.s_cameraPosition, (float) camX, (float) camY, (float) camZ);
+		write3(this.s_previousCameraPosition, (float) this.prevCamX, (float) this.prevCamY, (float) this.prevCamZ);
+		write3(this.s_cameraPositionInt, (float) camIntX, (float) camIntY, (float) camIntZ);
+		write3(this.s_cameraPositionFract, (float) (camX - camIntX), (float) (camY - camIntY), (float) (camZ - camIntZ));
+		write3(this.s_previousCameraPositionInt, (float) prevIntX, (float) prevIntY, (float) prevIntZ);
+		write3(this.s_previousCameraPositionFract, (float) (this.prevCamX - prevIntX), (float) (this.prevCamY - prevIntY), (float) (this.prevCamZ - prevIntZ));
 		this.prevCamX = camX;
 		this.prevCamY = camY;
 		this.prevCamZ = camZ;
-		put1("eyeAltitude", (float) camY);
+		write1(this.s_eyeAltitude, (float) camY);
 
 		// Celestial: vanilla's sun angle is 0 at noon; OptiFine's sunAngle is 0.25 at noon
 		boolean hasSun = sky.skybox == DimensionType.Skybox.OVERWORLD;
@@ -592,250 +1060,296 @@ public final class ShaderUniforms {
 		celestial -= (float) Math.floor(celestial);
 		float sunAngle = celestial < 0.75F ? celestial + 0.25F : celestial - 0.75F;
 		float shadowAngle = sunAngle <= 0.5F ? sunAngle : sunAngle - 0.5F;
-		put1("sunAngle", sunAngle);
-		put1("shadowAngle", shadowAngle);
-		this.scratchCelestial.set(this.scratchModelView)
-			.rotateY((float) Math.toRadians(-90.0))
-			.rotateZ((float) Math.toRadians(this.sunPathRotation))
-			.rotateX((float) (celestial * 2.0 * Math.PI));
-		this.scratchVec4A.set(0.0F, 100.0F, 0.0F, 0.0F);
-		this.scratchCelestial.transform(this.scratchVec4A);
-		this.scratchVec4B.set(0.0F, -100.0F, 0.0F, 0.0F);
-		this.scratchCelestial.transform(this.scratchVec4B);
-		this.scratchVec4C.set(0.0F, 100.0F, 0.0F, 0.0F);
-		this.scratchModelView.transform(this.scratchVec4C);
-		put3("sunPosition", this.scratchVec4A.x, this.scratchVec4A.y, this.scratchVec4A.z);
-		put3("moonPosition", this.scratchVec4B.x, this.scratchVec4B.y, this.scratchVec4B.z);
-		Vector4f light = sunAngle <= 0.5F ? this.scratchVec4A : this.scratchVec4B;
-		put3("shadowLightPosition", light.x, light.y, light.z);
-		put3("upPosition", this.scratchVec4C.x, this.scratchVec4C.y, this.scratchVec4C.z);
+		write1(this.s_sunAngle, sunAngle);
+		write1(this.s_shadowAngle, shadowAngle);
+		if (this.needsCelestial) {
+			this.scratchCelestial.set(this.scratchModelView)
+				.rotateY((float) Math.toRadians(-90.0))
+				.rotateZ((float) Math.toRadians(this.sunPathRotation))
+				.rotateX((float) (celestial * 2.0 * Math.PI));
+			this.scratchVec4A.set(0.0F, 100.0F, 0.0F, 0.0F);
+			this.scratchCelestial.transform(this.scratchVec4A);
+			this.scratchVec4B.set(0.0F, -100.0F, 0.0F, 0.0F);
+			this.scratchCelestial.transform(this.scratchVec4B);
+			this.scratchVec4C.set(0.0F, 100.0F, 0.0F, 0.0F);
+			this.scratchModelView.transform(this.scratchVec4C);
+			write3(this.s_sunPosition, this.scratchVec4A.x, this.scratchVec4A.y, this.scratchVec4A.z);
+			write3(this.s_moonPosition, this.scratchVec4B.x, this.scratchVec4B.y, this.scratchVec4B.z);
+			Vector4f light = sunAngle <= 0.5F ? this.scratchVec4A : this.scratchVec4B;
+			write3(this.s_shadowLightPosition, light.x, light.y, light.z);
+			write3(this.s_upPosition, this.scratchVec4C.x, this.scratchVec4C.y, this.scratchVec4C.z);
+		}
 
-		// Shadow matrices (dynamically scaled depth range for large shadowDistance)
-		float skyAngle = shadowAngle - 0.25F;
-		if (skyAngle < 0.0F) {
-			skyAngle += 1.0F;
+		// Shadow matrices (skipped when neither shadow pass nor shadow uniforms are referenced)
+		if (this.needsShadowUniforms) {
+			float skyAngle = shadowAngle - 0.25F;
+			if (skyAngle < 0.0F) {
+				skyAngle += 1.0F;
+			}
+			this.scratchShadowMV.identity()
+				.translate(0.0F, 0.0F, -this.shadowHalfDepth)
+				.rotateX((float) (Math.PI / 2.0))
+				.rotateZ((float) (-skyAngle * 2.0 * Math.PI))
+				.rotateX((float) Math.toRadians(this.sunPathRotation));
+			float iv = this.shadowInterval;
+			if (iv > 0.0F) {
+				double div = iv;
+				float mx = (float) (camX - Math.floor(camX / div) * div) - iv * 0.5F;
+				float my = (float) (camY - Math.floor(camY / div) * div) - iv * 0.5F;
+				float mz = (float) (camZ - Math.floor(camZ / div) * div) - iv * 0.5F;
+				this.scratchShadowMV.translate(mx, my, mz);
+			}
+			this.freshShadowMV.set(this.scratchShadowMV);
+			this.freshCamX = camX;
+			this.freshCamY = camY;
+			this.freshCamZ = camZ;
+			if (this.reuseShadow && this.heldShadow) {
+				this.scratchShadowMV.set(this.heldShadowMV).translate(
+					(float) (camX - this.heldCamX),
+					(float) (camY - this.heldCamY),
+					(float) (camZ - this.heldCamZ));
+			}
+			this.writeMat4(this.s_shadowModelView, this.scratchShadowMV);
+			if (this.needsShadowMVInv) {
+				this.scratchShadowMVInv.set(this.scratchShadowMV).invert();
+				this.writeMat4(this.s_shadowModelViewInverse, this.scratchShadowMVInv);
+			}
+			this.scratchShadowMvp.set(this.shadowProj).mul(this.scratchShadowMV);
+			this.writeMat4(this.s_iris_shModelViewProjection, this.scratchShadowMvp);
+			if (this.needsShadowNormalMat) {
+				this.scratchMat3.set(this.scratchShadowMV);
+				if (Math.abs(this.scratchMat3.determinant()) > 1.0E-8F) {
+					this.scratchMat3.invert().transpose();
+				}
+				this.writeMat3(this.s_iris_shNormalMatrix, this.scratchMat3);
+			}
 		}
-		this.scratchShadowMV.identity()
-			.translate(0.0F, 0.0F, -this.shadowHalfDepth)
-			.rotateX((float) (Math.PI / 2.0))
-			.rotateZ((float) (-skyAngle * 2.0 * Math.PI))
-			.rotateX((float) Math.toRadians(this.sunPathRotation));
-		float iv = this.shadowInterval;
-		if (iv > 0.0F) {
-			double div = iv;
-			float mx = (float) (camX - Math.floor(camX / div) * div) - iv * 0.5F;
-			float my = (float) (camY - Math.floor(camY / div) * div) - iv * 0.5F;
-			float mz = (float) (camZ - Math.floor(camZ / div) * div) - iv * 0.5F;
-			this.scratchShadowMV.translate(mx, my, mz);
-		}
-		this.freshShadowMV.set(this.scratchShadowMV);
-		this.freshCamX = camX;
-		this.freshCamY = camY;
-		this.freshCamZ = camZ;
-		if (this.reuseShadow && this.heldShadow) {
-			this.scratchShadowMV.set(this.heldShadowMV).translate(
-				(float) (camX - this.heldCamX),
-				(float) (camY - this.heldCamY),
-				(float) (camZ - this.heldCamZ));
-		}
-		this.scratchShadowMVInv.set(this.scratchShadowMV).invert();
-		this.scratchShadowMvp.set(this.shadowProj).mul(this.scratchShadowMV);
-		putMat4("shadowModelView", this.scratchShadowMV);
-		putMat4("shadowModelViewInverse", this.scratchShadowMVInv);
-		putMat4("iris_shModelViewProjection", this.scratchShadowMvp);
-		this.scratchMat3.set(this.scratchShadowMV);
-		if (Math.abs(this.scratchMat3.determinant()) > 1.0E-8F) {
-			this.scratchMat3.invert().transpose();
-		}
-		putMat3("iris_shNormalMatrix", this.scratchMat3);
 
 		long time = level == null ? 6000L : level.getDefaultClockTime();
-		put1("worldTime", (float) Math.floorMod(time, 24000L));
-		put1("worldDay", (float) Math.floorDiv(time, 24000L));
-		put1("moonPhase", (float) (sky.moonPhase == null ? 0 : sky.moonPhase.index()));
-		put1("frameCounter", (float) this.frameCounter);
-		put1("frameTime", dt);
-		put1("frameTimeCounter", (float) this.timeCounter);
-		put1("viewWidth", (float) width);
-		put1("viewHeight", (float) height);
-		put1("aspectRatio", (float) width / Math.max(1, height));
+		write1(this.s_worldTime, (float) Math.floorMod(time, 24000L));
+		write1(this.s_worldDay, (float) Math.floorDiv(time, 24000L));
+		write1(this.s_moonPhase, (float) (sky.moonPhase == null ? 0 : sky.moonPhase.index()));
+		write1(this.s_frameCounter, (float) this.frameCounter);
+		write1(this.s_frameTime, dt);
+		write1(this.s_frameTimeCounter, (float) this.timeCounter);
+		write1(this.s_viewWidth, (float) width);
+		write1(this.s_viewHeight, (float) height);
+		write1(this.s_aspectRatio, (float) width / Math.max(1, height));
 		float near = 0.05F;
 		float far = mc.options.getEffectiveRenderDistance() * 16.0F;
-		put1("near", near);
-		put1("far", far);
+		write1(this.s_near, near);
+		write1(this.s_far, far);
 
 		float rain = level == null ? 0.0F : level.getRainLevel(partial);
 		float thunder = level == null ? 0.0F : level.getThunderLevel(partial);
 		this.wetness = halflifeStep(this.wetness, rain, rain > this.wetness ? this.wetnessHalflife : this.drynessHalflife, dt);
-		put1("rainStrength", rain);
-		put1("thunderStrength", thunder);
-		put1("wetness", this.wetness);
+		write1(this.s_rainStrength, rain);
+		write1(this.s_thunderStrength, thunder);
+		write1(this.s_wetness, this.wetness);
 
 		FogType fogType = camera.fogType;
-		put1("isEyeInWater", fogType == FogType.WATER ? 1.0F : fogType == FogType.LAVA ? 2.0F : fogType == FogType.POWDER_SNOW ? 3.0F : 0.0F);
-		float skyLight = 15.0F;
-		float blockLight = 0.0F;
-		if (level != null) {
-			BlockPos pos = camera.blockPos;
-			skyLight = level.getBrightness(LightLayer.SKY, pos);
-			blockLight = level.getBrightness(LightLayer.BLOCK, pos);
+		write1(this.s_isEyeInWater, fogType == FogType.WATER ? 1.0F : fogType == FogType.LAVA ? 2.0F : fogType == FogType.POWDER_SNOW ? 3.0F : 0.0F);
+		if (this.needsEyeLight) {
+			float skyLight = 15.0F;
+			float blockLight = 0.0F;
+			if (level != null) {
+				BlockPos pos = camera.blockPos;
+				skyLight = level.getBrightness(LightLayer.SKY, pos);
+				blockLight = level.getBrightness(LightLayer.BLOCK, pos);
+			}
+			if (this.eyeSkySmooth < 0.0F) {
+				this.eyeSkySmooth = skyLight * 16.0F;
+				this.eyeBlockSmooth = blockLight * 16.0F;
+			}
+			this.eyeSkySmooth = halflifeStep(this.eyeSkySmooth, skyLight * 16.0F, this.eyeBrightnessHalflife, dt);
+			this.eyeBlockSmooth = halflifeStep(this.eyeBlockSmooth, blockLight * 16.0F, this.eyeBrightnessHalflife, dt);
+			write2(this.s_eyeBrightness, blockLight * 16.0F, skyLight * 16.0F);
+			write2(this.s_eyeBrightnessSmooth, Math.round(this.eyeBlockSmooth), Math.round(this.eyeSkySmooth));
 		}
-		if (this.eyeSkySmooth < 0.0F) {
-			this.eyeSkySmooth = skyLight * 16.0F;
-			this.eyeBlockSmooth = blockLight * 16.0F;
-		}
-		this.eyeSkySmooth = halflifeStep(this.eyeSkySmooth, skyLight * 16.0F, this.eyeBrightnessHalflife, dt);
-		this.eyeBlockSmooth = halflifeStep(this.eyeBlockSmooth, blockLight * 16.0F, this.eyeBrightnessHalflife, dt);
-		put2("eyeBrightness", blockLight * 16.0F, skyLight * 16.0F);
-		put2("eyeBrightnessSmooth", Math.round(this.eyeBlockSmooth), Math.round(this.eyeSkySmooth));
 
 		Vector4f fog = camera.fogData.color;
-		put3("fogColor", fog.x, fog.y, fog.z);
+		write3(this.s_fogColor, fog.x, fog.y, fog.z);
 		Vector3fc skyColor = sky.skyColor;
 		if (skyColor != null && hasSun) {
-			put3("skyColor", skyColor.x(), skyColor.y(), skyColor.z());
+			write3(this.s_skyColor, skyColor.x(), skyColor.y(), skyColor.z());
 		} else {
-			put3("skyColor", fog.x, fog.y, fog.z);
+			write3(this.s_skyColor, fog.x, fog.y, fog.z);
 		}
-		put1("fogStart", camera.fogData.renderDistanceStart);
-		put1("fogEnd", camera.fogData.renderDistanceEnd);
-		put1("fogDensity", 0.0F);
-		put1("fogMode", 9729.0F);
-		put1("fogShape", 1.0F);
+		write1(this.s_fogStart, camera.fogData.renderDistanceStart);
+		write1(this.s_fogEnd, camera.fogData.renderDistanceEnd);
+		write1(this.s_fogDensity, 0.0F);
+		write1(this.s_fogMode, 9729.0F);
+		write1(this.s_fogShape, 1.0F);
 
-		float nightVision = 0.0F;
-		float blindness = 0.0F;
-		float darkness = 0.0F;
-		float heldLightMain = 0.0F;
-		float heldLightOff = 0.0F;
-		if (player != null) {
-			MobEffectInstance nv = player.getEffect(MobEffects.NIGHT_VISION);
-			if (nv != null) {
-				nightVision = nv.endsWithin(200) ? 0.7F + 0.3F * (float) Math.sin(nv.getDuration() * Math.PI * 0.2F) : 1.0F;
+		if (this.needsPlayerUniforms) {
+			float nightVision = 0.0F;
+			float blindness = 0.0F;
+			float darkness = 0.0F;
+			float heldLightMain = 0.0F;
+			float heldLightOff = 0.0F;
+			if (player != null) {
+				MobEffectInstance nv = player.getEffect(MobEffects.NIGHT_VISION);
+				if (nv != null) {
+					nightVision = nv.endsWithin(200) ? 0.7F + 0.3F * (float) Math.sin(nv.getDuration() * Math.PI * 0.2F) : 1.0F;
+				}
+				MobEffectInstance bl = player.getEffect(MobEffects.BLINDNESS);
+				if (bl != null) {
+					blindness = bl.getBlendFactor(player, partial);
+				}
+				MobEffectInstance dk = player.getEffect(MobEffects.DARKNESS);
+				if (dk != null) {
+					darkness = dk.getBlendFactor(player, partial);
+				}
+				heldLightMain = heldBlockLight(player.getMainHandItem());
+				heldLightOff = heldBlockLight(player.getOffhandItem());
+				write1(this.s_is_on_ground, player.onGround() ? 1.0F : 0.0F);
+				write1(this.s_is_sneaking, player.isShiftKeyDown() ? 1.0F : 0.0F);
+				write1(this.s_is_sprinting, player.isSprinting() ? 1.0F : 0.0F);
+				write1(this.s_is_burning, player.isOnFire() ? 1.0F : 0.0F);
+				write1(this.s_is_invisible, player.isInvisible() ? 1.0F : 0.0F);
+				write1(this.s_is_hurt, player.hurtTime > 0 ? 1.0F : 0.0F);
+				write1(this.s_is_alive, player.isAlive() ? 1.0F : 0.0F);
+				write1(this.s_is_in_water, player.isInWater() ? 1.0F : 0.0F);
+				write1(this.s_currentPlayerHealth, player.getHealth() / Math.max(1.0F, player.getMaxHealth()));
+				write1(this.s_maxPlayerHealth, player.getMaxHealth());
+				write1(this.s_currentPlayerHunger, player.getFoodData().getFoodLevel() / 20.0F);
+				write1(this.s_currentPlayerAir, player.getAirSupply() / (float) Math.max(1, player.getMaxAirSupply()));
+				net.minecraft.world.phys.Vec3 eye = player.getEyePosition(partial);
+				net.minecraft.world.phys.Vec3 look = player.getViewVector(partial);
+				write3(this.s_eyePosition, (float) eye.x, (float) eye.y, (float) eye.z);
+				write3(this.s_relativeEyePosition, (float) (camX - eye.x), (float) (camY - eye.y), (float) (camZ - eye.z));
+				write3(this.s_playerLookVector, (float) look.x, (float) look.y, (float) look.z);
+				write1(this.s_isElytraFlying, player.isFallFlying() ? 1.0F : 0.0F);
 			}
-			MobEffectInstance bl = player.getEffect(MobEffects.BLINDNESS);
-			if (bl != null) {
-				blindness = bl.getBlendFactor(player, partial);
-			}
-			MobEffectInstance dk = player.getEffect(MobEffects.DARKNESS);
-			if (dk != null) {
-				darkness = dk.getBlendFactor(player, partial);
-			}
-			heldLightMain = heldBlockLight(player.getMainHandItem());
-			heldLightOff = heldBlockLight(player.getOffhandItem());
-			put1("is_on_ground", player.onGround() ? 1.0F : 0.0F);
-			put1("is_sneaking", player.isShiftKeyDown() ? 1.0F : 0.0F);
-			put1("is_sprinting", player.isSprinting() ? 1.0F : 0.0F);
-			put1("is_burning", player.isOnFire() ? 1.0F : 0.0F);
-			put1("is_invisible", player.isInvisible() ? 1.0F : 0.0F);
-			put1("is_hurt", player.hurtTime > 0 ? 1.0F : 0.0F);
-			put1("is_alive", player.isAlive() ? 1.0F : 0.0F);
-			put1("is_in_water", player.isInWater() ? 1.0F : 0.0F);
-			put1("currentPlayerHealth", player.getHealth() / Math.max(1.0F, player.getMaxHealth()));
-			put1("maxPlayerHealth", player.getMaxHealth());
-			put1("currentPlayerHunger", player.getFoodData().getFoodLevel() / 20.0F);
-			put1("currentPlayerAir", player.getAirSupply() / (float) Math.max(1, player.getMaxAirSupply()));
-			net.minecraft.world.phys.Vec3 eye = player.getEyePosition(partial);
-			net.minecraft.world.phys.Vec3 look = player.getViewVector(partial);
-			put3("eyePosition", (float) eye.x, (float) eye.y, (float) eye.z);
-			put3("relativeEyePosition", (float) (camX - eye.x), (float) (camY - eye.y), (float) (camZ - eye.z));
-			put3("playerLookVector", (float) look.x, (float) look.y, (float) look.z);
-			put1("isElytraFlying", player.isFallFlying() ? 1.0F : 0.0F);
+			write1(this.s_nightVision, nightVision);
+			write1(this.s_blindness, blindness);
+			write1(this.s_darknessFactor, darkness);
+			write1(this.s_heldBlockLightValue, heldLightMain);
+			write1(this.s_heldBlockLightValue2, heldLightOff);
 		}
-		put1("nightVision", nightVision);
-		put1("blindness", blindness);
-		put1("darknessFactor", darkness);
-		put1("darknessLightFactor", 0.0F);
-		put1("screenBrightness", mc.options.gamma().get().floatValue());
-		put1("hideGUI", state.guiRenderState.isHudHidden ? 1.0F : 0.0F);
-		put1("heldItemId", -1.0F);
-		put1("heldItemId2", -1.0F);
-		put1("heldBlockLightValue", heldLightMain);
-		put1("heldBlockLightValue2", heldLightOff);
-		put1("playerMood", 0.0F);
-		put1("endFlashIntensity", sky.skybox == DimensionType.Skybox.END ? sky.endFlashIntensity : 0.0F);
-		put3("endFlashPosition", 0.0F, 100.0F, 0.0F);
+		write1(this.s_darknessLightFactor, 0.0F);
+		write1(this.s_screenBrightness, mc.options.gamma().get().floatValue());
+		write1(this.s_hideGUI, state.guiRenderState.isHudHidden ? 1.0F : 0.0F);
+		write1(this.s_heldItemId, -1.0F);
+		write1(this.s_heldItemId2, -1.0F);
+		write1(this.s_playerMood, 0.0F);
+		write1(this.s_endFlashIntensity, sky.skybox == DimensionType.Skybox.END ? sky.endFlashIntensity : 0.0F);
+		write3(this.s_endFlashPosition, 0.0F, 100.0F, 0.0F);
 		if (level != null) {
-			put1("bedrockLevel", (float) level.getMinY());
-			put1("heightLimit", (float) level.getHeight());
-			put1("logicalHeightLimit", (float) level.getHeight());
-			put1("hasSkylight", level.dimensionType().hasSkyLight() ? 1.0F : 0.0F);
-			put1("hasCeiling", level.dimensionType().hasCeiling() ? 1.0F : 0.0F);
+			write1(this.s_bedrockLevel, (float) level.getMinY());
+			write1(this.s_heightLimit, (float) level.getHeight());
+			write1(this.s_logicalHeightLimit, (float) level.getHeight());
+			write1(this.s_hasSkylight, level.dimensionType().hasSkyLight() ? 1.0F : 0.0F);
+			write1(this.s_hasCeiling, level.dimensionType().hasCeiling() ? 1.0F : 0.0F);
 		}
-		put1("cloudHeight", state.levelRenderState.cloudHeight);
+		write1(this.s_cloudHeight, state.levelRenderState.cloudHeight);
 
-		// Biome at camera, numbered like Iris's BIOME_* macros (the registry id)
-		float biomeId = -1.0F;
-		float temperature = 0.8F;
-		float precipitation = 0.0F;
-		float rainfall = 0.4F;
-		if (level != null) {
-			try {
-				net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> holder = level.getBiome(camera.blockPos);
-				net.minecraft.world.level.biome.Biome biome = holder.value();
-				biomeId = level.registryAccess().lookupOrThrow(net.minecraft.core.registries.Registries.BIOME).getId(biome);
-				temperature = biome.getBaseTemperature();
-				precipitation = biome.getPrecipitationAt(camera.blockPos, level.getSeaLevel()).ordinal();
-				rainfall = biome.hasPrecipitation() ? 0.5F : 0.0F;
-			} catch (RuntimeException e) {
-				biomeId = -1.0F;
-			}
-		}
-		put1("biome", biomeId);
-		put1("biome_category", -1.0F);
-		put1("biome_precipitation", precipitation);
-		put1("temperature", temperature);
-		put1("rainfall", rainfall);
-
-		// Real block atlas dimensions (fallback 1024x1024, never 0x0 which causes 1/0 = NaN)
-		float atlasW = 1024.0F;
-		float atlasH = 1024.0F;
-		try {
-			AbstractTexture atlasTex = mc.getTextureManager().getTexture(TextureAtlas.LOCATION_BLOCKS);
-			if (atlasTex != null) {
-				GpuTextureView view = atlasTex.getTextureView();
-				int aw = view.getWidth(0);
-				int ah = view.getHeight(0);
-				if (aw > 0 && ah > 0) {
-					atlasW = (float) aw;
-					atlasH = (float) ah;
+		// Biome at camera, cached per block position and skipped if no active pass/expression reads biome uniforms
+		if (this.needsBiome) {
+			if (level != null && camera.blockPos != null) {
+				int bx = camera.blockPos.getX();
+				int by = camera.blockPos.getY();
+				int bz = camera.blockPos.getZ();
+				if (this.first || bx != this.cachedBiomeX || by != this.cachedBiomeY || bz != this.cachedBiomeZ) {
+					this.cachedBiomeX = bx;
+					this.cachedBiomeY = by;
+					this.cachedBiomeZ = bz;
+					try {
+						net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> holder = level.getBiome(camera.blockPos);
+						net.minecraft.world.level.biome.Biome biome = holder.value();
+						this.cachedBiomeId = level.registryAccess().lookupOrThrow(net.minecraft.core.registries.Registries.BIOME).getId(biome);
+						this.cachedTemperature = biome.getBaseTemperature();
+						this.cachedPrecipitation = biome.getPrecipitationAt(camera.blockPos, level.getSeaLevel()).ordinal();
+						this.cachedRainfall = biome.hasPrecipitation() ? 0.5F : 0.0F;
+					} catch (RuntimeException e) {
+						this.cachedBiomeId = -1.0F;
+					}
 				}
 			}
-		} catch (RuntimeException ignored) {
-			// atlas not initialized yet; keep 1024x1024 fallback
+			write1(this.s_biome, this.cachedBiomeId);
+			write1(this.s_biome_category, -1.0F);
+			write1(this.s_biome_precipitation, this.cachedPrecipitation);
+			write1(this.s_temperature, this.cachedTemperature);
+			write1(this.s_rainfall, this.cachedRainfall);
 		}
-		put2("atlasSize", atlasW, atlasH);
 
-		put4("lightningBoltPosition", 0.0F, 0.0F, 0.0F, 0.0F);
-		put1("entityId", 0.0F);
-		put1("blockEntityId", 0.0F);
-		put1("currentRenderedItemId", 0.0F);
+		// Real block atlas dimensions (skipped when unreferenced; fallback 1024x1024)
+		if (this.needsAtlasSize) {
+			float atlasW = 1024.0F;
+			float atlasH = 1024.0F;
+			try {
+				AbstractTexture atlasTex = mc.getTextureManager().getTexture(TextureAtlas.LOCATION_BLOCKS);
+				if (atlasTex != null) {
+					GpuTextureView view = atlasTex.getTextureView();
+					int aw = view.getWidth(0);
+					int ah = view.getHeight(0);
+					if (aw > 0 && ah > 0) {
+						atlasW = (float) aw;
+						atlasH = (float) ah;
+					}
+				}
+			} catch (RuntimeException ignored) {
+				// atlas not initialized yet; keep 1024x1024 fallback
+			}
+			write2(this.s_atlasSize, atlasW, atlasH);
+		}
+
+		write4(this.s_lightningBoltPosition, 0.0F, 0.0F, 0.0F, 0.0F);
+		write1(this.s_entityId, 0.0F);
+		write1(this.s_blockEntityId, 0.0F);
+		write1(this.s_currentRenderedItemId, 0.0F);
 
 		// Distant Horizons uniforms (dhProjection/Inverse/Previous are aliased above)
-		put1("dhNearPlane", near);
-		put1("dhFarPlane", far);
-		put1("dhRenderDistance", far);
+		write1(this.s_dhNearPlane, near);
+		write1(this.s_dhFarPlane, far);
+		write1(this.s_dhRenderDistance, far);
 
-		// centerDepthSmooth from crosshair hit (no GPU readback)
-		float target = 1.0F;
-		HitResult hit = mc.hitResult;
-		if (hit != null && hit.getType() == HitResult.Type.BLOCK && hit instanceof BlockHitResult) {
-			double dx = hit.getLocation().x - camX;
-			double dy = hit.getLocation().y - camY;
-			double dz = hit.getLocation().z - camZ;
-			float dist = (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
-			this.scratchVec4A.set(0.0F, 0.0F, -Math.max(dist, near), 1.0F);
-			this.scratchProj.transform(this.scratchVec4A);
-			target = Math.max(0.0F, Math.min(1.0F, this.scratchVec4A.z / this.scratchVec4A.w * 0.5F + 0.5F));
+		// centerDepthSmooth: skip 128-block level.clip raycast when unused; otherwise throttle to 20 Hz (50 ms)
+		if (this.needsCenterDepth) {
+			if (this.first || now - this.lastCenterDepthNanos >= 50_000_000L) {
+				this.lastCenterDepthNanos = now;
+				float depthFar = camera.depthFar > near ? camera.depthFar
+					: Math.max(far * 4.0F, mc.options.cloudRange().get() * 16.0F);
+				float target = 1.0F;
+				HitResult hit = mc.hitResult;
+				if ((hit == null || hit.getType() == HitResult.Type.MISS) && level != null && camera.pos != null) {
+					this.scratchVec4A.set(0.0F, 0.0F, -1.0F, 0.0F);
+					this.scratchModelViewInv.transform(this.scratchVec4A);
+					float rx = this.scratchVec4A.x;
+					float ry = this.scratchVec4A.y;
+					float rz = this.scratchVec4A.z;
+					float rlenSq = rx * rx + ry * ry + rz * rz;
+					if (rlenSq > 1.0E-8F) {
+						float invLen = (float) (1.0 / Math.sqrt(rlenSq));
+						double rayDist = Math.min(depthFar, Math.max(far, 128.0F));
+						Vec3 end = camera.pos.add(rx * invLen * rayDist, ry * invLen * rayDist, rz * invLen * rayDist);
+						ClipContext clip = player != null
+							? new ClipContext(camera.pos, end, ClipContext.Block.VISUAL, ClipContext.Fluid.ANY, player)
+							: new ClipContext(camera.pos, end, ClipContext.Block.VISUAL, ClipContext.Fluid.ANY, CollisionContext.empty());
+						hit = level.clip(clip);
+					}
+				}
+				if (hit != null && hit.getType() != HitResult.Type.MISS) {
+					double dx = hit.getLocation().x - camX;
+					double dy = hit.getLocation().y - camY;
+					double dz = hit.getLocation().z - camZ;
+					float dist = Math.min((float) Math.sqrt(dx * dx + dy * dy + dz * dz), depthFar);
+					this.scratchVec4A.set(0.0F, 0.0F, -Math.max(dist, near), 1.0F);
+					this.scratchProj.transform(this.scratchVec4A);
+					target = Math.max(0.0F, Math.min(1.0F, this.scratchVec4A.z / this.scratchVec4A.w * 0.5F + 0.5F));
+				}
+				this.lastCenterDepthTarget = target;
+			}
+			this.centerDepth = this.first ? this.lastCenterDepthTarget
+				: halflifeStep(this.centerDepth, this.lastCenterDepthTarget, this.centerDepthHalflife, dt);
+			write1(this.s_centerDepthSmooth, this.centerDepth);
 		}
-		this.centerDepth = this.first ? target : halflifeStep(this.centerDepth, target, this.centerDepthHalflife, dt);
-		put1("centerDepthSmooth", this.centerDepth);
 
-		put4("iris_FogColor", fog.x, fog.y, fog.z, fog.w);
-		put1("iris_FogStart", camera.fogData.renderDistanceStart);
-		put1("iris_FogEnd", camera.fogData.renderDistanceEnd);
-		put1("iris_FogDensity", 0.0F);
-		put1("iris_FogScale", 1.0F / Math.max(0.001F, camera.fogData.renderDistanceEnd - camera.fogData.renderDistanceStart));
+		write4(this.s_iris_FogColor, fog.x, fog.y, fog.z, fog.w);
+		write1(this.s_iris_FogStart, camera.fogData.renderDistanceStart);
+		write1(this.s_iris_FogEnd, camera.fogData.renderDistanceEnd);
+		write1(this.s_iris_FogDensity, 0.0F);
+		write1(this.s_iris_FogScale, 1.0F / Math.max(0.001F, camera.fogData.renderDistanceEnd - camera.fogData.renderDistanceStart));
 
 		// Evaluate custom uniform.* / variable.* in topological dependency order with scalar splatting
 		for (int i = 0, n = this.customs.size(); i < n; i++) {
@@ -879,6 +1393,9 @@ public final class ShaderUniforms {
 	public boolean evalEnabled(final PackExpression expr) {
 		if (expr == null) {
 			return true;
+		}
+		if (!expr.isBound()) {
+			expr.bind(this.slots::get);
 		}
 		float[] v = expr.eval(this.context);
 		return v != null && v.length > 0 && v[0] != 0.0F;
@@ -1089,5 +1606,190 @@ public final class ShaderUniforms {
 	public float[] value(final String name) {
 		Slot s = this.slots.get(name);
 		return s == null ? null : s.value;
+	}
+
+	/**
+	 * Resolves a uniform name (including {@code iris_sh*} shadow-remapped names and trailing {@code [0]})
+	 * to its mutable {@link Slot}, or null if unknown.
+	 */
+	Slot slotOf(final String name) {
+		return this.slotOf(name, false);
+	}
+
+	/**
+	 * Resolves a uniform name to its mutable {@link Slot}, optionally remapping {@code iris_gb*} /
+	 * core matrix names to their shadow-pass counterparts when {@code shadowRemap} is true.
+	 */
+	Slot slotOf(final String name, final boolean shadowRemap) {
+		if (name == null) {
+			return null;
+		}
+		String key = name.endsWith("[0]") ? name.substring(0, name.length() - 3) : name;
+		if (shadowRemap) {
+			if (key.startsWith("iris_gb")) {
+				key = "iris_sh" + key.substring("iris_gb".length());
+			} else {
+				switch (key) {
+					case "modelViewMatrix":
+						return this.s_shadowModelView;
+					case "modelViewMatrixInverse":
+						return this.s_shadowModelViewInverse;
+					case "projectionMatrix":
+						return this.s_shadowProjection;
+					case "projectionMatrixInverse":
+						return this.s_shadowProjectionInverse;
+					case "modelViewProjectionMatrix":
+						return this.s_iris_shModelViewProjection;
+					case "normalMatrix":
+						return this.s_iris_shNormalMatrix;
+					default:
+						break;
+				}
+			}
+		}
+		return this.slots.get(key);
+	}
+
+	/** True if {@code s} is one of the dynamic per-draw uniform slots that may change between draws within one frame. */
+	boolean isPerDrawSlot(final Slot s) {
+		return s != null && (s == this.renderStageSlot
+			|| s == this.alphaTestRefSlot
+			|| s == this.entityColorSlot
+			|| s == this.colorModulatorSlot
+			|| s == this.s_iris_KeepSky
+			|| s == this.s_iris_DirectScene);
+	}
+
+	private Slot resolveShadowSlot(final Slot s) {
+		if (s == this.s_iris_gbModelView) {
+			return this.s_shadowModelView;
+		}
+		if (s == this.s_iris_gbModelViewInverse) {
+			return this.s_shadowModelViewInverse;
+		}
+		if (s == this.s_iris_gbProjection) {
+			return this.s_shadowProjection;
+		}
+		if (s == this.s_iris_gbProjectionInverse) {
+			return this.s_shadowProjectionInverse;
+		}
+		if (s == this.s_iris_gbModelViewProjection) {
+			return this.s_iris_shModelViewProjection;
+		}
+		if (s == this.s_iris_gbNormalMatrix) {
+			return this.s_iris_shNormalMatrix;
+		}
+		return s;
+	}
+
+	/**
+	 * Packs {@code s}'s current value directly into linear WASM memory at {@code dstAddr} using
+	 * {@link MemoryUtil#memPutFloat} / {@link MemoryUtil#memPutInt} with zero allocations.
+	 *
+	 * <p>Layout follows WebGPU uniform / std140 rules:
+	 * {@code KIND_MAT2} writes 4 floats (16 bytes, 2 columns x 8B);
+	 * {@code KIND_MAT3} writes 3 columns with 16-byte column stride (48 bytes, 4th float of each column zeroed);
+	 * {@code KIND_MAT4} writes 16 floats (64 bytes, column-major).
+	 */
+	void packSlotToLinear(Slot s, final long dstAddr, final int typeKind, final boolean shadowRemap) {
+		if (s == null) {
+			return;
+		}
+		if (shadowRemap) {
+			s = this.resolveShadowSlot(s);
+		}
+		float[] v = s.value;
+		if (v == null || v.length == 0) {
+			return;
+		}
+		switch (typeKind) {
+			case KIND_FLOAT:
+				MemoryUtil.memPutFloat(dstAddr, v[0]);
+				break;
+			case KIND_INT:
+				MemoryUtil.memPutInt(dstAddr, (int) v[0]);
+				break;
+			case KIND_UINT:
+				MemoryUtil.memPutInt(dstAddr, (int) (long) v[0]);
+				break;
+			case KIND_BOOL:
+				MemoryUtil.memPutInt(dstAddr, v[0] != 0.0F ? 1 : 0);
+				break;
+			case KIND_VEC2:
+				MemoryUtil.memPutFloat(dstAddr, v[0]);
+				MemoryUtil.memPutFloat(dstAddr + 4L, at(v, 1));
+				break;
+			case KIND_VEC3:
+				MemoryUtil.memPutFloat(dstAddr, v[0]);
+				MemoryUtil.memPutFloat(dstAddr + 4L, at(v, 1));
+				MemoryUtil.memPutFloat(dstAddr + 8L, at(v, 2));
+				break;
+			case KIND_VEC4:
+				MemoryUtil.memPutFloat(dstAddr, v[0]);
+				MemoryUtil.memPutFloat(dstAddr + 4L, at(v, 1));
+				MemoryUtil.memPutFloat(dstAddr + 8L, at(v, 2));
+				MemoryUtil.memPutFloat(dstAddr + 12L, at(v, 3));
+				break;
+			case KIND_IVEC2:
+				MemoryUtil.memPutInt(dstAddr, (int) v[0]);
+				MemoryUtil.memPutInt(dstAddr + 4L, (int) at(v, 1));
+				break;
+			case KIND_IVEC3:
+				MemoryUtil.memPutInt(dstAddr, (int) v[0]);
+				MemoryUtil.memPutInt(dstAddr + 4L, (int) at(v, 1));
+				MemoryUtil.memPutInt(dstAddr + 8L, (int) at(v, 2));
+				break;
+			case KIND_IVEC4:
+				MemoryUtil.memPutInt(dstAddr, (int) v[0]);
+				MemoryUtil.memPutInt(dstAddr + 4L, (int) at(v, 1));
+				MemoryUtil.memPutInt(dstAddr + 8L, (int) at(v, 2));
+				MemoryUtil.memPutInt(dstAddr + 12L, (int) at(v, 3));
+				break;
+			case KIND_MAT2:
+				MemoryUtil.memPutFloat(dstAddr, v[0]);
+				MemoryUtil.memPutFloat(dstAddr + 4L, v.length > 1 ? v[1] : 0.0F);
+				MemoryUtil.memPutFloat(dstAddr + 8L, v.length > 2 ? v[2] : 0.0F);
+				MemoryUtil.memPutFloat(dstAddr + 12L, v.length > 3 ? v[3] : 1.0F);
+				break;
+			case KIND_MAT3:
+				// std140 / WGSL mat3x3<f32>: 3 columns with 16-byte column stride (48 bytes total)
+				if (v.length >= 9) {
+					MemoryUtil.memPutFloat(dstAddr, v[0]);
+					MemoryUtil.memPutFloat(dstAddr + 4L, v[1]);
+					MemoryUtil.memPutFloat(dstAddr + 8L, v[2]);
+					MemoryUtil.memPutFloat(dstAddr + 12L, 0.0F);
+					MemoryUtil.memPutFloat(dstAddr + 16L, v[3]);
+					MemoryUtil.memPutFloat(dstAddr + 20L, v[4]);
+					MemoryUtil.memPutFloat(dstAddr + 24L, v[5]);
+					MemoryUtil.memPutFloat(dstAddr + 28L, 0.0F);
+					MemoryUtil.memPutFloat(dstAddr + 32L, v[6]);
+					MemoryUtil.memPutFloat(dstAddr + 36L, v[7]);
+					MemoryUtil.memPutFloat(dstAddr + 40L, v[8]);
+					MemoryUtil.memPutFloat(dstAddr + 44L, 0.0F);
+				} else {
+					for (int col = 0; col < 3; col++) {
+						long base = dstAddr + (long) col * 16L;
+						int idx = col * 3;
+						MemoryUtil.memPutFloat(base, idx < v.length ? v[idx] : (col == 0 ? 1.0F : 0.0F));
+						MemoryUtil.memPutFloat(base + 4L, idx + 1 < v.length ? v[idx + 1] : (col == 1 ? 1.0F : 0.0F));
+						MemoryUtil.memPutFloat(base + 8L, idx + 2 < v.length ? v[idx + 2] : (col == 2 ? 1.0F : 0.0F));
+						MemoryUtil.memPutFloat(base + 12L, 0.0F);
+					}
+				}
+				break;
+			case KIND_MAT4:
+				if (v.length >= 16) {
+					for (int i = 0; i < 16; i++) {
+						MemoryUtil.memPutFloat(dstAddr + (long) i * 4L, v[i]);
+					}
+				} else {
+					for (int i = 0; i < 16; i++) {
+						MemoryUtil.memPutFloat(dstAddr + (long) i * 4L, i < v.length ? v[i] : ((i % 5) == 0 ? 1.0F : 0.0F));
+					}
+				}
+				break;
+			default:
+				break;
+		}
 	}
 }

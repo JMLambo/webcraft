@@ -14,9 +14,10 @@ import org.teavm.jso.JSObject;
 
 public final class WebServerMain {
 
-	private static final int MAX_POLL_MS = 16;
-	private static final long IDLE_DRAIN_NANOS = 30L * 1_000_000L;
-	private static final long INLINE_BUDGET_NANOS = 12L * 1_000_000L;
+	private static final int MAX_POLL_MS = 8;
+	private static final long IDLE_DRAIN_NANOS = 40L * 1_000_000L;
+	private static final long PREWARM_SLICE_NANOS = 12L * 1_000_000L;
+	private static final long INLINE_BUDGET_NANOS = 18L * 1_000_000L;
 	private static long genCreditNanos;
 	private static long genCreditStamp;
 	private static final long GEN_CREDIT_MAX_NANOS = 50L * 1_000_000L;
@@ -58,6 +59,11 @@ public final class WebServerMain {
 		net.minecraft.world.level.chunk.ChunkGeneratorStructureState.ringBiomeSearchRadius = 8;
 		net.minecraft.world.level.chunk.status.Web263GenOffload.dispatcherExecutor =
 			org.teavm.classlib.impl.Trampoline::defer;
+		WebServerPump.tickHold = WebWorkerTransport.queryInt("tickhold", 1) != 0;
+		net.minecraft.server.Web263ServerLoad.eagerSaveDelayMs =
+			Math.max(0, Math.min(60_000, WebWorkerTransport.queryInt("eagersavedelayms", 10_000)));
+		net.minecraft.server.Web263ServerLoad.externalBacklog = WebGenLane::inflightCount;
+		net.minecraft.world.level.levelgen.structure.templatesystem.loader.TemplateSource.gzipInflater = WebInflate::gzip;
 		if (WebWorkerTransport.chunkTransportDebugEnabled()) {
 			System.setProperty("web263.chunkTransportDebug", "true");
 		}
@@ -71,6 +77,7 @@ public final class WebServerMain {
 		System.out.println("[26.3-server] registries bootstrapped in " + (System.currentTimeMillis() - t) + "ms");
 		WebPackResources.preload();
 		WebSimdKernels.install();
+		WebWorkerServer.installBenchHooks();
 
 		WebSaves.restore(WebServerMain::ready);
 	}
@@ -82,6 +89,8 @@ public final class WebServerMain {
 			WebWorkerNet.announceWorkerReady();
 			System.out.println("[26.3-server] worker realm READY; /saves restored, channels live");
 			pushWorldList();
+			WebWorkerServer.startPrewarm();
+			wake();
 		} catch (Throwable e) {
 			WebWorkerNet.announceWorkerFailed(e);
 		}
@@ -91,15 +100,27 @@ public final class WebServerMain {
 		WebSavesIpc.respond(WebSavesIpc.listRequest());
 	}
 
+	// Time spent inside loop turns since boot (the server thread's busy time), for the stats hook.
+	static long busyNanos;
+
 	private static void loop() {
 		boolean more = false;
+		boolean hold = false;
+		long turnStart = System.nanoTime();
 		try {
-			long deadline = System.nanoTime() + INLINE_BUDGET_NANOS;
+			long deadline = turnStart + INLINE_BUDGET_NANOS;
 			org.teavm.classlib.impl.Trampoline.setInlineDeadline(deadline);
-			WebWorkerNet.drainMessages();
-			WebWorkerServer.drainLan();
+			hold = WebServerPump.holdForPlayerChunks();
+			if (!hold) {
+				WebWorkerNet.drainMessages();
+				WebWorkerServer.drainLan();
+				// a packet handled just now may have moved a player into a chunk that is not loaded
+				hold = WebServerPump.holdForPlayerChunks();
+			}
 			WebGenLane.drainResults();
-			WebServerPump.pumpIfRunning();
+			if (!hold) {
+				WebServerPump.pumpIfRunning();
+			}
 			long afterPump = System.nanoTime();
 			boolean slice = true;
 			int share = WebWorkerServer.lanGenShare();
@@ -119,7 +140,10 @@ public final class WebServerMain {
 			if (slice) {
 				org.teavm.classlib.impl.Trampoline.drainUntil(Math.max(deadline, afterPump + 2_000_000L));
 			}
-			more = WebServerPump.drainIdle(IDLE_DRAIN_NANOS);
+			more = hold ? WebServerPump.drainHeld(IDLE_DRAIN_NANOS) : WebServerPump.drainIdle(IDLE_DRAIN_NANOS);
+			if (!more && WebWorkerServer.current() == null) {
+				more = WebWorkerServer.tickPrewarm(PREWARM_SLICE_NANOS);
+			}
 			if (share > 0) {
 				genCreditNanos = Math.max(GEN_CREDIT_MIN_NANOS, genCreditNanos - (System.nanoTime() - afterPump));
 			}
@@ -127,11 +151,13 @@ public final class WebServerMain {
 		} catch (Throwable e) {
 			org.slf4j.LoggerFactory.getLogger("26.3-server").error("server loop turn failed", e);
 		}
-		scheduleNextTurn(more);
+		busyNanos += System.nanoTime() - turnStart;
+		scheduleNextTurn(more, hold);
 	}
 
-	private static void scheduleNextTurn(final boolean more) {
-		int delayMillis = more ? 0 : WebServerPump.millisUntilNextTick(MAX_POLL_MS);
+	private static void scheduleNextTurn(final boolean more, final boolean hold) {
+		// While held with nothing runnable, the next turn comes with the next worker result (wake) or the poll timer.
+		int delayMillis = more ? 0 : hold ? MAX_POLL_MS : WebServerPump.millisUntilNextTick(MAX_POLL_MS);
 		scheduleTurn(LOOP, delayMillis);
 	}
 

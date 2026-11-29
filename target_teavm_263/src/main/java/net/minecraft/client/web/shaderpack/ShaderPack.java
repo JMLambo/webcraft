@@ -464,7 +464,56 @@ public final class ShaderPack {
 				scanConsts(comment, d, false);
 			}
 		}
-		scanConsts(result.code.toString(), d, true);
+		String code = result.code.toString();
+		if (code.contains("const")) {
+			scanConsts(code, d, true);
+		}
+	}
+
+	/**
+	 * Per-program colortex mipmap bitmask (bit {@code 1 << idx}) from active {@code const} lines and
+	 * block comments in one stage, honoring active code declarations over block comments.
+	 */
+	public static int programMipmapMask(final GlslPreprocessor.Result result) {
+		int commentMask = 0;
+		for (String comment : result.blockComments) {
+			if (comment.contains("Mipmap")) {
+				commentMask = scanMipmapMask(comment, commentMask, null);
+			}
+		}
+		String code = result.code.toString();
+		if (!code.contains("Mipmap")) {
+			return commentMask;
+		}
+		int[] activeSeen = new int[1];
+		int activeMask = scanMipmapMask(code, 0, activeSeen);
+		return (commentMask & ~activeSeen[0]) | activeMask;
+	}
+
+	private static int scanMipmapMask(final String text, int mask, final int[] seenOut) {
+		Matcher m = CONST_LINE.matcher(text);
+		while (m.find()) {
+			String name = m.group(2);
+			if (!name.endsWith("MipmapEnabled") && !name.endsWith("Mipmap")) {
+				continue;
+			}
+			String base = name.endsWith("MipmapEnabled")
+				? name.substring(0, name.length() - "MipmapEnabled".length())
+				: name.substring(0, name.length() - "Mipmap".length());
+			int idx = colorTargetIndex(base);
+			if (idx >= 0) {
+				int bit = 1 << idx;
+				if (seenOut != null) {
+					seenOut[0] |= bit;
+				}
+				if (m.group(3).trim().equals("true")) {
+					mask |= bit;
+				} else {
+					mask &= ~bit;
+				}
+			}
+		}
+		return mask;
 	}
 
 	private static void scanConsts(final String text, final Directives d, final boolean activeCode) {
@@ -523,12 +572,16 @@ public final class ShaderPack {
 					: name.substring(0, name.length() - "Mipmap".length());
 				int idx = colorTargetIndex(base);
 				if (idx >= 0) {
-					d.mipmap[idx] = value.equals("true");
+					if (value.equals("true")) {
+						d.mipmap[idx] = true;
+					}
 					continue;
 				}
 				int sidx = shadowColorTargetIndex(base);
 				if (sidx >= 0) {
-					d.shadowColorMipmap[sidx] = value.equals("true");
+					if (value.equals("true")) {
+						d.shadowColorMipmap[sidx] = true;
+					}
 					continue;
 				}
 			}

@@ -26,10 +26,15 @@ import org.teavm.jso.typedarrays.Int32Array;
 import org.teavm.jso.typedarrays.Int8Array;
 
 public class WebPackResources implements PackResources {
+	private static final String LAZY_ASSETS_INDEX = "lazy_assets.json";
+
 	private static String[] index;
 	private static int[] offsets;
 	private static int[] lengths;
 	private static Int8Array jsBundle;
+	private static @Nullable Map<String, String> lazyAssets;
+	private static final LruByteCache<String, byte[]> LAZY_CACHE =
+		new LruByteCache<>(4L * 1024L * 1024L, bytes -> bytes.length);
 
 	private final PackLocationInfo location;
 	private final ResourceMetadata builtInMetadata;
@@ -194,9 +199,95 @@ public class WebPackResources implements PackResources {
 		}
 	}
 
-	@JSBody(params = { "path" }, script = "return !!globalThis.__minecraftEmbeddedWorker"
-		+ " && (path === 'lang_index.json' || path === 'sounds_index.json');")
+	@JSBody(params = { "path" }, script = "if (globalThis.__minecraftEmbeddedWorker"
+		+ " && (path === 'lang_index.json' || path === 'sounds_index.json' || path === 'lazy_assets.json')) {"
+		+ "  return true;"
+		+ "}"
+		+ "if (path === 'lazy_assets.json' && typeof globalThis.__minecraftFiles === 'string'"
+		+ " && globalThis.__minecraftFiles.indexOf('\"lazy_assets.json\"') < 0) {"
+		+ "  return true;"
+		+ "}"
+		+ "return false;")
 	private static native boolean skipEmbeddedWorkerCatalog(String path);
+
+	private interface LazyAssetsJs extends JSObject {
+		@JSProperty
+		JSArrayReader<JSString> getPaths();
+
+		@JSProperty
+		JSArrayReader<JSString> getHashes();
+	}
+
+	@JSBody(params = { "text" }, script = "try {"
+		+ "  var o = JSON.parse(text);"
+		+ "  if (!o || typeof o !== 'object' || Array.isArray(o)) { return { paths: [], hashes: [] }; }"
+		+ "  var k = Object.keys(o).sort();"
+		+ "  var h = new Array(k.length);"
+		+ "  for (var i = 0; i < k.length; i++) { h[i] = String(o[k[i]] || ''); }"
+		+ "  return { paths: k, hashes: h };"
+		+ "} catch (e) { return { paths: [], hashes: [] }; }")
+	private static native LazyAssetsJs parseLazyAssets(String text);
+
+	private static Map<String, String> lazyAssets() {
+		Map<String, String> map = lazyAssets;
+		if (map != null) {
+			return map;
+		}
+		if (WebLang.hasLazyAssets()) {
+			map = WebLang.lazyAssets();
+			lazyAssets = map;
+			return map;
+		}
+		map = new java.util.HashMap<>();
+		XMLHttpRequest xhr = getSync(LAZY_ASSETS_INDEX, false);
+		if (xhr != null) {
+			LazyAssetsJs parsed = parseLazyAssets(xhr.getResponseText());
+			JSArrayReader<JSString> paths = parsed.getPaths();
+			JSArrayReader<JSString> shas = parsed.getHashes();
+			for (int i = 0; i < paths.getLength(); i++) {
+				String sha1 = shas.get(i).stringValue();
+				if (sha1.length() >= 2) {
+					map.put(paths.get(i).stringValue(), "objects/" + sha1.substring(0, 2) + "/" + sha1);
+				}
+			}
+			if (!map.isEmpty()) {
+				System.out.println("[26.3-web] lazy_assets.json: " + map.size() + " lazy assets");
+			}
+		}
+		lazyAssets = map;
+		return map;
+	}
+
+	private static @Nullable String lazyAssetUrl(String path) {
+		return lazyAssets().get(path);
+	}
+
+	private static byte[] readLazy(String url) throws IOException {
+		byte[] hit = LAZY_CACHE.get(url);
+		if (hit == null) {
+			hit = fetchBytes(url);
+			if (hit == null) {
+				throw new IOException("lazy asset not served: " + url);
+			}
+			LAZY_CACHE.put(url, hit);
+		}
+		return hit;
+	}
+
+	private static byte @Nullable [] fetchLazyNullable(String url) {
+		byte[] hit = LAZY_CACHE.get(url);
+		if (hit == null) {
+			hit = fetchBytes(url);
+			if (hit != null) {
+				LAZY_CACHE.put(url, hit);
+			}
+		}
+		return hit;
+	}
+
+	private static IoSupplier<InputStream> lazySupplier(String url) {
+		return () -> new ByteArrayInputStream(readLazy(url));
+	}
 
 	private static byte @Nullable [] fetchBytes(String path) {
 		XMLHttpRequest xhr = getSync(path, true);
@@ -206,11 +297,16 @@ public class WebPackResources implements PackResources {
 	@Nullable
 	public static InputStream openClasspath(String path) {
 		int i = find(path);
-		if (i < 0) {
-			return openModClasspath(path);
+		if (i >= 0) {
+			byte[] bytes = bytesAt(i);
+			return bytes != null ? new ByteArrayInputStream(bytes) : null;
 		}
-		byte[] bytes = bytesAt(i);
-		return bytes != null ? new ByteArrayInputStream(bytes) : null;
+		String lazyUrl = lazyAssetUrl(path);
+		if (lazyUrl != null) {
+			byte[] bytes = fetchLazyNullable(lazyUrl);
+			return bytes != null ? new ByteArrayInputStream(bytes) : null;
+		}
+		return openModClasspath(path);
 	}
 
 	private static final Map<String, java.io.File> MOD_CLASSPATH = new java.util.HashMap<>();
@@ -257,10 +353,11 @@ public class WebPackResources implements PackResources {
 
 	public static byte @Nullable [] rawAsset(String path) {
 		int i = find(path);
-		if (i < 0) {
-			return null;
+		if (i >= 0) {
+			return bytesAt(i);
 		}
-		return bytesAt(i);
+		String lazyUrl = lazyAssetUrl(path);
+		return lazyUrl != null ? fetchLazyNullable(lazyUrl) : null;
 	}
 
 	private byte[] read(String path) throws IOException {
@@ -297,7 +394,11 @@ public class WebPackResources implements PackResources {
 	public IoSupplier<InputStream> getResource(PackType type, Identifier location) {
 		String path = type.getDirectory() + "/" + location.getNamespace() + "/" + location.getPath();
 		int i = find(path);
-		return i >= 0 ? this.supplier(i) : null;
+		if (i >= 0) {
+			return this.supplier(i);
+		}
+		String lazyUrl = lazyAssetUrl(path);
+		return lazyUrl != null ? lazySupplier(lazyUrl) : null;
 	}
 
 	@Override
@@ -309,6 +410,18 @@ public class WebPackResources implements PackResources {
 			Identifier id = Identifier.tryBuild(namespace, paths[i].substring(root.length()));
 			if (id != null) {
 				output.accept(id, this.supplier(i));
+			}
+		}
+		Map<String, String> lazy = lazyAssets();
+		if (!lazy.isEmpty()) {
+			for (Map.Entry<String, String> entry : lazy.entrySet()) {
+				String lazyPath = entry.getKey();
+				if (lazyPath.startsWith(prefix) && find(lazyPath) < 0) {
+					Identifier id = Identifier.tryBuild(namespace, lazyPath.substring(root.length()));
+					if (id != null) {
+						output.accept(id, lazySupplier(entry.getValue()));
+					}
+				}
 			}
 		}
 	}

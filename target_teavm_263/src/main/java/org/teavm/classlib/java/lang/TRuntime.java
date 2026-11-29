@@ -15,6 +15,8 @@
  */
 package org.teavm.classlib.java.lang;
 
+import net.minecraft.client.web.WebMemoryInfo;
+import org.teavm.classlib.PlatformDetector;
 import org.teavm.interop.DelegateTo;
 import org.teavm.interop.Platforms;
 import org.teavm.interop.SupportedOn;
@@ -28,9 +30,12 @@ import org.teavm.runtime.GC;
  * @author shannah
  */
 public class TRuntime {
+    private static final long DEFAULT_MAX_MEMORY = 512L * 1024L * 1024L;
+    private static final long DESKTOP_MAX_MEMORY = 1024L * 1024L * 1024L;
     private static final TRuntime instance = new TRuntime();
     private final java.util.IdentityHashMap<Thread, Boolean> shutdownHooks = new java.util.IdentityHashMap<>();
     private boolean shuttingDown;
+    private long cachedMaxMemory;
 
     public synchronized void addShutdownHook(Thread hook) {
         if (shuttingDown) throw new IllegalStateException("Shutdown in progress");
@@ -81,7 +86,21 @@ public class TRuntime {
      */
     @DelegateTo("freeMemoryLowLevel")
     public long freeMemory() {
-        return Integer.MAX_VALUE;
+        long max = maxMemory();
+        if (PlatformDetector.isJavaScript() || PlatformDetector.isWebAssemblyGC()) {
+            double jsTotal = WebMemoryInfo.totalHeapBytes();
+            if (jsTotal > 0.0) {
+                long total = clampMemory(jsTotal, max);
+                double jsUsed = WebMemoryInfo.usedHeapBytes();
+                if (jsUsed >= 0.0) {
+                    long used = clampMemory(jsUsed, total);
+                    return total - used;
+                }
+                return total >>> 1;
+            }
+            return fallbackTotalMemory(max) >>> 1;
+        }
+        return max >>> 1;
     }
 
     private long freeMemoryLowLevel() {
@@ -120,7 +139,15 @@ public class TRuntime {
      */
     @DelegateTo("totalMemoryLowLevel")
     public long totalMemory() {
-        return Integer.MAX_VALUE;
+        long max = maxMemory();
+        if (PlatformDetector.isJavaScript() || PlatformDetector.isWebAssemblyGC()) {
+            double jsTotal = WebMemoryInfo.totalHeapBytes();
+            if (jsTotal > 0.0) {
+                return clampMemory(jsTotal, max);
+            }
+            return fallbackTotalMemory(max);
+        }
+        return max;
     }
 
     private long totalMemoryLowLevel() {
@@ -128,12 +155,42 @@ public class TRuntime {
     }
 
     /**
-     * 512 MiB. Callers (section-builder pool, etc.) size themselves off this as if it
-     * were {@code -Xmx}. 1 GiB made them budget for a desktop heap; the tab is
-     * competing with a ~100 MiB JS bundle and a worker on a 4 GB device.
+     * 1024 MiB on desktop hosts reporting {@code navigator.deviceMemory >= 8},
+     * else 512 MiB on {@code <= 4 GB} devices or contexts where device memory is
+     * unavailable (such as Firefox/Safari or workers without the attribute).
      */
     public long maxMemory() {
-        return 536870912L;
+        long cached = this.cachedMaxMemory;
+        if (cached != 0L) {
+            return cached;
+        }
+        long max = DEFAULT_MAX_MEMORY;
+        if (PlatformDetector.isJavaScript() || PlatformDetector.isWebAssemblyGC()) {
+            if (WebMemoryInfo.deviceMemoryGb() >= 8.0) {
+                max = DESKTOP_MAX_MEMORY;
+            }
+        }
+        this.cachedMaxMemory = max;
+        return max;
+    }
+
+    private long fallbackTotalMemory(long max) {
+        double linear = WebMemoryInfo.linearMemoryBytes();
+        if (linear > 0.0) {
+            return clampMemory(linear, max);
+        }
+        return max >>> 1;
+    }
+
+    private static long clampMemory(double bytes, long max) {
+        if (!(bytes > 0.0)) {
+            return 0L;
+        }
+        if (bytes >= (double) max) {
+            return max;
+        }
+        long value = (long) bytes;
+        return value < 0L ? 0L : (value > max ? max : value);
     }
 
     /**
