@@ -670,29 +670,44 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 		final boolean opaqueTerrain;
 		final boolean translucent;
 		final boolean sky;
+		final boolean celestial;
 		final int renderStage;
 		final float alphaTestRef;
 		final boolean keepVanillaSampler;
 		final String layoutJson;
 		final String layoutKey;
 		final boolean blendEnabled;
+		final String[] blendFactors;
+		final String blendKey;
 		final boolean cullEnabled;
 		final boolean valid; // false if vertex-less (e.g. clouds storage buffer)
 
 		VanillaRoute(final String role, final boolean terrain, final boolean opaqueTerrain, final boolean translucent,
 			final boolean sky, final int renderStage, final float alphaTestRef, final boolean keepVanillaSampler,
 			final String layoutJson, final boolean blendEnabled, final boolean cullEnabled, final boolean valid) {
+			this(role, terrain, opaqueTerrain, translucent, sky, false, renderStage, alphaTestRef, keepVanillaSampler,
+				layoutJson, blendEnabled, null, cullEnabled, valid);
+		}
+
+		VanillaRoute(final String role, final boolean terrain, final boolean opaqueTerrain, final boolean translucent,
+			final boolean sky, final boolean celestial, final int renderStage, final float alphaTestRef, final boolean keepVanillaSampler,
+			final String layoutJson, final boolean blendEnabled, final String[] blendFactors, final boolean cullEnabled, final boolean valid) {
 			this.role = role;
 			this.terrain = terrain;
 			this.opaqueTerrain = opaqueTerrain;
 			this.translucent = translucent;
 			this.sky = sky;
+			this.celestial = celestial;
 			this.renderStage = renderStage;
 			this.alphaTestRef = alphaTestRef;
 			this.keepVanillaSampler = keepVanillaSampler;
 			this.layoutJson = layoutJson;
 			this.layoutKey = layoutJson == null ? "" : Integer.toHexString(layoutJson.hashCode()) + ":" + layoutJson.length();
 			this.blendEnabled = blendEnabled;
+			this.blendFactors = blendFactors;
+			this.blendKey = blendFactors != null && blendFactors.length == 4
+				? blendFactors[0] + "/" + blendFactors[1] + "/" + blendFactors[2] + "/" + blendFactors[3]
+				: (blendEnabled || translucent ? "alpha" : "none");
 			this.cullEnabled = cullEnabled;
 			this.valid = valid;
 		}
@@ -3242,6 +3257,9 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 			PipelineVariant pv = this.getOrCompileWorldVariant(run, route, this.scratchFormats, colorCount,
 				"depth32float", !route.sky, "greater-equal", route.cullEnabled, route.translucent || route.blendEnabled);
 			if (pv == null || pv.pipeHandle <= 0) {
+				if (route.celestial && pv != null && pv.pipeHandle == 0) {
+					return -1;
+				}
 				// Async pipeline still compiling in Dawn: let vanilla draw cleanly until ready
 				this.restoreVanillaPassIfNeeded(renderPass);
 				return 0;
@@ -3262,7 +3280,18 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 			this.worldMainDepthView, "depth32float", false, 0.0F, this.worldWidth, this.worldHeight, true);
 
 		// Update per-draw uniforms and pack dynamic UBO slice
-		this.worldUniforms.setRenderStage(route.renderStage);
+		int stage = route.renderStage;
+		if (route.celestial) {
+			String passLabel = WebGpuPackBridge.renderPassLabel(renderPass);
+			if ("Moon".equals(passLabel)) {
+				stage = ShaderUniforms.STAGE_MOON;
+			} else if ("End flash".equals(passLabel)) {
+				stage = ShaderUniforms.STAGE_SKY;
+			} else {
+				stage = ShaderUniforms.STAGE_SUN;
+			}
+		}
+		this.worldUniforms.setRenderStage(stage);
 		if (!want.hasCustomAlphaTest) {
 			this.worldUniforms.setAlphaTestRef(route.alphaTestRef);
 		}
@@ -3460,10 +3489,11 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 	private PipelineVariant getOrCompileWorldVariant(final WgpuPass pass, final VanillaRoute route,
 		final String[] colorFmts, final int colorCount, final String depthFmt, final boolean depthWrite,
 		final String depthCompare, final boolean cullEnabled, final boolean vanillaBlend) {
+		String[] defaultBlend = route.blendFactors != null ? route.blendFactors : (vanillaBlend ? ALPHA_BLEND : null);
 		StringBuilder key = new StringBuilder(96);
 		key.append(route.layoutKey).append('|').append(depthFmt).append(':')
 			.append(depthWrite ? '1' : '0').append(':').append(depthCompare).append('|')
-			.append(cullEnabled ? '1' : '0').append(':').append(vanillaBlend ? '1' : '0');
+			.append(cullEnabled ? '1' : '0').append(':').append(defaultBlend == null ? "0" : route.blendKey);
 		for (int i = 0; i < colorCount; i++) {
 			key.append('|').append(colorFmts[i] == null ? "-" : colorFmts[i]);
 		}
@@ -3476,7 +3506,7 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 		String buffersJson = buildMatchedVertexBuffersJson(pass.attributes, route.layoutJson, constSlotOut);
 		String label = pass.name + "#v" + (pass.variants.size() + 1);
 		String descJson = this.buildPipelineDescriptorJson(label, pass, buffersJson, colorFmts, colorCount,
-			depthFmt, depthWrite, depthCompare, cullEnabled ? "back" : "none", vanillaBlend);
+			depthFmt, depthWrite, depthCompare, cullEnabled ? "back" : "none", defaultBlend);
 		PipelineVariant pv = new PipelineVariant(constSlotOut[0]);
 		pass.variants.put(k, pv);
 		WebGpuPackBridge.createPipelineAsync(descJson, pass.vertModHandle, pass.fragModHandle, pass.bglHandle,
@@ -3507,14 +3537,15 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 		String loc = WebGpuPackBridge.pipelineLocation(vanillaBackendPipeline);
 		String layoutJson = WebGpuPackBridge.pipelineVertexLayoutJson(vanillaBackendPipeline);
 		boolean blend = WebGpuPackBridge.pipelineBlendEnabled(vanillaBackendPipeline);
+		String[] blendFactors = WebGpuPackBridge.pipelineBlendFactors(vanillaBackendPipeline);
 		boolean cull = WebGpuPackBridge.pipelineCullEnabled(vanillaBackendPipeline);
-		VanillaRoute route = classifyVanillaPipeline(loc, layoutJson, blend, cull);
+		VanillaRoute route = classifyVanillaPipeline(loc, layoutJson, blend, blendFactors, cull);
 		this.vanillaRouteCache.put(vanillaBackendPipeline, route);
 		return route;
 	}
 
 	private static VanillaRoute classifyVanillaPipeline(final String rawLoc, final String layoutJson,
-		final boolean blend, final boolean cull) {
+		final boolean blend, final String[] blendFactors, final boolean cull) {
 		if (rawLoc == null || rawLoc.isEmpty()) {
 			return VANILLA_PASSTHROUGH;
 		}
@@ -3548,16 +3579,16 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 				ShaderUniforms.STAGE_TERRAIN_TRANSLUCENT, 0.0F, false, layoutJson, true, cull, true);
 		}
 		if (loc.contains("eyes")) {
-			return new VanillaRoute("gbuffers_spidereyes", false, false, true, false,
-				ShaderUniforms.STAGE_ENTITIES, 0.0F, true, layoutJson, blend, cull, true);
+			return new VanillaRoute("gbuffers_spidereyes", false, false, true, false, false,
+				ShaderUniforms.STAGE_ENTITIES, 0.0F, true, layoutJson, blend, blendFactors, cull, true);
 		}
 		if (loc.contains("glint")) {
-			return new VanillaRoute("gbuffers_armor_glint", false, false, true, false,
-				ShaderUniforms.STAGE_ENTITIES, 0.0F, true, layoutJson, blend, cull, true);
+			return new VanillaRoute("gbuffers_armor_glint", false, false, true, false, false,
+				ShaderUniforms.STAGE_ENTITIES, 0.0F, true, layoutJson, blend, blendFactors, cull, true);
 		}
 		if (loc.contains("beacon_beam")) {
-			return new VanillaRoute("gbuffers_beaconbeam", false, false, blend, false,
-				ShaderUniforms.STAGE_BLOCK_ENTITIES, 0.0F, true, layoutJson, blend, cull, true);
+			return new VanillaRoute("gbuffers_beaconbeam", false, false, blend, false, false,
+				ShaderUniforms.STAGE_BLOCK_ENTITIES, 0.0F, true, layoutJson, blend, blendFactors, cull, true);
 		}
 		if (loc.contains("entity") || loc.contains("item") || loc.contains("armor") || loc.contains("banner")
 			|| loc.contains("breeze_wind") || loc.contains("energy_swirl")) {
@@ -3565,39 +3596,43 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 				|| loc.contains("banner_pattern") || loc.contains("energy_swirl");
 			float alpha = loc.contains("solid") ? 0.0F : 0.1F;
 			return new VanillaRoute(trans ? "gbuffers_entities_translucent" : "gbuffers_entities",
-				false, false, trans, false, ShaderUniforms.STAGE_ENTITIES, alpha, true, layoutJson, blend, cull, true);
+				false, false, trans, false, false, ShaderUniforms.STAGE_ENTITIES, alpha, true, layoutJson, blend, blendFactors, cull, true);
 		}
 		if (loc.contains("block") && !loc.contains("crumbling")) {
-			return new VanillaRoute("gbuffers_block", false, false, blend, false,
-				ShaderUniforms.STAGE_BLOCK_ENTITIES, 0.1F, false, layoutJson, blend, cull, true);
+			return new VanillaRoute("gbuffers_block", false, false, blend, false, false,
+				ShaderUniforms.STAGE_BLOCK_ENTITIES, 0.1F, false, layoutJson, blend, blendFactors, cull, true);
 		}
 		if (loc.contains("weather")) {
-			return new VanillaRoute("gbuffers_weather", false, false, true, false,
-				ShaderUniforms.STAGE_RAIN_SNOW, 0.1F, true, layoutJson, true, cull, true);
+			return new VanillaRoute("gbuffers_weather", false, false, true, false, false,
+				ShaderUniforms.STAGE_RAIN_SNOW, 0.1F, true, layoutJson, true, blendFactors, cull, true);
 		}
 		if (loc.contains("particle")) {
-			return new VanillaRoute("gbuffers_particles", false, false, blend, false,
-				ShaderUniforms.STAGE_PARTICLES, 0.1F, true, layoutJson, blend, cull, true);
+			return new VanillaRoute("gbuffers_particles", false, false, blend, false, false,
+				ShaderUniforms.STAGE_PARTICLES, 0.1F, true, layoutJson, blend, blendFactors, cull, true);
 		}
 		if (loc.contains("sunrise_sunset")) {
-			return new VanillaRoute("gbuffers_skybasic", false, false, true, true,
-				ShaderUniforms.STAGE_SUNSET, 0.0F, true, layoutJson, true, false, true);
+			return new VanillaRoute("gbuffers_skybasic", false, false, true, true, false,
+				ShaderUniforms.STAGE_SUNSET, 0.0F, true, layoutJson, true, blendFactors, false, true);
 		}
 		if (loc.contains("stars")) {
-			return new VanillaRoute("gbuffers_skybasic", false, false, false, true,
-				ShaderUniforms.STAGE_STARS, 0.0F, true, layoutJson, blend, false, true);
+			return new VanillaRoute("gbuffers_skybasic", false, false, false, true, false,
+				ShaderUniforms.STAGE_STARS, 0.0F, true, layoutJson, blend, blendFactors, false, true);
 		}
-		if (loc.contains("end_sky") || loc.contains("celestial")) {
-			return new VanillaRoute("gbuffers_skytextured", false, false, blend, true,
-				ShaderUniforms.STAGE_SKY, 0.0F, true, layoutJson, blend, false, true);
+		if (loc.contains("celestial")) {
+			return new VanillaRoute("gbuffers_skytextured", false, false, blend, true, true,
+				ShaderUniforms.STAGE_SUN, 0.0F, true, layoutJson, blend, blendFactors, false, true);
+		}
+		if (loc.contains("end_sky")) {
+			return new VanillaRoute("gbuffers_skytextured", false, false, blend, true, false,
+				ShaderUniforms.STAGE_SKY, 0.0F, true, layoutJson, blend, blendFactors, false, true);
 		}
 		if (loc.contains("sky")) {
-			return new VanillaRoute("gbuffers_skybasic", false, false, false, true,
-				ShaderUniforms.STAGE_SKY, 0.0F, true, layoutJson, blend, false, true);
+			return new VanillaRoute("gbuffers_skybasic", false, false, false, true, false,
+				ShaderUniforms.STAGE_SKY, 0.0F, true, layoutJson, blend, blendFactors, false, true);
 		}
 		if (loc.contains("clouds")) {
-			return new VanillaRoute("gbuffers_clouds", false, false, blend, false,
-				ShaderUniforms.STAGE_CLOUDS, 0.1F, true, layoutJson, blend, cull, true);
+			return new VanillaRoute("gbuffers_clouds", false, false, blend, false, false,
+				ShaderUniforms.STAGE_CLOUDS, 0.1F, true, layoutJson, blend, blendFactors, cull, true);
 		}
 		return VANILLA_PASSTHROUGH;
 	}
@@ -4173,6 +4208,13 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 	private String buildPipelineDescriptorJson(final String label, final WgpuPass pass, final String buffersJson, final String[] colorFmts,
 		final int colorCount, final String depthFmt, final boolean depthWrite, final String depthCompare,
 		final String cullMode, final boolean defaultAlphaBlend) {
+		return this.buildPipelineDescriptorJson(label, pass, buffersJson, colorFmts, colorCount, depthFmt, depthWrite,
+			depthCompare, cullMode, defaultAlphaBlend ? ALPHA_BLEND : null);
+	}
+
+	private String buildPipelineDescriptorJson(final String label, final WgpuPass pass, final String buffersJson, final String[] colorFmts,
+		final int colorCount, final String depthFmt, final boolean depthWrite, final String depthCompare,
+		final String cullMode, final String[] defaultBlend) {
 		StringBuilder d = new StringBuilder(512);
 		d.append("{\"label\":\"").append(label == null ? "pack-pipe" : label.replace("\"", ""))
 			.append("\",\"buffers\":").append(buffersJson)
@@ -4203,7 +4245,7 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 			d.append("{\"format\":\"").append(fmt).append("\",\"writeMask\":15");
 			boolean canBlend = targetIntKind == 0 && (!fmt.endsWith("32float") || this.hasFloat32Blendable);
 			if (canBlend) {
-				String[] blend = resolveTargetBlend(pass, i, defaultAlphaBlend);
+				String[] blend = resolveTargetBlend(pass, i, defaultBlend);
 				if (blend != null) {
 					d.append(",\"blend\":{\"color\":{\"srcFactor\":\"").append(blend[0])
 						.append("\",\"dstFactor\":\"").append(blend[1])
@@ -4828,12 +4870,12 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 
 	private static final String[] ALPHA_BLEND = {"src-alpha", "one-minus-src-alpha", "one", "one-minus-src-alpha"};
 
-	private static String[] resolveTargetBlend(final WgpuPass pass, final int attachmentIndex, final boolean defaultAlphaBlend) {
+	private static String[] resolveTargetBlend(final WgpuPass pass, final int attachmentIndex, final String[] defaultBlend) {
 		if (pass.marksScene && pass.drawBuffers != null && attachmentIndex >= pass.drawBuffers.length) {
 			return null; // Scene marker attachment must always overwrite alpha to 0.0 unblended
 		}
 		if (!pass.hasCustomBlend) {
-			return defaultAlphaBlend && attachmentIndex == 0 ? ALPHA_BLEND : null;
+			return attachmentIndex == 0 ? defaultBlend : null;
 		}
 		int colIdx = (pass.drawBuffers != null && attachmentIndex < pass.drawBuffers.length) ? pass.drawBuffers[attachmentIndex] : -1;
 		String[] f = pass.blendOff ? null : pass.globalBlend;

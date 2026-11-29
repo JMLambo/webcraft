@@ -404,6 +404,7 @@ final class WebGpuCommandEncoder implements CommandEncoderBackend {
 		String label = descriptor.label() == null ? "pass" : descriptor.label().get();
 		if (deferPhysical) {
 			reusablePass.reset(null, depthFormat, formats, colorCount, width, height);
+			reusablePass.passLabel = label;
 			reusablePass.setDeferredInitial(label, colors, colorClear, colorR, colorG, colorB, colorA, colorCount, depthView, depthFormat, depthClear, depthClearVal);
 		} else {
 			WebGpuNatives.passBegin();
@@ -426,6 +427,7 @@ final class WebGpuCommandEncoder implements CommandEncoderBackend {
 			}
 			JSObject passHandle = WebGpuNatives.passStart(label, depthFormat);
 			reusablePass.reset(passHandle, depthFormat, formats, colorCount, width, height);
+			reusablePass.passLabel = label;
 		}
 		current = reusablePass;
 		RenderPass.RenderArea area = descriptor.renderArea();
@@ -1153,6 +1155,7 @@ final class WebGpuRenderPass implements RenderPassBackend {
 	private final String[][] switchedColorFormatsByLen = new String[9][];
 	private boolean hasDeferredInitial;
 	private boolean deferredHasClear;
+	String passLabel = "";
 	private String deferredLabel;
 	private final WebGpuTextureView[] deferredColorViews = new WebGpuTextureView[9];
 	private final boolean[] deferredColorClear = new boolean[9];
@@ -1434,6 +1437,7 @@ final class WebGpuRenderPass implements RenderPassBackend {
 		java.util.Arrays.fill(this.stagedUniformBufs, null);
 		java.util.Arrays.fill(this.deferredColorViews, null);
 		this.deferredLabel = null;
+		this.passLabel = "";
 		this.deferredDepthView = null;
 		this.deferredDepthFormat = null;
 		this.hasDeferredInitial = false;

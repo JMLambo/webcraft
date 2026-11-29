@@ -106,6 +106,14 @@ public final class WebGpuPackBridge {
 		return backendPipeline instanceof WebGpuPipeline p && p.blendEnabled;
 	}
 
+	public static String[] pipelineBlendFactors(Object backendPipeline) {
+		return backendPipeline instanceof WebGpuPipeline p ? p.blendFactors : null;
+	}
+
+	public static String renderPassLabel(Object renderPass) {
+		return renderPass instanceof WebGpuRenderPass rp && rp.passLabel != null ? rp.passLabel : "";
+	}
+
 	public static boolean pipelineCullEnabled(Object backendPipeline) {
 		return backendPipeline instanceof WebGpuPipeline p && p.info.cull();
 	}

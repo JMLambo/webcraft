@@ -43,6 +43,7 @@ final class WebGpuPipeline implements BackendRenderPipeline {
 	final int idxSampler0;
 	final int idxSampler2;
 	final boolean blendEnabled;
+	final String[] blendFactors;
 	final int vertexSlots;
 	final int slotMask;
 	final boolean[] slotUsed = new boolean[16];
@@ -143,13 +144,22 @@ final class WebGpuPipeline implements BackendRenderPipeline {
 		this.idxSampler0 = s0Idx;
 		this.idxSampler2 = s2Idx;
 		boolean hasBlend = false;
+		String[] factors = null;
 		for (ColorTargetState s : info.colorTargetStates()) {
 			if (s != null && s.blendFunction().isPresent()) {
 				hasBlend = true;
+				BlendFunction bf = s.blendFunction().get();
+				factors = new String[] {
+					factor(bf.color().sourceFactor()),
+					factor(bf.color().destFactor()),
+					factor(bf.alpha().sourceFactor()),
+					factor(bf.alpha().destFactor())
+				};
 				break;
 			}
 		}
 		this.blendEnabled = hasBlend;
+		this.blendFactors = factors;
 		int tex2dCount = 0;
 		for (Integer k : kinds.values()) {
 			if (k == KIND_TEXTURE_2D) {

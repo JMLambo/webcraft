@@ -579,17 +579,19 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		final com.mojang.renderpearl.frontend.FrontendRenderPipeline frontend;
 		final WorldProgramGroup group;
 		final int renderStage;
+		final boolean celestial;
 		final float alphaTestRef;
 		final boolean keepVanillaSampler;
 		final int[] layout;
 		final String layoutKey;
 
 		WorldPipelineBinding(final com.mojang.renderpearl.frontend.FrontendRenderPipeline frontend,
-			final WorldProgramGroup group, final int renderStage, final float alphaTestRef,
+			final WorldProgramGroup group, final int renderStage, final boolean celestial, final float alphaTestRef,
 			final boolean keepVanillaSampler, final int[] layout) {
 			this.frontend = frontend;
 			this.group = group;
 			this.renderStage = renderStage;
+			this.celestial = celestial;
 			this.alphaTestRef = alphaTestRef;
 			this.keepVanillaSampler = keepVanillaSampler;
 			this.layout = layout;
@@ -4437,9 +4439,10 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 			String vsPath = rp.getShaders().get(com.mojang.renderpearl.api.pipeline.ShaderType.VERTEX).getPath();
 			String loc = rp.getLocation().getPath();
 			int stage = classifyRenderStage(loc, vsPath);
+			boolean celestial = loc.contains("celestial");
 			float alphaRef = classifyAlphaTestRef(loc, vsPath);
 			boolean keepVanillaSampler = !vsPath.equals("core/block");
-			this.worldPipelineBindings.put(be, new WorldPipelineBinding(f, group, stage, alphaRef, keepVanillaSampler, layout));
+			this.worldPipelineBindings.put(be, new WorldPipelineBinding(f, group, stage, celestial, alphaRef, keepVanillaSampler, layout));
 			covered++;
 		}
 		if (covered > 0) {
@@ -4536,6 +4539,16 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 				want = this.entityVariant(binding.group, binding.layout, binding.layoutKey);
 				frontend = binding.frontend;
 				stage = binding.renderStage;
+				if (binding.celestial) {
+					String passLbl = ShaderPacks.currentPassLabel;
+					if ("Moon".equals(passLbl)) {
+						stage = ShaderUniforms.STAGE_MOON;
+					} else if ("End flash".equals(passLbl)) {
+						stage = ShaderUniforms.STAGE_SKY;
+					} else {
+						stage = ShaderUniforms.STAGE_SUN;
+					}
+				}
 				alphaRef = binding.alphaTestRef;
 				keepVanillaSampler = binding.keepVanillaSampler;
 				if (want != null && (stage == ShaderUniforms.STAGE_SKY || stage == ShaderUniforms.STAGE_SUNSET)) {

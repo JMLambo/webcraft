@@ -305,10 +305,10 @@ public class ModrinthProjectScreen extends Screen {
 				this.installing = false;
 				this.progressLoaded = 0;
 				this.progressTotal = 0;
-				if (ok && "shader".equals(this.hit.projectType) && WebGpuBackend.live()) {
+				if (ok && "shader".equals(this.hit.projectType) && WebGpuBackend.live() && !ShaderPacks.webgpuShadersEnabled()) {
 					this.installedShaderFilename = resolveInstalledShaderFilename(installedFile);
 					this.shaderNeedsWebGlReload = true;
-					this.statusMessage = "Installed " + title + " - click 'Enable & Reload' to switch to WebGL2";
+					this.statusMessage = "Installed " + title + " - click 'Enable & Reload' to activate";
 					this.statusColor = COLOR_SUCCESS;
 				} else {
 					this.statusMessage = msg;

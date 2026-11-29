@@ -137,35 +137,37 @@ public class ShaderPackScreen extends OptionsSubScreen {
 
 	private Component statusText() {
 		if (this.reloading) {
-			return Component.literal("Saving selection and reloading...").withColor(0xFFFFD866);
+			return Component.literal("Reloading...").withColor(0xFFFFD866);
 		}
 		String picked = this.pickedFile();
 		if (WebGpuBackend.live() && picked != null && !ShaderPacks.webgpuShadersEnabled()) {
 			String name = picked.endsWith(".zip") ? picked.substring(0, picked.length() - 4) : picked;
-			return Component.literal("WebGPU shaders disabled (?webgpushaders=0). Click 'Apply & Reload' to switch to WebGL2 for " + name + ".")
+			return Component.literal("Click 'Apply & Reload' to apply " + name + ".")
 				.withColor(0xFFFFD866);
 		}
 		if (!WebGpuBackend.live() && picked == null && canSwitchToWebGpu()) {
-			return Component.literal("Shaders off. Click 'Apply & Reload' to switch back to WebGPU, or Done to stay on WebGL2.")
-				.withColor(0xFFA0E0FF);
-		}
-		String selected = ShaderPacks.selected();
-		if (WebGpuBackend.live() && ShaderPacks.webgpuShadersEnabled()) {
-			boolean differs = picked == null ? selected != null : !picked.equals(selected);
-			if (differs) {
-				if (picked != null) {
-					String name = picked.endsWith(".zip") ? picked.substring(0, picked.length() - 4) : picked;
-					return Component.literal("Click Done to apply " + name + " live on WebGPU.").withColor(0xFFA0E0FF);
-				}
-				return Component.literal("Click Done to turn shaders off.").withColor(0xFFA0E0FF);
-			}
-		}
-		if (selected == null) {
-			return Component.literal("Shaders are off. Packs shade terrain, water, entities and cast terrain shadows.")
+			return Component.literal("Shaders are off.")
 				.withColor(0xFFA0A0A0);
 		}
+		String selected = ShaderPacks.selected();
+		boolean differs = picked == null ? selected != null : !picked.equals(selected);
+		if (differs) {
+			if (picked != null) {
+				String name = picked.endsWith(".zip") ? picked.substring(0, picked.length() - 4) : picked;
+				return Component.literal("Click Done to apply " + name + ".").withColor(0xFFA0E0FF);
+			}
+			return Component.literal("Click Done to turn shaders off.").withColor(0xFFA0E0FF);
+		}
+		if (selected == null) {
+			return Component.literal("Shaders are off.")
+				.withColor(0xFFA0A0A0);
+		}
+		String name = selected.endsWith(".zip") ? selected.substring(0, selected.length() - 4) : selected;
 		String s = ShaderPacks.status();
-		return Component.literal(selected + (s.isEmpty() ? "" : ": " + s)).withColor(0xFFA0A0A0);
+		if (s.isEmpty() || "Active".equals(s)) {
+			return Component.literal(name).withColor(0xFFA0A0A0);
+		}
+		return Component.literal(name + ": " + s).withColor(0xFFA0A0A0);
 	}
 
 	@Override

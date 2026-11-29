@@ -204,7 +204,7 @@
         {
           "path": "target_teavm_263/src/main/java/com/mojang/renderpearl/backend/opengl/GlCommandEncoder.java",
           "edits": "twins/com/mojang/renderpearl/backend/opengl/GlCommandEncoder.json",
-          "sha256": "cf772da6a6dd302ad3f475acb2f11d9b50d2d9060b10187fb4d8c9363884d86d"
+          "sha256": "753a212df2e1fc2b0ca1a2e82494b4e05f290d189dc7bab60f277ea4584587c8"
         }
       ]
     },

@@ -544,8 +544,8 @@ public final class ShaderPacks {
 		if (webgpu && !webgpuShadersEnabled()) {
 			if (!reloadHintShown) {
 				reloadHintShown = true;
-				status = "Reload the page to use shader packs (WebGPU shaders disabled via ?webgpushaders=0)";
-				toast("Reload to use shaders", "WebGPU shaders were disabled (?webgpushaders=0); reloading switches to WebGL2.");
+				status = "Reload required";
+				toast("Reload required", "Click Apply & Reload in Shader Packs.");
 			}
 			return;
 		}
@@ -667,6 +667,9 @@ public final class ShaderPacks {
 
 	/** Set after the pack's passes ran inside a render pass: the GlCommandEncoder twin re-binds all of that pass's state. */
 	public static boolean dirtyPass;
+
+	/** Current render pass debug label (e.g. "Sun", "Moon") set by GlCommandEncoder for celestial renderStage detection. */
+	public static String currentPassLabel = "";
 
 	/**
 	 * Called by the ChunkSectionsToRender twin before translucent terrain: the pack's deferred
@@ -1236,16 +1239,16 @@ public final class ShaderPacks {
 			}
 		}
 		long ms = System.currentTimeMillis() - j.startedMs;
-		StringBuilder s = new StringBuilder();
-		s.append(programs.programs.size()).append(" passes ready in ").append(ms).append(" ms");
+		StringBuilder logMsg = new StringBuilder();
+		logMsg.append(programs.programs.size()).append(" passes ready in ").append(ms).append(" ms");
 		if (rt.hasShadowPass()) {
-			s.append("; shadows on");
+			logMsg.append("; shadows on");
 		} else if (!programs.unsupported.isEmpty()) {
-			s.append("; no shadows");
+			logMsg.append("; no shadows");
 		}
-		s.append(rt.hasWorldProgram() ? "; pack shades terrain" : "; world shading is vanilla");
-		status = s.toString();
-		System.out.println("[shaderpack] " + j.name + " for " + j.dimension + ": " + status + " (cache=" + j.cacheSource + ")");
+		logMsg.append(rt.hasWorldProgram() ? "; pack shades terrain" : "; world shading is vanilla");
+		status = "Active";
+		System.out.println("[shaderpack] " + j.name + " for " + j.dimension + ": " + logMsg + " (cache=" + j.cacheSource + ")");
 		if (ms > 3000) {
 			toast("Shader pack ready", shortName(j.name));
 		}
