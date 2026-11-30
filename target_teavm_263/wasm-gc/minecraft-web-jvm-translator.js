@@ -824,7 +824,14 @@
 				constantValue: undefined,
 				code: null,
 				bootstrapMethods: null,
-				sourceFile: null
+				sourceFile: null,
+				recordComponents: null,
+				nestHost: null,
+				nestMembers: null,
+				permittedSubclasses: null,
+				innerClasses: null,
+				enclosingMethod: null,
+				signature: null
 			};
 			for (let i = 0; i < count; i++) {
 				const attrName = cpUtf8(u2());
@@ -882,8 +889,69 @@
 						};
 					}
 					result.bootstrapMethods = list;
+				} else if (attrName === "Signature") {
+					result.signature = cpUtf8(u2());
 				} else if (attrName === "SourceFile" && ownerKind === "class") {
 					result.sourceFile = cpUtf8(u2());
+				} else if (attrName === "Record" && ownerKind === "class") {
+					const compCount = u2();
+					const comps = new Array(compCount);
+					for (let c = 0; c < compCount; c++) {
+						const cName = cpUtf8(u2());
+						const cDesc = cpUtf8(u2());
+						const cAttrs = readAttributes("record_component");
+						comps[c] = {
+							name: cName,
+							descriptor: cDesc,
+							signature: cAttrs.signature,
+							annotations: cAttrs.annotations
+						};
+					}
+					result.recordComponents = comps;
+				} else if (attrName === "NestHost" && ownerKind === "class") {
+					const hostIdx = u2();
+					result.nestHost = cp[hostIdx] ? cp[hostIdx].name : null;
+				} else if (attrName === "NestMembers" && ownerKind === "class") {
+					const mCount = u2();
+					const members = new Array(mCount);
+					for (let k = 0; k < mCount; k++) {
+						const ce = cp[u2()];
+						members[k] = ce ? ce.name : "";
+					}
+					result.nestMembers = members;
+				} else if (attrName === "PermittedSubclasses" && ownerKind === "class") {
+					const pCount = u2();
+					const subs = new Array(pCount);
+					for (let k = 0; k < pCount; k++) {
+						const ce = cp[u2()];
+						subs[k] = ce ? ce.name : "";
+					}
+					result.permittedSubclasses = subs;
+				} else if (attrName === "InnerClasses" && ownerKind === "class") {
+					const icCount = u2();
+					const icList = new Array(icCount);
+					for (let k = 0; k < icCount; k++) {
+						const innerIdx = u2();
+						const outerIdx = u2();
+						const innerNameIdx = u2();
+						const innerFlags = u2();
+						icList[k] = {
+							inner: innerIdx && cp[innerIdx] ? cp[innerIdx].name : null,
+							outer: outerIdx && cp[outerIdx] ? cp[outerIdx].name : null,
+							innerName: innerNameIdx ? cpUtf8(innerNameIdx) : null,
+							accessFlags: innerFlags
+						};
+					}
+					result.innerClasses = icList;
+				} else if (attrName === "EnclosingMethod" && ownerKind === "class") {
+					const clsIdx = u2();
+					const natIdx = u2();
+					const natE = natIdx ? cp[natIdx] : null;
+					result.enclosingMethod = {
+						owner: clsIdx && cp[clsIdx] ? cp[clsIdx].name : null,
+						name: natE ? natE.name : null,
+						descriptor: natE ? natE.descriptor : null
+					};
 				}
 				pos = attrEnd;
 			}
@@ -902,7 +970,8 @@
 				descriptor: fDesc,
 				accessFlags: fFlags,
 				constantValue: attrs.constantValue,
-				annotations: attrs.annotations
+				annotations: attrs.annotations,
+				signature: attrs.signature
 			};
 		}
 
@@ -919,7 +988,8 @@
 				accessFlags: mFlags,
 				code: attrs.code,
 				annotations: attrs.annotations,
-				annotationDefault: attrs.annotationDefault
+				annotationDefault: attrs.annotationDefault,
+				signature: attrs.signature
 			};
 		}
 
@@ -937,7 +1007,14 @@
 			methods,
 			bootstrapMethods: classAttrs.bootstrapMethods || [],
 			annotations: classAttrs.annotations,
-			sourceFile: classAttrs.sourceFile
+			sourceFile: classAttrs.sourceFile,
+			recordComponents: classAttrs.recordComponents,
+			nestHost: classAttrs.nestHost,
+			nestMembers: classAttrs.nestMembers,
+			permittedSubclasses: classAttrs.permittedSubclasses,
+			innerClasses: classAttrs.innerClasses,
+			enclosingMethod: classAttrs.enclosingMethod,
+			signature: classAttrs.signature
 		};
 	}
 
@@ -1008,6 +1085,21 @@
 		return h;
 	}
 
+	const _fBitBuf = new ArrayBuffer(8);
+	const _fBitView = new DataView(_fBitBuf);
+
+	function javaFloatHashCode(v) {
+		if (Number.isNaN(v)) return 0x7FC00000;
+		_fBitView.setFloat32(0, v, false);
+		return _fBitView.getInt32(0, false);
+	}
+
+	function javaDoubleHashCode(v) {
+		if (Number.isNaN(v)) return 0x7FF80000;
+		_fBitView.setFloat64(0, v, false);
+		return (_fBitView.getInt32(0, false) ^ _fBitView.getInt32(4, false)) | 0;
+	}
+
 	function formatJavaFloat(v) {
 		if (Number.isNaN(v)) return "NaN";
 		if (v === Infinity) return "Infinity";
@@ -1058,7 +1150,14 @@
 		const fn = found.fn;
 		if (fn.__isCompiled) {
 			if (nArgs <= 4 && fn.__direct) return fn.__direct;
-			return fn;
+			switch (nArgs) {
+				case 0: return function (r) { return fn(r, EMPTY_ARGS); };
+				case 1: return function (r, a0) { return fn(r, [a0]); };
+				case 2: return function (r, a0, a1) { return fn(r, [a0, a1]); };
+				case 3: return function (r, a0, a1, a2) { return fn(r, [a0, a1, a2]); };
+				case 4: return function (r, a0, a1, a2, a3) { return fn(r, [a0, a1, a2, a3]); };
+				default: return function (r, arr) { return fn(r, arr || EMPTY_ARGS); };
+			}
 		}
 		const owner = found.owner;
 		switch (nArgs) {
@@ -1075,13 +1174,20 @@
 		const fn = found.fn;
 		if (fn.__isCompiled) {
 			if (nArgs <= 3 && fn.__direct) return fn.__direct;
-			return function (r, obj, arr) {
-				const len = arr.length;
-				const ca = new Array(len + 1);
-				ca[0] = obj;
-				for (let i = 0; i < len; i++) ca[i + 1] = arr[i];
-				return fn(r, ca);
-			};
+			switch (nArgs) {
+				case 0: return function (r, obj) { return fn(r, [obj]); };
+				case 1: return function (r, obj, a0) { return fn(r, [obj, a0]); };
+				case 2: return function (r, obj, a0, a1) { return fn(r, [obj, a0, a1]); };
+				case 3: return function (r, obj, a0, a1, a2) { return fn(r, [obj, a0, a1, a2]); };
+				default: return function (r, obj, arr) {
+					const a = arr || EMPTY_ARGS;
+					const len = a.length;
+					const ca = new Array(len + 1);
+					ca[0] = obj;
+					for (let i = 0; i < len; i++) ca[i + 1] = a[i];
+					return fn(r, ca);
+				};
+			}
 		}
 		switch (nArgs) {
 			case 0: return function (_r, o) { return fn.call(o); };
@@ -1451,10 +1557,10 @@
 					outLines.push(dst + " = typeof " + expr + " === 'bigint' ? BigInt.asIntN(64, " + expr + ") : BigInt(Math.trunc(" + expr + " || 0));");
 					slot += 2;
 				} else if (ch === 68) { // D
-					outLines.push(dst + " = Number(" + expr + " || 0);");
+					outLines.push(dst + " = (" + expr + " == null ? 0 : +" + expr + ");");
 					slot += 2;
 				} else if (ch === 70) { // F
-					outLines.push(dst + " = Math.fround(" + expr + " || 0);");
+					outLines.push(dst + " = (" + expr + " == null ? 0 : Math.fround(+" + expr + "));");
 					slot += 1;
 				} else if (ch === 90) { // Z
 					outLines.push(dst + " = " + expr + " ? 1 : 0;");
@@ -2488,9 +2594,9 @@
 						if (trackEx) bodyLines.push("epc = " + pc + ";");
 						if (scalarStackMode) {
 							const topVar = "s" + (curSp - 1);
-							bodyLines.push("if (" + topVar + " != null && !rt.isInstanceOf(" + topVar + ", C[" + cid + "])) throw rt.makeException('java/lang/ClassCastException', rt._getClassName(" + topVar + ") + ' cannot be cast to ' + C[" + cid + "]);");
+							bodyLines.push("if (" + topVar + " != null && !rt.isInstanceOf(" + topVar + ", C[" + cid + "]) && !rt._canCastThroughStub(" + topVar + ", C[" + cid + "])) throw rt.makeException('java/lang/ClassCastException', rt._getClassName(" + topVar + ") + ' cannot be cast to ' + C[" + cid + "]);");
 						} else {
-							bodyLines.push("t0 = S[sp - 1]; if (t0 != null && !rt.isInstanceOf(t0, C[" + cid + "])) throw rt.makeException('java/lang/ClassCastException', rt._getClassName(t0) + ' cannot be cast to ' + C[" + cid + "]);");
+							bodyLines.push("t0 = S[sp - 1]; if (t0 != null && !rt.isInstanceOf(t0, C[" + cid + "]) && !rt._canCastThroughStub(t0, C[" + cid + "])) throw rt.makeException('java/lang/ClassCastException', rt._getClassName(t0) + ' cannot be cast to ' + C[" + cid + "]);");
 						}
 						break;
 					}
@@ -2757,8 +2863,8 @@
 		if (rName === "<init>") {
 			found = rt._getCompiledOrNativeMethod(cls, "<init>", ic.d, null, ic.n === "<init>" ? ic.k : null);
 		} else {
-			found = rt._lookupMethodHierarchy(cls, rName, ic.d, cls.isInterface, rName === ic.n ? ic.k : null)
-				|| (rName !== ic.n ? rt._lookupMethodHierarchy(cls, ic.n, ic.d, cls.isInterface, ic.k) : null);
+			found = rt._lookupMethodHierarchy(cls, rName, ic.d, true, rName === ic.n ? ic.k : null)
+				|| (rName !== ic.n ? rt._lookupMethodHierarchy(cls, ic.n, ic.d, true, ic.k) : null);
 		}
 		if (found) {
 			const invoker = makeInstanceInvoker(found, ic.nArgs);
@@ -3311,6 +3417,9 @@
 			methods: {
 				"<init>()V": function () {},
 				"getClass()Ljava/lang/Class;": function () {
+					if (this && this.__lambdaSite) {
+						return rt._getLambdaClassObject(this.__lambdaSite);
+					}
 					return rt.getClassObject(rt._getClassName(this));
 				},
 				"hashCode()I": function () {
@@ -3705,6 +3814,17 @@
 				"initCause(Ljava/lang/Throwable;)Ljava/lang/Throwable;": function (c) { this.cause = c; return this; },
 				"fillInStackTrace()Ljava/lang/Throwable;": function () { return this; },
 				"getStackTrace()[Ljava/lang/StackTraceElement;": function () { const a = []; a.__cls = "[Ljava/lang/StackTraceElement;"; return a; },
+				"addSuppressed(Ljava/lang/Throwable;)V": function (ex) {
+					if (ex == null || ex === this) return;
+					if (!this._suppressed) this._suppressed = [];
+					this._suppressed.push(ex);
+				},
+				"getSuppressed()[Ljava/lang/Throwable;": function () {
+					const src = this._suppressed || [];
+					const arr = rt._newObjectArray("java/lang/Throwable", src.length);
+					for (let i = 0; i < src.length; i++) arr[i] = src[i];
+					return arr;
+				},
 				"printStackTrace()V": function () { console.error("[JVM]", rt.invokeVirtual(this, "toString", "()Ljava/lang/String;", [])); },
 				"toString()Ljava/lang/String;": function () {
 					const cn = (this.__cls || "java/lang/Throwable").replace(/\//g, ".");
@@ -3746,6 +3866,7 @@
 			["java/lang/IllegalStateException", "java/lang/RuntimeException"],
 			["java/lang/UnsupportedOperationException", "java/lang/RuntimeException"],
 			["java/lang/NegativeArraySizeException", "java/lang/RuntimeException"],
+			["java/lang/MatchException", "java/lang/RuntimeException"],
 			["java/util/NoSuchElementException", "java/lang/RuntimeException"]
 		];
 		for (let i = 0; i < exHierarchy.length; i++) {
@@ -3791,9 +3912,9 @@
 			methods: {
 				"<init>()V": function () {},
 				"intValue()I": function () { return typeof this.value === "bigint" ? Number(BigInt.asIntN(32, this.value)) : (this.value | 0); },
-				"longValue()J": function () { return typeof this.value === "bigint" ? this.value : f2l(Number(this.value || 0)); },
-				"floatValue()F": function () { return Math.fround(Number(this.value || 0)); },
-				"doubleValue()D": function () { return Number(this.value || 0); },
+				"longValue()J": function () { return typeof this.value === "bigint" ? this.value : f2l(this.value == null ? 0 : +this.value); },
+				"floatValue()F": function () { return this.value == null ? 0 : Math.fround(+this.value); },
+				"doubleValue()D": function () { return this.value == null ? 0 : +this.value; },
 				"byteValue()B": function () { return ((rt.invokeVirtual(this, "intValue", "()I", []) << 24) >> 24); },
 				"shortValue()S": function () { return ((rt.invokeVirtual(this, "intValue", "()I", []) << 16) >> 16); }
 			}
@@ -5028,7 +5149,20 @@
 				return getInternal(this).replace(/\//g, ".").replace(/\$/g, ".");
 			},
 			"getTypeName()Ljava/lang/String;": function () {
-				return getInternal(this).replace(/\//g, ".");
+				const n = getInternal(this);
+				if (this._isPrimitive) {
+					const map = { Z: "boolean", B: "byte", C: "char", S: "short", I: "int", J: "long", F: "float", D: "double", V: "void" };
+					return map[n] || n;
+				}
+				if (n.charCodeAt(0) === 91) {
+					let dims = 0;
+					while (dims < n.length && n.charCodeAt(dims) === 91) dims++;
+					const baseCls = rt._classForDescriptor(n.slice(dims));
+					let baseName = baseCls ? methods["getTypeName()Ljava/lang/String;"].call(baseCls) : n.slice(dims);
+					for (let d = 0; d < dims; d++) baseName += "[]";
+					return baseName;
+				}
+				return n.replace(/\//g, ".");
 			},
 			"getPackageName()Ljava/lang/String;": function () {
 				const n = getInternal(this);
@@ -5036,6 +5170,9 @@
 				return slash >= 0 ? n.slice(0, slash).replace(/\//g, ".") : "";
 			},
 			"isInstance(Ljava/lang/Object;)Z": function (obj) {
+				if (this._lambdaSite) {
+					return (obj && obj.__lambdaSite === this._lambdaSite) ? 1 : 0;
+				}
 				return rt.isInstanceOf(obj, getInternal(this)) ? 1 : 0;
 			},
 			"isAssignableFrom(Ljava/lang/Class;)Z": function (other) {
@@ -5059,6 +5196,89 @@
 				const c = getCls(this);
 				return c && c.superName === "java/lang/Enum" ? 1 : 0;
 			},
+			"isRecord()Z": function () {
+				const c = getCls(this);
+				if (!c || c.superName !== "java/lang/Record") return 0;
+				return (!c.parsed || c.parsed.recordComponents !== null) ? 1 : 0;
+			},
+			"getRecordComponents()[Ljava/lang/reflect/RecordComponent;": function () {
+				const c = getCls(this);
+				if (!c || c.superName !== "java/lang/Record") return null;
+				const comps = (c.parsed && Array.isArray(c.parsed.recordComponents)) ? c.parsed.recordComponents : [];
+				const arr = rt._newObjectArray("java/lang/reflect/RecordComponent", comps.length);
+				for (let i = 0; i < comps.length; i++) {
+					const rc = comps[i];
+					arr[i] = {
+						__cls: "java/lang/reflect/RecordComponent",
+						_declaringRecord: c.name,
+						_name: rc.name,
+						_descriptor: rc.descriptor,
+						_signature: rc.signature || null,
+						_annotations: rc.annotations || []
+					};
+				}
+				return arr;
+			},
+			"isSealed()Z": function () {
+				const c = getCls(this);
+				return (c && c.parsed && Array.isArray(c.parsed.permittedSubclasses)) ? 1 : 0;
+			},
+			"getPermittedSubclasses()[Ljava/lang/Class;": function () {
+				const c = getCls(this);
+				if (!c || !c.parsed || !Array.isArray(c.parsed.permittedSubclasses)) return null;
+				const subs = c.parsed.permittedSubclasses;
+				const arr = rt._newObjectArray("java/lang/Class", subs.length);
+				for (let i = 0; i < subs.length; i++) arr[i] = rt.getClassObject(subs[i]);
+				return arr;
+			},
+			"getNestHost()Ljava/lang/Class;": function () {
+				const c = getCls(this);
+				if (c && c.parsed && c.parsed.nestHost) return rt.getClassObject(c.parsed.nestHost);
+				return this;
+			},
+			"getNestMembers()[Ljava/lang/Class;": function () {
+				const c = getCls(this);
+				const hostName = (c && c.parsed && c.parsed.nestHost) ? c.parsed.nestHost : getInternal(this);
+				const hostCls = rt._resolveClassNoInit(hostName);
+				const members = (hostCls && hostCls.parsed && Array.isArray(hostCls.parsed.nestMembers))
+					? [hostName].concat(hostCls.parsed.nestMembers)
+					: [hostName];
+				const arr = rt._newObjectArray("java/lang/Class", members.length);
+				for (let i = 0; i < members.length; i++) arr[i] = rt.getClassObject(members[i]);
+				return arr;
+			},
+			"getDeclaringClass()Ljava/lang/Class;": function () {
+				const n = getInternal(this);
+				const c = getCls(this);
+				if (c && c.parsed && Array.isArray(c.parsed.innerClasses)) {
+					for (let i = 0; i < c.parsed.innerClasses.length; i++) {
+						const ic = c.parsed.innerClasses[i];
+						if (ic && ic.inner === n && ic.outer) return rt.getClassObject(ic.outer);
+					}
+				}
+				return null;
+			},
+			"getEnclosingClass()Ljava/lang/Class;": function () {
+				const c = getCls(this);
+				if (c && c.parsed && c.parsed.enclosingMethod && c.parsed.enclosingMethod.owner) {
+					return rt.getClassObject(c.parsed.enclosingMethod.owner);
+				}
+				return methods["getDeclaringClass()Ljava/lang/Class;"].call(this);
+			},
+			"getDeclaredClasses()[Ljava/lang/Class;": function () {
+				const n = getInternal(this);
+				const c = getCls(this);
+				const out = [];
+				if (c && c.parsed && Array.isArray(c.parsed.innerClasses)) {
+					for (let i = 0; i < c.parsed.innerClasses.length; i++) {
+						const ic = c.parsed.innerClasses[i];
+						if (ic && ic.outer === n && ic.inner && ic.inner !== n) out.push(rt.getClassObject(ic.inner));
+					}
+				}
+				const arr = rt._newObjectArray("java/lang/Class", out.length);
+				for (let i = 0; i < out.length; i++) arr[i] = out[i];
+				return arr;
+			},
 			"isAnnotation()Z": function () {
 				const c = getCls(this);
 				if (!c) return 0;
@@ -5067,7 +5287,9 @@
 			},
 			"isSynthetic()Z": function () {
 				const c = getCls(this);
-				return c && c.parsed && (c.parsed.accessFlags & 0x1000) !== 0 ? 1 : 0;
+				if (!c) return 0;
+				if (c._isSynthetic) return 1;
+				return c.parsed && (c.parsed.accessFlags & 0x1000) !== 0 ? 1 : 0;
 			},
 			"isAnonymousClass()Z": function () {
 				const n = getInternal(this);
@@ -5109,6 +5331,35 @@
 				for (let i = 0; i < list.length; i++) arr[i] = rt.getClassObject(list[i]);
 				return arr;
 			},
+			"getGenericSuperclass()Ljava/lang/reflect/Type;": function () {
+				if (this._isPrimitive) return null;
+				const n = getInternal(this);
+				if (n === "java/lang/Object") return null;
+				if (n.charCodeAt(0) === 91) return rt.getClassObject("java/lang/Object");
+				const c = getCls(this);
+				if (!c || c.isInterface) return null;
+				const info = rt._getClassGenericInfo ? rt._getClassGenericInfo(c) : null;
+				if (info && info.genericSuperclass !== undefined) return info.genericSuperclass;
+				return c.superName ? rt.getClassObject(c.superName) : null;
+			},
+			"getGenericInterfaces()[Ljava/lang/reflect/Type;": function () {
+				if (this._isPrimitive) return rt._newObjectArray("java/lang/reflect/Type", 0);
+				const c = getCls(this);
+				const info = (c && rt._getClassGenericInfo) ? rt._getClassGenericInfo(c) : null;
+				const list = (info && info.genericInterfaces) ? info.genericInterfaces : ((c && c.interfaces) ? c.interfaces.map(function (inm) { return rt.getClassObject(inm); }) : []);
+				const arr = rt._newObjectArray("java/lang/reflect/Type", list.length);
+				for (let i = 0; i < list.length; i++) arr[i] = list[i];
+				return arr;
+			},
+			"getTypeParameters()[Ljava/lang/reflect/TypeVariable;": function () {
+				if (this._isPrimitive) return rt._newObjectArray("java/lang/reflect/TypeVariable", 0);
+				const c = getCls(this);
+				const info = (c && rt._getClassGenericInfo) ? rt._getClassGenericInfo(c) : null;
+				const list = (info && info.typeParameters) ? info.typeParameters : [];
+				const arr = rt._newObjectArray("java/lang/reflect/TypeVariable", list.length);
+				for (let i = 0; i < list.length; i++) arr[i] = list[i];
+				return arr;
+			},
 			"getEnumConstants()[Ljava/lang/Object;": function () {
 				const c = rt.loadClass(getInternal(this));
 				if (!c || c.superName !== "java/lang/Enum") return null;
@@ -5128,8 +5379,9 @@
 				return arr;
 			},
 			"cast(Ljava/lang/Object;)Ljava/lang/Object;": function (obj) {
-				if (obj != null && !rt.isInstanceOf(obj, getInternal(this))) {
-					throw rt.makeException("java/lang/ClassCastException", rt._getClassName(obj) + " cannot be cast to " + getInternal(this));
+				const tgt = getInternal(this);
+				if (obj != null && !rt.isInstanceOf(obj, tgt) && !rt._canCastThroughStub(obj, tgt)) {
+					throw rt.makeException("java/lang/ClassCastException", rt._getClassName(obj) + " cannot be cast to " + tgt);
 				}
 				return obj;
 			},
@@ -5281,13 +5533,521 @@
 			"java/lang/annotation/Target",
 			"java/lang/annotation/Repeatable",
 			"java/lang/reflect/AnnotatedElement",
-			"java/lang/reflect/Type",
 			"java/lang/reflect/Member",
 			"java/lang/reflect/GenericDeclaration",
 			"java/lang/reflect/InvocationHandler"
 		]) {
 			rt.registerNativeClass(iface, { superName: "java/lang/Object", isInterface: true, methods: {} });
 		}
+
+		// java/lang/reflect/Type & generic type implementations (JVMS 4.7.9.1)
+		function typeNameOf(t) {
+			if (!t) return "null";
+			if (t.__cls === "java/lang/Class") {
+				return rt.invokeVirtual(t, "getTypeName", "()Ljava/lang/String;", EMPTY_ARGS);
+			}
+			if (t.__cls === "java/lang/reflect/ParameterizedType" || t.__cls === "java/lang/reflect/TypeVariable"
+				|| t.__cls === "java/lang/reflect/GenericArrayType" || t.__cls === "java/lang/reflect/WildcardType") {
+				return rt.invokeVirtual(t, "getTypeName", "()Ljava/lang/String;", EMPTY_ARGS);
+			}
+			return rt.jvmToString(t, "Ljava/lang/Object;");
+		}
+		function typesEqual(a, b) {
+			if (a === b) return true;
+			if (!a || !b) return false;
+			return rt.invokeVirtual(a, "equals", "(Ljava/lang/Object;)Z", [b]) ? true : false;
+		}
+		function typeHash(t) {
+			if (!t) return 0;
+			return rt.invokeVirtual(t, "hashCode", "()I", EMPTY_ARGS) | 0;
+		}
+		function makeTypeArray(list) {
+			const arr = rt._newObjectArray("java/lang/reflect/Type", list.length);
+			for (let i = 0; i < list.length; i++) arr[i] = list[i];
+			return arr;
+		}
+		function makeParameterizedType(rawType, actualArgs, ownerType) {
+			return {
+				__cls: "java/lang/reflect/ParameterizedType",
+				_rawType: rawType,
+				_actualTypeArguments: actualArgs ? actualArgs.slice() : [],
+				_ownerType: ownerType || null
+			};
+		}
+		function makeTypeVariable(name, decl, bounds) {
+			return {
+				__cls: "java/lang/reflect/TypeVariable",
+				_name: name,
+				_decl: decl || null,
+				_bounds: bounds ? bounds.slice() : [rt.getClassObject("java/lang/Object")]
+			};
+		}
+		function makeGenericArrayType(compType) {
+			return {
+				__cls: "java/lang/reflect/GenericArrayType",
+				_componentType: compType
+			};
+		}
+		function makeWildcardType(upperBounds, lowerBounds) {
+			return {
+				__cls: "java/lang/reflect/WildcardType",
+				_upperBounds: upperBounds && upperBounds.length > 0 ? upperBounds.slice() : [rt.getClassObject("java/lang/Object")],
+				_lowerBounds: lowerBounds ? lowerBounds.slice() : []
+			};
+		}
+
+		rt.registerNativeClass("java/lang/reflect/Type", {
+			superName: "java/lang/Object",
+			isInterface: true,
+			methods: {
+				"getTypeName()Ljava/lang/String;": function () {
+					return rt.jvmToString(this, "Ljava/lang/Object;");
+				}
+			}
+		});
+		rt.registerNativeClass("java/lang/reflect/ParameterizedType", {
+			superName: "java/lang/Object",
+			interfaces: ["java/lang/reflect/Type"],
+			isInterface: true,
+			methods: {
+				"getActualTypeArguments()[Ljava/lang/reflect/Type;": function () {
+					return makeTypeArray(this._actualTypeArguments || []);
+				},
+				"getRawType()Ljava/lang/reflect/Type;": function () { return this._rawType || rt.getClassObject("java/lang/Object"); },
+				"getOwnerType()Ljava/lang/reflect/Type;": function () { return this._ownerType || null; },
+				"getTypeName()Ljava/lang/String;": function () {
+					const rawStr = typeNameOf(this._rawType);
+					const args = this._actualTypeArguments || [];
+					if (args.length === 0) return rawStr;
+					const parts = new Array(args.length);
+					for (let i = 0; i < args.length; i++) parts[i] = typeNameOf(args[i]);
+					return rawStr + "<" + parts.join(", ") + ">";
+				},
+				"toString()Ljava/lang/String;": function () {
+					return rt.invokeVirtual(this, "getTypeName", "()Ljava/lang/String;", EMPTY_ARGS);
+				},
+				"equals(Ljava/lang/Object;)Z": function (o) {
+					if (this === o) return 1;
+					if (!o || !rt.isInstanceOf(o, "java/lang/reflect/ParameterizedType")) return 0;
+					const oRaw = rt.invokeInterface(o, "java/lang/reflect/ParameterizedType", "getRawType", "()Ljava/lang/reflect/Type;", EMPTY_ARGS);
+					const oOwner = rt.invokeInterface(o, "java/lang/reflect/ParameterizedType", "getOwnerType", "()Ljava/lang/reflect/Type;", EMPTY_ARGS);
+					if (!typesEqual(this._rawType, oRaw) || !typesEqual(this._ownerType, oOwner)) return 0;
+					const oArgs = rt.invokeInterface(o, "java/lang/reflect/ParameterizedType", "getActualTypeArguments", "()[Ljava/lang/reflect/Type;", EMPTY_ARGS) || [];
+					const myArgs = this._actualTypeArguments || [];
+					if (myArgs.length !== oArgs.length) return 0;
+					for (let i = 0; i < myArgs.length; i++) {
+						if (!typesEqual(myArgs[i], oArgs[i])) return 0;
+					}
+					return 1;
+				},
+				"hashCode()I": function () {
+					const myArgs = this._actualTypeArguments || [];
+					let h = 1;
+					for (let i = 0; i < myArgs.length; i++) h = (Math.imul(31, h) + typeHash(myArgs[i])) | 0;
+					return (h ^ typeHash(this._ownerType) ^ typeHash(this._rawType)) | 0;
+				}
+			}
+		});
+		rt.registerNativeClass("java/lang/reflect/TypeVariable", {
+			superName: "java/lang/Object",
+			interfaces: ["java/lang/reflect/Type", "java/lang/reflect/AnnotatedElement"],
+			isInterface: true,
+			methods: {
+				"getBounds()[Ljava/lang/reflect/Type;": function () {
+					return makeTypeArray(this._bounds || [rt.getClassObject("java/lang/Object")]);
+				},
+				"getGenericDeclaration()Ljava/lang/reflect/GenericDeclaration;": function () { return this._decl || null; },
+				"getName()Ljava/lang/String;": function () { return this._name || "T"; },
+				"getTypeName()Ljava/lang/String;": function () { return this._name || "T"; },
+				"toString()Ljava/lang/String;": function () { return this._name || "T"; },
+				"equals(Ljava/lang/Object;)Z": function (o) {
+					if (this === o) return 1;
+					if (!o || !rt.isInstanceOf(o, "java/lang/reflect/TypeVariable")) return 0;
+					const oName = rt.invokeInterface(o, "java/lang/reflect/TypeVariable", "getName", "()Ljava/lang/String;", EMPTY_ARGS);
+					const oDecl = rt.invokeInterface(o, "java/lang/reflect/TypeVariable", "getGenericDeclaration", "()Ljava/lang/reflect/GenericDeclaration;", EMPTY_ARGS);
+					return (oName === this._name && typesEqual(this._decl, oDecl)) ? 1 : 0;
+				},
+				"hashCode()I": function () {
+					return (typeHash(this._decl) ^ javaStringHashCode(this._name || "")) | 0;
+				}
+			}
+		});
+		rt.registerNativeClass("java/lang/reflect/GenericArrayType", {
+			superName: "java/lang/Object",
+			interfaces: ["java/lang/reflect/Type"],
+			isInterface: true,
+			methods: {
+				"getGenericComponentType()Ljava/lang/reflect/Type;": function () { return this._componentType; },
+				"getTypeName()Ljava/lang/String;": function () { return typeNameOf(this._componentType) + "[]"; },
+				"toString()Ljava/lang/String;": function () { return typeNameOf(this._componentType) + "[]"; },
+				"equals(Ljava/lang/Object;)Z": function (o) {
+					if (this === o) return 1;
+					if (!o || !rt.isInstanceOf(o, "java/lang/reflect/GenericArrayType")) return 0;
+					const oComp = rt.invokeInterface(o, "java/lang/reflect/GenericArrayType", "getGenericComponentType", "()Ljava/lang/reflect/Type;", EMPTY_ARGS);
+					return typesEqual(this._componentType, oComp) ? 1 : 0;
+				},
+				"hashCode()I": function () { return typeHash(this._componentType); }
+			}
+		});
+		rt.registerNativeClass("java/lang/reflect/WildcardType", {
+			superName: "java/lang/Object",
+			interfaces: ["java/lang/reflect/Type"],
+			isInterface: true,
+			methods: {
+				"getUpperBounds()[Ljava/lang/reflect/Type;": function () {
+					return makeTypeArray(this._upperBounds || [rt.getClassObject("java/lang/Object")]);
+				},
+				"getLowerBounds()[Ljava/lang/reflect/Type;": function () {
+					return makeTypeArray(this._lowerBounds || []);
+				},
+				"getTypeName()Ljava/lang/String;": function () {
+					const lb = this._lowerBounds || [];
+					const ub = this._upperBounds || [];
+					if (lb.length > 0) return "? super " + typeNameOf(lb[0]);
+					if (ub.length > 0 && !(ub[0] && ub[0].__cls === "java/lang/Class" && classObjInternalName(ub[0]) === "java/lang/Object")) {
+						return "? extends " + typeNameOf(ub[0]);
+					}
+					return "?";
+				},
+				"toString()Ljava/lang/String;": function () {
+					return rt.invokeVirtual(this, "getTypeName", "()Ljava/lang/String;", EMPTY_ARGS);
+				},
+				"equals(Ljava/lang/Object;)Z": function (o) {
+					if (this === o) return 1;
+					if (!o || !rt.isInstanceOf(o, "java/lang/reflect/WildcardType")) return 0;
+					const oU = rt.invokeInterface(o, "java/lang/reflect/WildcardType", "getUpperBounds", "()[Ljava/lang/reflect/Type;", EMPTY_ARGS) || [];
+					const oL = rt.invokeInterface(o, "java/lang/reflect/WildcardType", "getLowerBounds", "()[Ljava/lang/reflect/Type;", EMPTY_ARGS) || [];
+					const mU = this._upperBounds || [], mL = this._lowerBounds || [];
+					if (mU.length !== oU.length || mL.length !== oL.length) return 0;
+					for (let i = 0; i < mU.length; i++) if (!typesEqual(mU[i], oU[i])) return 0;
+					for (let i = 0; i < mL.length; i++) if (!typesEqual(mL[i], oL[i])) return 0;
+					return 1;
+				},
+				"hashCode()I": function () {
+					let hu = 1, hl = 1;
+					const mU = this._upperBounds || [], mL = this._lowerBounds || [];
+					for (let i = 0; i < mU.length; i++) hu = (Math.imul(31, hu) + typeHash(mU[i])) | 0;
+					for (let i = 0; i < mL.length; i++) hl = (Math.imul(31, hl) + typeHash(mL[i])) | 0;
+					return (hl ^ hu) | 0;
+				}
+			}
+		});
+
+		const BUILTIN_CLASS_SIGNATURES = {
+			"java/util/function/Consumer": "<T:Ljava/lang/Object;>Ljava/lang/Object;",
+			"java/util/function/Supplier": "<T:Ljava/lang/Object;>Ljava/lang/Object;",
+			"java/util/function/Predicate": "<T:Ljava/lang/Object;>Ljava/lang/Object;",
+			"java/util/function/Function": "<T:Ljava/lang/Object;R:Ljava/lang/Object;>Ljava/lang/Object;",
+			"java/util/function/UnaryOperator": "<T:Ljava/lang/Object;>Ljava/lang/Object;Ljava/util/function/Function<TT;TT;>;",
+			"java/util/function/BiConsumer": "<T:Ljava/lang/Object;U:Ljava/lang/Object;>Ljava/lang/Object;",
+			"java/util/function/BiPredicate": "<T:Ljava/lang/Object;U:Ljava/lang/Object;>Ljava/lang/Object;",
+			"java/util/function/BiFunction": "<T:Ljava/lang/Object;U:Ljava/lang/Object;R:Ljava/lang/Object;>Ljava/lang/Object;",
+			"java/util/function/BinaryOperator": "<T:Ljava/lang/Object;>Ljava/lang/Object;Ljava/util/function/BiFunction<TT;TT;TT;>;",
+			"java/util/function/ToIntFunction": "<T:Ljava/lang/Object;>Ljava/lang/Object;",
+			"java/util/function/ToLongFunction": "<T:Ljava/lang/Object;>Ljava/lang/Object;",
+			"java/util/function/ToDoubleFunction": "<T:Ljava/lang/Object;>Ljava/lang/Object;",
+			"java/util/function/IntFunction": "<R:Ljava/lang/Object;>Ljava/lang/Object;",
+			"java/util/function/ObjIntConsumer": "<T:Ljava/lang/Object;>Ljava/lang/Object;",
+			"java/lang/Iterable": "<T:Ljava/lang/Object;>Ljava/lang/Object;",
+			"java/util/Collection": "<E:Ljava/lang/Object;>Ljava/lang/Object;Ljava/lang/Iterable<TE;>;",
+			"java/util/List": "<E:Ljava/lang/Object;>Ljava/lang/Object;Ljava/util/Collection<TE;>;",
+			"java/util/Set": "<E:Ljava/lang/Object;>Ljava/lang/Object;Ljava/util/Collection<TE;>;",
+			"java/util/Map": "<K:Ljava/lang/Object;V:Ljava/lang/Object;>Ljava/lang/Object;",
+			"java/util/Map$Entry": "<K:Ljava/lang/Object;V:Ljava/lang/Object;>Ljava/lang/Object;",
+			"java/util/Iterator": "<E:Ljava/lang/Object;>Ljava/lang/Object;",
+			"java/util/Optional": "<T:Ljava/lang/Object;>Ljava/lang/Object;",
+			"java/util/Comparator": "<T:Ljava/lang/Object;>Ljava/lang/Object;",
+			"java/lang/Comparable": "<T:Ljava/lang/Object;>Ljava/lang/Object;",
+			"java/util/concurrent/Callable": "<V:Ljava/lang/Object;>Ljava/lang/Object;",
+			"java/util/concurrent/Future": "<V:Ljava/lang/Object;>Ljava/lang/Object;",
+			"java/util/stream/Stream": "<T:Ljava/lang/Object;>Ljava/lang/Object;"
+		};
+		const BUILTIN_SAM_SIGNATURES = {
+			"java/util/function/Consumer": "(TT;)V",
+			"java/util/function/Supplier": "()TT;",
+			"java/util/function/Predicate": "(TT;)Z",
+			"java/util/function/Function": "(TT;)TR;",
+			"java/util/function/UnaryOperator": "(TT;)TT;",
+			"java/util/function/BiConsumer": "(TT;TU;)V",
+			"java/util/function/BiPredicate": "(TT;TU;)Z",
+			"java/util/function/BiFunction": "(TT;TU;)TR;",
+			"java/util/function/BinaryOperator": "(TT;TT;)TT;",
+			"java/util/function/ToIntFunction": "(TT;)I",
+			"java/util/function/ToLongFunction": "(TT;)J",
+			"java/util/function/ToDoubleFunction": "(TT;)D",
+			"java/util/function/IntFunction": "(I)TR;",
+			"java/util/function/ObjIntConsumer": "(TT;I)V",
+			"java/util/Comparator": "(TT;TT;)I",
+			"java/util/concurrent/Callable": "()TV;"
+		};
+
+		function createSigParser(sig) {
+			let pos = 0;
+			const len = sig.length;
+			function skipRefTypeSig() {
+				while (pos < len && sig.charCodeAt(pos) === 91) pos++; // '['
+				if (pos >= len) return;
+				const ch = sig.charCodeAt(pos);
+				if (ch === 76) { // 'L'
+					pos++;
+					let depth = 0;
+					while (pos < len) {
+						const c = sig.charCodeAt(pos++);
+						if (c === 60) depth++; // '<'
+						else if (c === 62) depth--; // '>'
+						else if (c === 59 && depth === 0) break; // ';'
+					}
+				} else if (ch === 84) { // 'T'
+					pos++;
+					while (pos < len && sig.charCodeAt(pos) !== 59) pos++;
+					if (pos < len) pos++;
+				} else {
+					pos++;
+				}
+			}
+			function resolveTypeVar(name, scope) {
+				let cur = scope;
+				while (cur) {
+					if (cur.tvMap && cur.tvMap.has(name)) return cur.tvMap.get(name);
+					cur = cur.parent;
+				}
+				return makeTypeVariable(name, scope ? scope.decl : null, [rt.getClassObject("java/lang/Object")]);
+			}
+			function parseTypeParameters(decl, parentScope) {
+				if (pos >= len || sig.charCodeAt(pos) !== 60) {
+					return { typeParams: [], scope: parentScope };
+				}
+				pos++; // '<'
+				const tvMap = new Map();
+				const scope = { decl, tvMap, parent: parentScope };
+				const typeParams = [];
+				const rawEntries = [];
+				while (pos < len && sig.charCodeAt(pos) !== 62) {
+					const nameStart = pos;
+					while (pos < len && sig.charCodeAt(pos) !== 58) pos++; // ':'
+					const name = sig.slice(nameStart, pos);
+					const tv = makeTypeVariable(name, decl, null);
+					typeParams.push(tv);
+					tvMap.set(name, tv);
+					const boundSlices = [];
+					// ClassBound: ':' [ReferenceTypeSignature]
+					if (pos < len && sig.charCodeAt(pos) === 58) {
+						pos++;
+						if (pos < len && sig.charCodeAt(pos) !== 58 && sig.charCodeAt(pos) !== 62) {
+							const bStart = pos;
+							skipRefTypeSig();
+							boundSlices.push(sig.slice(bStart, pos));
+						}
+					}
+					// InterfaceBound*: (':' ReferenceTypeSignature)*
+					while (pos < len && sig.charCodeAt(pos) === 58) {
+						pos++;
+						const bStart = pos;
+						skipRefTypeSig();
+						boundSlices.push(sig.slice(bStart, pos));
+					}
+					rawEntries.push({ tv, boundSlices });
+				}
+				if (pos < len && sig.charCodeAt(pos) === 62) pos++; // '>'
+				for (let i = 0; i < rawEntries.length; i++) {
+					const entry = rawEntries[i];
+					const bounds = [];
+					for (let b = 0; b < entry.boundSlices.length; b++) {
+						const bs = entry.boundSlices[b];
+						if (!bs) continue;
+						const sub = createSigParser(bs);
+						bounds.push(sub.parseJavaTypeSig(scope));
+					}
+					entry.tv._bounds = bounds.length > 0 ? bounds : [rt.getClassObject("java/lang/Object")];
+				}
+				return { typeParams, scope };
+			}
+			function parseClassTypeSig(scope) {
+				pos++; // 'L'
+				let nameStart = pos;
+				while (pos < len) {
+					const c = sig.charCodeAt(pos);
+					if (c === 59 || c === 60 || c === 46) break; // ';', '<', '.'
+					pos++;
+				}
+				let currentInternal = sig.slice(nameStart, pos);
+				let ownerType = null;
+				while (pos < len) {
+					const c = sig.charCodeAt(pos);
+					if (c === 60) { // '<'
+						pos++;
+						const typeArgs = [];
+						while (pos < len && sig.charCodeAt(pos) !== 62) {
+							const tc = sig.charCodeAt(pos);
+							if (tc === 42) { // '*'
+								pos++;
+								typeArgs.push(makeWildcardType([rt.getClassObject("java/lang/Object")], []));
+							} else if (tc === 43) { // '+'
+								pos++;
+								typeArgs.push(makeWildcardType([parseJavaTypeSig(scope)], []));
+							} else if (tc === 45) { // '-'
+								pos++;
+								typeArgs.push(makeWildcardType([rt.getClassObject("java/lang/Object")], [parseJavaTypeSig(scope)]));
+							} else {
+								typeArgs.push(parseJavaTypeSig(scope));
+							}
+						}
+						if (pos < len && sig.charCodeAt(pos) === 62) pos++; // '>'
+						ownerType = makeParameterizedType(rt.getClassObject(currentInternal), typeArgs, ownerType);
+					} else if (ownerType !== null && c !== 46) {
+						// Done after inner class without type args
+					}
+					if (pos < len && sig.charCodeAt(pos) === 46) { // '.'
+						pos++;
+						const innerStart = pos;
+						while (pos < len) {
+							const ic = sig.charCodeAt(pos);
+							if (ic === 59 || ic === 60 || ic === 46) break;
+							pos++;
+						}
+						const innerName = sig.slice(innerStart, pos);
+						currentInternal = currentInternal + "$" + innerName;
+						if (ownerType !== null && (pos >= len || sig.charCodeAt(pos) !== 60)) {
+							ownerType = makeParameterizedType(rt.getClassObject(currentInternal), [], ownerType);
+						}
+					} else {
+						break;
+					}
+				}
+				if (pos < len && sig.charCodeAt(pos) === 59) pos++; // ';'
+				return ownerType !== null ? ownerType : rt.getClassObject(currentInternal);
+			}
+			function parseJavaTypeSig(scope) {
+				if (pos >= len) return rt.getClassObject("java/lang/Object");
+				const c = sig.charCodeAt(pos);
+				if (c === 76) return parseClassTypeSig(scope); // 'L'
+				if (c === 84) { // 'T'
+					pos++;
+					const start = pos;
+					while (pos < len && sig.charCodeAt(pos) !== 59) pos++;
+					const name = sig.slice(start, pos);
+					if (pos < len && sig.charCodeAt(pos) === 59) pos++;
+					return resolveTypeVar(name, scope);
+				}
+				if (c === 91) { // '['
+					pos++;
+					const comp = parseJavaTypeSig(scope);
+					if (comp && comp.__cls === "java/lang/Class") {
+						return rt.getClassObject("[" + classObjToDescriptor(comp));
+					}
+					return makeGenericArrayType(comp);
+				}
+				const ch = sig.charAt(pos++);
+				return rt._classForDescriptor(ch);
+			}
+			return {
+				parseTypeParameters,
+				parseJavaTypeSig,
+				hasMore() { return pos < len; },
+				peek() { return pos < len ? sig.charCodeAt(pos) : -1; },
+				advance() { pos++; }
+			};
+		}
+
+		function getClassGenericInfo(cls, visiting) {
+			if (!cls) return null;
+			if (cls._genericInfoCache) return cls._genericInfoCache;
+			if (cls._syntheticGenericInterfaces) {
+				const info = {
+					typeParameters: [],
+					genericSuperclass: rt.getClassObject("java/lang/Object"),
+					genericInterfaces: cls._syntheticGenericInterfaces.slice(),
+					scope: { decl: rt.getClassObject(cls.name), tvMap: new Map(), parent: null }
+				};
+				cls._genericInfoCache = info;
+				return info;
+			}
+			const clsObj = rt.getClassObject(cls.name);
+			const sig = (cls.parsed && cls.parsed.signature) || BUILTIN_CLASS_SIGNATURES[cls.name] || null;
+			if (!sig) {
+				const ifaces = cls.interfaces ? cls.interfaces.map(function (n) { return rt.getClassObject(n); }) : [];
+				const sup = (cls.isInterface || cls.name === "java/lang/Object" || !cls.superName) ? null : rt.getClassObject(cls.superName);
+				const info = {
+					typeParameters: [],
+					genericSuperclass: sup,
+					genericInterfaces: ifaces,
+					scope: { decl: clsObj, tvMap: new Map(), parent: null }
+				};
+				cls._genericInfoCache = info;
+				return info;
+			}
+			const seen = visiting || new Set();
+			if (seen.has(cls.name)) {
+				return { typeParameters: [], genericSuperclass: cls.superName ? rt.getClassObject(cls.superName) : null, genericInterfaces: [], scope: { decl: clsObj, tvMap: new Map(), parent: null } };
+			}
+			seen.add(cls.name);
+			let parentScope = null;
+			const dollar = cls.name.lastIndexOf("$");
+			if (dollar > 0) {
+				const outerName = cls.name.slice(0, dollar);
+				const outerCls = rt._resolveClassNoInit(outerName);
+				if (outerCls && !seen.has(outerName)) {
+					const outerInfo = getClassGenericInfo(outerCls, seen);
+					if (outerInfo) parentScope = outerInfo.scope;
+				}
+			}
+			const parser = createSigParser(sig);
+			const tp = parser.parseTypeParameters(clsObj, parentScope);
+			let genericSuperclass = null;
+			if (parser.hasMore()) {
+				const parsedSup = parser.parseJavaTypeSig(tp.scope);
+				genericSuperclass = cls.isInterface ? null : parsedSup;
+			}
+			const genericInterfaces = [];
+			while (parser.hasMore()) {
+				genericInterfaces.push(parser.parseJavaTypeSig(tp.scope));
+			}
+			const info = {
+				typeParameters: tp.typeParams,
+				genericSuperclass,
+				genericInterfaces,
+				scope: tp.scope
+			};
+			cls._genericInfoCache = info;
+			return info;
+		}
+
+		function parseMethodGenericSig(ownerName, methodObj) {
+			if (!methodObj || !methodObj._signature) return null;
+			if (methodObj._genericSigCache) return methodObj._genericSigCache;
+			const ownerCls = ownerName ? rt._resolveClassNoInit(ownerName) : null;
+			const ownerInfo = ownerCls ? getClassGenericInfo(ownerCls) : null;
+			const parentScope = ownerInfo ? ownerInfo.scope : null;
+			const parser = createSigParser(methodObj._signature);
+			const tp = parser.parseTypeParameters(methodObj, parentScope);
+			const params = [];
+			if (parser.peek() === 40) { // '('
+				parser.advance();
+				while (parser.hasMore() && parser.peek() !== 41) { // ')'
+					params.push(parser.parseJavaTypeSig(tp.scope));
+				}
+				if (parser.peek() === 41) parser.advance();
+			}
+			const ret = parser.hasMore() ? parser.parseJavaTypeSig(tp.scope) : rt._classForDescriptor("V");
+			const res = { typeParameters: tp.typeParams, params, ret };
+			methodObj._genericSigCache = res;
+			return res;
+		}
+
+		function parseFieldGenericSig(ownerName, sigStr) {
+			if (!sigStr) return null;
+			const ownerCls = ownerName ? rt._resolveClassNoInit(ownerName) : null;
+			const ownerInfo = ownerCls ? getClassGenericInfo(ownerCls) : null;
+			const parser = createSigParser(sigStr);
+			return parser.parseJavaTypeSig(ownerInfo ? ownerInfo.scope : null);
+		}
+
+		rt._makeParameterizedType = makeParameterizedType;
+		rt._getClassGenericInfo = getClassGenericInfo;
+		rt._parseMethodGenericSig = parseMethodGenericSig;
+		rt._parseFieldGenericSig = parseFieldGenericSig;
+		rt._builtinSamSignatures = BUILTIN_SAM_SIGNATURES;
+		rt._createSigParser = createSigParser;
 
 		// Upgrade java/lang/Class with full reflection + annotations
 		rt.registerNativeClass("java/lang/Class", {
@@ -5403,7 +6163,19 @@
 					return arr;
 				},
 				"getGenericParameterTypes()[Ljava/lang/reflect/Type;": function () {
+					if (this._signature && rt._parseMethodGenericSig) {
+						const gs = rt._parseMethodGenericSig(this._owner, this);
+						if (gs && gs.params) return makeTypeArray(gs.params);
+					}
 					return rt.invokeVirtual(this, "getParameterTypes", "()[Ljava/lang/Class;", EMPTY_ARGS);
+				},
+				"getTypeParameters()[Ljava/lang/reflect/TypeVariable;": function () {
+					const list = (this._signature && rt._parseMethodGenericSig)
+						? (rt._parseMethodGenericSig(this._owner, this).typeParameters || [])
+						: [];
+					const arr = rt._newObjectArray("java/lang/reflect/TypeVariable", list.length);
+					for (let i = 0; i < list.length; i++) arr[i] = list[i];
+					return arr;
 				},
 				"getParameterCount()I": function () {
 					return parseMethodDescriptor(this._descriptor || "()V").params.length | 0;
@@ -5431,6 +6203,10 @@
 					return rt._classForDescriptor(parseMethodDescriptor(this._descriptor || "()V").ret);
 				},
 				"getGenericReturnType()Ljava/lang/reflect/Type;": function () {
+					if (this._signature && rt._parseMethodGenericSig) {
+						const gs = rt._parseMethodGenericSig(this._owner, this);
+						if (gs && gs.ret) return gs.ret;
+					}
 					return rt._classForDescriptor(parseMethodDescriptor(this._descriptor || "()V").ret);
 				},
 				"getDefaultValue()Ljava/lang/Object;": function () {
@@ -5506,7 +6282,12 @@
 				"getDeclaringClass()Ljava/lang/Class;": function () { return rt.getClassObject(this._owner || "java/lang/Object"); },
 				"getModifiers()I": function () { return (this._accessFlags || 0) | 0; },
 				"getType()Ljava/lang/Class;": function () { return rt._classForDescriptor(this._descriptor || "Ljava/lang/Object;"); },
-				"getGenericType()Ljava/lang/reflect/Type;": function () { return rt._classForDescriptor(this._descriptor || "Ljava/lang/Object;"); },
+				"getGenericType()Ljava/lang/reflect/Type;": function () {
+					if (this._signature && rt._parseFieldGenericSig) {
+						return rt._parseFieldGenericSig(this._owner, this._signature);
+					}
+					return rt._classForDescriptor(this._descriptor || "Ljava/lang/Object;");
+				},
 				"isSynthetic()Z": function () { return ((this._accessFlags || 0) & 0x1000) !== 0 ? 1 : 0; },
 				"isEnumConstant()Z": function () { return ((this._accessFlags || 0) & 0x4000) !== 0 ? 1 : 0; },
 				"get(Ljava/lang/Object;)Ljava/lang/Object;": function (obj) {
@@ -6930,9 +7711,708 @@
 				}
 			}
 		});
+
+		// java/lang/reflect/RecordComponent (Java 16+)
+		if (!rt.nativeClasses.has("java/lang/reflect/RecordComponent")) {
+			rt.registerNativeClass("java/lang/reflect/RecordComponent", {
+				superName: "java/lang/Object",
+				interfaces: ["java/lang/reflect/AnnotatedElement"],
+				methods: {
+					"getName()Ljava/lang/String;": function () { return this._name || ""; },
+					"getType()Ljava/lang/Class;": function () { return rt._classForDescriptor(this._descriptor || "Ljava/lang/Object;"); },
+					"getGenericType()Ljava/lang/reflect/Type;": function () {
+						if (this._signature && rt._parseFieldGenericSig) {
+							return rt._parseFieldGenericSig(this._declaringRecord, this._signature);
+						}
+						return rt._classForDescriptor(this._descriptor || "Ljava/lang/Object;");
+					},
+					"getDeclaringRecord()Ljava/lang/Class;": function () { return rt.getClassObject(this._declaringRecord || "java/lang/Object"); },
+					"getAccessor()Ljava/lang/reflect/Method;": function () {
+						const desc = "()" + (this._descriptor || "Ljava/lang/Object;");
+						const cls = rt._resolveClassNoInit(this._declaringRecord || "java/lang/Object");
+						let m = null;
+						if (cls && cls.parsed && cls.parsed.methods) {
+							for (let i = 0; i < cls.parsed.methods.length; i++) {
+								const pm = cls.parsed.methods[i];
+								if (pm.name === this._name && pm.descriptor === desc) { m = pm; break; }
+							}
+						}
+						return rt._makeReflectMethod(this._declaringRecord || "java/lang/Object", m || { name: this._name || "", descriptor: desc, accessFlags: 0x0001, annotations: [] });
+					},
+					"getAnnotation(Ljava/lang/Class;)Ljava/lang/annotation/Annotation;": function (annClsObj) {
+						if (!annClsObj) throw rt.makeException("java/lang/NullPointerException", null);
+						return rt._findAnnotationOnList(this._annotations, classObjInternalName(annClsObj));
+					},
+					"getDeclaredAnnotation(Ljava/lang/Class;)Ljava/lang/annotation/Annotation;": function (annClsObj) {
+						if (!annClsObj) throw rt.makeException("java/lang/NullPointerException", null);
+						return rt._findAnnotationOnList(this._annotations, classObjInternalName(annClsObj));
+					},
+					"isAnnotationPresent(Ljava/lang/Class;)Z": function (annClsObj) {
+						if (!annClsObj) throw rt.makeException("java/lang/NullPointerException", null);
+						return rt._findAnnotationOnList(this._annotations, classObjInternalName(annClsObj)) != null ? 1 : 0;
+					},
+					"getAnnotations()[Ljava/lang/annotation/Annotation;": function () { return rt._materializeAnnotationArray(this._annotations); },
+					"getDeclaredAnnotations()[Ljava/lang/annotation/Annotation;": function () { return rt._materializeAnnotationArray(this._annotations); },
+					"toString()Ljava/lang/String;": function () { return (this._descriptor || "") + " " + (this._name || ""); }
+				}
+			});
+		}
+
+		// java/lang/constant/ClassDesc & java/lang/Enum$EnumDesc (Java 12+ / SwitchBootstraps condy labels)
+		if (!rt.nativeClasses.has("java/lang/constant/ClassDesc")) {
+			const makeClassDesc = function (descStr) {
+				return { __cls: "java/lang/constant/ClassDesc", _descriptor: descStr, _internalName: descToInternalName(descStr) };
+			};
+			rt.registerNativeClass("java/lang/constant/ClassDesc", {
+				superName: "java/lang/Object",
+				isInterface: true,
+				methods: {
+					"ofDescriptor(Ljava/lang/String;)Ljava/lang/constant/ClassDesc;": function (d) { return makeClassDesc(strOf(d)); },
+					"of(Ljava/lang/String;)Ljava/lang/constant/ClassDesc;": function (n) { return makeClassDesc("L" + strOf(n).replace(/\./g, "/") + ";"); },
+					"of(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/constant/ClassDesc;": function (pkg, n) {
+						const p = strOf(pkg);
+						return makeClassDesc("L" + (p ? (p.replace(/\./g, "/") + "/") : "") + strOf(n) + ";");
+					},
+					"descriptorString()Ljava/lang/String;": function () { return this._descriptor || "Ljava/lang/Object;"; },
+					"toString()Ljava/lang/String;": function () { return "ClassDesc[" + (this._internalName || "") + "]"; }
+				}
+			});
+		}
+		if (!rt.nativeClasses.has("java/lang/Enum$EnumDesc")) {
+			rt.registerNativeClass("java/lang/Enum$EnumDesc", {
+				superName: "java/lang/Object",
+				methods: {
+					"of(Ljava/lang/constant/ClassDesc;Ljava/lang/String;)Ljava/lang/Enum$EnumDesc;": function (clsDesc, constName) {
+						const cn = clsDesc ? (clsDesc._internalName || descToInternalName(clsDesc._descriptor || "")) : "";
+						return { __cls: "java/lang/Enum$EnumDesc", _enumClass: cn, _constantName: strOf(constName) };
+					},
+					"constantName()Ljava/lang/String;": function () { return this._constantName || ""; },
+					"constantType()Ljava/lang/constant/ClassDesc;": function () {
+						return { __cls: "java/lang/constant/ClassDesc", _descriptor: "L" + (this._enumClass || "java/lang/Enum") + ";", _internalName: this._enumClass || "java/lang/Enum" };
+					},
+					"toString()Ljava/lang/String;": function () { return "EnumDesc[" + (this._enumClass || "") + "." + (this._constantName || "") + "]"; }
+				}
+			});
+		}
+
+		// java/lang/ref/{Reference, WeakReference, SoftReference, PhantomReference, ReferenceQueue}
+		if (!rt.nativeClasses.has("java/lang/ref/ReferenceQueue")) {
+			rt.registerNativeClass("java/lang/ref/ReferenceQueue", {
+				superName: "java/lang/Object",
+				methods: {
+					"<init>()V": function () {},
+					"poll()Ljava/lang/ref/Reference;": function () { return null; },
+					"remove()Ljava/lang/ref/Reference;": function () { return null; },
+					"remove(J)Ljava/lang/ref/Reference;": function () { return null; }
+				}
+			});
+		}
+		if (!rt.nativeClasses.has("java/lang/ref/Reference")) {
+			rt.registerNativeClass("java/lang/ref/Reference", {
+				superName: "java/lang/Object",
+				methods: {
+					"<init>(Ljava/lang/Object;)V": function (v) { this._referent = v === undefined ? null : v; },
+					"<init>(Ljava/lang/Object;Ljava/lang/ref/ReferenceQueue;)V": function (v) { this._referent = v === undefined ? null : v; },
+					"get()Ljava/lang/Object;": function () { return this._referent === undefined ? null : this._referent; },
+					"refersTo(Ljava/lang/Object;)Z": function (o) { return (this._referent === o) ? 1 : 0; },
+					"clear()V": function () { this._referent = null; },
+					"enqueue()Z": function () { return 0; },
+					"isEnqueued()Z": function () { return 0; },
+					"reachabilityFence(Ljava/lang/Object;)V": function () {}
+				}
+			});
+		}
+		for (const refSub of ["java/lang/ref/WeakReference", "java/lang/ref/SoftReference", "java/lang/ref/PhantomReference"]) {
+			if (!rt.nativeClasses.has(refSub)) {
+				rt.registerNativeClass(refSub, {
+					superName: "java/lang/ref/Reference",
+					methods: {
+						"<init>(Ljava/lang/Object;)V": function (v) { this._referent = v === undefined ? null : v; },
+						"<init>(Ljava/lang/Object;Ljava/lang/ref/ReferenceQueue;)V": function (v) { this._referent = v === undefined ? null : v; }
+					}
+				});
+			}
+		}
+
+		// java/security/AccessController & PrivilegedAction
+		if (!rt.nativeClasses.has("java/security/PrivilegedAction")) {
+			rt.registerNativeClass("java/security/PrivilegedAction", { superName: "java/lang/Object", isInterface: true, methods: {} });
+		}
+		if (!rt.nativeClasses.has("java/security/PrivilegedExceptionAction")) {
+			rt.registerNativeClass("java/security/PrivilegedExceptionAction", { superName: "java/lang/Object", isInterface: true, methods: {} });
+		}
+		if (!rt.nativeClasses.has("java/security/PrivilegedActionException")) {
+			rt.registerNativeClass("java/security/PrivilegedActionException", {
+				superName: "java/lang/Exception",
+				methods: {
+					"<init>(Ljava/lang/Exception;)V": function (e) { this.cause = e || null; this._exception = e || null; },
+					"getException()Ljava/lang/Exception;": function () { return this._exception || this.cause || null; },
+					"getCause()Ljava/lang/Throwable;": function () { return this._exception || this.cause || null; }
+				}
+			});
+		}
+		if (!rt.nativeClasses.has("java/security/AccessController")) {
+			rt.registerNativeClass("java/security/AccessController", {
+				superName: "java/lang/Object",
+				methods: {
+					"doPrivileged(Ljava/security/PrivilegedAction;)Ljava/lang/Object;": function (action) {
+						if (!action) throw rt.makeException("java/lang/NullPointerException", null);
+						return rt.invokeInterface(action, "java/security/PrivilegedAction", "run", "()Ljava/lang/Object;", EMPTY_ARGS);
+					},
+					"doPrivileged(Ljava/security/PrivilegedAction;Ljava/security/AccessControlContext;)Ljava/lang/Object;": function (action) {
+						if (!action) throw rt.makeException("java/lang/NullPointerException", null);
+						return rt.invokeInterface(action, "java/security/PrivilegedAction", "run", "()Ljava/lang/Object;", EMPTY_ARGS);
+					},
+					"doPrivileged(Ljava/security/PrivilegedExceptionAction;)Ljava/lang/Object;": function (action) {
+						if (!action) throw rt.makeException("java/lang/NullPointerException", null);
+						return rt.invokeInterface(action, "java/security/PrivilegedExceptionAction", "run", "()Ljava/lang/Object;", EMPTY_ARGS);
+					},
+					"doPrivileged(Ljava/security/PrivilegedExceptionAction;Ljava/security/AccessControlContext;)Ljava/lang/Object;": function (action) {
+						if (!action) throw rt.makeException("java/lang/NullPointerException", null);
+						return rt.invokeInterface(action, "java/security/PrivilegedExceptionAction", "run", "()Ljava/lang/Object;", EMPTY_ARGS);
+					},
+					"getContext()Ljava/security/AccessControlContext;": function () {
+						return { __cls: "java/security/AccessControlContext" };
+					},
+					"checkPermission(Ljava/security/Permission;)V": function () {}
+				}
+			});
+		}
+
+		// org/apache/commons/io/FileUtils (delegates to java/nio/file/Files VFS)
+		if (!rt.nativeClasses.has("org/apache/commons/io/FileUtils")) {
+			const fileToPath = function (file) {
+				if (!file) throw rt.makeException("java/lang/NullPointerException", "file is null");
+				return rt.invokeVirtual(file, "toPath", "()Ljava/nio/file/Path;", EMPTY_ARGS);
+			};
+			const readStr = function (file) {
+				const p = fileToPath(file);
+				return rt.invokeStatic("java/nio/file/Files", "readString", "(Ljava/nio/file/Path;)Ljava/lang/String;", [p]);
+			};
+			const writeStr = function (file, data) {
+				const p = fileToPath(file);
+				const parent = rt.invokeInterface(p, "java/nio/file/Path", "getParent", "()Ljava/nio/file/Path;", EMPTY_ARGS);
+				if (parent) {
+					rt.invokeStatic("java/nio/file/Files", "createDirectories", "(Ljava/nio/file/Path;[Ljava/nio/file/attribute/FileAttribute;)Ljava/nio/file/Path;", [parent, rt._newObjectArray("java/nio/file/attribute/FileAttribute", 0)]);
+				}
+				const s = data == null ? "" : strOf(data);
+				rt.invokeStatic("java/nio/file/Files", "writeString", "(Ljava/nio/file/Path;Ljava/lang/CharSequence;[Ljava/nio/file/OpenOption;)Ljava/nio/file/Path;", [p, s, rt._newObjectArray("java/nio/file/OpenOption", 0)]);
+			};
+			rt.registerNativeClass("org/apache/commons/io/FileUtils", {
+				superName: "java/lang/Object",
+				methods: {
+					"readFileToString(Ljava/io/File;)Ljava/lang/String;": readStr,
+					"readFileToString(Ljava/io/File;Ljava/nio/charset/Charset;)Ljava/lang/String;": readStr,
+					"readFileToString(Ljava/io/File;Ljava/lang/String;)Ljava/lang/String;": readStr,
+					"write(Ljava/io/File;Ljava/lang/CharSequence;)V": writeStr,
+					"write(Ljava/io/File;Ljava/lang/CharSequence;Ljava/nio/charset/Charset;)V": writeStr,
+					"write(Ljava/io/File;Ljava/lang/CharSequence;Ljava/lang/String;)V": writeStr,
+					"write(Ljava/io/File;Ljava/lang/CharSequence;Z)V": writeStr,
+					"write(Ljava/io/File;Ljava/lang/CharSequence;Ljava/nio/charset/Charset;Z)V": writeStr,
+					"write(Ljava/io/File;Ljava/lang/CharSequence;Ljava/lang/String;Z)V": writeStr,
+					"writeStringToFile(Ljava/io/File;Ljava/lang/String;)V": writeStr,
+					"writeStringToFile(Ljava/io/File;Ljava/lang/String;Ljava/nio/charset/Charset;)V": writeStr,
+					"writeStringToFile(Ljava/io/File;Ljava/lang/String;Ljava/lang/String;)V": writeStr,
+					"writeStringToFile(Ljava/io/File;Ljava/lang/String;Ljava/nio/charset/Charset;Z)V": writeStr,
+					"readFileToByteArray(Ljava/io/File;)[B": function (file) {
+						return rt.invokeStatic("java/nio/file/Files", "readAllBytes", "(Ljava/nio/file/Path;)[B", [fileToPath(file)]);
+					},
+					"writeByteArrayToFile(Ljava/io/File;[B)V": function (file, bytes) {
+						const p = fileToPath(file);
+						rt.invokeStatic("java/nio/file/Files", "write", "(Ljava/nio/file/Path;[B[Ljava/nio/file/OpenOption;)Ljava/nio/file/Path;", [p, bytes || rt._newPrimitiveArray(8, 0), rt._newObjectArray("java/nio/file/OpenOption", 0)]);
+					},
+					"forceMkdir(Ljava/io/File;)V": function (dir) {
+						rt.invokeStatic("java/nio/file/Files", "createDirectories", "(Ljava/nio/file/Path;[Ljava/nio/file/attribute/FileAttribute;)Ljava/nio/file/Path;", [fileToPath(dir), rt._newObjectArray("java/nio/file/attribute/FileAttribute", 0)]);
+					},
+					"deleteQuietly(Ljava/io/File;)Z": function (file) {
+						if (!file) return 0;
+						try {
+							return rt.invokeStatic("java/nio/file/Files", "deleteIfExists", "(Ljava/nio/file/Path;)Z", [fileToPath(file)]) ? 1 : 0;
+						} catch (_e) { return 0; }
+					}
+				}
+			});
+		}
+
+		// java/util/EnumSet (used by FabricRegistryBuilder & MC registries)
+		if (!rt.nativeClasses.has("java/util/EnumSet")) {
+			const makeEnumSetObj = function (elemType, items) {
+				const arr = items ? items.slice() : [];
+				return {
+					__cls: "java/util/EnumSet",
+					_enumType: elemType || null,
+					_items: arr,
+					_arr: arr
+				};
+			};
+			const addUniqueEnum = function (arr, item) {
+				if (item == null) return;
+				for (let i = 0; i < arr.length; i++) if (arr[i] === item) return;
+				arr.push(item);
+			};
+			rt.registerNativeClass("java/util/EnumSet", {
+				superName: "java/util/LinkedHashSet",
+				interfaces: ["java/util/Set", "java/util/Collection", "java/lang/Iterable", "java/lang/Cloneable", "java/io/Serializable"],
+				methods: {
+					"noneOf(Ljava/lang/Class;)Ljava/util/EnumSet;": function (clsObj) {
+						return makeEnumSetObj(clsObj ? classObjInternalName(clsObj) : null, []);
+					},
+					"allOf(Ljava/lang/Class;)Ljava/util/EnumSet;": function (clsObj) {
+						const cn = clsObj ? classObjInternalName(clsObj) : null;
+						const consts = clsObj ? rt.invokeVirtual(clsObj, "getEnumConstants", "()[Ljava/lang/Object;", EMPTY_ARGS) : null;
+						return makeEnumSetObj(cn, consts ? Array.from(consts) : []);
+					},
+					"of(Ljava/lang/Enum;)Ljava/util/EnumSet;": function (e1) {
+						return makeEnumSetObj(e1 && e1.__cls, e1 != null ? [e1] : []);
+					},
+					"of(Ljava/lang/Enum;Ljava/lang/Enum;)Ljava/util/EnumSet;": function (e1, e2) {
+						const arr = []; addUniqueEnum(arr, e1); addUniqueEnum(arr, e2);
+						return makeEnumSetObj(e1 && e1.__cls, arr);
+					},
+					"of(Ljava/lang/Enum;Ljava/lang/Enum;Ljava/lang/Enum;)Ljava/util/EnumSet;": function (e1, e2, e3) {
+						const arr = []; addUniqueEnum(arr, e1); addUniqueEnum(arr, e2); addUniqueEnum(arr, e3);
+						return makeEnumSetObj(e1 && e1.__cls, arr);
+					},
+					"of(Ljava/lang/Enum;Ljava/lang/Enum;Ljava/lang/Enum;Ljava/lang/Enum;)Ljava/util/EnumSet;": function (e1, e2, e3, e4) {
+						const arr = []; addUniqueEnum(arr, e1); addUniqueEnum(arr, e2); addUniqueEnum(arr, e3); addUniqueEnum(arr, e4);
+						return makeEnumSetObj(e1 && e1.__cls, arr);
+					},
+					"of(Ljava/lang/Enum;Ljava/lang/Enum;Ljava/lang/Enum;Ljava/lang/Enum;Ljava/lang/Enum;)Ljava/util/EnumSet;": function (e1, e2, e3, e4, e5) {
+						const arr = []; addUniqueEnum(arr, e1); addUniqueEnum(arr, e2); addUniqueEnum(arr, e3); addUniqueEnum(arr, e4); addUniqueEnum(arr, e5);
+						return makeEnumSetObj(e1 && e1.__cls, arr);
+					},
+					"of(Ljava/lang/Enum;[Ljava/lang/Enum;)Ljava/util/EnumSet;": function (first, rest) {
+						const arr = [];
+						addUniqueEnum(arr, first);
+						if (rest) for (let i = 0; i < rest.length; i++) addUniqueEnum(arr, rest[i]);
+						return makeEnumSetObj(first && first.__cls, arr);
+					},
+					"copyOf(Ljava/util/EnumSet;)Ljava/util/EnumSet;": function (src) {
+						const items = src ? (src._arr || src._items || []) : [];
+						return makeEnumSetObj(src && src._enumType, items);
+					},
+					"copyOf(Ljava/util/Collection;)Ljava/util/EnumSet;": function (col) {
+						const out = makeEnumSetObj(col && col._enumType, []);
+						if (col) rt.invokeVirtual(out, "addAll", "(Ljava/util/Collection;)Z", [col]);
+						return out;
+					},
+					"complementOf(Ljava/util/EnumSet;)Ljava/util/EnumSet;": function (src) {
+						const cn = src && src._enumType;
+						const all = cn ? rt.invokeVirtual(rt.getClassObject(cn), "getEnumConstants", "()[Ljava/lang/Object;", EMPTY_ARGS) : null;
+						const cur = src ? (src._arr || src._items || []) : [];
+						const out = [];
+						if (all) {
+							for (let i = 0; i < all.length; i++) {
+								if (cur.indexOf(all[i]) === -1) out.push(all[i]);
+							}
+						}
+						return makeEnumSetObj(cn, out);
+					},
+					"range(Ljava/lang/Enum;Ljava/lang/Enum;)Ljava/util/EnumSet;": function (from, to) {
+						const cn = from && from.__cls;
+						const all = cn ? rt.invokeVirtual(rt.getClassObject(cn), "getEnumConstants", "()[Ljava/lang/Object;", EMPTY_ARGS) : null;
+						const lo = from ? (from._ordinal | 0) : 0;
+						const hi = to ? (to._ordinal | 0) : lo;
+						const out = [];
+						if (all) {
+							for (let i = 0; i < all.length; i++) {
+								const ord = all[i] ? (all[i]._ordinal | 0) : i;
+								if (ord >= lo && ord <= hi) out.push(all[i]);
+							}
+						}
+						return makeEnumSetObj(cn, out);
+					},
+					"clone()Ljava/util/EnumSet;": function () {
+						return makeEnumSetObj(this._enumType, this._arr || this._items || []);
+					}
+				}
+			});
+		}
+
+		// java/nio/file/OpenOption & StandardOpenOption
+		if (!rt.nativeClasses.has("java/nio/file/OpenOption")) {
+			rt.registerNativeClass("java/nio/file/OpenOption", { superName: "java/lang/Object", isInterface: true, methods: {} });
+		}
+		if (!rt.nativeClasses.has("java/nio/file/StandardOpenOption")) {
+			const optNames = ["READ", "WRITE", "APPEND", "TRUNCATE_EXISTING", "CREATE", "CREATE_NEW", "DELETE_ON_CLOSE", "SPARSE", "SYNC", "DSYNC"];
+			const optStatics = Object.create(null);
+			const optVals = rt._newObjectArray("java/nio/file/StandardOpenOption", optNames.length);
+			for (let i = 0; i < optNames.length; i++) {
+				const inst = { __cls: "java/nio/file/StandardOpenOption", _enumName: optNames[i], _ordinal: i };
+				optStatics[optNames[i]] = inst;
+				optVals[i] = inst;
+			}
+			rt.registerNativeClass("java/nio/file/StandardOpenOption", {
+				superName: "java/lang/Enum",
+				interfaces: ["java/nio/file/OpenOption"],
+				staticFields: optStatics,
+				methods: {
+					"values()[Ljava/nio/file/StandardOpenOption;": function () { return optVals.slice(); },
+					"valueOf(Ljava/lang/String;)Ljava/nio/file/StandardOpenOption;": function (n) {
+						const v = optStatics[strOf(n)];
+						if (!v) throw rt.makeException("java/lang/IllegalArgumentException", "No StandardOpenOption." + n);
+						return v;
+					}
+				}
+			});
+		}
+
+		// java/util/concurrent/Callable, Future, ScheduledFuture, ScheduledExecutorService, Executors
+		if (!rt.nativeClasses.has("java/util/concurrent/Callable")) {
+			rt.registerNativeClass("java/util/concurrent/Callable", { superName: "java/lang/Object", isInterface: true, methods: {} });
+		}
+		if (!rt.nativeClasses.has("java/util/concurrent/Future")) {
+			rt.registerNativeClass("java/util/concurrent/Future", {
+				superName: "java/lang/Object",
+				isInterface: true,
+				methods: {
+					"get()Ljava/lang/Object;": function () { return this._val !== undefined ? this._val : null; },
+					"get(JLjava/util/concurrent/TimeUnit;)Ljava/lang/Object;": function () { return this._val !== undefined ? this._val : null; },
+					"isDone()Z": function () { return 1; },
+					"isCancelled()Z": function () { return 0; },
+					"cancel(Z)Z": function () { return 0; }
+				}
+			});
+		}
+		if (!rt.nativeClasses.has("java/util/concurrent/ScheduledFuture")) {
+			rt.registerNativeClass("java/util/concurrent/ScheduledFuture", {
+				superName: "java/lang/Object",
+				isInterface: true,
+				interfaces: ["java/util/concurrent/Future", "java/lang/Comparable"],
+				methods: {
+					"get()Ljava/lang/Object;": function () { return this._val !== undefined ? this._val : null; },
+					"get(JLjava/util/concurrent/TimeUnit;)Ljava/lang/Object;": function () { return this._val !== undefined ? this._val : null; },
+					"isDone()Z": function () { return 1; },
+					"isCancelled()Z": function () { return 0; },
+					"cancel(Z)Z": function () { return 0; },
+					"getDelay(Ljava/util/concurrent/TimeUnit;)J": function () { return 0n; }
+				}
+			});
+		}
+		if (!rt.nativeClasses.has("java/util/concurrent/ScheduledExecutorService")) {
+			rt.registerNativeClass("java/util/concurrent/ScheduledExecutorService", {
+				superName: "java/lang/Object",
+				isInterface: true,
+				interfaces: ["java/util/concurrent/ExecutorService", "java/util/concurrent/Executor"],
+				methods: {}
+			});
+		}
+		if (!rt.nativeClasses.has("java/util/concurrent/Executors")) {
+			const makeCompletedFuture = function (val, isSched) {
+				return { __cls: isSched ? "java/util/concurrent/ScheduledFuture" : "java/util/concurrent/Future", _val: val !== undefined ? val : null };
+			};
+			const execSvcMethods = {
+				"execute(Ljava/lang/Runnable;)V": function (r) {
+					if (r) rt.invokeInterface(r, "java/lang/Runnable", "run", "()V", EMPTY_ARGS);
+				},
+				"submit(Ljava/lang/Runnable;)Ljava/util/concurrent/Future;": function (r) {
+					if (r) rt.invokeInterface(r, "java/lang/Runnable", "run", "()V", EMPTY_ARGS);
+					return makeCompletedFuture(null, false);
+				},
+				"submit(Ljava/lang/Runnable;Ljava/lang/Object;)Ljava/util/concurrent/Future;": function (r, res) {
+					if (r) rt.invokeInterface(r, "java/lang/Runnable", "run", "()V", EMPTY_ARGS);
+					return makeCompletedFuture(res, false);
+				},
+				"submit(Ljava/util/concurrent/Callable;)Ljava/util/concurrent/Future;": function (c) {
+					const v = c ? rt.invokeInterface(c, "java/util/concurrent/Callable", "call", "()Ljava/lang/Object;", EMPTY_ARGS) : null;
+					return makeCompletedFuture(v, false);
+				},
+				"schedule(Ljava/lang/Runnable;JLjava/util/concurrent/TimeUnit;)Ljava/util/concurrent/ScheduledFuture;": function (r) {
+					if (r) rt.invokeInterface(r, "java/lang/Runnable", "run", "()V", EMPTY_ARGS);
+					return makeCompletedFuture(null, true);
+				},
+				"schedule(Ljava/util/concurrent/Callable;JLjava/util/concurrent/TimeUnit;)Ljava/util/concurrent/ScheduledFuture;": function (c) {
+					const v = c ? rt.invokeInterface(c, "java/util/concurrent/Callable", "call", "()Ljava/lang/Object;", EMPTY_ARGS) : null;
+					return makeCompletedFuture(v, true);
+				},
+				"scheduleAtFixedRate": function () { return makeCompletedFuture(null, true); },
+				"scheduleWithFixedDelay": function () { return makeCompletedFuture(null, true); },
+				"shutdown()V": function () { this._shutdown = true; },
+				"shutdownNow()Ljava/util/List;": function () { this._shutdown = true; return rt.newInstance("java/util/ArrayList", EMPTY_ARGS); },
+				"isShutdown()Z": function () { return this._shutdown ? 1 : 0; },
+				"isTerminated()Z": function () { return this._shutdown ? 1 : 0; },
+				"awaitTermination(JLjava/util/concurrent/TimeUnit;)Z": function () { return 1; },
+				"close()V": function () { this._shutdown = true; }
+			};
+			rt.registerNativeClass("java/util/concurrent/ThreadPoolExecutor", {
+				superName: "java/lang/Object",
+				interfaces: ["java/util/concurrent/ScheduledExecutorService", "java/util/concurrent/ExecutorService", "java/util/concurrent/Executor"],
+				methods: execSvcMethods
+			});
+			const makeExec = function () { return { __cls: "java/util/concurrent/ThreadPoolExecutor", _shutdown: false }; };
+			const defThreadFactory = {
+				__cls: "java/util/concurrent/ThreadFactory",
+				__interfaces: ["java/util/concurrent/ThreadFactory"],
+				__samMethodMap: {
+					"newThread(Ljava/lang/Runnable;)Ljava/lang/Thread;": function (r) {
+						const t = rt.newInstance("java/lang/Thread");
+						rt.invokeSpecial(t, "java/lang/Thread", "<init>", "(Ljava/lang/Runnable;)V", [r]);
+						return t;
+					},
+					"newThread": function (r) {
+						const t = rt.newInstance("java/lang/Thread");
+						rt.invokeSpecial(t, "java/lang/Thread", "<init>", "(Ljava/lang/Runnable;)V", [r]);
+						return t;
+					}
+				}
+			};
+			rt.registerNativeClass("java/util/concurrent/Executors", {
+				superName: "java/lang/Object",
+				methods: {
+					"newSingleThreadExecutor": makeExec,
+					"newFixedThreadPool": makeExec,
+					"newCachedThreadPool": makeExec,
+					"newScheduledThreadPool": makeExec,
+					"newSingleThreadScheduledExecutor": makeExec,
+					"newWorkStealingPool": makeExec,
+					"newVirtualThreadPerTaskExecutor": makeExec,
+					"unconfigurableExecutorService": function (e) { return e || makeExec(); },
+					"unconfigurableScheduledExecutorService": function (e) { return e || makeExec(); },
+					"defaultThreadFactory()Ljava/util/concurrent/ThreadFactory;": function () { return defThreadFactory; },
+					"callable(Ljava/lang/Runnable;)Ljava/util/concurrent/Callable;": function (r) {
+						const fn = function () { if (r) rt.invokeInterface(r, "java/lang/Runnable", "run", "()V", EMPTY_ARGS); return null; };
+						return { __cls: "java/util/concurrent/Callable", __interfaces: ["java/util/concurrent/Callable"], __samMethodMap: { "call()Ljava/lang/Object;": fn, "call": fn } };
+					},
+					"callable(Ljava/lang/Runnable;Ljava/lang/Object;)Ljava/util/concurrent/Callable;": function (r, res) {
+						const fn = function () { if (r) rt.invokeInterface(r, "java/lang/Runnable", "run", "()V", EMPTY_ARGS); return res; };
+						return { __cls: "java/util/concurrent/Callable", __interfaces: ["java/util/concurrent/Callable"], __samMethodMap: { "call()Ljava/lang/Object;": fn, "call": fn } };
+					}
+				}
+			});
+		}
+
+		// java/util/stream/IntStream (used by Xaero's Minimap / WorldMap & modern Java 21+ mods)
+		if (!rt.nativeClasses.has("java/util/stream/IntStream")) {
+			const makeIntStream = function (vals) {
+				return { __cls: "java/util/stream/IntStream", _items: vals, _arr: vals };
+			};
+			rt.registerNativeClass("java/util/stream/IntStream", {
+				superName: "java/lang/Object",
+				isInterface: true,
+				methods: {
+					"empty()Ljava/util/stream/IntStream;": function () { return makeIntStream([]); },
+					"of(I)Ljava/util/stream/IntStream;": function (v) { return makeIntStream([v | 0]); },
+					"of([I)Ljava/util/stream/IntStream;": function (arr) {
+						const out = [];
+						if (arr) for (let i = 0; i < arr.length; i++) out.push(arr[i] | 0);
+						return makeIntStream(out);
+					},
+					"range(II)Ljava/util/stream/IntStream;": function (s, e) {
+						const out = [];
+						for (let i = s | 0; i < (e | 0); i++) out.push(i);
+						return makeIntStream(out);
+					},
+					"rangeClosed(II)Ljava/util/stream/IntStream;": function (s, e) {
+						const out = [];
+						for (let i = s | 0; i <= (e | 0); i++) out.push(i);
+						return makeIntStream(out);
+					},
+					"filter(Ljava/util/function/IntPredicate;)Ljava/util/stream/IntStream;": function (pred) {
+						const src = this._items || this._arr || [];
+						const out = [];
+						for (let i = 0; i < src.length; i++) {
+							if (rt.invokeInterface(pred, "java/util/function/IntPredicate", "test", "(I)Z", [src[i]])) out.push(src[i]);
+						}
+						return makeIntStream(out);
+					},
+					"map(Ljava/util/function/IntUnaryOperator;)Ljava/util/stream/IntStream;": function (op) {
+						const src = this._items || this._arr || [];
+						const out = new Array(src.length);
+						for (let i = 0; i < src.length; i++) {
+							out[i] = rt.invokeInterface(op, "java/util/function/IntUnaryOperator", "applyAsInt", "(I)I", [src[i]]) | 0;
+						}
+						return makeIntStream(out);
+					},
+					"mapToObj(Ljava/util/function/IntFunction;)Ljava/util/stream/Stream;": function (fn) {
+						const src = this._items || this._arr || [];
+						const arr = rt._newObjectArray("java/lang/Object", src.length);
+						for (let i = 0; i < src.length; i++) {
+							arr[i] = rt.invokeInterface(fn, "java/util/function/IntFunction", "apply", "(I)Ljava/lang/Object;", [src[i]]);
+						}
+						return rt.invokeStatic("java/util/stream/Stream", "of", "([Ljava/lang/Object;)Ljava/util/stream/Stream;", [arr]);
+					},
+					"boxed()Ljava/util/stream/Stream;": function () {
+						const src = this._items || this._arr || [];
+						const arr = rt._newObjectArray("java/lang/Integer", src.length);
+						for (let i = 0; i < src.length; i++) arr[i] = COMPILED_HELPERS.boxInt(src[i]);
+						return rt.invokeStatic("java/util/stream/Stream", "of", "([Ljava/lang/Object;)Ljava/util/stream/Stream;", [arr]);
+					},
+					"forEach(Ljava/util/function/IntConsumer;)V": function (fn) {
+						const src = this._items || this._arr || [];
+						for (let i = 0; i < src.length; i++) {
+							rt.invokeInterface(fn, "java/util/function/IntConsumer", "accept", "(I)V", [src[i]]);
+						}
+					},
+					"toArray()[I": function () {
+						const src = this._items || this._arr || [];
+						const arr = rt._newPrimitiveArray(10, src.length);
+						for (let i = 0; i < src.length; i++) arr[i] = src[i] | 0;
+						return arr;
+					},
+					"sum()I": function () {
+						const src = this._items || this._arr || [];
+						let s = 0;
+						for (let i = 0; i < src.length; i++) s = (s + src[i]) | 0;
+						return s;
+					},
+					"count()J": function () { return BigInt((this._items || this._arr || []).length); },
+					"limit(J)Ljava/util/stream/IntStream;": function (n) {
+						const src = this._items || this._arr || [];
+						return makeIntStream(src.slice(0, Math.max(0, Number(n))));
+					},
+					"skip(J)Ljava/util/stream/IntStream;": function (n) {
+						const src = this._items || this._arr || [];
+						return makeIntStream(src.slice(Math.max(0, Number(n))));
+					},
+					"distinct()Ljava/util/stream/IntStream;": function () {
+						const src = this._items || this._arr || [];
+						return makeIntStream(Array.from(new Set(src)));
+					},
+					"sorted()Ljava/util/stream/IntStream;": function () {
+						const src = (this._items || this._arr || []).slice();
+						src.sort(function (a, b) { return a - b; });
+						return makeIntStream(src);
+					},
+					"anyMatch(Ljava/util/function/IntPredicate;)Z": function (pred) {
+						const src = this._items || this._arr || [];
+						for (let i = 0; i < src.length; i++) {
+							if (rt.invokeInterface(pred, "java/util/function/IntPredicate", "test", "(I)Z", [src[i]])) return 1;
+						}
+						return 0;
+					},
+					"allMatch(Ljava/util/function/IntPredicate;)Z": function (pred) {
+						const src = this._items || this._arr || [];
+						for (let i = 0; i < src.length; i++) {
+							if (!rt.invokeInterface(pred, "java/util/function/IntPredicate", "test", "(I)Z", [src[i]])) return 0;
+						}
+						return 1;
+					},
+					"noneMatch(Ljava/util/function/IntPredicate;)Z": function (pred) {
+						const src = this._items || this._arr || [];
+						for (let i = 0; i < src.length; i++) {
+							if (rt.invokeInterface(pred, "java/util/function/IntPredicate", "test", "(I)Z", [src[i]])) return 0;
+						}
+						return 1;
+					}
+				}
+			});
+		}
+
+		// Extra Fastutil collections commonly used by MC 26.3 Fabric mods (Jade, Xaero, Continuity, Fabric API)
+		if (!rt.nativeClasses.has("it/unimi/dsi/fastutil/ints/Int2ObjectMap")) {
+			rt.registerNativeClass("it/unimi/dsi/fastutil/ints/Int2ObjectMap", {
+				superName: "java/lang/Object",
+				isInterface: true,
+				interfaces: ["java/util/Map"],
+				methods: {}
+			});
+		}
+		if (!rt.nativeClasses.has("it/unimi/dsi/fastutil/ints/Int2ObjectOpenHashMap")) {
+			rt.registerNativeClass("it/unimi/dsi/fastutil/ints/Int2ObjectOpenHashMap", {
+				superName: "java/util/LinkedHashMap",
+				interfaces: ["it/unimi/dsi/fastutil/ints/Int2ObjectMap", "java/util/Map"],
+				methods: {
+					"<init>()V": function () { this._entries = []; this._defRet = null; },
+					"<init>(I)V": function () { this._entries = []; this._defRet = null; },
+					"<init>(IF)V": function () { this._entries = []; this._defRet = null; },
+					"defaultReturnValue(Ljava/lang/Object;)V": function (v) { this._defRet = v; },
+					"defaultReturnValue()Ljava/lang/Object;": function () { return this._defRet !== undefined ? this._defRet : null; },
+					"get(I)Ljava/lang/Object;": function (k) {
+						const v = rt.invokeVirtual(this, "get", "(Ljava/lang/Object;)Ljava/lang/Object;", [COMPILED_HELPERS.boxInt(k)]);
+						return v != null ? v : (this._defRet !== undefined ? this._defRet : null);
+					},
+					"put(ILjava/lang/Object;)Ljava/lang/Object;": function (k, v) {
+						const old = rt.invokeVirtual(this, "put", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", [COMPILED_HELPERS.boxInt(k), v]);
+						return old != null ? old : (this._defRet !== undefined ? this._defRet : null);
+					},
+					"remove(I)Ljava/lang/Object;": function (k) {
+						const old = rt.invokeVirtual(this, "remove", "(Ljava/lang/Object;)Ljava/lang/Object;", [COMPILED_HELPERS.boxInt(k)]);
+						return old != null ? old : (this._defRet !== undefined ? this._defRet : null);
+					},
+					"containsKey(I)Z": function (k) {
+						return rt.invokeVirtual(this, "containsKey", "(Ljava/lang/Object;)Z", [COMPILED_HELPERS.boxInt(k)]) ? 1 : 0;
+					},
+					"computeIfAbsent(ILjava/util/function/IntFunction;)Ljava/lang/Object;": function (k, fn) {
+						const bk = COMPILED_HELPERS.boxInt(k);
+						if (rt.invokeVirtual(this, "containsKey", "(Ljava/lang/Object;)Z", [bk])) {
+							return rt.invokeVirtual(this, "get", "(Ljava/lang/Object;)Ljava/lang/Object;", [bk]);
+						}
+						const v = rt.invokeInterface(fn, "java/util/function/IntFunction", "apply", "(I)Ljava/lang/Object;", [k | 0]);
+						if (v != null) rt.invokeVirtual(this, "put", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", [bk, v]);
+						return v;
+					}
+				}
+			});
+		}
+		if (!rt.nativeClasses.has("it/unimi/dsi/fastutil/objects/Reference2ReferenceOpenHashMap")) {
+			rt.registerNativeClass("it/unimi/dsi/fastutil/objects/Reference2ReferenceOpenHashMap", {
+				superName: "java/util/LinkedHashMap",
+				interfaces: ["java/util/Map"],
+				methods: {
+					"<init>()V": function () { this._entries = []; },
+					"<init>(I)V": function () { this._entries = []; },
+					"<init>(IF)V": function () { this._entries = []; },
+					"<init>(Ljava/util/Map;)V": function (m) { this._entries = []; if (m) rt.invokeVirtual(this, "putAll", "(Ljava/util/Map;)V", [m]); }
+				}
+			});
+		}
+		if (!rt.nativeClasses.has("it/unimi/dsi/fastutil/objects/ObjectArrayList")) {
+			rt.registerNativeClass("it/unimi/dsi/fastutil/objects/ObjectArrayList", {
+				superName: "java/util/ArrayList",
+				interfaces: ["java/util/List", "java/util/Collection", "java/lang/Iterable"],
+				methods: {
+					"<init>()V": function () { const a = []; this._items = a; this._arr = a; },
+					"<init>(I)V": function () { const a = []; this._items = a; this._arr = a; },
+					"<init>(Ljava/util/Collection;)V": function (c) {
+						const a = []; this._items = a; this._arr = a;
+						if (c) rt.invokeVirtual(this, "addAll", "(Ljava/util/Collection;)Z", [c]);
+					},
+					"<init>([Ljava/lang/Object;)V": function (arr) {
+						const a = arr ? Array.from(arr) : []; this._items = a; this._arr = a;
+					}
+				}
+			});
+		}
+		if (!rt.nativeClasses.has("it/unimi/dsi/fastutil/ints/IntOpenHashSet")) {
+			rt.registerNativeClass("it/unimi/dsi/fastutil/ints/IntOpenHashSet", {
+				superName: "java/lang/Object",
+				methods: {
+					"<init>()V": function () { this._set = new Set(); },
+					"<init>(I)V": function () { this._set = new Set(); },
+					"add(I)Z": function (v) { if (!this._set) this._set = new Set(); const k = v | 0; if (this._set.has(k)) return 0; this._set.add(k); return 1; },
+					"contains(I)Z": function (v) { return (this._set && this._set.has(v | 0)) ? 1 : 0; },
+					"remove(I)Z": function (v) { return (this._set && this._set.delete(v | 0)) ? 1 : 0; },
+					"size()I": function () { return this._set ? (this._set.size | 0) : 0; },
+					"isEmpty()Z": function () { return (!this._set || this._set.size === 0) ? 1 : 0; },
+					"clear()V": function () { if (this._set) this._set.clear(); }
+				}
+			});
+		}
+		if (!rt.nativeClasses.has("it/unimi/dsi/fastutil/ints/IntArrayList")) {
+			rt.registerNativeClass("it/unimi/dsi/fastutil/ints/IntArrayList", {
+				superName: "java/lang/Object",
+				methods: {
+					"<init>()V": function () { this._arr = []; },
+					"<init>(I)V": function () { this._arr = []; },
+					"add(I)Z": function (v) { if (!this._arr) this._arr = []; this._arr.push(v | 0); return 1; },
+					"getInt(I)I": function (i) { return (this._arr ? this._arr[i | 0] : 0) | 0; },
+					"set(II)I": function (i, v) { if (!this._arr) this._arr = []; const o = this._arr[i | 0] | 0; this._arr[i | 0] = v | 0; return o; },
+					"size()I": function () { return (this._arr ? this._arr.length : 0) | 0; },
+					"isEmpty()Z": function () { return (!this._arr || this._arr.length === 0) ? 1 : 0; },
+					"clear()V": function () { this._arr = []; },
+					"toIntArray()[I": function () {
+						const src = this._arr || [];
+						const out = rt._newPrimitiveArray(10, src.length);
+						for (let i = 0; i < src.length; i++) out[i] = src[i] | 0;
+						return out;
+					}
+				}
+			});
+		}
 	}
 
 	function installPostBridgeCompat(rt) {
+		rt.__postBridgeCompatInstalled = true;
 		// Re-install runtime-aware reflection on java/lang/Class so definedClasses & pendingClassBuffers are visible
 		rt.registerNativeClass("java/lang/Class", {
 			superName: "java/lang/Object",
@@ -7058,6 +8538,24 @@
 			});
 		}
 
+		// Preserve synthetic lambda Class objects on Object.getClass() after bridge.install()
+		const objCls = rt.nativeClasses.get("java/lang/Object");
+		if (objCls && objCls.methods) {
+			const origGetClass = objCls.methods["getClass()Ljava/lang/Class;"];
+			const lambdaAwareGetClass = function () {
+				if (this && this.__lambdaSite) {
+					return rt._getLambdaClassObject(this.__lambdaSite);
+				}
+				return origGetClass ? origGetClass.call(this) : rt.getClassObject(rt._getClassName(this));
+			};
+			rt.registerNativeClass("java/lang/Object", {
+				methods: {
+					"getClass()Ljava/lang/Class;": lambdaAwareGetClass,
+					"getClass": lambdaAwareGetClass
+				}
+			});
+		}
+
 		// Augment Log4j LogManager with getFormatterLogger & 0-arg getLogger
 		if (rt.nativeClasses.has("org/apache/logging/log4j/LogManager")) {
 			rt.registerNativeClass("org/apache/logging/log4j/LogManager", {
@@ -7102,8 +8600,25 @@
 			"pair": function () { return dummyCodec; },
 			"validate": function () { return dummyCodec; },
 			"promotePartial": function () { return dummyCodec; },
-			"encodeStart": function (_ops, v) { return { __cls: "com/mojang/serialization/DataResult", _val: v != null ? v : (rt.nativeClasses.has("com/google/gson/JsonObject") ? rt.newInstance("com/google/gson/JsonObject") : rt.newInstance("java/util/LinkedHashMap")) }; },
-			"encode": function (v, _ops, prefix) { return { __cls: "com/mojang/serialization/DataResult", _val: prefix != null ? prefix : (v != null ? v : (rt.nativeClasses.has("com/google/gson/JsonObject") ? rt.newInstance("com/google/gson/JsonObject") : rt.newInstance("java/util/LinkedHashMap"))) }; },
+			"encodeStart": function (ops, v) {
+				let encoded = null;
+				if (ops != null) {
+					try { encoded = rt.invokeInterface(ops, "com/mojang/serialization/DynamicOps", "emptyMap", "()Ljava/lang/Object;", EMPTY_ARGS); } catch (_e) {}
+					if (encoded == null) {
+						try { encoded = rt.invokeInterface(ops, "com/mojang/serialization/DynamicOps", "empty", "()Ljava/lang/Object;", EMPTY_ARGS); } catch (_e) {}
+					}
+				}
+				if (encoded == null) {
+					encoded = rt.nativeClasses.has("com/google/gson/JsonObject") ? rt.newInstance("com/google/gson/JsonObject") : rt.newInstance("java/util/LinkedHashMap");
+				}
+				return { __cls: "com/mojang/serialization/DataResult", _val: encoded };
+			},
+			"encode": function (v, ops, prefix) {
+				if (prefix != null) {
+					return { __cls: "com/mojang/serialization/DataResult", _val: prefix };
+				}
+				return dummyCodecMethods.encodeStart.call(this, ops, v);
+			},
 			"parse": function () { return dummyDataResult; },
 			"decode": function () { return dummyDataResult; },
 			"mapResult": function () { return dummyCodec; },
@@ -7193,16 +8708,68 @@
 			methods: {
 				"mapBuilder": function () { return { __cls: "com/mojang/serialization/RecordBuilder", _entries: [] }; },
 				"empty": function () { return makeOpsEmptyObj(); },
-				"emptyMap": function () { return makeOpsEmptyObj(); },
-				"emptyList": function () { return rt.newInstance("java/util/ArrayList"); },
+				"emptyMap": function () {
+					if (this && this.__cls && this.__cls !== "com/mojang/serialization/JsonOps") {
+						try {
+							const es = rt.invokeStatic("java/util/stream/Stream", "empty", "()Ljava/util/stream/Stream;", EMPTY_ARGS);
+							const m = rt.invokeVirtual(this, "createMap", "(Ljava/util/stream/Stream;)Ljava/lang/Object;", [es]);
+							if (m != null) return m;
+						} catch (_e1) {}
+						try {
+							const e = rt.invokeVirtual(this, "empty", "()Ljava/lang/Object;", EMPTY_ARGS);
+							if (e != null) return e;
+						} catch (_e2) {}
+					}
+					return makeOpsEmptyObj();
+				},
+				"emptyList": function () {
+					if (this && this.__cls && this.__cls !== "com/mojang/serialization/JsonOps") {
+						try {
+							const es = rt.invokeStatic("java/util/stream/Stream", "empty", "()Ljava/util/stream/Stream;", EMPTY_ARGS);
+							const l = rt.invokeVirtual(this, "createList", "(Ljava/util/stream/Stream;)Ljava/lang/Object;", [es]);
+							if (l != null) return l;
+						} catch (_e1) {}
+					}
+					return rt.newInstance("java/util/ArrayList");
+				},
 				"createString": function (s) { return s; },
 				"createInt": function (v) { return v; },
 				"createBoolean": function (v) { return v; },
 				"createFloat": function (v) { return v; },
 				"createDouble": function (v) { return v; },
-				"createLong": function (v) { return v; }
+				"createLong": function (v) { return v; },
+				"createByte": function (v) { return v; },
+				"createShort": function (v) { return v; },
+				"createNumeric": function (v) { return v; }
 			}
 		});
+		if (!rt.nativeClasses.has("net/minecraft/util/GsonHelper")) {
+			rt.registerNativeClass("net/minecraft/util/GsonHelper", {
+				superName: "java/lang/Object",
+				methods: {
+					"writeValue(Lcom/google/gson/stream/JsonWriter;Lcom/google/gson/JsonElement;Ljava/util/Comparator;)V": function (jw, elem) {
+						if (!jw) return;
+						let str = "{}";
+						try {
+							if (rt.nativeClasses.has("com/google/gson/Gson")) {
+								const g = rt.newInstance("com/google/gson/Gson", EMPTY_ARGS);
+								const res = rt.invokeVirtual(g, "toJson", "(Lcom/google/gson/JsonElement;)Ljava/lang/String;", [elem]);
+								if (res != null) str = rt.asJsString(res);
+							}
+						} catch (_ge) {}
+						if (jw._writer) {
+							rt.invokeVirtual(jw._writer, "write", "(Ljava/lang/String;)V", [str]);
+						}
+					},
+					"parse(Ljava/lang/String;)Lcom/google/gson/JsonObject;": function (s) {
+						return rt.invokeStatic("com/google/gson/JsonParser", "parseString", "(Ljava/lang/String;)Lcom/google/gson/JsonElement;", [s]);
+					},
+					"parse(Ljava/io/Reader;)Lcom/google/gson/JsonObject;": function (r) {
+						return rt.invokeStatic("com/google/gson/JsonParser", "parseReader", "(Ljava/io/Reader;)Lcom/google/gson/JsonElement;", [r]);
+					}
+				}
+			});
+		}
 		rt.registerNativeClass("com/mojang/serialization/codecs/RecordCodecBuilder", {
 			superName: "java/lang/Object",
 			methods: {
@@ -7368,33 +8935,47 @@
 				return val;
 			}
 		};
-		rt.registerNativeClass("net/minecraft/core/Registry", {
-			superName: "java/lang/Object",
-			isInterface: true,
-			interfaces: ["java/lang/Iterable"],
-			methods: regMethods
-		});
-		rt.registerNativeClass("net/minecraft/core/DefaultedRegistry", {
-			superName: "java/lang/Object",
-			isInterface: true,
-			interfaces: ["net/minecraft/core/Registry", "java/lang/Iterable"],
-			methods: regMethods
-		});
-		const builtInRegFields = {};
-		for (const rk of [
+		if (!rt.nativeClasses.has("net/minecraft/core/Registry")) {
+			rt.registerNativeClass("net/minecraft/core/Registry", {
+				superName: "java/lang/Object",
+				isInterface: true,
+				interfaces: ["java/lang/Iterable"],
+				methods: regMethods
+			});
+		}
+		if (!rt.nativeClasses.has("net/minecraft/core/DefaultedRegistry")) {
+			rt.registerNativeClass("net/minecraft/core/DefaultedRegistry", {
+				superName: "java/lang/Object",
+				isInterface: true,
+				interfaces: ["net/minecraft/core/Registry", "java/lang/Iterable"],
+				methods: regMethods
+			});
+		}
+		const existingBuiltIn = rt.nativeClasses.get("net/minecraft/core/registries/BuiltInRegistries");
+		const builtInRegKeys = [
 			"REGISTRY", "ITEM", "BLOCK", "FLUID", "ENTITY_TYPE", "BLOCK_ENTITY_TYPE",
 			"MOB_EFFECT", "SOUND_EVENT", "POTION", "PARTICLE_TYPE", "MENU", "RECIPE_TYPE",
 			"RECIPE_SERIALIZER", "ATTRIBUTE", "DATA_COMPONENT_TYPE", "CREATIVE_MODE_TAB",
 			"CUSTOM_STAT", "VILLAGER_PROFESSION", "VILLAGER_TYPE", "ENCHANTMENT",
 			"CONSUME_EFFECT_TYPE", "LOOT_POOL_ENTRY_TYPE", "LOOT_FUNCTION_TYPE", "LOOT_CONDITION_TYPE"
-		]) {
-			builtInRegFields[rk] = makeRegistryObj(rk);
+		];
+		if (existingBuiltIn && existingBuiltIn.staticFields) {
+			for (const rk of builtInRegKeys) {
+				if (existingBuiltIn.staticFields[rk] === undefined) {
+					existingBuiltIn.staticFields[rk] = makeRegistryObj(rk);
+				}
+			}
+		} else {
+			const builtInRegFields = {};
+			for (const rk of builtInRegKeys) {
+				builtInRegFields[rk] = makeRegistryObj(rk);
+			}
+			rt.registerNativeClass("net/minecraft/core/registries/BuiltInRegistries", {
+				superName: "java/lang/Object",
+				staticFields: builtInRegFields,
+				methods: {}
+			});
 		}
-		rt.registerNativeClass("net/minecraft/core/registries/BuiltInRegistries", {
-			superName: "java/lang/Object",
-			staticFields: builtInRegFields,
-			methods: {}
-		});
 		rt.registerNativeClass("net/minecraft/nbt/Tag", { superName: "java/lang/Object", isInterface: true, methods: {} });
 		rt.registerNativeClass("net/minecraft/nbt/CompoundTag", {
 			superName: "java/lang/Object",
@@ -7573,6 +9154,7 @@
 		const activeICs = [];
 		let systemClassLoaderObj = null;
 		let nextProxyId = 0;
+		let nextLambdaClassId = 0;
 		let cacheEpoch = 1;
 		let nextIdentityHash = 1;
 
@@ -7798,6 +9380,7 @@
 					_owner: owner,
 					_name: f.name,
 					_descriptor: f.descriptor || "Ljava/lang/Object;",
+					_signature: f.signature || null,
 					_accessFlags: f.accessFlags | 0,
 					_annotations: f.annotations || [],
 					_accessible: false
@@ -7810,6 +9393,7 @@
 					_owner: owner,
 					_name: m.name,
 					_descriptor: m.descriptor || "()V",
+					_signature: m.signature || null,
 					_accessFlags: m.accessFlags | 0,
 					_annotations: m.annotations || [],
 					_annotationDefault: m.annotationDefault,
@@ -7823,6 +9407,7 @@
 					_owner: owner,
 					_name: "<init>",
 					_descriptor: m.descriptor || "()V",
+					_signature: m.signature || null,
 					_accessFlags: m.accessFlags | 0,
 					_annotations: m.annotations || [],
 					_accessible: false
@@ -8184,6 +9769,112 @@
 				const obj = { __cls: "java/lang/Class", _internalName: primDesc, _isPrimitive: true };
 				classObjects.set(primDesc, obj);
 				return obj;
+			},
+
+			_getLambdaClassObject(site) {
+				if (site._lambdaClassObj) return site._lambdaClassObj;
+				const meta = site._lambdaMeta;
+				if (!meta) return this.getClassObject("java/lang/Object");
+				const synthName = meta.ownerName + "$$Lambda$" + (++nextLambdaClassId);
+				const samIface = meta.samIface;
+				const extraIfaces = meta.extraIfaces || [samIface];
+				const samParsed = parseMethodDescriptor(meta.samDesc || "()V");
+				const instParsed = parseMethodDescriptor(meta.instDesc || meta.samDesc || "()V");
+				const primBoxMap = {
+					Z: "Ljava/lang/Boolean;", B: "Ljava/lang/Byte;", C: "Ljava/lang/Character;",
+					S: "Ljava/lang/Short;", I: "Ljava/lang/Integer;", J: "Ljava/lang/Long;",
+					F: "Ljava/lang/Float;", D: "Ljava/lang/Double;"
+				};
+				const descToArgType = (d) => {
+					if (!d || d === "V") return null;
+					return this._classForDescriptor(primBoxMap[d] || d);
+				};
+				let resolvedArgs = null;
+				const samCls = this._resolveClassNoInit(samIface);
+				const samInfo = (samCls && this._getClassGenericInfo) ? this._getClassGenericInfo(samCls) : null;
+				const typeParams = (samInfo && samInfo.typeParameters) ? samInfo.typeParameters : [];
+				if (typeParams.length > 0) {
+					let samMethodSig = (this._builtinSamSignatures && this._builtinSamSignatures[samIface]) || null;
+					if (!samMethodSig && samCls && samCls.parsed && samCls.parsed.methods) {
+						for (let i = 0; i < samCls.parsed.methods.length; i++) {
+							const pm = samCls.parsed.methods[i];
+							if (pm.name === meta.samName && pm.descriptor === meta.samDesc && pm.signature) {
+								samMethodSig = pm.signature;
+								break;
+							}
+						}
+					}
+					const bindings = new Map();
+					if (samMethodSig && this._createSigParser) {
+						const p = this._createSigParser(samMethodSig);
+						const tp = p.parseTypeParameters(null, samInfo.scope);
+						const gParams = [];
+						if (p.peek() === 40) {
+							p.advance();
+							while (p.hasMore() && p.peek() !== 41) gParams.push(p.parseJavaTypeSig(tp.scope));
+							if (p.peek() === 41) p.advance();
+						}
+						const gRet = p.hasMore() ? p.parseJavaTypeSig(tp.scope) : null;
+						for (let i = 0; i < gParams.length && i < instParsed.params.length; i++) {
+							const gp = gParams[i];
+							if (gp && gp.__cls === "java/lang/reflect/TypeVariable" && !bindings.has(gp._name)) {
+								const t = descToArgType(instParsed.params[i]);
+								if (t) bindings.set(gp._name, t);
+							}
+						}
+						if (gRet && gRet.__cls === "java/lang/reflect/TypeVariable" && !bindings.has(gRet._name)) {
+							const rtArg = descToArgType(instParsed.ret);
+							if (rtArg) bindings.set(gRet._name, rtArg);
+						}
+					}
+					if (bindings.size > 0) {
+						resolvedArgs = new Array(typeParams.length);
+						for (let i = 0; i < typeParams.length; i++) {
+							resolvedArgs[i] = bindings.get(typeParams[i]._name) || this.getClassObject("java/lang/Object");
+						}
+					}
+				} else {
+					const inferred = [];
+					for (let i = 0; i < samParsed.params.length && i < instParsed.params.length; i++) {
+						if (samParsed.params[i] === "Ljava/lang/Object;" && instParsed.params[i] !== "Ljava/lang/Object;") {
+							const t = descToArgType(instParsed.params[i]);
+							if (t) inferred.push(t);
+						}
+					}
+					if (samParsed.ret === "Ljava/lang/Object;" && instParsed.ret !== "Ljava/lang/Object;" && instParsed.ret !== "V") {
+						const rtArg = descToArgType(instParsed.ret);
+						if (rtArg) inferred.push(rtArg);
+					}
+					if (inferred.length > 0) resolvedArgs = inferred;
+				}
+				const genIfaces = [];
+				if (resolvedArgs && resolvedArgs.length > 0 && this._makeParameterizedType) {
+					genIfaces.push(this._makeParameterizedType(this.getClassObject(samIface), resolvedArgs, null));
+					for (let i = 1; i < extraIfaces.length; i++) genIfaces.push(this.getClassObject(extraIfaces[i]));
+				} else {
+					for (let i = 0; i < extraIfaces.length; i++) genIfaces.push(this.getClassObject(extraIfaces[i]));
+				}
+				const synthCls = {
+					name: synthName,
+					superName: "java/lang/Object",
+					interfaces: extraIfaces.slice(),
+					isInterface: false,
+					isNative: false,
+					isStub: false,
+					_isSynthetic: true,
+					_syntheticGenericInterfaces: genIfaces,
+					initState: 2,
+					staticFields: Object.create(null),
+					fields: Object.create(null),
+					methods: Object.create(null),
+					methodDefs: Object.create(null),
+					parsed: null
+				};
+				definedClasses.set(synthName, synthCls);
+				const clsObj = this.getClassObject(synthName);
+				clsObj._lambdaSite = site;
+				site._lambdaClassObj = clsObj;
+				return clsObj;
 			},
 
 			getClassObject(internalName) {
@@ -8682,12 +10373,23 @@
 			},
 
 			_hasStubAncestor(cls) {
-				let cur = cls;
-				let depth = 0;
-				while (cur && depth++ < 32) {
+				if (!cls) return false;
+				const queue = [cls];
+				const visited = new Set();
+				let qi = 0;
+				while (qi < queue.length && qi < 64) {
+					const cur = queue[qi++];
+					if (!cur || visited.has(cur.name)) continue;
+					visited.add(cur.name);
 					if (cur.isStub) return true;
-					if (!cur.superName || cur.superName === "java/lang/Object") break;
-					cur = this._resolveClassNoInit(cur.superName);
+					if (cur.superName && cur.superName !== "java/lang/Object") {
+						queue.push(this._resolveClassNoInit(cur.superName));
+					}
+					if (cur.interfaces) {
+						for (let i = 0; i < cur.interfaces.length; i++) {
+							queue.push(this._resolveClassNoInit(cur.interfaces[i]));
+						}
+					}
 				}
 				return false;
 			},
@@ -9213,8 +10915,8 @@
 				if (rName === "<init>") {
 					found = this._getCompiledOrNativeMethod(cls, "<init>", desc, null, null);
 				} else {
-					found = this._lookupMethodHierarchy(cls, rName, desc, cls.isInterface)
-						|| (rName !== name ? this._lookupMethodHierarchy(cls, name, desc, cls.isInterface) : null);
+					found = this._lookupMethodHierarchy(cls, rName, desc, true)
+						|| (rName !== name ? this._lookupMethodHierarchy(cls, name, desc, true) : null);
 				}
 				if (found) {
 					return this._callFound(found, obj, a);
@@ -9351,6 +11053,47 @@
 				return this._isAssignableFrom(src, tgt);
 			},
 
+			_canCastThroughStub(obj, targetName) {
+				if (obj == null) return true;
+				const srcName = this._getClassName(obj);
+				const tgt = this.resolveClassName(targetName);
+				if (!srcName || !tgt) return false;
+				if (srcName.charCodeAt(0) === 91 || tgt.charCodeAt(0) === 91) return false;
+				const srcCls = this._resolveClassNoInit(srcName);
+				if (!srcCls || (!srcCls.isStub && !this._hasStubAncestor(srcCls))) return false;
+				const tgtCls = this._resolveClassNoInit(tgt);
+				if (!tgtCls) return false;
+				if (tgtCls.isStub || tgtCls.isInterface) return true;
+				// A soft-stubbed superclass (e.g. ColoredFallingBlock) loses its real native parent (e.g. Block);
+				// allow casts to non-java/lang native classes so mod subclasses of stubbed MC classes cast cleanly.
+				if (tgtCls.isNative && !tgt.startsWith("java/lang/")) return true;
+				return false;
+			},
+
+			getDefinedClass(internalName) {
+				const canon = this.resolveClassName(internalName);
+				if (!canon) return null;
+				const hit = rawMapGet.call(definedClasses, canon);
+				if (hit) return hit;
+				if (pendingClassBuffers.has(canon)) {
+					return materializePendingClass(canon) || null;
+				}
+				return null;
+			},
+
+			overwriteMethod(clsName, methodName, desc, fn) {
+				if (!clsName || !methodName || typeof fn !== "function") return false;
+				const cls = this.getDefinedClass(clsName) || nativeClasses.get(this.resolveClassName(clsName));
+				if (!cls) return false;
+				const key = desc ? (methodName + desc) : methodName;
+				cls.methods[key] = fn;
+				if (cls.methodDefs && desc && Object.prototype.hasOwnProperty.call(cls.methodDefs, key)) {
+					delete cls.methodDefs[key];
+				}
+				invalidateCaches();
+				return true;
+			},
+
 			makeException(clsName, message) {
 				const obj = this.newInstance(clsName);
 				obj.detailMessage = message != null ? String(message) : null;
@@ -9445,6 +11188,18 @@
 				return { __cls: "java/lang/invoke/MethodType", _descriptor: desc };
 			},
 
+			_resolveCpArg(cls, entry) {
+				if (!entry) return null;
+				if (entry.tag === 3 || entry.tag === 4 || entry.tag === 5 || entry.tag === 6 || entry.tag === 8) {
+					return entry.value;
+				}
+				if (entry.tag === 7) return this.getClassObject(entry.name);
+				if (entry.tag === 15) return this._resolveMethodHandle(entry);
+				if (entry.tag === 16) return this._resolveMethodType(entry.descriptor);
+				if (entry.tag === 17) return this._resolveCondy({ cls, entry, resolved: false, value: null });
+				return entry.value !== undefined ? entry.value : entry;
+			},
+
 			_resolveCondy(site) {
 				if (site.resolved) return site.value;
 				const cls = site.cls;
@@ -9455,18 +11210,45 @@
 					const bo = bsm.methodRef.owner;
 					const bn = bsm.methodRef.name;
 					if (bo === "java/lang/invoke/ConstantBootstraps") {
-						if (bn === "nullConstant") val = null;
-						else if (bn === "primitiveClass") val = this._makePrimitiveClass(entry.name);
-						else if (bn === "enumConstant") {
+						if (bn === "nullConstant") {
+							val = null;
+						} else if (bn === "primitiveClass") {
+							val = this._makePrimitiveClass(entry.name);
+						} else if (bn === "enumConstant") {
 							const enumCls = descToInternalName(entry.descriptor);
 							val = this.getStatic(enumCls, entry.name, entry.descriptor);
 						} else if (bn === "getStaticFinal") {
 							const fOwner = bsm.args[0] ? bsm.args[0].name : cls.name;
 							val = this.getStatic(fOwner, entry.name, entry.descriptor);
+						} else if (bn === "explicitCast") {
+							const srcVal = this._resolveCpArg(cls, bsm.args[0]);
+							val = this._adaptValue(srcVal, null, entry.descriptor);
 						} else if (bn === "invoke" && bsm.args[0] && bsm.args[0].tag === 15) {
 							const mh = bsm.args[0];
-							const invokeArgs = bsm.args.slice(1).map(function (a) { return a ? (a.value !== undefined ? a.value : a) : null; });
+							const self = this;
+							const invokeArgs = bsm.args.slice(1).map(function (a) { return self._resolveCpArg(cls, a); });
 							val = this._invokeMethodHandle(mh, invokeArgs, null, entry.descriptor);
+						} else if (bn === "fieldVarHandle" || bn === "staticFieldVarHandle") {
+							const fOwner = bsm.args[0] ? bsm.args[0].name : cls.name;
+							const fType = bsm.args[1] ? bsm.args[1].name : "java/lang/Object";
+							val = { __cls: "java/lang/invoke/VarHandle", _owner: fOwner, _name: entry.name, _type: fType, _isStatic: bn === "staticFieldVarHandle" };
+						} else if (bn === "arrayVarHandle") {
+							const arrType = bsm.args[0] ? bsm.args[0].name : "[Ljava/lang/Object;";
+							val = { __cls: "java/lang/invoke/VarHandle", _arrayType: arrType };
+						}
+					} else if (bsm.methodRef.referenceKind === 6 || bsm.methodRef.tag === 15) {
+						// Custom condy bootstrap method: (Lookup, String name, Class type, ...staticArgs)
+						const self = this;
+						const staticArgs = (bsm.args || []).map(function (a) { return self._resolveCpArg(cls, a); });
+						const bsmCallArgs = [
+							{ __cls: "java/lang/invoke/MethodHandles$Lookup" },
+							entry.name,
+							this._classForDescriptor(entry.descriptor)
+						].concat(staticArgs);
+						try {
+							val = this._invokeMethodHandle(bsm.methodRef, bsmCallArgs, null, entry.descriptor);
+						} catch (_ce) {
+							val = defaultValueForDesc(entry.descriptor);
 						}
 					}
 				}
@@ -9598,12 +11380,23 @@
 						samMethodMap[samName + this.canonicalizeDescriptor(bridgeDescs[br])] = jsCallable;
 					}
 
+					if (!site._lambdaMeta) {
+						site._lambdaMeta = {
+							ownerName: cls.name,
+							samIface,
+							extraIfaces,
+							samName,
+							samDesc: samType.descriptor,
+							instDesc: instType.descriptor
+						};
+					}
 					const proxy = {
 						__cls: samIface,
 						__interfaces: extraIfaces,
 						__samName: samName,
 						__samMethodMap: samMethodMap,
-						__jsCallable: jsCallable
+						__jsCallable: jsCallable,
+						__lambdaSite: site
 					};
 					proxy[samName] = jsCallable;
 					if (captured.length === 0) {
@@ -9644,6 +11437,9 @@
 										lit += this.jvmToString(this.getClassObject(cEntry.name), "Ljava/lang/Object;");
 									} else if (cEntry.tag === 4 || cEntry.tag === 6) {
 										lit += formatJavaFloat(cEntry.value);
+									} else if (cEntry.tag === 17) {
+										const cv = this._resolveCondy({ cls, entry: cEntry, resolved: false, value: null });
+										lit += this.jvmToString(cv, cEntry.descriptor || "Ljava/lang/Object;");
 									} else {
 										lit += String(cEntry.value !== undefined ? cEntry.value : "");
 									}
@@ -9682,16 +11478,20 @@
 						return self._invokeMethodHandle(g, [obj], null, null);
 					}
 
+					function getCompDesc(idx) {
+						const g = getters[idx];
+						if (!g) return "Ljava/lang/Object;";
+						return g.referenceKind <= 2 ? g.descriptor : parseMethodDescriptor(g.descriptor).ret;
+					}
+
 					if (indy.name === "toString") {
 						const target = args[0];
 						const slash = recName.lastIndexOf("/");
 						const simple = slash >= 0 ? recName.slice(slash + 1) : recName;
 						const parts = [];
 						for (let i = 0; i < getters.length; i++) {
-							const g = getters[i];
 							const v = getComp(target, i);
-							const d = g.referenceKind <= 2 ? g.descriptor : parseMethodDescriptor(g.descriptor).ret;
-							parts.push((compNames[i] || ("f" + i)) + "=" + this.jvmToString(v, d));
+							parts.push((compNames[i] || ("f" + i)) + "=" + this.jvmToString(v, getCompDesc(i)));
 						}
 						return simple + "[" + parts.join(", ") + "]";
 					}
@@ -9701,10 +11501,19 @@
 						if (a === b) return 1;
 						if (b == null || this._getClassName(a) !== this._getClassName(b)) return 0;
 						for (let i = 0; i < getters.length; i++) {
+							const d = getCompDesc(i);
 							const va = getComp(a, i);
 							const vb = getComp(b, i);
+							if (d === "F" || d === "D") {
+								if (!Object.is(va, vb)) return 0;
+								continue;
+							}
+							if (d === "Z") {
+								if (Boolean(va) !== Boolean(vb)) return 0;
+								continue;
+							}
 							if (va === vb) continue;
-							if (typeof va === "number" && typeof vb === "number" && Number.isNaN(va) && Number.isNaN(vb)) continue;
+							if (d.charCodeAt(0) === 91) return 0; // JLS 8.10.3: arrays compare by identity
 							if (va == null || vb == null) return 0;
 							if (typeof va === "string" || va.__cls === "java/lang/String") {
 								if (this.asJsString(va) !== this.asJsString(vb)) return 0;
@@ -9720,9 +11529,15 @@
 						const target = args[0];
 						let h = 0;
 						for (let i = 0; i < getters.length; i++) {
+							const d = getCompDesc(i);
 							const v = getComp(target, i);
 							let ch = 0;
-							if (v == null) ch = 0;
+							if (d === "Z") ch = v ? 1231 : 1237;
+							else if (d === "F") ch = javaFloatHashCode(v);
+							else if (d === "D") ch = javaDoubleHashCode(v);
+							else if (d === "J") ch = Number(BigInt.asIntN(32, v ^ (BigInt.asUintN(64, v) >> 32n)));
+							else if (d === "I" || d === "B" || d === "S" || d === "C") ch = v | 0;
+							else if (v == null) ch = 0;
 							else if (typeof v === "string") ch = javaStringHashCode(v);
 							else if (typeof v === "bigint") ch = Number(BigInt.asIntN(32, v ^ (BigInt.asUintN(64, v) >> 32n)));
 							else if (typeof v === "number") ch = v | 0;
@@ -9733,29 +11548,71 @@
 					}
 				}
 
-				// 4. SwitchBootstraps.typeSwitch / enumSwitch (Java 21+)
+				// 4. SwitchBootstraps.typeSwitch / enumSwitch (Java 21-25+)
 				if (bOwner === "java/lang/runtime/SwitchBootstraps") {
 					const target = args[0];
 					const start = (args[1] | 0);
 					if (target == null) return -1;
 					const labels = bsm.args;
+					const targetDesc = site.parsedDesc.params[0] || "Ljava/lang/Object;";
+					const matchBoxedInt = function (t, v) {
+						if (typeof t === "number") return (t | 0) === v;
+						if (t && typeof t === "object") {
+							const tc = t.__cls;
+							if (tc === "java/lang/Integer" || tc === "java/lang/Byte" || tc === "java/lang/Short" || tc === "java/lang/Character") {
+								return (t.value | 0) === v;
+							}
+						}
+						return false;
+					};
+					const resolveLabelCondy = (idx, lbl) => {
+						if (!site._resolvedLabels) site._resolvedLabels = new Array(labels.length);
+						let cached = site._resolvedLabels[idx];
+						if (!cached) {
+							cached = { val: this._resolveCondy({ cls, entry: lbl, resolved: false, value: null }) };
+							site._resolvedLabels[idx] = cached;
+						}
+						return cached.val;
+					};
+					const matchEnumDesc = (t, ed) => {
+						if (!ed || ed.__cls !== "java/lang/Enum$EnumDesc") return false;
+						if (ed._enumClass && !this.isInstanceOf(t, ed._enumClass)) return false;
+						const ename = t._enumName || (typeof t.name === "string" ? t.name : null);
+						return ename === ed._constantName;
+					};
 					if (bName === "typeSwitch") {
+						const boxedTarget = (typeof target === "number" || typeof target === "bigint" || typeof target === "boolean")
+							? this._adaptValue(target, targetDesc, "Ljava/lang/Object;")
+							: target;
 						for (let i = Math.max(0, start); i < labels.length; i++) {
 							const lbl = labels[i];
 							if (!lbl) continue;
-							if (lbl.tag === 7 && this.isInstanceOf(target, lbl.name)) return i;
+							if (lbl.tag === 7 && this.isInstanceOf(boxedTarget, lbl.name)) return i;
 							if (lbl.tag === 8 && (typeof target === "string" || target.__cls === "java/lang/String") && this.asJsString(target) === lbl.value) return i;
-							if (lbl.tag === 3 && target.__cls === "java/lang/Integer" && target.value === lbl.value) return i;
+							if (lbl.tag === 3 && matchBoxedInt(target, lbl.value)) return i;
+							if ((lbl.tag === 4 || lbl.tag === 6) && ((typeof target === "number" && target === lbl.value) || (target && (target.__cls === "java/lang/Float" || target.__cls === "java/lang/Double") && target.value === lbl.value))) return i;
+							if (lbl.tag === 5 && ((typeof target === "bigint" && target === lbl.value) || (target && target.__cls === "java/lang/Long" && target.value === lbl.value))) return i;
+							if (lbl.tag === 17) {
+								const cv = resolveLabelCondy(i, lbl);
+								if (cv && cv.__cls === "java/lang/Enum$EnumDesc") {
+									if (matchEnumDesc(target, cv)) return i;
+								} else if (cv && cv.__cls === "java/lang/Class") {
+									if (this.isInstanceOf(boxedTarget, classObjInternalName(cv))) return i;
+								} else if (cv === target || (cv != null && this.invokeStatic("java/util/Objects", "equals", "(Ljava/lang/Object;Ljava/lang/Object;)Z", [target, cv]))) {
+									return i;
+								}
+							}
 						}
 						return labels.length;
 					}
 					if (bName === "enumSwitch") {
-						const enumName = target._enumName || (target.name ? this.asJsString(target.name) : null);
+						const enumName = target._enumName || (typeof target.name === "string" ? target.name : null);
 						for (let i = Math.max(0, start); i < labels.length; i++) {
 							const lbl = labels[i];
 							if (!lbl) continue;
 							if (lbl.tag === 8 && enumName === lbl.value) return i;
 							if (lbl.tag === 7 && this.isInstanceOf(target, lbl.name)) return i;
+							if (lbl.tag === 17 && matchEnumDesc(target, resolveLabelCondy(i, lbl))) return i;
 						}
 						return labels.length;
 					}
@@ -9953,6 +11810,23 @@
 
 	const SKIP_JIJ_PATTERNS = /^(?:netty|lwjgl|jna|kotlin-stdlib|kotlinx-|scala-library|guava|fastutil|org\.ow2\.asm|asm-|sponge-mixin|mixinextras|log4j|slf4j|gson-|commons-)/i;
 	const MAX_JIJ_BYTES = 2 * 1024 * 1024;
+	const MAX_MR_JAVA_VERSION = 25;
+	const SKIP_RESOURCE_EXT_RE = /\.(?:png|ogg|wav|mp3|jpg|jpeg|webp|dds|tga|bmp|gif|ttf|otf|woff2?|nbt|schematic|schem|litematic|class)$/i;
+
+	function parseClassEntryPath(entryPath) {
+		if (!entryPath.endsWith(".class") || entryPath.endsWith("module-info.class")) return null;
+		if (entryPath.startsWith("META-INF/versions/")) {
+			const rest = entryPath.slice("META-INF/versions/".length);
+			const slash = rest.indexOf("/");
+			if (slash <= 0) return null;
+			const ver = parseInt(rest.slice(0, slash), 10);
+			if (!(ver >= 9 && ver <= MAX_MR_JAVA_VERSION)) return null;
+			const inner = rest.slice(slash + 1);
+			if (!inner || inner === "module-info.class" || inner.endsWith("/module-info.class")) return null;
+			return { internalName: inner.slice(0, -6), ver };
+		}
+		return { internalName: entryPath.slice(0, -6), ver: 0 };
+	}
 
 	function getBridge() {
 		if (typeof window !== "undefined") {
@@ -10024,6 +11898,9 @@
 	function loadJar(filename, uint8Array, opts) {
 		const options = opts || {};
 		const rt = options.runtime || getSharedRuntime();
+		if (options.runtime && !rt.__postBridgeCompatInstalled && (rt.__bridgeInstalled || rt.nativeClasses.has("net/minecraft/client/Minecraft"))) {
+			installPostBridgeCompat(rt);
+		}
 		const safeFilename = String(filename || "mod.jar");
 		const errors = [];
 		const entrypointsRun = [];
@@ -10102,28 +11979,49 @@
 		}
 
 		const MAX_RESOURCE_BYTES = 512 * 1024;
-		// Index classes lazily without upfront DEFLATE; unpack 1 level of nested META-INF/jars/*.jar
-		const allClassEntries = new Map(); // internalName -> { dir, meta } | lazySlice
-		const allJsonEntries = new Map(); // path -> lazySlice
+		// Index classes lazily without upfront DEFLATE; support Multi-Release JARs (<= Java 25) & 1 level of nested META-INF/jars/*.jar
+		const allClassEntries = new Map(); // internalName -> lazySlice
+		const classVerMap = new Map(); // internalName -> mrJavaVer (0 for base)
+		const allJsonEntries = new Map(); // non-assets/data json path -> lazySlice
 		const nestedJars = [];
+		function addClassCandidate(dir, entryPath, meta, allowReplace) {
+			const info = parseClassEntryPath(entryPath);
+			if (!info) return false;
+			const prevVer = classVerMap.get(info.internalName);
+			if (prevVer === undefined) {
+				allClassEntries.set(info.internalName, makeLazySlice(dir, meta));
+				classVerMap.set(info.internalName, info.ver);
+			} else if (allowReplace && info.ver > prevVer) {
+				allClassEntries.set(info.internalName, makeLazySlice(dir, meta));
+				classVerMap.set(info.internalName, info.ver);
+			}
+			return true;
+		}
+		function indexNonClassEntry(dir, entryPath, meta) {
+			if (entryPath.startsWith("META-INF/services/")) {
+				registerServiceEntry(entryPath, extractZipEntry(dir, meta));
+			}
+			const isConfigJson = entryPath.endsWith(".json") && !entryPath.startsWith("assets/") && !entryPath.startsWith("data/");
+			const keepResource = meta.uncompSize <= MAX_RESOURCE_BYTES && !SKIP_RESOURCE_EXT_RE.test(entryPath);
+			if (!isConfigJson && !keepResource) return;
+			const slice = makeLazySlice(dir, meta);
+			if (isConfigJson && !allJsonEntries.has(entryPath)) {
+				allJsonEntries.set(entryPath, slice);
+			}
+			if (keepResource) {
+				rt._registerResource(entryPath, slice, modId);
+			}
+		}
 		for (const [entryPath, meta] of outerDir.entries.entries()) {
-			if (entryPath.endsWith(".class") && !entryPath.startsWith("META-INF/versions/") && !entryPath.endsWith("module-info.class")) {
-				allClassEntries.set(entryPath.slice(0, -6), makeLazySlice(outerDir, meta));
+			if (entryPath.endsWith(".class")) {
+				addClassCandidate(outerDir, entryPath, meta, true);
 			} else if (entryPath.startsWith("META-INF/jars/") && entryPath.endsWith(".jar")) {
 				const base = entryPath.slice("META-INF/jars/".length);
 				if (meta.uncompSize <= MAX_JIJ_BYTES && !SKIP_JIJ_PATTERNS.test(base)) {
 					nestedJars.push({ base, meta });
 				}
 			} else {
-				if (entryPath.startsWith("META-INF/services/")) {
-					registerServiceEntry(entryPath, extractZipEntry(outerDir, meta));
-				}
-				if (entryPath.endsWith(".json")) {
-					allJsonEntries.set(entryPath, makeLazySlice(outerDir, meta));
-				}
-				if (meta.uncompSize <= MAX_RESOURCE_BYTES) {
-					rt._registerResource(entryPath, makeLazySlice(outerDir, meta), modId);
-				}
+				indexNonClassEntry(outerDir, entryPath, meta);
 			}
 		}
 
@@ -10152,22 +12050,21 @@
 						}
 					} catch (_ijErr) {}
 				}
+				const innerClassVer = new Map();
 				for (const [inPath, inMeta] of innerDir.entries.entries()) {
-					if (inPath.endsWith(".class") && !inPath.startsWith("META-INF/versions/") && !inPath.endsWith("module-info.class")) {
-						const inInternal = inPath.slice(0, -6);
-						if (!allClassEntries.has(inInternal)) {
-							allClassEntries.set(inInternal, makeLazySlice(innerDir, inMeta));
+					if (inPath.endsWith(".class")) {
+						const info = parseClassEntryPath(inPath);
+						if (!info) continue;
+						if (allClassEntries.has(info.internalName) && !innerClassVer.has(info.internalName)) {
+							continue; // Outer JAR class takes precedence over nested JiJ class
+						}
+						const prevV = innerClassVer.get(info.internalName);
+						if (prevV === undefined || info.ver > prevV) {
+							allClassEntries.set(info.internalName, makeLazySlice(innerDir, inMeta));
+							innerClassVer.set(info.internalName, info.ver);
 						}
 					} else {
-						if (inPath.startsWith("META-INF/services/")) {
-							registerServiceEntry(inPath, extractZipEntry(innerDir, inMeta));
-						}
-						if (inPath.endsWith(".json") && !allJsonEntries.has(inPath)) {
-							allJsonEntries.set(inPath, makeLazySlice(innerDir, inMeta));
-						}
-						if (inMeta.uncompSize <= MAX_RESOURCE_BYTES) {
-							rt._registerResource(inPath, makeLazySlice(innerDir, inMeta), modId);
-						}
+						indexNonClassEntry(innerDir, inPath, inMeta);
 					}
 				}
 			} catch (err) {

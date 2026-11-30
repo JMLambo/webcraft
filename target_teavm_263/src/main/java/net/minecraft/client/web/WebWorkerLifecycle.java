@@ -354,7 +354,7 @@ public final class WebWorkerLifecycle {
 		if (minecraft != null) {
 			minecraft.gui.setScreen(new AlertScreen(
 				() -> minecraft.gui.setScreen(new TitleScreen()),
-				Component.translatable("selectWorld.futureworld.error.title"),
+				Component.translatableWithFallback("selectWorld.futureworld.error.title", "An error occurred!"),
 				Component.literal(message)
 			));
 		}

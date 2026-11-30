@@ -1,18 +1,22 @@
 package net.minecraft.client.web.mods;
 
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Options;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.ObjectSelectionList;
+import net.minecraft.client.gui.screens.ConfirmScreen;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.client.renderer.RenderPipelines;
-import net.minecraft.client.web.RelaysScreen;
 import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
@@ -22,14 +26,13 @@ import org.jspecify.annotations.Nullable;
  * Native Minecraft 26.3 Mods Manager &amp; Modrinth Browser screen:
  * <ul>
  *   <li><b>Installed</b> tab: manages installed {@code .js}, {@code .mcmod.zip}, and {@code .jar}
- *       mods with offline JVM-to-JS translation status, compatibility badges, enable/disable,
- *       {@code Add Mod...}, {@code Extract Pack} / {@code Full Bake} / {@code Reload Now},
- *       and {@code Remove}.</li>
- *   <li><b>Browse Modrinth</b> tab: works seamlessly with or without Relays (auto-routing via
- *       configured WISP Relays with transparent Direct HTTPS fallback, or user-selected Direct /
- *       Relay mode), featuring live search with auto-relevance, 26.3 version filters, crisp
- *       {@code 32x32} thumbnails, automatic recursive Fabric dependency installation, pagination,
- *       and {@link ModrinthProjectScreen} version details.</li>
+ *       mods with offline JVM-to-JS translation status, compatibility badges, multi-select bulk
+ *       enable/disable/remove (checkboxes, Ctrl+Click, Shift+Click, Ctrl+A), {@code Add Mod...},
+ *       and {@code Extract Pack} / {@code Full Bake} / {@code Reload Now}.</li>
+ *   <li><b>Browse Modrinth</b> tab: searches all Modrinth mods directly (with automatic fallback),
+ *       showing crisp {@code 32x32} thumbnails, outdated MC version warnings with install
+ *       confirmation, automatic recursive Fabric dependency installation, pagination with scroll
+ *       auto-load, and {@link ModrinthProjectScreen} version details.</li>
  * </ul>
  */
 public class ModsScreen extends Screen {
@@ -44,7 +47,7 @@ public class ModsScreen extends Screen {
 
 	private static final int HEADER_H = 30;
 	private static final int TOOLBAR_H = 26;
-	private static final int FOOTER_H_INSTALLED = 54;
+	private static final int FOOTER_H_INSTALLED = 76;
 	private static final int FOOTER_H_MODRINTH = 54;
 	private static final int PAGE_SIZE = 20;
 
@@ -59,26 +62,24 @@ public class ModsScreen extends Screen {
 	private static final int COLOR_AMBER = 0xFFF5C156;
 	private static final int COLOR_SKY = 0xFF7AD7F0;
 
-	private static final String[] TYPE_KEYS = { "mod", "shader", "resourcepack", "datapack", "all" };
-	private static final String[] TYPE_LABELS = { "Mods", "Shaders", "Resources", "Data Packs", "All" };
-
 	private static final String[] SORT_KEYS = { "downloads", "relevance", "updated", "newest" };
 	private static final String[] SORT_LABELS = { "Downloads", "Relevance", "Updated", "Newest" };
 
-	private static final String[] MC_KEYS = { "26.3", "26.x", "any" };
-	private static final String[] MC_LABELS = { "MC: 26.3", "MC: 26.x", "MC: Any" };
-
 	private final Screen lastScreen;
 
-	// Shared top header controls (authentic Minecraft tab buttons, zero extra color bar)
+	// Shared top header controls (authentic Minecraft tab buttons)
 	private int activeTab = TAB_INSTALLED;
 	private @Nullable Button installedTabButton;
 	private @Nullable Button modrinthTabButton;
-	private @Nullable Button routeButton;
 
 	// Installed tab state
 	private @Nullable ModList modList;
-	private @Nullable Button toggleButton;
+	private final Set<String> checkedFiles = new LinkedHashSet<>();
+	private int lastCheckedIndex = -1;
+	private @Nullable Button selectAllButton;
+	private @Nullable Button clearSelectButton;
+	private @Nullable Button enableButton;
+	private @Nullable Button disableButton;
 	private @Nullable Button actionButton;
 	private @Nullable Button removeButton;
 	private @Nullable String transientStatus;
@@ -89,26 +90,24 @@ public class ModsScreen extends Screen {
 	// Modrinth Browse tab state (persisted across resizes & sub-screens)
 	private @Nullable EditBox searchBox;
 	private @Nullable Button clearSearchButton;
-	private @Nullable Button typeFilterButton;
 	private @Nullable Button sortFilterButton;
-	private @Nullable Button mcFilterButton;
 	private @Nullable ModrinthList modrinthList;
 	private @Nullable Button mrInstallButton;
 	private @Nullable Button mrDetailsButton;
 	private @Nullable Button mrRefreshButton;
 
 	private String searchQuery = "";
-	private int typeIdx;
+	private String lastSearchedQuery = "";
 	private int sortIdx;
 	private boolean userPinnedSort;
-	private int mcIdx; // 0 = MC: 26.3
+	private int activeSearchGen;
 	private final List<ModrinthClient.ProjectHit> browseHits = new ArrayList<>();
 	private int browseTotalHits;
 	private boolean browseHasMore;
 	private boolean browseLoading;
 	private boolean browseLoadingMore;
+	private boolean browseLoadMoreFailed;
 	private boolean browseInitialized;
-	private boolean browseHadNoRelayError;
 	private String browseStatus = "";
 	private int browseStatusColor = COLOR_MUTED;
 	private int searchDebounceTicks = -1;
@@ -143,26 +142,17 @@ public class ModsScreen extends Screen {
 			Button.builder(Component.literal("Browse Modrinth"), b -> this.switchTab(TAB_MODRINTH))
 				.bounds(tabsLeft + tab1W + tabGap, 6, tab2W, 20).build());
 
-		int routeW = 88;
-		int routeX = Math.max(tabsLeft + tabsTotalW + 8, this.width - routeW - 8);
-		if (routeX + routeW <= this.width - 2) {
-			this.routeButton = this.addRenderableWidget(
-				Button.builder(routeButtonText(), b -> this.onRouteButtonClicked())
-					.bounds(routeX, 6, routeW, 20).build());
-		} else {
-			this.routeButton = null;
-		}
-
 		// Clear stale tab widget pointers before constructing active tab
 		this.modList = null;
-		this.toggleButton = null;
+		this.selectAllButton = null;
+		this.clearSelectButton = null;
+		this.enableButton = null;
+		this.disableButton = null;
 		this.actionButton = null;
 		this.removeButton = null;
 		this.searchBox = null;
 		this.clearSearchButton = null;
-		this.typeFilterButton = null;
 		this.sortFilterButton = null;
-		this.mcFilterButton = null;
 		this.modrinthList = null;
 		this.mrInstallButton = null;
 		this.mrDetailsButton = null;
@@ -182,24 +172,51 @@ public class ModsScreen extends Screen {
 		this.modList = new ModList(this.minecraft, this.width, listH, listTop);
 		this.addRenderableWidget(this.modList);
 
-		int btnY = this.height - 26;
-		int totalW = 68 + 4 + 56 + 4 + 84 + 4 + 54 + 4 + 52;
-		int x = (this.width - totalW) / 2;
+		int row1Y = this.height - 48;
+		int row2Y = this.height - 24;
+
+		int gap = 4;
+		int wSelectAll = 64;
+		int wClear = 44;
+		int wEnable = 74;
+		int wDisable = 76;
+		int wRemove = 78;
+		int total1 = wSelectAll + gap + wClear + gap + wEnable + gap + wDisable + gap + wRemove;
+		int x1 = Math.max(4, (this.width - total1) / 2);
+		this.selectAllButton = this.addRenderableWidget(
+			Button.builder(Component.literal("Select All"), b -> this.selectAllMods())
+				.bounds(x1, row1Y, wSelectAll, 20).build());
+		int rx = x1 + wSelectAll + gap;
+		this.clearSelectButton = this.addRenderableWidget(
+			Button.builder(Component.literal("Clear"), b -> this.clearCheckedMods())
+				.bounds(rx, row1Y, wClear, 20).build());
+		rx += wClear + gap;
+		this.enableButton = this.addRenderableWidget(
+			Button.builder(Component.literal("Enable"), b -> this.enableTargetMods())
+				.bounds(rx, row1Y, wEnable, 20).build());
+		rx += wEnable + gap;
+		this.disableButton = this.addRenderableWidget(
+			Button.builder(Component.literal("Disable"), b -> this.disableTargetMods())
+				.bounds(rx, row1Y, wDisable, 20).build());
+		rx += wDisable + gap;
+		this.removeButton = this.addRenderableWidget(
+			Button.builder(Component.literal("Remove"), b -> this.removeTargetMods())
+				.bounds(rx, row1Y, wRemove, 20).build());
+
+		int wAdd = 78;
+		int wAction = 104;
+		int wDone = 72;
+		int total2 = wAdd + 6 + wAction + 6 + wDone;
+		int x2 = Math.max(4, (this.width - total2) / 2);
 		this.addRenderableWidget(
 			Button.builder(Component.literal("Add Mod..."), b -> WebMods.chooseMod(this::onModAdded))
-				.bounds(x, btnY, 68, 20).build());
-		this.toggleButton = this.addRenderableWidget(
-			Button.builder(Component.literal("Enable"), b -> this.toggleSelected())
-				.bounds(x + 72, btnY, 56, 20).build());
+				.bounds(x2, row2Y, wAdd, 20).build());
 		this.actionButton = this.addRenderableWidget(
 			Button.builder(Component.literal("Extract Pack"), b -> this.onActionButton())
-				.bounds(x + 132, btnY, 84, 20).build());
-		this.removeButton = this.addRenderableWidget(
-			Button.builder(Component.literal("Remove"), b -> this.removeSelected())
-				.bounds(x + 220, btnY, 54, 20).build());
+				.bounds(x2 + wAdd + 6, row2Y, wAction, 20).build());
 		this.addRenderableWidget(
 			Button.builder(CommonComponents.GUI_DONE, b -> this.onClose())
-				.bounds(x + 278, btnY, 52, 20).build());
+				.bounds(x2 + wAdd + 6 + wAction + 6, row2Y, wDone, 20).build());
 
 		this.updateButtons();
 	}
@@ -210,16 +227,14 @@ public class ModsScreen extends Screen {
 		int barY = HEADER_H + 3;
 
 		int clearW = 18;
-		int typeW = 66;
-		int sortW = 68;
-		int mcW = 58;
+		int sortW = 76;
 		int gap = 4;
-		int searchW = Math.max(80, barW - (clearW + typeW + sortW + mcW + gap * 4));
+		int searchW = Math.max(100, barW - (clearW + sortW + gap * 2));
 
 		this.searchBox = new EditBox(this.font, barL, barY, searchW, 20, Component.literal("Search Modrinth"));
 		this.searchBox.setMaxLength(120);
 		this.searchBox.setValue(this.searchQuery);
-		this.searchBox.setHint(Component.literal("Search Modrinth (Ctrl+F)...").withColor(COLOR_DIM));
+		this.searchBox.setHint(Component.literal("Search Modrinth mods (Ctrl+F)...").withColor(COLOR_DIM));
 		this.searchBox.setResponder(this::onSearchInputChanged);
 		this.addRenderableWidget(this.searchBox);
 
@@ -230,17 +245,9 @@ public class ModsScreen extends Screen {
 		this.clearSearchButton.active = !this.searchQuery.isEmpty();
 		bx += clearW + gap;
 
-		this.typeFilterButton = this.addRenderableWidget(
-			Button.builder(Component.literal(TYPE_LABELS[this.typeIdx]), b -> this.cycleType())
-				.bounds(bx, barY, typeW, 20).build());
-		bx += typeW + gap;
 		this.sortFilterButton = this.addRenderableWidget(
 			Button.builder(Component.literal(SORT_LABELS[this.sortIdx]), b -> this.cycleSort())
 				.bounds(bx, barY, sortW, 20).build());
-		bx += sortW + gap;
-		this.mcFilterButton = this.addRenderableWidget(
-			Button.builder(Component.literal(MC_LABELS[this.mcIdx]), b -> this.cycleMcVersion())
-				.bounds(bx, barY, mcW, 20).build());
 
 		int listTop = HEADER_H + TOOLBAR_H + 2;
 		int listH = Math.max(48, this.height - listTop - FOOTER_H_MODRINTH);
@@ -251,7 +258,7 @@ public class ModsScreen extends Screen {
 		int totalW = 80 + 4 + 78 + 4 + 64 + 4 + 60;
 		int x = (this.width - totalW) / 2;
 		this.mrInstallButton = this.addRenderableWidget(
-			Button.builder(Component.literal("Install"), b -> this.quickInstallSelected())
+			Button.builder(Component.literal("Install"), b -> this.quickInstallSelected(false))
 				.bounds(x, btnY, 80, 20).build());
 		this.mrDetailsButton = this.addRenderableWidget(
 			Button.builder(Component.literal("Details..."), b -> this.openSelectedDetails())
@@ -266,14 +273,11 @@ public class ModsScreen extends Screen {
 			Button.builder(CommonComponents.GUI_DONE, b -> this.onClose())
 				.bounds(x + 234, btnY, 60, 20).build());
 
-		if (!this.browseInitialized) {
+		if (!this.browseInitialized || !this.searchQuery.trim().equals(this.lastSearchedQuery)) {
 			this.browseInitialized = true;
 			this.startModrinthSearch(false);
-		} else if (this.browseHadNoRelayError && !ModrinthClient.relayInfo().needsRelaySetup()) {
-			this.browseHadNoRelayError = false;
-			this.startModrinthSearch(false);
 		} else {
-			this.modrinthList.rebuildFromState();
+			this.modrinthList.rebuildFromState(false);
 		}
 		this.updateModrinthButtons();
 	}
@@ -286,19 +290,6 @@ public class ModsScreen extends Screen {
 		this.rebuildWidgets();
 	}
 
-	private void onRouteButtonClicked() {
-		ModrinthClient.RelayInfo ri = ModrinthClient.relayInfo();
-		if (ri.needsRelaySetup() || ri.relayCount <= 0) {
-			this.minecraft.gui.setScreen(new RelaysScreen(this));
-			return;
-		}
-		ModrinthClient.cycleRouteMode();
-		this.updateTabStyles();
-		if (this.activeTab == TAB_MODRINTH) {
-			this.startModrinthSearch(false);
-		}
-	}
-
 	private void updateTabStyles() {
 		int count = WebMods.listMods().size();
 		if (this.installedTabButton != null) {
@@ -309,18 +300,6 @@ public class ModsScreen extends Screen {
 			this.modrinthTabButton.setMessage(Component.literal("Browse Modrinth"));
 			this.modrinthTabButton.active = this.activeTab != TAB_MODRINTH;
 		}
-		if (this.routeButton != null) {
-			this.routeButton.setMessage(routeButtonText());
-		}
-	}
-
-	private static Component routeButtonText() {
-		ModrinthClient.RelayInfo ri = ModrinthClient.relayInfo();
-		String label = ri.routeButtonLabel();
-		if (ri.needsRelaySetup()) {
-			return Component.literal(label).withColor(COLOR_AMBER);
-		}
-		return Component.literal(label);
 	}
 
 	@Override
@@ -332,10 +311,6 @@ public class ModsScreen extends Screen {
 		if (this.activeTab == TAB_INSTALLED) {
 			this.updateButtons();
 		} else {
-			if (this.browseHadNoRelayError && !ModrinthClient.relayInfo().needsRelaySetup()) {
-				this.browseHadNoRelayError = false;
-				this.startModrinthSearch(false);
-			}
 			this.updateModrinthButtons();
 		}
 	}
@@ -360,7 +335,27 @@ public class ModsScreen extends Screen {
 
 	@Override
 	public boolean keyPressed(final KeyEvent event) {
-		if (this.activeTab == TAB_MODRINTH) {
+		if (this.activeTab == TAB_INSTALLED) {
+			if (event.isSelectAll()) {
+				List<WebMods.InstalledMod> all = WebMods.listMods();
+				if (!all.isEmpty()) {
+					if (this.checkedFiles.size() >= all.size()) {
+						this.clearCheckedMods();
+					} else {
+						this.selectAllMods();
+					}
+					return true;
+				}
+			}
+			if (event.key() == 32 && this.modList != null && this.getFocused() == this.modList) {
+				ModList.Entry sel = this.modList.getSelected();
+				if (sel != null && sel.mod != null) {
+					int idx = this.modList.children().indexOf(sel);
+					this.toggleCheckedMod(sel.mod.file, idx);
+					return true;
+				}
+			}
+		} else if (this.activeTab == TAB_MODRINTH) {
 			// Ctrl+F focuses the Modrinth search bar
 			if (event.hasControlDown() && event.key() == 70 && this.searchBox != null) {
 				this.setFocused(this.searchBox);
@@ -394,13 +389,12 @@ public class ModsScreen extends Screen {
 	public void extractRenderState(final GuiGraphicsExtractor graphics, final int mouseX, final int mouseY, final float a) {
 		super.extractRenderState(graphics, mouseX, mouseY, a);
 
-		// Footer status / progress rendering (no extra color lines under tabs)
 		int maxStatusW = Math.max(40, Math.min(this.width - 16, 444));
 		if (this.activeTab == TAB_INSTALLED) {
 			Component st = this.statusText();
 			String raw = st.getString();
 			int color = st.getStyle().getColor() != null ? (0xFF000000 | st.getStyle().getColor().getValue()) : COLOR_MUTED;
-			graphics.centeredText(this.font, fitText(raw, maxStatusW), this.width / 2, this.height - 43, color);
+			graphics.centeredText(this.font, fitText(raw, maxStatusW), this.width / 2, this.height - 64, color);
 		} else {
 			if (this.mrInstalling) {
 				int barW = Math.min(maxStatusW - 24, 300);
@@ -430,8 +424,10 @@ public class ModsScreen extends Screen {
 		if (next.equals(this.searchQuery)) {
 			return;
 		}
-		boolean wasEmpty = this.searchQuery.trim().isEmpty();
-		boolean nowEmpty = next.trim().isEmpty();
+		String prevTrimmed = this.searchQuery.trim();
+		String nextTrimmed = next.trim();
+		boolean wasEmpty = prevTrimmed.isEmpty();
+		boolean nowEmpty = nextTrimmed.isEmpty();
 		this.searchQuery = next;
 		if (this.clearSearchButton != null) {
 			this.clearSearchButton.active = !next.isEmpty();
@@ -453,7 +449,9 @@ public class ModsScreen extends Screen {
 		if (nowEmpty) {
 			this.userPinnedSort = false;
 		}
-		this.searchDebounceTicks = 8;
+		if (!nextTrimmed.equals(prevTrimmed) || !nextTrimmed.equals(this.lastSearchedQuery)) {
+			this.searchDebounceTicks = 6;
+		}
 	}
 
 	private void clearSearch() {
@@ -478,14 +476,6 @@ public class ModsScreen extends Screen {
 		this.startModrinthSearch(false);
 	}
 
-	private void cycleType() {
-		this.typeIdx = (this.typeIdx + 1) % TYPE_KEYS.length;
-		if (this.typeFilterButton != null) {
-			this.typeFilterButton.setMessage(Component.literal(TYPE_LABELS[this.typeIdx]));
-		}
-		this.startModrinthSearch(false);
-	}
-
 	private void cycleSort() {
 		this.sortIdx = (this.sortIdx + 1) % SORT_KEYS.length;
 		this.userPinnedSort = true;
@@ -495,91 +485,99 @@ public class ModsScreen extends Screen {
 		this.startModrinthSearch(false);
 	}
 
-	private void cycleMcVersion() {
-		this.mcIdx = (this.mcIdx + 1) % MC_KEYS.length;
-		if (this.mcFilterButton != null) {
-			this.mcFilterButton.setMessage(Component.literal(MC_LABELS[this.mcIdx]));
-		}
-		this.startModrinthSearch(false);
-	}
-
 	private void startModrinthSearch(final boolean loadMore) {
 		if (loadMore && (this.browseLoading || this.browseLoadingMore || !this.browseHasMore)) {
 			return;
 		}
+		final String q = this.searchQuery.trim();
 		int offset = loadMore ? this.browseHits.size() : 0;
-		int gen = ModrinthClient.nextSearchGeneration();
+		final int gen = ModrinthClient.nextSearchGeneration();
+		this.activeSearchGen = gen;
 		this.searchDebounceTicks = -1;
-		this.browseHadNoRelayError = false;
+		this.browseLoadMoreFailed = false;
 
 		if (loadMore) {
 			this.browseLoadingMore = true;
-			this.browseStatus = "Loading more results...";
+			this.browseStatus = "Loading more mods...";
 			this.browseStatusColor = COLOR_MUTED;
+			if (this.modrinthList != null) {
+				this.modrinthList.rebuildFromState(false);
+			}
 		} else {
+			this.lastSearchedQuery = q;
 			this.browseLoading = true;
 			this.browseLoadingMore = false;
 			this.browseHits.clear();
 			this.browseTotalHits = 0;
 			this.browseHasMore = false;
-			this.browseStatus = "Searching Modrinth...";
+			this.browseStatus = q.isEmpty() ? "Loading Modrinth mods..." : ("Searching Modrinth for \"" + q + "\"...");
 			this.browseStatusColor = COLOR_MUTED;
 			if (this.modrinthList != null) {
-				this.modrinthList.rebuildFromState();
+				this.modrinthList.rebuildFromState(true);
 			}
 		}
 		this.updateModrinthButtons();
 
-		String q = this.searchQuery.trim();
 		String sortKey = SORT_KEYS[this.sortIdx];
 		ModrinthClient.search(
 			gen,
 			q,
-			TYPE_KEYS[this.typeIdx],
-			MC_KEYS[this.mcIdx],
+			"mod",
+			"any",
 			sortKey,
 			offset,
 			PAGE_SIZE,
 			res -> {
+				if (gen != this.activeSearchGen) {
+					return;
+				}
 				this.browseLoading = false;
 				this.browseLoadingMore = false;
+				this.browseLoadMoreFailed = false;
 				if (!loadMore) {
 					this.browseHits.clear();
-				}
-				this.browseHits.addAll(res.hits);
-				this.browseTotalHits = res.totalHits;
-				this.browseHasMore = res.hasMore();
-
-				String via;
-				if ("direct".equals(res.transport) || "Direct".equals(res.relayLabel)) {
-					via = "Direct HTTPS";
-				} else if (res.relayLabel.isEmpty()) {
-					via = "Modrinth";
+					this.browseHits.addAll(res.hits);
 				} else {
-					via = res.relayLabel + ("websocket".equals(res.transport) ? " (WS)" : ("webrtc".equals(res.transport) ? " (RTC)" : ""));
+					Set<String> seen = new HashSet<>(this.browseHits.size() + res.hits.size());
+					for (ModrinthClient.ProjectHit existing : this.browseHits) {
+						seen.add(existing.id);
+					}
+					for (ModrinthClient.ProjectHit incoming : res.hits) {
+						if (seen.add(incoming.id)) {
+							this.browseHits.add(incoming);
+						}
+					}
 				}
+				this.browseTotalHits = res.totalHits;
+				this.browseHasMore = res.hasMore() && (!loadMore || !res.hits.isEmpty());
+
 				if (this.browseHits.isEmpty()) {
-					this.browseStatus = "No results matched (" + MC_LABELS[this.mcIdx] + ") via " + via;
+					this.browseStatus = q.isEmpty() ? "No mods found" : ("No mods matched \"" + q + "\"");
 					this.browseStatusColor = COLOR_AMBER;
 				} else {
 					this.browseStatus = "Showing " + this.browseHits.size() + " of "
-						+ ModrinthClient.formatCount(this.browseTotalHits) + " results via " + via;
+						+ ModrinthClient.formatCount(this.browseTotalHits) + " mods";
 					this.browseStatusColor = COLOR_MUTED;
 				}
 				if (this.modrinthList != null) {
-					this.modrinthList.rebuildFromState();
+					this.modrinthList.rebuildFromState(!loadMore);
 				}
 				this.updateTabStyles();
 				this.updateModrinthButtons();
 			},
 			err -> {
+				if (gen != this.activeSearchGen) {
+					return;
+				}
 				this.browseLoading = false;
 				this.browseLoadingMore = false;
-				this.browseHadNoRelayError = err.contains("No Relay");
+				if (loadMore) {
+					this.browseLoadMoreFailed = true;
+				}
 				this.browseStatus = err;
-				this.browseStatusColor = this.browseHadNoRelayError ? COLOR_AMBER : COLOR_ERROR;
+				this.browseStatusColor = COLOR_ERROR;
 				if (this.modrinthList != null) {
-					this.modrinthList.rebuildFromState();
+					this.modrinthList.rebuildFromState(false);
 				}
 				this.updateTabStyles();
 				this.updateModrinthButtons();
@@ -601,7 +599,7 @@ public class ModsScreen extends Screen {
 		this.minecraft.gui.setScreen(new ModrinthProjectScreen(this, hit));
 	}
 
-	private void quickInstallSelected() {
+	private void quickInstallSelected(final boolean confirmedOutdated) {
 		if (this.mrInstalling) {
 			return;
 		}
@@ -609,10 +607,28 @@ public class ModsScreen extends Screen {
 		if (hit == null) {
 			return;
 		}
+		final String title = hit.title.isEmpty() ? hit.slug : hit.title;
+		final boolean isOutdated = hit.isOutdatedMcVersion();
+		final String targetMc = hit.latestMcVersion();
+		if (!confirmedOutdated && isOutdated) {
+			this.minecraft.gui.setScreen(new ConfirmScreen(
+				accepted -> {
+					this.minecraft.gui.setScreen(this);
+					if (accepted) {
+						this.quickInstallSelected(true);
+					}
+				},
+				Component.literal("Outdated MC Version").withColor(COLOR_AMBER),
+				Component.literal(title + " targets MC " + targetMc
+					+ " instead of 26.3 and may have compatibility issues. Install anyway?"),
+				Component.literal("Install Anyway"),
+				CommonComponents.GUI_CANCEL));
+			return;
+		}
 		this.mrInstalling = true;
 		this.mrProgressLoaded = 0;
 		this.mrProgressTotal = 0;
-		this.mrInstallingTitle = hit.title.isEmpty() ? hit.slug : hit.title;
+		this.mrInstallingTitle = title;
 		this.browseStatus = "Resolving dependencies for " + this.mrInstallingTitle + "...";
 		this.browseStatusColor = COLOR_SKY;
 		this.updateModrinthButtons();
@@ -636,8 +652,13 @@ public class ModsScreen extends Screen {
 				this.mrInstalling = false;
 				this.mrProgressLoaded = 0;
 				this.mrProgressTotal = 0;
-				this.browseStatus = msg;
-				this.browseStatusColor = ok ? COLOR_SUCCESS : COLOR_ERROR;
+				if (ok && isOutdated) {
+					this.browseStatus = msg + " (MC " + targetMc + " - may have issues)";
+					this.browseStatusColor = COLOR_AMBER;
+				} else {
+					this.browseStatus = msg;
+					this.browseStatusColor = ok ? COLOR_SUCCESS : COLOR_ERROR;
+				}
 				this.updateTabStyles();
 				this.updateModrinthButtons();
 			});
@@ -673,6 +694,65 @@ public class ModsScreen extends Screen {
 		return this.modList.getSelected().mod;
 	}
 
+	private void pruneCheckedFiles(final List<WebMods.InstalledMod> all) {
+		if (this.checkedFiles.isEmpty()) {
+			return;
+		}
+		Set<String> valid = new HashSet<>(all.size());
+		for (WebMods.InstalledMod m : all) {
+			valid.add(m.file);
+		}
+		this.checkedFiles.retainAll(valid);
+		if (this.checkedFiles.isEmpty()) {
+			this.lastCheckedIndex = -1;
+		}
+	}
+
+	private void selectAllMods() {
+		this.transientStatus = null;
+		List<WebMods.InstalledMod> all = WebMods.listMods();
+		this.checkedFiles.clear();
+		for (WebMods.InstalledMod m : all) {
+			this.checkedFiles.add(m.file);
+		}
+		this.lastCheckedIndex = all.isEmpty() ? -1 : all.size() - 1;
+		this.updateButtons();
+	}
+
+	private void clearCheckedMods() {
+		this.transientStatus = null;
+		this.checkedFiles.clear();
+		this.lastCheckedIndex = -1;
+		this.updateButtons();
+	}
+
+	private void toggleCheckedMod(final String file, final int index) {
+		this.transientStatus = null;
+		if (!this.checkedFiles.remove(file)) {
+			this.checkedFiles.add(file);
+		}
+		this.lastCheckedIndex = index;
+		this.updateButtons();
+	}
+
+	private void selectModRange(final int fromIdx, final int toIdx) {
+		if (this.modList == null) {
+			return;
+		}
+		List<ModList.Entry> entries = this.modList.children();
+		int lo = Math.max(0, Math.min(fromIdx, toIdx));
+		int hi = Math.min(entries.size() - 1, Math.max(fromIdx, toIdx));
+		this.transientStatus = null;
+		for (int i = lo; i <= hi; i++) {
+			WebMods.InstalledMod m = entries.get(i).mod;
+			if (m != null) {
+				this.checkedFiles.add(m.file);
+			}
+		}
+		this.lastCheckedIndex = toIdx;
+		this.updateButtons();
+	}
+
 	private void onModAdded() {
 		this.transientStatus = WebMods.status();
 		this.refreshInstalled(null);
@@ -693,6 +773,7 @@ public class ModsScreen extends Screen {
 
 	private void onLiveUpdate() {
 		List<WebMods.InstalledMod> all = WebMods.listMods();
+		this.pruneCheckedFiles(all);
 		String nextSig = modListSignature(all);
 		if (all.size() != this.lastModListCount || !nextSig.equals(this.lastModListSignature)) {
 			WebMods.InstalledMod cur = this.selectedMod();
@@ -718,14 +799,69 @@ public class ModsScreen extends Screen {
 		this.updateButtons();
 	}
 
-	private void toggleSelected() {
-		WebMods.InstalledMod mod = this.selectedMod();
-		if (mod == null || !mod.isToggleable()) {
+	private void toggleSingleMod(final WebMods.InstalledMod mod) {
+		if (!mod.isToggleable()) {
 			return;
 		}
 		WebMods.setEnabled(mod.file, !mod.enabled);
 		this.transientStatus = WebMods.status();
 		this.refreshInstalled(mod.file);
+	}
+
+	private void enableTargetMods() {
+		List<WebMods.InstalledMod> all = WebMods.listMods();
+		this.pruneCheckedFiles(all);
+		WebMods.InstalledMod cur = this.selectedMod();
+		String keep = cur != null ? cur.file : null;
+		if (!this.checkedFiles.isEmpty()) {
+			List<String> targets = new ArrayList<>();
+			for (WebMods.InstalledMod m : all) {
+				if (this.checkedFiles.contains(m.file) && m.isToggleable() && !m.enabled) {
+					targets.add(m.file);
+				}
+			}
+			if (targets.isEmpty()) {
+				return;
+			}
+			WebMods.setEnabledBatch(targets, true);
+			this.transientStatus = WebMods.status();
+			this.refreshInstalled(keep);
+			return;
+		}
+		if (cur == null || !cur.isToggleable() || cur.enabled) {
+			return;
+		}
+		WebMods.setEnabled(cur.file, true);
+		this.transientStatus = WebMods.status();
+		this.refreshInstalled(cur.file);
+	}
+
+	private void disableTargetMods() {
+		List<WebMods.InstalledMod> all = WebMods.listMods();
+		this.pruneCheckedFiles(all);
+		WebMods.InstalledMod cur = this.selectedMod();
+		String keep = cur != null ? cur.file : null;
+		if (!this.checkedFiles.isEmpty()) {
+			List<String> targets = new ArrayList<>();
+			for (WebMods.InstalledMod m : all) {
+				if (this.checkedFiles.contains(m.file) && m.isToggleable() && m.enabled) {
+					targets.add(m.file);
+				}
+			}
+			if (targets.isEmpty()) {
+				return;
+			}
+			WebMods.setEnabledBatch(targets, false);
+			this.transientStatus = WebMods.status();
+			this.refreshInstalled(keep);
+			return;
+		}
+		if (cur == null || !cur.isToggleable() || !cur.enabled) {
+			return;
+		}
+		WebMods.setEnabled(cur.file, false);
+		this.transientStatus = WebMods.status();
+		this.refreshInstalled(cur.file);
 	}
 
 	private void onActionButton() {
@@ -772,7 +908,18 @@ public class ModsScreen extends Screen {
 		this.refreshInstalled(mod.file);
 	}
 
-	private void removeSelected() {
+	private void removeTargetMods() {
+		List<WebMods.InstalledMod> all = WebMods.listMods();
+		this.pruneCheckedFiles(all);
+		if (!this.checkedFiles.isEmpty()) {
+			List<String> targets = new ArrayList<>(this.checkedFiles);
+			this.checkedFiles.clear();
+			this.lastCheckedIndex = -1;
+			WebMods.removeBatch(targets);
+			this.transientStatus = WebMods.status();
+			this.refreshInstalled(null);
+			return;
+		}
 		WebMods.InstalledMod mod = this.selectedMod();
 		if (mod == null) {
 			return;
@@ -783,16 +930,58 @@ public class ModsScreen extends Screen {
 	}
 
 	private void updateButtons() {
+		List<WebMods.InstalledMod> all = WebMods.listMods();
+		this.pruneCheckedFiles(all);
 		WebMods.InstalledMod mod = this.selectedMod();
-		if (this.toggleButton != null) {
-			if (mod != null && mod.isToggleable()) {
-				this.toggleButton.setMessage(Component.literal(mod.enabled ? "Disable" : "Enable"));
-				this.toggleButton.active = true;
-			} else {
-				this.toggleButton.setMessage(Component.literal("Enable"));
-				this.toggleButton.active = false;
+		int checkedCount = this.checkedFiles.size();
+
+		if (this.selectAllButton != null) {
+			this.selectAllButton.active = !all.isEmpty() && checkedCount < all.size();
+		}
+		if (this.clearSelectButton != null) {
+			this.clearSelectButton.active = checkedCount > 0;
+		}
+
+		if (checkedCount > 0) {
+			int canEnable = 0;
+			int canDisable = 0;
+			for (WebMods.InstalledMod m : all) {
+				if (!this.checkedFiles.contains(m.file) || !m.isToggleable()) {
+					continue;
+				}
+				if (m.enabled) {
+					canDisable++;
+				} else {
+					canEnable++;
+				}
+			}
+			if (this.enableButton != null) {
+				this.enableButton.setMessage(Component.literal(canEnable > 0 ? ("Enable (" + canEnable + ")") : "Enable"));
+				this.enableButton.active = canEnable > 0;
+			}
+			if (this.disableButton != null) {
+				this.disableButton.setMessage(Component.literal(canDisable > 0 ? ("Disable (" + canDisable + ")") : "Disable"));
+				this.disableButton.active = canDisable > 0;
+			}
+			if (this.removeButton != null) {
+				this.removeButton.setMessage(Component.literal("Remove (" + checkedCount + ")"));
+				this.removeButton.active = true;
+			}
+		} else {
+			if (this.enableButton != null) {
+				this.enableButton.setMessage(Component.literal("Enable"));
+				this.enableButton.active = mod != null && mod.isToggleable() && !mod.enabled;
+			}
+			if (this.disableButton != null) {
+				this.disableButton.setMessage(Component.literal("Disable"));
+				this.disableButton.active = mod != null && mod.isToggleable() && mod.enabled;
+			}
+			if (this.removeButton != null) {
+				this.removeButton.setMessage(Component.literal("Remove"));
+				this.removeButton.active = mod != null;
 			}
 		}
+
 		if (this.actionButton != null) {
 			if (WebMods.buildReadyForReload() || WebMods.profileNeedsReload()) {
 				boolean inWorld = this.minecraft != null && this.minecraft.level != null;
@@ -824,9 +1013,6 @@ public class ModsScreen extends Screen {
 				this.actionButton.active = false;
 			}
 		}
-		if (this.removeButton != null) {
-			this.removeButton.active = mod != null;
-		}
 	}
 
 	private Component statusText() {
@@ -845,6 +1031,11 @@ public class ModsScreen extends Screen {
 		}
 		if (this.transientStatus != null && !this.transientStatus.isEmpty()) {
 			return Component.literal(this.transientStatus).withColor(COLOR_MUTED);
+		}
+		if (!this.checkedFiles.isEmpty()) {
+			int n = this.checkedFiles.size();
+			return Component.literal(n + (n == 1 ? " mod selected" : " mods selected")
+				+ " - use Enable, Disable, or Remove above (Shift+Click for range)").withColor(COLOR_AMBER);
 		}
 		WebMods.InstalledMod mod = this.selectedMod();
 		if (mod != null) {
@@ -958,6 +1149,49 @@ public class ModsScreen extends Screen {
 		return COLOR_AMBER;
 	}
 
+	private static String categorySummary(final ModrinthClient.ProjectHit hit) {
+		StringBuilder sb = new StringBuilder();
+		int added = 0;
+		for (String cat : hit.categories) {
+			if ("fabric".equalsIgnoreCase(cat) || "quilt".equalsIgnoreCase(cat)
+					|| "forge".equalsIgnoreCase(cat) || "neoforge".equalsIgnoreCase(cat)
+					|| "iris".equalsIgnoreCase(cat) || "optifine".equalsIgnoreCase(cat)) {
+				continue;
+			}
+			if (added > 0) {
+				sb.append(" · ");
+			}
+			sb.append(capitalizeWord(cat));
+			if (++added >= 2) {
+				break;
+			}
+		}
+		return sb.toString();
+	}
+
+	private static String capitalizeWord(final String s) {
+		if (s == null || s.isEmpty()) {
+			return "";
+		}
+		return Character.toUpperCase(s.charAt(0)) + s.substring(1).toLowerCase(Locale.ROOT);
+	}
+
+	private static void drawCheckbox(final GuiGraphicsExtractor graphics, final int x, final int y, final boolean checked, final boolean hovered) {
+		int size = 12;
+		graphics.fill(x, y, x + size, y + size, checked ? 0xFF2E2614 : 0xFF181818);
+		graphics.outline(x, y, size, size, checked ? COLOR_AMBER : (hovered ? COLOR_WHITE : 0xFF7A7A7A));
+		if (checked) {
+			graphics.fill(x + 2, y + 6, x + 3, y + 8, COLOR_AMBER);
+			graphics.fill(x + 3, y + 7, x + 4, y + 9, COLOR_AMBER);
+			graphics.fill(x + 4, y + 8, x + 5, y + 10, COLOR_AMBER);
+			graphics.fill(x + 5, y + 7, x + 6, y + 9, COLOR_AMBER);
+			graphics.fill(x + 6, y + 6, x + 7, y + 8, COLOR_AMBER);
+			graphics.fill(x + 7, y + 5, x + 8, y + 7, COLOR_AMBER);
+			graphics.fill(x + 8, y + 4, x + 9, y + 6, COLOR_AMBER);
+			graphics.fill(x + 9, y + 3, x + 10, y + 5, COLOR_AMBER);
+		}
+	}
+
 	private String fitText(final String text, final int maxWidth) {
 		if (text == null || text.isEmpty() || maxWidth <= 0) {
 			return "";
@@ -985,26 +1219,26 @@ public class ModsScreen extends Screen {
 			super(minecraft, width, height, y, 42);
 		}
 
-		void rebuildFromState() {
+		void rebuildFromState(final boolean resetScroll) {
 			ModrinthClient.ProjectHit prev = ModsScreen.this.selectedHit();
 			String prevId = prev == null ? null : prev.id;
-			double prevScroll = this.scrollAmount();
+			double prevScroll = resetScroll ? 0.0 : this.scrollAmount();
 			this.clearEntries();
 
 			if (ModsScreen.this.browseLoading && ModsScreen.this.browseHits.isEmpty()) {
-				this.addEntry(new Entry(null, "Loading Modrinth catalog...", COLOR_MUTED, false));
+				String loadingMsg = ModsScreen.this.browseStatus.isEmpty() ? "Loading Modrinth mods..." : ModsScreen.this.browseStatus;
+				this.addEntry(new Entry(null, loadingMsg, COLOR_MUTED, false));
 				this.setSelected(null);
+				this.setScrollAmount(0.0);
 				return;
 			}
 			if (ModsScreen.this.browseHits.isEmpty()) {
-				if (ModsScreen.this.browseHadNoRelayError) {
-					this.addEntry(new Entry(null, "Relay-only mode needs a relay - click 'Add Relay...' above or switch to Direct", COLOR_AMBER, false));
-				} else if (!ModsScreen.this.browseStatus.isEmpty()) {
-					this.addEntry(new Entry(null, ModsScreen.this.browseStatus, ModsScreen.this.browseStatusColor, false));
-				} else {
-					this.addEntry(new Entry(null, "No projects found. Try another search term or MC version filter.", COLOR_MUTED, false));
-				}
+				String emptyMsg = !ModsScreen.this.browseStatus.isEmpty()
+					? ModsScreen.this.browseStatus
+					: "No mods found. Try another search term.";
+				this.addEntry(new Entry(null, emptyMsg, ModsScreen.this.browseStatusColor, false));
 				this.setSelected(null);
+				this.setScrollAmount(0.0);
 				return;
 			}
 
@@ -1018,15 +1252,28 @@ public class ModsScreen extends Screen {
 			}
 			if (ModsScreen.this.browseHasMore) {
 				String moreLabel = ModsScreen.this.browseLoadingMore
-					? "Loading more results..."
-					: ("Load More Results (" + ModsScreen.this.browseHits.size() + " / "
+					? "Loading more mods..."
+					: ("Load More Mods (" + ModsScreen.this.browseHits.size() + " / "
 						+ ModrinthClient.formatCount(ModsScreen.this.browseTotalHits) + ")");
 				this.addEntry(new Entry(null, moreLabel, COLOR_SKY, true));
 			}
 			this.setSelected(pick != null ? pick : this.children().get(0));
-			if (prevScroll > 0.0) {
-				this.setScrollAmount(prevScroll);
+			this.setScrollAmount(prevScroll);
+		}
+
+		@Override
+		public boolean mouseScrolled(final double mouseX, final double mouseY, final double scrollX, final double scrollY) {
+			boolean handled = super.mouseScrolled(mouseX, mouseY, scrollX, scrollY);
+			if (scrollY < 0.0 && ModsScreen.this.browseHasMore
+					&& !ModsScreen.this.browseLoading
+					&& !ModsScreen.this.browseLoadingMore
+					&& !ModsScreen.this.browseLoadMoreFailed) {
+				int maxScroll = this.maxScrollAmount();
+				if (maxScroll > 0 && this.scrollAmount() >= maxScroll - 28.0) {
+					ModsScreen.this.startModrinthSearch(true);
+				}
 			}
+			return handled;
 		}
 
 		@Override
@@ -1121,12 +1368,14 @@ public class ModsScreen extends Screen {
 						rx -= 4;
 					}
 				}
-				String typeBadge = ModsScreen.this.fitText(this.hit.typeBadge(), Math.max(0, rx - tx));
-				int tbw = ModsScreen.this.font.width(typeBadge);
-				if (tbw > 0 && rx - tbw >= tx) {
-					rx -= tbw;
-					graphics.text(ModsScreen.this.font, typeBadge, rx, y + 3, this.hit.typeBadgeColor());
-					rx -= 5;
+				if (this.hit.supports263()) {
+					String compat = ModsScreen.this.fitText("[26.3]", Math.max(0, rx - tx));
+					int cw = ModsScreen.this.font.width(compat);
+					if (cw > 0 && rx - cw >= tx) {
+						rx -= cw;
+						graphics.text(ModsScreen.this.font, compat, rx, y + 3, COLOR_SUCCESS);
+						rx -= 5;
+					}
 				}
 
 				String dlStr = this.hit.formattedDownloads() + " DL";
@@ -1155,9 +1404,25 @@ public class ModsScreen extends Screen {
 				String desc = this.hit.description.replace('\r', ' ').replace('\n', ' ').trim();
 				graphics.text(ModsScreen.this.font, ModsScreen.this.fitText(desc, textW), tx, y + 15, COLOR_LIGHT);
 
-				String meta = this.hit.metaSummary();
-				if (!meta.isEmpty()) {
-					graphics.text(ModsScreen.this.font, ModsScreen.this.fitText(meta, textW), tx, y + 27, COLOR_DIM);
+				if (this.hit.isOutdatedMcVersion()) {
+					String warn = ModsScreen.this.fitText(this.hit.outdatedWarningBadge(), textW);
+					int warnW = ModsScreen.this.font.width(warn);
+					if (warnW > 0) {
+						graphics.fill(tx - 1, y + 26, Math.min(rightEdge, tx + warnW + 1), y + 36, 0x30F5C156);
+						graphics.text(ModsScreen.this.font, warn, tx, y + 27, COLOR_AMBER);
+					}
+					int remW = textW - warnW - 6;
+					if (remW > 36) {
+						String cats = categorySummary(this.hit);
+						if (!cats.isEmpty()) {
+							graphics.text(ModsScreen.this.font, ModsScreen.this.fitText("· " + cats, remW), tx + warnW + 5, y + 27, COLOR_DIM);
+						}
+					}
+				} else {
+					String meta = this.hit.metaSummary();
+					if (!meta.isEmpty()) {
+						graphics.text(ModsScreen.this.font, ModsScreen.this.fitText(meta, textW), tx, y + 27, COLOR_DIM);
+					}
 				}
 			}
 
@@ -1182,7 +1447,7 @@ public class ModsScreen extends Screen {
 				if (this.hit == null) {
 					return Component.literal(this.message == null ? "" : this.message);
 				}
-				return Component.translatable("narrator.select", Component.literal(this.hit.title + " " + this.hit.typeBadge()));
+				return Component.translatable("narrator.select", Component.literal(this.hit.title));
 			}
 		}
 	}
@@ -1194,8 +1459,10 @@ public class ModsScreen extends Screen {
 		}
 
 		void reload(final @Nullable String selectFile) {
+			double prevScroll = this.scrollAmount();
 			this.clearEntries();
 			List<WebMods.InstalledMod> all = WebMods.listMods();
+			ModsScreen.this.pruneCheckedFiles(all);
 			ModsScreen.this.lastModListCount = all.size();
 			ModsScreen.this.lastModListSignature = modListSignature(all);
 			if (all.isEmpty()) {
@@ -1212,6 +1479,9 @@ public class ModsScreen extends Screen {
 				}
 			}
 			this.setSelected(pick != null ? pick : this.children().get(0));
+			if (prevScroll > 0.0) {
+				this.setScrollAmount(prevScroll);
+			}
 		}
 
 		@Override
@@ -1238,15 +1508,16 @@ public class ModsScreen extends Screen {
 				int x = this.getContentX();
 				int y = this.getContentY();
 				int w = this.getContentWidth();
-				int contentLeft = x + 2;
+				int h = this.getContentHeight();
 				int contentRight = Math.min(x + w - 4, ModsScreen.this.width - 14);
-				int availW = Math.max(0, contentRight - contentLeft);
-				if (availW <= 0) {
-					return;
-				}
 
 				if (this.mod == null) {
-					int centerX = contentLeft + availW / 2;
+					int emptyLeft = x + 2;
+					int availW = Math.max(0, contentRight - emptyLeft);
+					if (availW <= 0) {
+						return;
+					}
+					int centerX = emptyLeft + availW / 2;
 					if (ModsScreen.this.font.width(EMPTY_HINT) <= availW) {
 						graphics.centeredText(
 							ModsScreen.this.font,
@@ -1268,6 +1539,22 @@ public class ModsScreen extends Screen {
 							y + 14,
 							COLOR_MUTED);
 					}
+					return;
+				}
+
+				boolean checked = ModsScreen.this.checkedFiles.contains(this.mod.file);
+				if (checked) {
+					graphics.fill(x, y, Math.min(x + w, ModsScreen.this.width - 10), y + h, 0x26F5C156);
+				}
+
+				int boxX = x + 4;
+				int boxY = y + Math.max(2, (h - 12) / 2);
+				boolean boxHover = hovered && mouseX >= x && mouseX <= boxX + 17;
+				drawCheckbox(graphics, boxX, boxY, checked, boxHover);
+
+				int contentLeft = boxX + 18;
+				int availW = Math.max(0, contentRight - contentLeft);
+				if (availW <= 0) {
 					return;
 				}
 
@@ -1342,9 +1629,22 @@ public class ModsScreen extends Screen {
 				if (this.mod == null) {
 					return false;
 				}
+				int myIdx = ModList.this.children().indexOf(this);
+				if (event.hasShiftDown() && ModsScreen.this.lastCheckedIndex >= 0 && myIdx >= 0) {
+					ModList.this.setSelected(this);
+					ModsScreen.this.selectModRange(ModsScreen.this.lastCheckedIndex, myIdx);
+					return true;
+				}
+				int hitRight = this.getContentX() + 21;
+				if ((event.x() >= this.getContentX() && event.x() <= hitRight) || event.hasControlDown()) {
+					ModList.this.setSelected(this);
+					ModsScreen.this.toggleCheckedMod(this.mod.file, myIdx);
+					return true;
+				}
 				ModList.this.setSelected(this);
+				ModsScreen.this.lastCheckedIndex = myIdx;
 				if (doubleClick && this.mod.isToggleable()) {
-					ModsScreen.this.toggleSelected();
+					ModsScreen.this.toggleSingleMod(this.mod);
 				}
 				return super.mouseClicked(event, doubleClick);
 			}

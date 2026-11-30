@@ -309,7 +309,7 @@ public final class WebWorkerServer extends MinecraftServer {
 		PackRepository packRepository = ServerPacksSource.createPackRepository(access);
 		WorldStem stem;
 		try {
-			stem = spec.create ? createStem(spec, packRepository) : openStem(access, packRepository);
+			stem = spec.create ? createStem(access, spec, packRepository) : openStem(access, packRepository);
 		} catch (Exception e) {
 			access.safeClose();
 			throw e;
@@ -685,8 +685,10 @@ public final class WebWorkerServer extends MinecraftServer {
 		}
 	}
 
-	private static WorldStem createStem(final WebLifecycleMsg.OpenSpec spec, final PackRepository packRepository)
-			throws Exception {
+	private static WorldStem createStem(
+			final LevelStorageSource.LevelStorageAccess access,
+			final WebLifecycleMsg.OpenSpec spec,
+			final PackRepository packRepository) throws Exception {
 		WorldDataConfiguration dataConfiguration = dataConfigurationOf(spec);
 		LevelSettings settings = new LevelSettings(
 			spec.levelName,
@@ -702,7 +704,8 @@ public final class WebWorkerServer extends MinecraftServer {
 			System.out.println("[26.3-server] using fixed seed " + seed);
 		}
 		WorldOptions options = new WorldOptions(seed, spec.generateStructures, spec.bonusChest);
-		return load(
+		return loadWithModPackRecovery(
+			access,
 			new WorldLoader.PackConfig(packRepository, dataConfiguration, false, false),
 			context -> {
 				WorldDimensions dimensions = dimensionsFor(spec.preset, context.datapackWorldRegistries());
@@ -715,7 +718,8 @@ public final class WebWorkerServer extends MinecraftServer {
 					),
 					complete.dimensionsRegistryAccess()
 				);
-			}
+			},
+			true
 		);
 	}
 
@@ -743,7 +747,8 @@ public final class WebWorkerServer extends MinecraftServer {
 	private static WorldStem openStem(final LevelStorageSource.LevelStorageAccess access, final PackRepository packRepository)
 			throws Exception {
 		Dynamic<?> levelDataTag = access.getUnfixedDataTag(false);
-		return load(
+		return loadWithModPackRecovery(
+			access,
 			LevelStorageSource.getPackConfig(levelDataTag, packRepository, false),
 			context -> {
 				Registry<LevelStem> datapackDimensions = context.datapackDimensions().lookupOrThrow(Registries.LEVEL_STEM);
@@ -751,8 +756,151 @@ public final class WebWorkerServer extends MinecraftServer {
 					access, levelDataTag, context.dataConfiguration(), datapackDimensions, context.datapackWorldRegistries()
 				);
 				return new WorldLoader.DataLoadOutput<>(data.worldDataAndGenSettings(), data.dimensions().dimensionsRegistryAccess());
-			}
+			},
+			false
 		);
+	}
+
+	private static boolean isAutoModDataPackId(final String packId) {
+		return packId != null && packId.startsWith("file/mod_") && packId.endsWith("_data.zip");
+	}
+
+	private static String collectErrorDiagnostic(final Throwable root) {
+		StringBuilder sb = new StringBuilder();
+		java.util.Set<Throwable> seen = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+		Throwable cur = root;
+		while (cur != null && seen.add(cur)) {
+			if (sb.length() > 0) {
+				sb.append('\n');
+			}
+			sb.append(cur.toString());
+			if (cur instanceof net.minecraft.ReportedException re && re.getReport() != null) {
+				try {
+					sb.append('\n').append(re.getReport().getFriendlyReport(net.minecraft.ReportType.CRASH));
+				} catch (Throwable ignored) {
+				}
+			}
+			cur = cur.getCause();
+		}
+		return sb.toString();
+	}
+
+	private static java.util.Set<String> packDataNamespaces(final PackRepository repo, final String packId) {
+		java.util.Set<String> out = new java.util.LinkedHashSet<>();
+		try {
+			net.minecraft.server.packs.repository.Pack pack = repo.getPack(packId);
+			if (pack != null) {
+				try (java.util.stream.Stream<net.minecraft.server.packs.PackResources> stream = pack.open()) {
+					stream.forEach(res -> {
+						try (res) {
+							for (String ns : res.getNamespaces(net.minecraft.server.packs.PackType.SERVER_DATA)) {
+								if (!"minecraft".equals(ns) && !"c".equals(ns)) {
+									out.add(ns);
+								}
+							}
+						} catch (Throwable ignored) {
+						}
+					});
+				}
+			}
+		} catch (Throwable ignored) {
+		}
+		return out;
+	}
+
+	private static WorldLoader.PackConfig withoutModPacks(
+			final WorldLoader.PackConfig base, final java.util.Set<String> dropPackIds) {
+		WorldDataConfiguration cfg = base.initialDataConfig();
+		List<String> enabled = new java.util.ArrayList<>();
+		List<String> disabled = new java.util.ArrayList<>(cfg.dataPacks().getDisabled());
+		for (String id : cfg.dataPacks().getEnabled()) {
+			if (dropPackIds.contains(id)) {
+				if (!disabled.contains(id)) {
+					disabled.add(id);
+				}
+			} else {
+				enabled.add(id);
+			}
+		}
+		if (enabled.isEmpty()) {
+			enabled.add("vanilla");
+		}
+		WorldDataConfiguration nextCfg = new WorldDataConfiguration(
+			new net.minecraft.world.level.DataPackConfig(List.copyOf(enabled), List.copyOf(disabled)),
+			cfg.enabledFeatures());
+		return new WorldLoader.PackConfig(base.packRepository(), nextCfg, base.safeMode(), base.initMode());
+	}
+
+	private static void deleteIsolatedModPackFiles(
+			final LevelStorageSource.LevelStorageAccess access, final java.util.Collection<String> droppedIds) {
+		if (access == null || droppedIds.isEmpty()) {
+			return;
+		}
+		try {
+			String dir = access.getLevelPath(net.minecraft.world.level.storage.LevelResource.DATAPACK_DIR)
+				.toAbsolutePath().normalize().toString();
+			for (String id : droppedIds) {
+				if (id.startsWith("file/")) {
+					String fn = id.substring("file/".length());
+					if (WebLifecycleMsg.safePackName(fn)) {
+						new File(dir + "/" + fn).delete();
+					}
+				}
+			}
+		} catch (Throwable ignored) {
+		}
+	}
+
+	private static WorldStem loadWithModPackRecovery(
+			final LevelStorageSource.LevelStorageAccess access,
+			final WorldLoader.PackConfig packConfig,
+			final WorldLoader.WorldDataSupplier<LevelDataAndDimensions.WorldDataAndGenSettings> supplier,
+			final boolean removeFailedFiles) throws Exception {
+		try {
+			return load(packConfig, supplier);
+		} catch (Exception firstErr) {
+			List<String> enabledModPacks = new java.util.ArrayList<>();
+			for (String id : packConfig.initialDataConfig().dataPacks().getEnabled()) {
+				if (isAutoModDataPackId(id)) {
+					enabledModPacks.add(id);
+				}
+			}
+			if (enabledModPacks.isEmpty()) {
+				throw firstErr;
+			}
+
+			String diag = collectErrorDiagnostic(firstErr);
+			java.util.Set<String> implicated = new java.util.LinkedHashSet<>();
+			for (String packId : enabledModPacks) {
+				for (String ns : packDataNamespaces(packConfig.packRepository(), packId)) {
+					if (diag.contains(ns + ":") || diag.contains("/" + ns + "/")) {
+						implicated.add(packId);
+						break;
+					}
+				}
+			}
+
+			if (!implicated.isEmpty() && implicated.size() < enabledModPacks.size()) {
+				System.out.println("[26.3-server] isolating incompatible mod data pack(s) after registry error: " + implicated);
+				try {
+					WorldStem recovered = load(withoutModPacks(packConfig, implicated), supplier);
+					if (removeFailedFiles) {
+						deleteIsolatedModPackFiles(access, implicated);
+					}
+					return recovered;
+				} catch (Exception secondErr) {
+					System.out.println("[26.3-server] partial mod data pack recovery failed (" + secondErr + "); isolating remaining mod data packs");
+				}
+			}
+
+			java.util.Set<String> allModPacks = new java.util.LinkedHashSet<>(enabledModPacks);
+			System.out.println("[26.3-server] skipping incompatible auto-attached mod data pack(s) after registry error: " + allModPacks);
+			WorldStem recovered = load(withoutModPacks(packConfig, allModPacks), supplier);
+			if (removeFailedFiles) {
+				deleteIsolatedModPackFiles(access, allModPacks);
+			}
+			return recovered;
+		}
 	}
 
 	private static final java.util.ArrayDeque<Runnable> prewarmQueue = new java.util.ArrayDeque<>();

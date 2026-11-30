@@ -592,26 +592,20 @@
 
 	function getRouteMode() {
 		var r = lsGet(KEY_ROUTE);
-		if (r === "direct" || r === "auto") { return r; }
-		if (r === "relay") {
-			return orderedRelays().length > 0 ? "relay" : "auto";
-		}
+		if (r === "direct") { return "direct"; }
 		return "auto";
 	}
 
 	function setRouteMode(mode) {
-		var m = (mode === "direct" || (mode === "relay" && orderedRelays().length > 0)) ? mode : "auto";
+		var m = mode === "direct" ? "direct" : "auto";
 		lsSet(KEY_ROUTE, m);
 		relayCooldownUntil = 0;
+		directCooldownUntil = 0;
 		return m;
 	}
 
 	function cycleRouteMode() {
-		var cur = getRouteMode();
-		if (orderedRelays().length === 0) {
-			return setRouteMode("auto");
-		}
-		return setRouteMode(cur === "auto" ? "direct" : (cur === "direct" ? "relay" : "auto"));
+		return setRouteMode("auto");
 	}
 
 	function normalizeRelay(url) {
@@ -1035,6 +1029,7 @@
 	var overrideTestRelayUrl = null;
 	var deadRelays = Object.create(null);
 	var relayCooldownUntil = 0;
+	var directCooldownUntil = 0;
 
 	function getCarrier() {
 		if (overrideTestRelayUrl) {
@@ -2330,36 +2325,61 @@
 		return false;
 	}
 
+	function shouldFallbackFromDirect(res) {
+		if (!res) { return true; }
+		var st = res.status | 0;
+		return st === 0 || st === 403 || st === 429 || st >= 500;
+	}
+
 	function relayHttpGet(urlStr, opts, redirectsLeft) {
 		if (!isAllowedUrl(urlStr)) {
 			return Promise.reject(new Error("Blocked non-Modrinth host: " + urlStr));
 		}
-		var mode = overrideTestRelayUrl ? "relay" : getRouteMode();
+		if (overrideTestRelayUrl) {
+			return relayOnlyHttpGet(urlStr, opts, redirectsLeft);
+		}
+		var mode = getRouteMode();
 		if (mode === "direct") {
 			return directHttpGet(urlStr, opts);
 		}
-		if (mode === "relay") {
-			return relayOnlyHttpGet(urlStr, opts, redirectsLeft).catch(function (relayErr) {
-				if (overrideTestRelayUrl) { throw relayErr; }
-				return directHttpGet(urlStr, opts).catch(function () { throw relayErr; });
-			});
-		}
-		// Auto mode: use Relay only when configured & reachable, otherwise immediately use Direct HTTPS (user's normal IP).
+		// Auto mode: ALWAYS prefer Direct HTTPS first; automatically fall back to a working relay only if Direct fails.
+		var now = Date.now();
 		var hasRelays = hasReachableRelay();
-		if (!hasRelays || (relayCooldownUntil > Date.now())) {
-			return directHttpGet(urlStr, opts).catch(function (directErr) {
-				if (orderedRelays().length > 0) {
-					relayCooldownUntil = 0;
-					return relayOnlyHttpGet(urlStr, opts, redirectsLeft);
-				}
-				throw directErr;
+		if (hasRelays && directCooldownUntil > now && relayCooldownUntil <= now) {
+			return relayOnlyHttpGet(urlStr, opts, redirectsLeft).catch(function (relayErr) {
+				relayCooldownUntil = Date.now() + 45000;
+				directCooldownUntil = 0;
+				return directHttpGet(urlStr, opts).catch(function () {
+					throw relayErr;
+				});
 			});
 		}
-		return relayOnlyHttpGet(urlStr, opts, redirectsLeft).catch(function (relayErr) {
-			relayCooldownUntil = Date.now() + 45000;
-			return directHttpGet(urlStr, opts).catch(function () {
-				throw relayErr;
-			});
+		return directHttpGet(urlStr, opts).then(function (res) {
+			if (shouldFallbackFromDirect(res) && orderedRelays().length > 0 && relayCooldownUntil <= Date.now()) {
+				return relayOnlyHttpGet(urlStr, opts, redirectsLeft).then(function (relayRes) {
+					if (relayRes && relayRes.status >= 200 && relayRes.status < 400) {
+						directCooldownUntil = Date.now() + 60000;
+						return relayRes;
+					}
+					return res;
+				}, function () {
+					relayCooldownUntil = Date.now() + 45000;
+					return res;
+				});
+			}
+			directCooldownUntil = 0;
+			return res;
+		}, function (directErr) {
+			if (orderedRelays().length > 0 && relayCooldownUntil <= Date.now()) {
+				return relayOnlyHttpGet(urlStr, opts, redirectsLeft).then(function (relayRes) {
+					directCooldownUntil = Date.now() + 60000;
+					return relayRes;
+				}, function () {
+					relayCooldownUntil = Date.now() + 45000;
+					throw directErr;
+				});
+			}
+			throw directErr;
 		});
 	}
 
@@ -2393,28 +2413,15 @@
 	function getRelayStatus() {
 		var mode = overrideTestRelayUrl ? "relay" : getRouteMode();
 		var list = orderedRelays();
-		if (mode === "direct") {
-			return { ready: true, relayCount: list.length, relayLabel: "Direct", transport: "direct", routeMode: mode };
-		}
-		if (!list.length) {
-			if (mode === "relay") {
-				return { ready: false, relayCount: 0, relayLabel: "", transport: "", routeMode: mode };
-			}
-			return { ready: true, relayCount: 0, relayLabel: "Direct", transport: "direct", routeMode: mode };
-		}
-		if (mode === "auto" && lastRelayInfo.transport === "direct" && relayCooldownUntil > Date.now()) {
+		if (mode === "direct" || !list.length || directCooldownUntil <= Date.now()) {
 			return { ready: true, relayCount: list.length, relayLabel: "Direct", transport: "direct", routeMode: mode };
 		}
 		var top = list[0];
-		var net = getNetApi();
-		var st = net && typeof net.s === "function" ? String(net.s(top.url) || "") : "";
-		var transport = (activeCarrier && !activeCarrier.closed && activeCarrier.readyState === 1)
-			? activeCarrier.kind : (lastRelayInfo.transport || "");
 		return {
-			ready: mode === "auto" ? true : (st !== "fail"),
+			ready: true,
 			relayCount: list.length,
 			relayLabel: (activeCarrier && !activeCarrier.closed ? activeCarrier.relayLabel : top.label),
-			transport: transport,
+			transport: "relay",
 			routeMode: mode
 		};
 	}
@@ -2473,6 +2480,9 @@
 			}
 			var parsed = JSON.parse(utf8ToStr(res.body));
 			var hits = Array.isArray(parsed.hits) ? parsed.hits.map(function (h) {
+				var allVers = Array.isArray(h.versions) ? h.versions : [];
+				var has263 = allVers.indexOf("26.3") >= 0;
+				var latestGv = allVers.length ? String(allVers[allVers.length - 1] || "") : "";
 				return {
 					id: String(h.project_id || ""),
 					slug: String(h.slug || ""),
@@ -2484,11 +2494,13 @@
 					downloads: Number(h.downloads || 0),
 					follows: Number(h.follows || 0),
 					latestVersion: String(h.latest_version || ""),
+					latestGameVersion: latestGv,
+					supports263: has263,
 					clientSide: String(h.client_side || ""),
 					serverSide: String(h.server_side || ""),
 					categories: Array.isArray(h.categories) ? h.categories.slice(0, 6) : [],
 					displayCategories: Array.isArray(h.display_categories) ? h.display_categories.slice(0, 6) : [],
-					versions: Array.isArray(h.versions) ? h.versions.slice(-4) : []
+					versions: allVers.slice(-4)
 				};
 			}) : [];
 			var out = {
@@ -2650,15 +2662,26 @@
 			}
 			return false;
 		}
-		var passes = [
-			function (v) { return v.versionType === "release" && hasOverlap(v); },
-			function (v) { return hasOverlap(v); },
-			function (v) { return v.versionType === "release" && hasExact263(v); },
-			function (v) { return hasExact263(v); },
-			function (v) { return v.versionType === "release" && has26x(v); },
-			function (v) { return has26x(v); },
-			function (v) { return v.versionType === "release"; }
-		];
+		var parentHas263 = !!parentSet["26.3"];
+		var passes = parentHas263
+			? [
+				function (v) { return v.versionType === "release" && hasExact263(v); },
+				function (v) { return hasExact263(v); },
+				function (v) { return v.versionType === "release" && hasOverlap(v); },
+				function (v) { return hasOverlap(v); },
+				function (v) { return v.versionType === "release" && has26x(v); },
+				function (v) { return has26x(v); },
+				function (v) { return v.versionType === "release"; }
+			]
+			: [
+				function (v) { return v.versionType === "release" && hasOverlap(v); },
+				function (v) { return hasOverlap(v); },
+				function (v) { return v.versionType === "release" && hasExact263(v); },
+				function (v) { return hasExact263(v); },
+				function (v) { return v.versionType === "release" && has26x(v); },
+				function (v) { return has26x(v); },
+				function (v) { return v.versionType === "release"; }
+			];
 		for (var p = 0; p < passes.length; p++) {
 			for (var vi = 0; vi < versions.length; vi++) {
 				if (passes[p](versions[vi])) { return versions[vi]; }
@@ -2691,7 +2714,7 @@
 		}
 
 		var MAX_DEPTH = 3;
-		var MAX_DEPS = 8;
+		var MAX_DEPS = 12;
 		var visitedProjects = Object.create(null);
 		var resolvedProjIds = Object.create(null);
 		var resolvedDeps = [];
@@ -3011,10 +3034,10 @@
 	}
 
 	function isLikelyDirectRoute() {
-		var mode = overrideTestRelayUrl ? "relay" : getRouteMode();
+		if (overrideTestRelayUrl) { return false; }
+		var mode = getRouteMode();
 		if (mode === "direct") { return true; }
-		if (mode === "relay") { return false; }
-		return orderedRelays().length === 0 || relayCooldownUntil > Date.now() || lastRelayInfo.transport === "direct";
+		return directCooldownUntil <= Date.now() || orderedRelays().length === 0;
 	}
 
 	function downloadFiles(items, onProgress, opts) {

@@ -172,8 +172,8 @@
 
 		var top = T.el("div", { class: "tc-top" });
 		var pause = btn("tc-small-btn tc-esc", "Pause or back",
-			'<svg class="tc-when-playing" viewBox="0 0 16 16" aria-hidden="true"><rect x="4" y="3" width="3" height="10"/><rect x="9" y="3" width="3" height="10"/></svg>'
-			+ '<svg class="tc-when-menu" viewBox="0 0 16 16" aria-hidden="true"><path d="M7 3 2 8l5 5V10h7V6H7z"/></svg>');
+			'<svg xmlns="http://www.w3.org/2000/svg" class="tc-when-playing" viewBox="0 0 16 16" aria-hidden="true"><rect x="4" y="3" width="3" height="10"/><rect x="9" y="3" width="3" height="10"/></svg>'
+			+ '<svg xmlns="http://www.w3.org/2000/svg" class="tc-when-menu" viewBox="0 0 16 16" aria-hidden="true"><path d="M7 3 2 8l5 5V10h7V6H7z"/></svg>');
 		tappable(pause, function () { tapKey("pause"); });
 		var chat = btn("tc-small-btn", "Chat", '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 3h12v8H7l-3 3v-3H2z"/></svg>');
 		tappable(chat, function () { tapKey("chat"); setTimeout(openKeyboard, 150); });

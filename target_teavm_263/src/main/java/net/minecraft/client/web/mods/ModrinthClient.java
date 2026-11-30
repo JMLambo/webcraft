@@ -99,35 +99,21 @@ public final class ModrinthClient {
 		}
 
 		public String badgeText() {
-			if ("direct".equals(this.routeMode)) {
-				return "Direct";
-			}
-			if (this.needsRelaySetup()) {
-				return "No Relay";
-			}
-			if ("direct".equals(this.transport) || this.relayCount <= 0) {
+			if ("direct".equals(this.routeMode) || "direct".equals(this.transport) || this.relayCount <= 0) {
 				return "Direct";
 			}
 			String name = this.relayLabel.isEmpty() ? "Relay" : this.relayLabel;
 			if ("webrtc".equals(this.transport)) {
-				return name + " (RTC)";
+				return name + " (Method 1)";
 			}
 			if ("websocket".equals(this.transport)) {
-				return name + " (WS)";
+				return name + " (Method 2)";
 			}
 			return name;
 		}
 
 		public String routeButtonLabel() {
-			if ("direct".equals(this.routeMode)) {
-				return "Net: Direct";
-			}
-			if ("relay".equals(this.routeMode)) {
-				return this.relayCount <= 0 ? "Net: Direct" : ("Net: " + badgeText());
-			}
-			return "direct".equals(this.transport) || this.relayCount <= 0
-				? "Net: Direct"
-				: ("Net: " + (this.relayLabel.isEmpty() ? "Relay" : this.relayLabel));
+			return "Direct";
 		}
 	}
 
@@ -142,6 +128,8 @@ public final class ModrinthClient {
 		public final long downloads;
 		public final long follows;
 		public final String latestVersion;
+		public final String latestGameVersion;
+		public final boolean supports263;
 		public final String clientSide;
 		public final String serverSide;
 		public final List<String> categories;
@@ -151,6 +139,7 @@ public final class ModrinthClient {
 				final String id, final String slug, final String title, final String description,
 				final String author, final String projectType, final String iconUrl,
 				final long downloads, final long follows, final String latestVersion,
+				final String latestGameVersion, final boolean supports263,
 				final String clientSide, final String serverSide,
 				final List<String> categories, final List<String> gameVersions) {
 			this.id = id;
@@ -163,10 +152,34 @@ public final class ModrinthClient {
 			this.downloads = downloads;
 			this.follows = follows;
 			this.latestVersion = latestVersion;
+			this.latestGameVersion = latestGameVersion != null ? latestGameVersion : "";
+			this.supports263 = supports263;
 			this.clientSide = clientSide;
 			this.serverSide = serverSide;
 			this.categories = categories;
 			this.gameVersions = gameVersions;
+		}
+
+		public boolean supports263() {
+			return this.supports263;
+		}
+
+		public String latestMcVersion() {
+			if (!this.latestGameVersion.isEmpty()) {
+				return this.latestGameVersion;
+			}
+			return this.gameVersions.isEmpty() ? "" : this.gameVersions.get(this.gameVersions.size() - 1);
+		}
+
+		public boolean isOutdatedMcVersion() {
+			return !this.supports263 && !latestMcVersion().isEmpty();
+		}
+
+		public String outdatedWarningBadge() {
+			if (!isOutdatedMcVersion()) {
+				return "";
+			}
+			return "! MC " + latestMcVersion() + " - outdated, may have issues";
 		}
 
 		public String formattedDownloads() {
@@ -387,6 +400,19 @@ public final class ModrinthClient {
 				return this.gameVersions.get(0);
 			}
 			return this.gameVersions.get(0) + ".." + this.gameVersions.get(this.gameVersions.size() - 1);
+		}
+
+		public boolean supports263() {
+			for (String gv : this.gameVersions) {
+				if ("26.3".equals(gv)) {
+					return true;
+				}
+			}
+			return false;
+		}
+
+		public boolean isOutdatedMcVersion() {
+			return !this.gameVersions.isEmpty() && !this.supports263();
 		}
 	}
 
@@ -1084,7 +1110,7 @@ public final class ModrinthClient {
 					return;
 				}
 				String baseMsg = "shader".equals(rootItem.projectType)
-					? "Added shader pack " + rootItem.title + " (enable in Video Settings > Shader Packs)"
+					? "Installed shader pack " + rootItem.title
 					: ("resourcepack".equals(rootItem.projectType)
 						? "Installed & enabled resource pack " + rootItem.title
 						: "Installed " + rootItem.title + (rootItem.versionNumber.isEmpty() ? "" : (" (" + rootItem.versionNumber + ")")));
@@ -1176,7 +1202,7 @@ public final class ModrinthClient {
 					return;
 				}
 				String baseMsg = "shader".equals(item.projectType)
-					? "Added shader pack " + item.title + " (enable in Video Settings > Shader Packs)"
+					? "Installed shader pack " + item.title
 					: ("resourcepack".equals(item.projectType)
 						? "Installed & enabled resource pack " + item.title
 						: "Installed " + item.title + (item.versionNumber.isEmpty() ? "" : (" (" + item.versionNumber + ")")));
@@ -1229,10 +1255,10 @@ public final class ModrinthClient {
 
 	private static String friendlyError(final String raw) {
 		if (raw == null || raw.isEmpty()) {
-			return "Relay request failed";
+			return "Modrinth request failed";
 		}
 		if (raw.contains("NO_RELAY")) {
-			return "No Relay configured - open Relays to add or select a relay";
+			return "Could not reach Modrinth - check your connection and retry";
 		}
 		return raw.length() > 140 ? raw.substring(0, 140) + "..." : raw;
 	}
@@ -1251,6 +1277,12 @@ public final class ModrinthClient {
 				if (cats.isEmpty()) {
 					cats = strList(o, "categories");
 				}
+				List<String> vers = strList(o, "versions");
+				String latestGv = strOf(o, "latestGameVersion");
+				if (latestGv.isEmpty() && !vers.isEmpty()) {
+					latestGv = vers.get(vers.size() - 1);
+				}
+				boolean has263 = o.has("supports263") ? boolOf(o, "supports263") : vers.contains("26.3");
 				hits.add(new ProjectHit(
 					strOf(o, "id"),
 					strOf(o, "slug"),
@@ -1262,10 +1294,12 @@ public final class ModrinthClient {
 					longOf(o, "downloads"),
 					longOf(o, "follows"),
 					strOf(o, "latestVersion"),
+					latestGv,
+					has263,
 					strOf(o, "clientSide"),
 					strOf(o, "serverSide"),
 					cats,
-					strList(o, "versions")));
+					vers));
 			}
 		}
 		return new SearchResult(

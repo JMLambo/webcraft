@@ -80,7 +80,7 @@ public class RelaysScreen extends Screen {
 		int addY = this.height - 52;
 		this.urlEdit = new EditBox(this.font, left, addY, 252, 20, Component.literal("Relay address"));
 		this.urlEdit.setMaxLength(384);
-		this.urlEdit.setHint(Component.literal("Add a relay: wss://host").withColor(GREY));
+		this.urlEdit.setHint(Component.literal("Add a relay: https://host").withColor(GREY));
 		this.addRenderableWidget(this.urlEdit);
 		this.addRenderableWidget(Button.builder(Component.literal("Add"), button -> this.addTyped()).bounds(left + 256, addY, 54, 20).build());
 
@@ -119,10 +119,11 @@ public class RelaysScreen extends Screen {
 	}
 
 	private static Component transportLabel() {
-		if (WebRelayRpc.usedWebSocketFallback(WebRelayAuth.relaySocketUrl())) {
-			return Component.literal("Transport: Auto (2)");
+		String mode = RelayTransport.normalize(lsGet(RelayTransport.KEY));
+		if (RelayTransport.AUTO.equals(mode) && WebRelayRpc.usedWebSocketFallback(WebRelayAuth.relaySocketUrl())) {
+			return Component.literal("Method: Auto (Method 2)");
 		}
-		return Component.literal("Transport: " + RelayTransport.label(lsGet(RelayTransport.KEY)));
+		return Component.literal("Method: " + RelayTransport.label(mode));
 	}
 
 	@Override

@@ -4,7 +4,10 @@ package net.minecraft.client.web.shaderpack;
 
 import com.mojang.blaze3d.webgpu.WebGpuBackend;
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Options;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -15,7 +18,6 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.client.renderer.RenderPipelines;
-import net.minecraft.client.web.RelaysScreen;
 import net.minecraft.client.web.WebSaves;
 import net.minecraft.client.web.mods.ModrinthClient;
 import net.minecraft.client.web.mods.ModrinthProjectScreen;
@@ -55,44 +57,44 @@ public class ShaderPackScreen extends Screen {
 	private static final String[] SORT_KEYS = { "downloads", "relevance", "updated", "newest" };
 	private static final String[] SORT_LABELS = { "Downloads", "Relevance", "Updated", "Newest" };
 
-	private static final String[] MC_KEYS = { "any", "26.3", "26.x" };
-	private static final String[] MC_LABELS = { "MC: Any", "MC: 26.3", "MC: 26.x" };
-
 	private final Screen lastScreen;
 	private final Options options;
 
 	private int activeTab = TAB_INSTALLED;
 	private @Nullable Button installedTabButton;
 	private @Nullable Button modrinthTabButton;
-	private @Nullable Button routeButton;
 
 	private @Nullable PackList packList;
+	private final Set<String> checkedPacks = new LinkedHashSet<>();
 	private @Nullable Button optionsButton;
 	private @Nullable Button renderScaleButton;
 	private @Nullable Button applyReloadButton;
+	private @Nullable Button selectAllButton;
+	private @Nullable Button clearSelectButton;
 	private @Nullable Button removeButton;
+	private @Nullable String transientInstalledStatus;
 	private boolean reloading;
 
 	private @Nullable EditBox searchBox;
 	private @Nullable Button clearSearchButton;
 	private @Nullable Button sortFilterButton;
-	private @Nullable Button mcFilterButton;
 	private @Nullable ModrinthList modrinthList;
 	private @Nullable Button mrInstallButton;
 	private @Nullable Button mrDetailsButton;
 	private @Nullable Button mrRefreshButton;
 
 	private String searchQuery = "";
+	private String lastSearchedQuery = "";
 	private int sortIdx;
 	private boolean userPinnedSort;
-	private int mcIdx;
+	private int activeSearchGen;
 	private final List<ModrinthClient.ProjectHit> browseHits = new ArrayList<>();
 	private int browseTotalHits;
 	private boolean browseHasMore;
 	private boolean browseLoading;
 	private boolean browseLoadingMore;
+	private boolean browseLoadMoreFailed;
 	private boolean browseInitialized;
-	private boolean browseHadNoRelayError;
 	private String browseStatus = "";
 	private int browseStatusColor = COLOR_MUTED;
 	private int searchDebounceTicks = -1;
@@ -122,25 +124,16 @@ public class ShaderPackScreen extends Screen {
 			Button.builder(Component.literal("Browse Modrinth"), b -> this.switchTab(TAB_MODRINTH))
 				.bounds(tabsLeft + tab1W + tabGap, 6, tab2W, 20).build());
 
-		int routeW = 88;
-		int routeX = Math.max(tabsLeft + tabsTotalW + 8, this.width - routeW - 8);
-		if (routeX + routeW <= this.width - 2) {
-			this.routeButton = this.addRenderableWidget(
-				Button.builder(routeButtonText(), b -> this.onRouteButtonClicked())
-					.bounds(routeX, 6, routeW, 20).build());
-		} else {
-			this.routeButton = null;
-		}
-
 		this.packList = null;
 		this.optionsButton = null;
 		this.renderScaleButton = null;
 		this.applyReloadButton = null;
+		this.selectAllButton = null;
+		this.clearSelectButton = null;
 		this.removeButton = null;
 		this.searchBox = null;
 		this.clearSearchButton = null;
 		this.sortFilterButton = null;
-		this.mcFilterButton = null;
 		this.modrinthList = null;
 		this.mrInstallButton = null;
 		this.mrDetailsButton = null;
@@ -164,32 +157,42 @@ public class ShaderPackScreen extends Screen {
 		int row2Y = this.height - 24;
 		boolean showReload = !WebGpuBackend.live() || !ShaderPacks.webgpuShadersEnabled();
 		if (showReload) {
-			int total1 = 156 + 6 + 156;
+			int total1 = 112 + 4 + 88 + 4 + 62 + 4 + 42;
 			int x1 = (this.width - total1) / 2;
 			this.renderScaleButton = this.addRenderableWidget(
-				Button.builder(renderScaleLabel(), b -> this.onCycleRenderScale()).bounds(x1, row1Y, 156, 20).build());
+				Button.builder(renderScaleLabel(), b -> this.onCycleRenderScale()).bounds(x1, row1Y, 112, 20).build());
 			this.applyReloadButton = this.addRenderableWidget(
-				Button.builder(Component.literal("Apply & Reload"), b -> this.onApplyAndReload()).bounds(x1 + 162, row1Y, 156, 20).build());
+				Button.builder(Component.literal("Apply & Reload"), b -> this.onApplyAndReload()).bounds(x1 + 116, row1Y, 88, 20).build());
+			this.selectAllButton = this.addRenderableWidget(
+				Button.builder(Component.literal("Select All"), b -> this.selectAllPacks()).bounds(x1 + 208, row1Y, 62, 20).build());
+			this.clearSelectButton = this.addRenderableWidget(
+				Button.builder(Component.literal("Clear"), b -> this.clearCheckedPacks()).bounds(x1 + 274, row1Y, 42, 20).build());
 		} else {
+			int total1 = 128 + 6 + 70 + 6 + 52;
+			int x1 = (this.width - total1) / 2;
 			this.renderScaleButton = this.addRenderableWidget(
-				Button.builder(renderScaleLabel(), b -> this.onCycleRenderScale()).bounds((this.width - 156) / 2, row1Y, 156, 20).build());
+				Button.builder(renderScaleLabel(), b -> this.onCycleRenderScale()).bounds(x1, row1Y, 128, 20).build());
 			this.applyReloadButton = null;
+			this.selectAllButton = this.addRenderableWidget(
+				Button.builder(Component.literal("Select All"), b -> this.selectAllPacks()).bounds(x1 + 134, row1Y, 70, 20).build());
+			this.clearSelectButton = this.addRenderableWidget(
+				Button.builder(Component.literal("Clear"), b -> this.clearCheckedPacks()).bounds(x1 + 210, row1Y, 52, 20).build());
 		}
 
-		int total2 = 75 + 6 + 75 + 6 + 75 + 6 + 75;
+		int total2 = 74 + 4 + 68 + 4 + 88 + 4 + 62;
 		int x2 = (this.width - total2) / 2;
 		this.addRenderableWidget(
 			Button.builder(Component.literal("Add Pack..."), b -> ShaderPacks.choosePack(this::refreshInstalled))
-				.bounds(x2, row2Y, 75, 20).build());
+				.bounds(x2, row2Y, 74, 20).build());
 		this.optionsButton = this.addRenderableWidget(
 			Button.builder(Component.literal("Options..."), b -> this.openOptions())
-				.bounds(x2 + 81, row2Y, 75, 20).build());
+				.bounds(x2 + 78, row2Y, 68, 20).build());
 		this.removeButton = this.addRenderableWidget(
 			Button.builder(Component.literal("Remove"), b -> this.removeSelected())
-				.bounds(x2 + 162, row2Y, 75, 20).build());
+				.bounds(x2 + 150, row2Y, 88, 20).build());
 		this.addRenderableWidget(
 			Button.builder(CommonComponents.GUI_DONE, b -> this.onDone())
-				.bounds(x2 + 243, row2Y, 75, 20).build());
+				.bounds(x2 + 242, row2Y, 62, 20).build());
 
 		this.updateSelectionState();
 	}
@@ -200,10 +203,9 @@ public class ShaderPackScreen extends Screen {
 		int barY = HEADER_H + 3;
 
 		int clearW = 18;
-		int sortW = 72;
-		int mcW = 62;
+		int sortW = 76;
 		int gap = 4;
-		int searchW = Math.max(90, barW - (clearW + sortW + mcW + gap * 3));
+		int searchW = Math.max(100, barW - (clearW + sortW + gap * 2));
 
 		this.searchBox = new EditBox(this.font, barL, barY, searchW, 20, Component.literal("Search Shaders"));
 		this.searchBox.setMaxLength(120);
@@ -222,10 +224,6 @@ public class ShaderPackScreen extends Screen {
 		this.sortFilterButton = this.addRenderableWidget(
 			Button.builder(Component.literal(SORT_LABELS[this.sortIdx]), b -> this.cycleSort())
 				.bounds(bx, barY, sortW, 20).build());
-		bx += sortW + gap;
-		this.mcFilterButton = this.addRenderableWidget(
-			Button.builder(Component.literal(MC_LABELS[this.mcIdx]), b -> this.cycleMcVersion())
-				.bounds(bx, barY, mcW, 20).build());
 
 		int listTop = HEADER_H + TOOLBAR_H + 2;
 		int listH = Math.max(48, this.height - listTop - FOOTER_H_MODRINTH);
@@ -251,11 +249,8 @@ public class ShaderPackScreen extends Screen {
 			Button.builder(CommonComponents.GUI_DONE, b -> this.onDone())
 				.bounds(x + 238, btnY, 60, 20).build());
 
-		if (!this.browseInitialized) {
+		if (!this.browseInitialized || !this.searchQuery.trim().equals(this.lastSearchedQuery)) {
 			this.browseInitialized = true;
-			this.startModrinthSearch(false);
-		} else if (this.browseHadNoRelayError && !ModrinthClient.relayInfo().needsRelaySetup()) {
-			this.browseHadNoRelayError = false;
 			this.startModrinthSearch(false);
 		} else {
 			this.modrinthList.rebuildFromState();
@@ -271,19 +266,6 @@ public class ShaderPackScreen extends Screen {
 		this.rebuildWidgets();
 	}
 
-	private void onRouteButtonClicked() {
-		ModrinthClient.RelayInfo ri = ModrinthClient.relayInfo();
-		if (ri.needsRelaySetup() || ri.relayCount <= 0) {
-			this.minecraft.gui.setScreen(new RelaysScreen(this));
-			return;
-		}
-		ModrinthClient.cycleRouteMode();
-		this.updateTabStyles();
-		if (this.activeTab == TAB_MODRINTH) {
-			this.startModrinthSearch(false);
-		}
-	}
-
 	private void updateTabStyles() {
 		int count = ShaderPacks.list().size();
 		if (this.installedTabButton != null) {
@@ -294,18 +276,6 @@ public class ShaderPackScreen extends Screen {
 			this.modrinthTabButton.setMessage(Component.literal("Browse Modrinth"));
 			this.modrinthTabButton.active = this.activeTab != TAB_MODRINTH;
 		}
-		if (this.routeButton != null) {
-			this.routeButton.setMessage(routeButtonText());
-		}
-	}
-
-	private static Component routeButtonText() {
-		ModrinthClient.RelayInfo ri = ModrinthClient.relayInfo();
-		String label = ri.routeButtonLabel();
-		if (ri.needsRelaySetup()) {
-			return Component.literal(label).withColor(COLOR_AMBER);
-		}
-		return Component.literal(label);
 	}
 
 	@Override
@@ -318,10 +288,6 @@ public class ShaderPackScreen extends Screen {
 			}
 			this.updateSelectionState();
 		} else {
-			if (this.browseHadNoRelayError && !ModrinthClient.relayInfo().needsRelaySetup()) {
-				this.browseHadNoRelayError = false;
-				this.startModrinthSearch(false);
-			}
 			this.updateModrinthButtons();
 		}
 	}
@@ -340,7 +306,26 @@ public class ShaderPackScreen extends Screen {
 
 	@Override
 	public boolean keyPressed(final KeyEvent event) {
-		if (this.activeTab == TAB_MODRINTH) {
+		if (this.activeTab == TAB_INSTALLED) {
+			if (event.isSelectAll()) {
+				List<String> packs = ShaderPacks.list();
+				if (!packs.isEmpty()) {
+					if (this.checkedPacks.size() >= packs.size()) {
+						this.clearCheckedPacks();
+					} else {
+						this.selectAllPacks();
+					}
+					return true;
+				}
+			}
+			if (event.key() == 32 && this.packList != null && this.getFocused() == this.packList) {
+				PackList.Entry sel = this.packList.getSelected();
+				if (sel != null && !sel.isHint && sel.file != null) {
+					this.toggleCheckedPack(sel.file);
+					return true;
+				}
+			}
+		} else if (this.activeTab == TAB_MODRINTH) {
 			if (event.hasControlDown() && event.key() == 70 && this.searchBox != null) {
 				this.setFocused(this.searchBox);
 				return true;
@@ -402,6 +387,7 @@ public class ShaderPackScreen extends Screen {
 	}
 
 	private void onCycleRenderScale() {
+		this.transientInstalledStatus = null;
 		float cur = ShaderPacks.renderScale();
 		float next = RENDER_SCALES[0];
 		for (int i = 0; i < RENDER_SCALES.length; i++) {
@@ -433,13 +419,51 @@ public class ShaderPackScreen extends Screen {
 		return picked == null && canSwitchToWebGpu();
 	}
 
+	private void toggleCheckedPack(final String file) {
+		this.transientInstalledStatus = null;
+		if (!this.checkedPacks.remove(file)) {
+			this.checkedPacks.add(file);
+		}
+		this.updateSelectionState();
+	}
+
+	private void selectAllPacks() {
+		this.transientInstalledStatus = null;
+		this.checkedPacks.clear();
+		this.checkedPacks.addAll(ShaderPacks.list());
+		this.updateSelectionState();
+	}
+
+	private void clearCheckedPacks() {
+		if (this.checkedPacks.isEmpty()) {
+			return;
+		}
+		this.transientInstalledStatus = null;
+		this.checkedPacks.clear();
+		this.updateSelectionState();
+	}
+
 	private void updateSelectionState() {
 		String picked = this.pickedFile();
+		int totalPacks = ShaderPacks.list().size();
+		int checkedCount = this.checkedPacks.size();
 		if (this.optionsButton != null) {
 			this.optionsButton.active = picked != null && !this.reloading;
 		}
 		if (this.removeButton != null) {
-			this.removeButton.active = picked != null && !this.reloading;
+			if (checkedCount > 0) {
+				this.removeButton.setMessage(Component.literal("Remove (" + checkedCount + ")"));
+				this.removeButton.active = !this.reloading;
+			} else {
+				this.removeButton.setMessage(Component.literal("Remove"));
+				this.removeButton.active = picked != null && !this.reloading;
+			}
+		}
+		if (this.selectAllButton != null) {
+			this.selectAllButton.active = !this.reloading && totalPacks > 0 && checkedCount < totalPacks;
+		}
+		if (this.clearSelectButton != null) {
+			this.clearSelectButton.active = !this.reloading && checkedCount > 0;
 		}
 		if (this.renderScaleButton != null) {
 			this.renderScaleButton.active = !this.reloading;
@@ -465,6 +489,14 @@ public class ShaderPackScreen extends Screen {
 	private Component statusText() {
 		if (this.reloading) {
 			return Component.literal("Reloading...").withColor(0xFFFFD866);
+		}
+		if (!this.checkedPacks.isEmpty()) {
+			int n = this.checkedPacks.size();
+			String msg = n == 1 ? "1 shader pack selected for removal." : (n + " shader packs selected for removal.");
+			return Component.literal(msg).withColor(COLOR_AMBER);
+		}
+		if (this.transientInstalledStatus != null) {
+			return Component.literal(this.transientInstalledStatus).withColor(COLOR_SUCCESS);
 		}
 		String picked = this.pickedFile();
 		if (WebGpuBackend.live() && picked != null && !ShaderPacks.webgpuShadersEnabled()) {
@@ -494,6 +526,7 @@ public class ShaderPackScreen extends Screen {
 	}
 
 	private void refreshInstalled() {
+		this.transientInstalledStatus = null;
 		if (this.packList != null) {
 			this.packList.reload();
 		}
@@ -502,9 +535,34 @@ public class ShaderPackScreen extends Screen {
 	}
 
 	private void removeSelected() {
+		if (this.reloading) {
+			return;
+		}
+		if (!this.checkedPacks.isEmpty()) {
+			List<String> toRemove = new ArrayList<>(this.checkedPacks);
+			int removed = 0;
+			for (String file : toRemove) {
+				if (file != null && !file.isEmpty()) {
+					ShaderPacks.remove(file);
+					removed++;
+				}
+			}
+			this.checkedPacks.clear();
+			if (this.packList != null) {
+				this.packList.reload();
+			}
+			this.transientInstalledStatus = removed == 1
+				? "Removed 1 shader pack."
+				: ("Removed " + removed + " shader packs.");
+			this.updateTabStyles();
+			this.updateSelectionState();
+			return;
+		}
 		if (this.packList != null && this.packList.getSelected() != null && this.packList.getSelected().file != null) {
-			ShaderPacks.remove(this.packList.getSelected().file);
+			String file = this.packList.getSelected().file;
+			ShaderPacks.remove(file);
 			this.packList.reload();
+			this.transientInstalledStatus = "Removed " + stripZip(file) + ".";
 			this.updateTabStyles();
 			this.updateSelectionState();
 		}
@@ -541,7 +599,8 @@ public class ShaderPackScreen extends Screen {
 			return;
 		}
 		boolean wasEmpty = this.searchQuery.trim().isEmpty();
-		boolean nowEmpty = next.trim().isEmpty();
+		String nextTrimmed = next.trim();
+		boolean nowEmpty = nextTrimmed.isEmpty();
 		this.searchQuery = next;
 		if (this.clearSearchButton != null) {
 			this.clearSearchButton.active = !next.isEmpty();
@@ -562,11 +621,15 @@ public class ShaderPackScreen extends Screen {
 		if (nowEmpty) {
 			this.userPinnedSort = false;
 		}
-		this.searchDebounceTicks = 8;
+		if (nextTrimmed.equals(this.lastSearchedQuery)) {
+			this.searchDebounceTicks = -1;
+		} else {
+			this.searchDebounceTicks = 6;
+		}
 	}
 
 	private void clearSearch() {
-		if (this.searchQuery.isEmpty()) {
+		if (this.searchQuery.isEmpty() && this.lastSearchedQuery.isEmpty()) {
 			return;
 		}
 		this.searchQuery = "";
@@ -596,36 +659,37 @@ public class ShaderPackScreen extends Screen {
 		this.startModrinthSearch(false);
 	}
 
-	private void cycleMcVersion() {
-		this.mcIdx = (this.mcIdx + 1) % MC_KEYS.length;
-		if (this.mcFilterButton != null) {
-			this.mcFilterButton.setMessage(Component.literal(MC_LABELS[this.mcIdx]));
-		}
-		this.startModrinthSearch(false);
-	}
-
 	private void startModrinthSearch(final boolean loadMore) {
 		if (loadMore && (this.browseLoading || this.browseLoadingMore || !this.browseHasMore)) {
 			return;
 		}
+		String query = this.searchQuery.trim();
 		int offset = loadMore ? this.browseHits.size() : 0;
 		int gen = ModrinthClient.nextSearchGeneration();
+		this.activeSearchGen = gen;
 		this.searchDebounceTicks = -1;
-		this.browseHadNoRelayError = false;
+		this.browseLoadMoreFailed = false;
 
 		if (loadMore) {
 			this.browseLoadingMore = true;
 			this.browseStatus = "Loading more shaders...";
 			this.browseStatusColor = COLOR_MUTED;
+			if (this.modrinthList != null) {
+				this.modrinthList.rebuildFromState();
+			}
 		} else {
+			this.lastSearchedQuery = query;
 			this.browseLoading = true;
 			this.browseLoadingMore = false;
 			this.browseHits.clear();
 			this.browseTotalHits = 0;
 			this.browseHasMore = false;
-			this.browseStatus = "Searching Modrinth shaders...";
+			this.browseStatus = query.isEmpty()
+				? "Searching Modrinth shaders..."
+				: ("Searching Modrinth for \"" + query + "\"...");
 			this.browseStatusColor = COLOR_MUTED;
 			if (this.modrinthList != null) {
+				this.modrinthList.setScrollAmount(0.0);
 				this.modrinthList.rebuildFromState();
 			}
 		}
@@ -633,24 +697,41 @@ public class ShaderPackScreen extends Screen {
 
 		ModrinthClient.search(
 			gen,
-			this.searchQuery.trim(),
+			query,
 			"shader",
-			MC_KEYS[this.mcIdx],
+			"any",
 			SORT_KEYS[this.sortIdx],
 			offset,
 			PAGE_SIZE,
 			res -> {
+				if (gen != this.activeSearchGen) {
+					return;
+				}
 				this.browseLoading = false;
 				this.browseLoadingMore = false;
 				if (!loadMore) {
 					this.browseHits.clear();
+					this.browseHits.addAll(res.hits);
+				} else {
+					Set<String> seen = new HashSet<>(this.browseHits.size() * 2 + 8);
+					for (ModrinthClient.ProjectHit existing : this.browseHits) {
+						if (existing.id != null && !existing.id.isEmpty()) {
+							seen.add(existing.id);
+						}
+					}
+					for (ModrinthClient.ProjectHit hit : res.hits) {
+						if (hit.id == null || hit.id.isEmpty() || seen.add(hit.id)) {
+							this.browseHits.add(hit);
+						}
+					}
 				}
-				this.browseHits.addAll(res.hits);
 				this.browseTotalHits = res.totalHits;
-				this.browseHasMore = res.hasMore();
+				this.browseHasMore = res.hasMore() && !res.hits.isEmpty();
 
 				if (this.browseHits.isEmpty()) {
-					this.browseStatus = "No shaders matched (" + MC_LABELS[this.mcIdx] + ")";
+					this.browseStatus = query.isEmpty()
+						? "No shaders found"
+						: ("No shaders matched \"" + query + "\"");
 					this.browseStatusColor = COLOR_AMBER;
 				} else {
 					this.browseStatus = "Showing " + this.browseHits.size() + " of "
@@ -658,23 +739,94 @@ public class ShaderPackScreen extends Screen {
 					this.browseStatusColor = COLOR_MUTED;
 				}
 				if (this.modrinthList != null) {
+					if (!loadMore) {
+						this.modrinthList.setScrollAmount(0.0);
+					}
 					this.modrinthList.rebuildFromState();
 				}
 				this.updateTabStyles();
 				this.updateModrinthButtons();
 			},
 			err -> {
+				if (gen != this.activeSearchGen) {
+					return;
+				}
 				this.browseLoading = false;
 				this.browseLoadingMore = false;
-				this.browseHadNoRelayError = err.contains("No Relay");
+				if (loadMore) {
+					this.browseLoadMoreFailed = true;
+				}
 				this.browseStatus = err;
-				this.browseStatusColor = this.browseHadNoRelayError ? COLOR_AMBER : COLOR_ERROR;
+				this.browseStatusColor = COLOR_ERROR;
 				if (this.modrinthList != null) {
 					this.modrinthList.rebuildFromState();
 				}
 				this.updateTabStyles();
 				this.updateModrinthButtons();
 			});
+	}
+
+	private static boolean isCurrentMcVersion(final @Nullable String ver) {
+		if (ver == null || ver.isEmpty()) {
+			return false;
+		}
+		return "26.3".equals(ver) || ver.startsWith("26.3.") || ver.startsWith("26.3-");
+	}
+
+	private static boolean isOutdatedForCurrentMc(final ModrinthClient.@Nullable ProjectHit hit) {
+		if (hit == null || hit.gameVersions == null || hit.gameVersions.isEmpty()) {
+			return false;
+		}
+		for (String v : hit.gameVersions) {
+			if (isCurrentMcVersion(v)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private static String latestSupportedMc(final ModrinthClient.@Nullable ProjectHit hit) {
+		if (hit == null || hit.gameVersions == null || hit.gameVersions.isEmpty()) {
+			return "";
+		}
+		return hit.gameVersions.get(hit.gameVersions.size() - 1);
+	}
+
+	private static String outdatedBadgeText(final ModrinthClient.ProjectHit hit) {
+		String latest = latestSupportedMc(hit);
+		return latest.isEmpty()
+			? "[! Older MC - may have issues]"
+			: ("[! MC " + latest + " - may have issues]");
+	}
+
+	private static String outdatedStatusNote(final ModrinthClient.ProjectHit hit) {
+		String latest = latestSupportedMc(hit);
+		return latest.isEmpty()
+			? " (older MC - may have issues)"
+			: (" (MC " + latest + " - may have issues)");
+	}
+
+	private static String categorySummary(final ModrinthClient.ProjectHit hit) {
+		StringBuilder sb = new StringBuilder();
+		int added = 0;
+		for (String cat : hit.categories) {
+			if ("fabric".equalsIgnoreCase(cat) || "quilt".equalsIgnoreCase(cat)
+					|| "forge".equalsIgnoreCase(cat) || "neoforge".equalsIgnoreCase(cat)
+					|| "iris".equalsIgnoreCase(cat) || "optifine".equalsIgnoreCase(cat)) {
+				continue;
+			}
+			if (added > 0) {
+				sb.append(" · ");
+			}
+			String clean = cat.replace('-', ' ').replace('_', ' ');
+			if (!clean.isEmpty()) {
+				sb.append(Character.toUpperCase(clean.charAt(0))).append(clean.substring(1));
+				if (++added >= 3) {
+					break;
+				}
+			}
+		}
+		return sb.toString();
 	}
 
 	private ModrinthClient.@Nullable ProjectHit selectedHit() {
@@ -700,16 +852,6 @@ public class ShaderPackScreen extends Screen {
 		if (hit == null) {
 			return;
 		}
-		String installedFile = ModrinthClient.findInstalledShaderFile(hit);
-		String current = ShaderPacks.selected();
-		if (installedFile != null && !installedFile.equals(current)) {
-			ShaderPacks.select(installedFile);
-			String title = hit.title.isEmpty() ? hit.slug : hit.title;
-			this.browseStatus = "Selected " + title + " - click Done to apply";
-			this.browseStatusColor = COLOR_SUCCESS;
-			this.updateModrinthButtons();
-			return;
-		}
 		this.quickInstallSelected(hit);
 	}
 
@@ -718,6 +860,7 @@ public class ShaderPackScreen extends Screen {
 		this.mrProgressLoaded = 0;
 		this.mrProgressTotal = 0;
 		String title = hit.title.isEmpty() ? hit.slug : hit.title;
+		boolean outdated = isOutdatedForCurrentMc(hit);
 		this.browseStatus = "Fetching latest version of " + title + "...";
 		this.browseStatusColor = COLOR_SKY;
 		this.updateModrinthButtons();
@@ -741,14 +884,9 @@ public class ShaderPackScreen extends Screen {
 				this.mrProgressLoaded = 0;
 				this.mrProgressTotal = 0;
 				if (ok) {
-					String storedFile = ModrinthClient.findInstalledShaderFile(hit);
-					if (storedFile != null) {
-						ShaderPacks.select(storedFile);
-						this.browseStatus = "Installed & selected " + title + " - click Done to apply";
-					} else {
-						this.browseStatus = "Installed " + title;
-					}
-					this.browseStatusColor = COLOR_SUCCESS;
+					String note = outdated ? outdatedStatusNote(hit) : "";
+					this.browseStatus = "Installed " + title + note;
+					this.browseStatusColor = outdated ? COLOR_AMBER : COLOR_SUCCESS;
 				} else {
 					this.browseStatus = msg;
 					this.browseStatusColor = COLOR_ERROR;
@@ -766,12 +904,7 @@ public class ShaderPackScreen extends Screen {
 				this.mrInstallButton.active = false;
 			} else if (hit != null) {
 				String installedFile = ModrinthClient.findInstalledShaderFile(hit);
-				if (installedFile != null) {
-					boolean active = installedFile.equals(ShaderPacks.selected());
-					this.mrInstallButton.setMessage(Component.literal(active ? "Reinstall" : "Apply"));
-				} else {
-					this.mrInstallButton.setMessage(Component.literal("Install"));
-				}
+				this.mrInstallButton.setMessage(Component.literal(installedFile != null ? "Reinstall" : "Install"));
 				this.mrInstallButton.active = true;
 			} else {
 				this.mrInstallButton.setMessage(Component.literal("Install"));
@@ -813,6 +946,22 @@ public class ShaderPackScreen extends Screen {
 		return Math.max(1, bytes / 1024) + " KB";
 	}
 
+	private static void drawCheckbox(final GuiGraphicsExtractor graphics, final int x, final int y, final boolean checked, final boolean hovered) {
+		int size = 12;
+		graphics.fill(x, y, x + size, y + size, checked ? 0xFF2E2614 : 0xFF181818);
+		graphics.outline(x, y, size, size, checked ? COLOR_AMBER : (hovered ? COLOR_WHITE : 0xFF7A7A7A));
+		if (checked) {
+			graphics.fill(x + 2, y + 6, x + 3, y + 8, COLOR_AMBER);
+			graphics.fill(x + 3, y + 7, x + 4, y + 9, COLOR_AMBER);
+			graphics.fill(x + 4, y + 8, x + 5, y + 10, COLOR_AMBER);
+			graphics.fill(x + 5, y + 7, x + 6, y + 9, COLOR_AMBER);
+			graphics.fill(x + 6, y + 6, x + 7, y + 8, COLOR_AMBER);
+			graphics.fill(x + 7, y + 5, x + 8, y + 7, COLOR_AMBER);
+			graphics.fill(x + 8, y + 4, x + 9, y + 6, COLOR_AMBER);
+			graphics.fill(x + 9, y + 3, x + 10, y + 5, COLOR_AMBER);
+		}
+	}
+
 	@JSBody(script = "return !!(typeof navigator !== 'undefined' && navigator.gpu && navigator.gpu.requestAdapter);")
 	private static native boolean hasWebGpuJs();
 
@@ -821,7 +970,7 @@ public class ShaderPackScreen extends Screen {
 
 	private final class PackList extends ObjectSelectionList<PackList.Entry> {
 		PackList(final Minecraft minecraft, final int width, final int height, final int y) {
-			super(minecraft, width, height, y, 18);
+			super(minecraft, width, height, y, 20);
 			this.reload();
 		}
 
@@ -832,6 +981,7 @@ public class ShaderPackScreen extends Screen {
 			this.addEntry(off);
 			Entry pick = off;
 			List<String> packs = ShaderPacks.list();
+			ShaderPackScreen.this.checkedPacks.retainAll(packs);
 			for (String name : packs) {
 				Entry e = new Entry(name, false);
 				this.addEntry(e);
@@ -882,7 +1032,43 @@ public class ShaderPackScreen extends Screen {
 					return;
 				}
 				boolean active = this.file == null ? ShaderPacks.selected() == null : this.file.equals(ShaderPacks.selected());
-				graphics.centeredText(ShaderPackScreen.this.font, this.label, PackList.this.width / 2, this.getContentYMiddle() - 4,
+				if (this.file == null) {
+					graphics.centeredText(ShaderPackScreen.this.font, this.label, PackList.this.width / 2, this.getContentYMiddle() - 4,
+						active ? COLOR_ACTIVE : COLOR_WHITE);
+					return;
+				}
+
+				int x = this.getContentX();
+				int y = this.getContentY();
+				int w = this.getContentWidth();
+				int h = this.getContentHeight();
+				int cy = this.getContentYMiddle();
+				boolean checked = ShaderPackScreen.this.checkedPacks.contains(this.file);
+				if (checked) {
+					graphics.fill(x, y, x + w, y + h, 0x26F5C156);
+				}
+				int boxX = x + 4;
+				int boxY = cy - 6;
+				boolean boxHover = hovered && mouseX >= x && mouseX <= boxX + 17;
+				drawCheckbox(graphics, boxX, boxY, checked, boxHover);
+
+				int textX = boxX + 18;
+				int rightEdge = x + w - 4;
+				if (active) {
+					String badge = "[Active]";
+					int bw = ShaderPackScreen.this.font.width(badge);
+					if (rightEdge - bw > textX + 24) {
+						rightEdge -= bw;
+						graphics.text(ShaderPackScreen.this.font, badge, rightEdge, cy - 4, COLOR_ACTIVE);
+						rightEdge -= 6;
+					}
+				}
+				int maxNameW = Math.max(20, rightEdge - textX);
+				graphics.text(
+					ShaderPackScreen.this.font,
+					ShaderPackScreen.this.fitText(stripZip(this.file), maxNameW),
+					textX,
+					cy - 4,
 					active ? COLOR_ACTIVE : COLOR_WHITE);
 			}
 
@@ -892,6 +1078,14 @@ public class ShaderPackScreen extends Screen {
 					ShaderPackScreen.this.switchTab(TAB_MODRINTH);
 					return true;
 				}
+				if (this.file != null) {
+					int hitRight = this.getContentX() + 21;
+					if ((event.x() >= this.getContentX() && event.x() <= hitRight) || event.hasControlDown()) {
+						ShaderPackScreen.this.toggleCheckedPack(this.file);
+						return true;
+					}
+				}
+				ShaderPackScreen.this.transientInstalledStatus = null;
 				PackList.this.setSelected(this);
 				if (doubleClick) {
 					ShaderPackScreen.this.onDone();
@@ -916,7 +1110,8 @@ public class ShaderPackScreen extends Screen {
 			String keepId = keep != null ? keep.id : null;
 			this.clearEntries();
 			if (ShaderPackScreen.this.browseLoading && ShaderPackScreen.this.browseHits.isEmpty()) {
-				this.addEntry(new Entry(null, "Searching Modrinth shaders...", COLOR_MUTED, false));
+				String msg = ShaderPackScreen.this.browseStatus.isEmpty() ? "Searching Modrinth shaders..." : ShaderPackScreen.this.browseStatus;
+				this.addEntry(new Entry(null, msg, COLOR_MUTED, false));
 				this.setSelected(null);
 				return;
 			}
@@ -942,6 +1137,21 @@ public class ShaderPackScreen extends Screen {
 				this.addEntry(new Entry(null, moreText, COLOR_SKY, true));
 			}
 			this.setSelected(reselect != null ? reselect : this.children().get(0));
+		}
+
+		@Override
+		public boolean mouseScrolled(final double mouseX, final double mouseY, final double scrollX, final double scrollY) {
+			boolean handled = super.mouseScrolled(mouseX, mouseY, scrollX, scrollY);
+			if (scrollY < 0.0 && ShaderPackScreen.this.browseHasMore
+					&& !ShaderPackScreen.this.browseLoading
+					&& !ShaderPackScreen.this.browseLoadingMore
+					&& !ShaderPackScreen.this.browseLoadMoreFailed) {
+				int maxScroll = this.maxScrollAmount();
+				if (maxScroll > 0 && this.scrollAmount() >= maxScroll - 28.0) {
+					ShaderPackScreen.this.startModrinthSearch(true);
+				}
+			}
+			return handled;
 		}
 
 		@Override
@@ -1064,9 +1274,25 @@ public class ShaderPackScreen extends Screen {
 				String desc = this.hit.description.replace('\r', ' ').replace('\n', ' ').trim();
 				graphics.text(ShaderPackScreen.this.font, ShaderPackScreen.this.fitText(desc, textW), tx, y + 15, COLOR_LIGHT);
 
-				String meta = this.hit.metaSummary();
-				if (!meta.isEmpty()) {
-					graphics.text(ShaderPackScreen.this.font, ShaderPackScreen.this.fitText(meta, textW), tx, y + 27, COLOR_DIM);
+				if (isOutdatedForCurrentMc(this.hit)) {
+					String warn = ShaderPackScreen.this.fitText(outdatedBadgeText(this.hit), textW);
+					int warnW = ShaderPackScreen.this.font.width(warn);
+					if (warnW > 0) {
+						graphics.fill(tx - 1, y + 26, Math.min(rightEdge, tx + warnW + 1), y + 36, 0x30F5C156);
+						graphics.text(ShaderPackScreen.this.font, warn, tx, y + 27, COLOR_AMBER);
+					}
+					int remW = textW - warnW - 6;
+					if (remW > 36) {
+						String cats = categorySummary(this.hit);
+						if (!cats.isEmpty()) {
+							graphics.text(ShaderPackScreen.this.font, ShaderPackScreen.this.fitText("· " + cats, remW), tx + warnW + 5, y + 27, COLOR_DIM);
+						}
+					}
+				} else {
+					String meta = this.hit.metaSummary();
+					if (!meta.isEmpty()) {
+						graphics.text(ShaderPackScreen.this.font, ShaderPackScreen.this.fitText(meta, textW), tx, y + 27, COLOR_DIM);
+					}
 				}
 			}
 

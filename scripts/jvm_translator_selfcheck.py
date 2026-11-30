@@ -452,7 +452,9 @@ class JvmClassBuilder:
     ACC_INTERFACE = 0x0200
     ACC_ABSTRACT = 0x0400
     ACC_SYNTHETIC = 0x1000
+    ACC_ENUM = 0x4000
 
+    REF_getField = 1
     REF_invokeVirtual = 5
     REF_invokeStatic = 6
     REF_invokeSpecial = 7
@@ -472,6 +474,7 @@ class JvmClassBuilder:
         self.methods = []
         self.bootstrap_methods = []
         self.class_annotations = []
+        self.extra_class_attrs = []
 
     def _add_cp(self, key, raw: bytes, wide: bool = False) -> int:
         if key in self._cp_map:
@@ -534,6 +537,10 @@ class JvmClassBuilder:
         di = self.cp_utf8(desc)
         return self._add_cp(("mt", desc), struct.pack(">BH", 16, di))
 
+    def cp_dynamic(self, bsm_idx: int, name: str, desc: str) -> int:
+        nti = self.cp_nat(name, desc)
+        return self._add_cp(("condy", bsm_idx, name, desc), struct.pack(">BHH", 17, bsm_idx, nti))
+
     def cp_invokedynamic(self, bsm_idx: int, name: str, desc: str) -> int:
         nti = self.cp_nat(name, desc)
         return self._add_cp(("indy", bsm_idx, name, desc), struct.pack(">BHH", 18, bsm_idx, nti))
@@ -581,16 +588,27 @@ class JvmClassBuilder:
     def add_class_annotation(self, desc: str, pairs: list):
         self.class_annotations.append((desc, pairs))
 
-    def add_field(self, access: int, name: str, desc: str):
-        self.fields.append((access, self.cp_utf8(name), self.cp_utf8(desc), []))
+    def add_class_attr(self, attr_name: str, body: bytes):
+        self.extra_class_attrs.append((self.cp_utf8(attr_name), body))
+
+    def set_signature(self, sig: str):
+        self.add_class_attr("Signature", struct.pack(">H", self.cp_utf8(sig)))
+
+    def add_field(self, access: int, name: str, desc: str, signature: str = None):
+        attrs = []
+        if signature:
+            attrs.append((self.cp_utf8("Signature"), struct.pack(">H", self.cp_utf8(signature))))
+        self.fields.append((access, self.cp_utf8(name), self.cp_utf8(desc), attrs))
 
     def add_method(self, access: int, name: str, desc: str, code_builder: CodeBuilder,
-                   max_stack: int = 12, max_locals: int = 12, annotations=None):
+                   max_stack: int = 12, max_locals: int = 12, annotations=None, signature: str = None):
         attrs = []
         if code_builder is not None:
             attrs.append((self.cp_utf8("Code"), code_builder.build_attribute(max_stack, max_locals)))
         if annotations:
             attrs.append(self._encode_rva(annotations))
+        if signature:
+            attrs.append((self.cp_utf8("Signature"), struct.pack(">H", self.cp_utf8(signature))))
         self.methods.append((access, self.cp_utf8(name), self.cp_utf8(desc), attrs))
 
     def add_default_init(self, super_class: str = "java/lang/Object"):
@@ -601,7 +619,7 @@ class JvmClassBuilder:
         self.add_method(self.ACC_PUBLIC, "<init>", "()V", c, max_stack=2, max_locals=1)
 
     def to_bytes(self) -> bytes:
-        class_attrs = []
+        class_attrs = list(self.extra_class_attrs)
         if self.bootstrap_methods:
             bm_name = self.cp_utf8("BootstrapMethods")
             bm_body = bytearray(struct.pack(">H", len(self.bootstrap_methods)))
@@ -671,7 +689,7 @@ def verify_classfile_binary(data: bytes, expected_name: str) -> dict:
     assert magic == 0xCAFEBABE, f"Bad magic: {hex(magic)}"
     minor = u2()
     major = u2()
-    assert major == 65, f"Expected Java 21 (major 65), got {major}"
+    assert major in (65, 69), f"Expected Java 21/25 (major 65 or 69), got {major}"
     cp_count = u2()
     cp = [None] * cp_count
     idx = 1
@@ -690,7 +708,7 @@ def verify_classfile_binary(data: bytes, expected_name: str) -> dict:
             idx += 1
         elif tag in (7, 8, 16):
             cp[idx] = (tag, u2())
-        elif tag in (9, 10, 11, 12, 18):
+        elif tag in (9, 10, 11, 12, 17, 18):
             cp[idx] = (tag, u2(), u2())
         elif tag == 15:
             cp[idx] = (15, u1(), u2())
@@ -1351,6 +1369,251 @@ def build_synthetic_fabric_jar() -> tuple:
             zf.writestr(path, raw)
     return jar_buf.getvalue(), parsed
 
+
+def build_java25_regression_jar() -> tuple:
+    """Build a Java 25 (classfile major 69) Multi-Release Fabric JAR exercising modern bytecode & reflection."""
+    classes = {}
+
+    # 1. ColorEnum (Java 25 enum)
+    ce_cls = "com/example/j25/ColorEnum"
+    ce = JvmClassBuilder(ce_cls, super_class="java/lang/Enum",
+                         access_flags=JvmClassBuilder.ACC_PUBLIC | JvmClassBuilder.ACC_FINAL | JvmClassBuilder.ACC_SUPER | JvmClassBuilder.ACC_ENUM,
+                         major=69)
+    ce.add_field(ce.ACC_PUBLIC | ce.ACC_STATIC | ce.ACC_FINAL | ce.ACC_ENUM, "RED", f"L{ce_cls};")
+    ce.add_field(ce.ACC_PUBLIC | ce.ACC_STATIC | ce.ACC_FINAL | ce.ACC_ENUM, "BLUE", f"L{ce_cls};")
+    ce.add_field(ce.ACC_PRIVATE | ce.ACC_STATIC | ce.ACC_FINAL | ce.ACC_SYNTHETIC, "$VALUES", f"[L{ce_cls};")
+    ce_init = CodeBuilder(ce)
+    ce_init.emit(0x2A, 0x2B, 0x1C)  # aload_0, aload_1, iload_2
+    ce_init.invokespecial("java/lang/Enum", "<init>", "(Ljava/lang/String;I)V")
+    ce_init.emit(0xB1)
+    ce.add_method(ce.ACC_PRIVATE, "<init>", "(Ljava/lang/String;I)V", ce_init, max_stack=4, max_locals=3)
+    ce_clinit = CodeBuilder(ce)
+    ce_clinit.new_obj(ce_cls); ce_clinit.emit(0x59); ce_clinit.ldc(ce.cp_string("RED")); ce_clinit.emit(0x03)
+    ce_clinit.invokespecial(ce_cls, "<init>", "(Ljava/lang/String;I)V")
+    ce_clinit.putstatic(ce_cls, "RED", f"L{ce_cls};")
+    ce_clinit.new_obj(ce_cls); ce_clinit.emit(0x59); ce_clinit.ldc(ce.cp_string("BLUE")); ce_clinit.emit(0x04)
+    ce_clinit.invokespecial(ce_cls, "<init>", "(Ljava/lang/String;I)V")
+    ce_clinit.putstatic(ce_cls, "BLUE", f"L{ce_cls};")
+    ce_clinit.emit(0x05, 0xBD); ce_clinit.u2(ce.cp_class(ce_cls))  # iconst_2; anewarray ColorEnum
+    ce_clinit.emit(0x59, 0x03); ce_clinit.getstatic(ce_cls, "RED", f"L{ce_cls};"); ce_clinit.emit(0x53)
+    ce_clinit.emit(0x59, 0x04); ce_clinit.getstatic(ce_cls, "BLUE", f"L{ce_cls};"); ce_clinit.emit(0x53)
+    ce_clinit.putstatic(ce_cls, "$VALUES", f"[L{ce_cls};")
+    ce_clinit.emit(0xB1)
+    ce.add_method(ce.ACC_STATIC, "<clinit>", "()V", ce_clinit, max_stack=5, max_locals=1)
+    ce_vals = CodeBuilder(ce)
+    ce_vals.getstatic(ce_cls, "$VALUES", f"[L{ce_cls};")
+    ce_vals.invokevirtual(f"[L{ce_cls};", "clone", "()Ljava/lang/Object;")
+    ce_vals.checkcast(f"[L{ce_cls};")
+    ce_vals.emit(0xB0)
+    ce.add_method(ce.ACC_PUBLIC | ce.ACC_STATIC, "values", f"()[L{ce_cls};", ce_vals, max_stack=2, max_locals=0)
+    classes[ce_cls + ".class"] = ce.to_bytes()
+
+    # 2. Java25Record (Record + NestHost + ObjectMethods.bootstrap equals/hashCode/toString)
+    rec_cls = "com/example/j25/Java25Record"
+    rc = JvmClassBuilder(rec_cls, super_class="java/lang/Record",
+                         access_flags=JvmClassBuilder.ACC_PUBLIC | JvmClassBuilder.ACC_FINAL | JvmClassBuilder.ACC_SUPER,
+                         major=69)
+    rc.add_field(rc.ACC_PRIVATE | rc.ACC_FINAL, "flag", "Z")
+    rc.add_field(rc.ACC_PRIVATE | rc.ACC_FINAL, "score", "D")
+    rc.add_field(rc.ACC_PRIVATE | rc.ACC_FINAL, "tag", "Ljava/lang/String;")
+    rec_body = bytearray(struct.pack(">H", 3))
+    for cname, cdesc in (("flag", "Z"), ("score", "D"), ("tag", "Ljava/lang/String;")):
+        rec_body.extend(struct.pack(">HHH", rc.cp_utf8(cname), rc.cp_utf8(cdesc), 0))
+    rc.add_class_attr("Record", bytes(rec_body))
+    rc.add_class_attr("NestHost", struct.pack(">H", rc.cp_class("com/example/j25/Switch25Helper")))
+    rc_init = CodeBuilder(rc)
+    rc_init.emit(0x2A); rc_init.invokespecial("java/lang/Record", "<init>", "()V")
+    rc_init.emit(0x2A, 0x1B); rc_init.putfield(rec_cls, "flag", "Z")
+    rc_init.emit(0x2A, 0x28); rc_init.putfield(rec_cls, "score", "D")
+    rc_init.emit(0x2A, 0x19, 0x04); rc_init.putfield(rec_cls, "tag", "Ljava/lang/String;")
+    rc_init.emit(0xB1)
+    rc.add_method(rc.ACC_PUBLIC, "<init>", "(ZDLjava/lang/String;)V", rc_init, max_stack=4, max_locals=5)
+    om_bsm_ref = rc.cp_methodref(
+        "java/lang/runtime/ObjectMethods", "bootstrap",
+        "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/TypeDescriptor;"
+        "Ljava/lang/Class;Ljava/lang/String;[Ljava/lang/invoke/MethodHandle;)Ljava/lang/Object;"
+    )
+    om_bsm = rc.add_bootstrap_method(
+        rc.cp_method_handle(rc.REF_invokeStatic, om_bsm_ref),
+        [
+            rc.cp_class(rec_cls),
+            rc.cp_string("flag;score;tag"),
+            rc.cp_method_handle(rc.REF_getField, rc.cp_fieldref(rec_cls, "flag", "Z")),
+            rc.cp_method_handle(rc.REF_getField, rc.cp_fieldref(rec_cls, "score", "D")),
+            rc.cp_method_handle(rc.REF_getField, rc.cp_fieldref(rec_cls, "tag", "Ljava/lang/String;")),
+        ]
+    )
+    rc_eq = CodeBuilder(rc)
+    rc_eq.emit(0x2A, 0x2B)
+    rc_eq.invokedynamic(om_bsm, "equals", f"(L{rec_cls};Ljava/lang/Object;)Z")
+    rc_eq.emit(0xAC)
+    rc.add_method(rc.ACC_PUBLIC, "equals", "(Ljava/lang/Object;)Z", rc_eq, max_stack=2, max_locals=2)
+    rc_hc = CodeBuilder(rc)
+    rc_hc.emit(0x2A)
+    rc_hc.invokedynamic(om_bsm, "hashCode", f"(L{rec_cls};)I")
+    rc_hc.emit(0xAC)
+    rc.add_method(rc.ACC_PUBLIC, "hashCode", "()I", rc_hc, max_stack=2, max_locals=1)
+    rc_ts = CodeBuilder(rc)
+    rc_ts.emit(0x2A)
+    rc_ts.invokedynamic(om_bsm, "toString", f"(L{rec_cls};)Ljava/lang/String;")
+    rc_ts.emit(0xB0)
+    rc.add_method(rc.ACC_PUBLIC, "toString", "()Ljava/lang/String;", rc_ts, max_stack=2, max_locals=1)
+    classes[rec_cls + ".class"] = rc.to_bytes()
+
+    # 3. SealedShape (PermittedSubclasses + default interface method) + AbstractShape + SealedCircle + SealedSquare
+    sh_cls = "com/example/j25/SealedShape"
+    ab_cls = "com/example/j25/AbstractShape"
+    ci_cls = "com/example/j25/SealedCircle"
+    sq_cls = "com/example/j25/SealedSquare"
+    sh = JvmClassBuilder(sh_cls, access_flags=JvmClassBuilder.ACC_PUBLIC | JvmClassBuilder.ACC_INTERFACE | JvmClassBuilder.ACC_ABSTRACT, major=69)
+    sh.add_class_attr("PermittedSubclasses", struct.pack(">HHH", 2, sh.cp_class(ci_cls), sh.cp_class(sq_cls)))
+    sh_def = CodeBuilder(sh)
+    sh_def.emit(0x10, 42, 0xAC)  # bipush 42; ireturn
+    sh.add_method(sh.ACC_PUBLIC, "defaultArea", "()I", sh_def, max_stack=1, max_locals=1)
+    classes[sh_cls + ".class"] = sh.to_bytes()
+
+    ab = JvmClassBuilder(ab_cls, interfaces=[sh_cls], access_flags=JvmClassBuilder.ACC_PUBLIC | JvmClassBuilder.ACC_ABSTRACT | JvmClassBuilder.ACC_SUPER, major=69)
+    ab.add_default_init()
+    classes[ab_cls + ".class"] = ab.to_bytes()
+
+    ci = JvmClassBuilder(ci_cls, super_class=ab_cls, access_flags=JvmClassBuilder.ACC_PUBLIC | JvmClassBuilder.ACC_FINAL | JvmClassBuilder.ACC_SUPER, major=69)
+    ci.add_default_init(ab_cls)
+    ci_sup = CodeBuilder(ci)
+    ci_sup.emit(0x2A)
+    ci_sup.invokespecial(ab_cls, "defaultArea", "()I")  # JVMS 6.5 default interface method via superclass invokespecial
+    ci_sup.emit(0xAC)
+    ci.add_method(ci.ACC_PUBLIC, "superDefaultArea", "()I", ci_sup, max_stack=2, max_locals=1)
+    classes[ci_cls + ".class"] = ci.to_bytes()
+
+    sq = JvmClassBuilder(sq_cls, super_class=ab_cls, access_flags=JvmClassBuilder.ACC_PUBLIC | JvmClassBuilder.ACC_FINAL | JvmClassBuilder.ACC_SUPER, major=69)
+    sq.add_default_init(ab_cls)
+    classes[sq_cls + ".class"] = sq.to_bytes()
+
+    # 4. GenericPacket<T extends GenericPacket<T>> & SyncPacket implements GenericPacket<SyncPacket> + lambda reflection + checkcast stub
+    gp_cls = "com/example/j25/GenericPacket"
+    sp_cls = "com/example/j25/SyncPacket"
+    gp = JvmClassBuilder(gp_cls, access_flags=JvmClassBuilder.ACC_PUBLIC | JvmClassBuilder.ACC_INTERFACE | JvmClassBuilder.ACC_ABSTRACT, major=69)
+    gp.set_signature(f"<T:L{gp_cls}<TT;>;>Ljava/lang/Object;")
+    classes[gp_cls + ".class"] = gp.to_bytes()
+
+    sp = JvmClassBuilder(sp_cls, interfaces=[gp_cls], major=69)
+    sp.set_signature(f"Ljava/lang/Object;L{gp_cls}<L{sp_cls};>;")
+    sp.add_field(sp.ACC_PUBLIC, "names", "Ljava/util/List;", signature="Ljava/util/List<Ljava/lang/String;>;")
+    sp.add_default_init()
+    sp_h = CodeBuilder(sp); sp_h.emit(0xB1)
+    sp.add_method(sp.ACC_PUBLIC | sp.ACC_STATIC, "handlePacket", f"(L{sp_cls};)V", sp_h, max_stack=1, max_locals=1)
+    lmf_ref = sp.cp_methodref(
+        "java/lang/invoke/LambdaMetafactory", "metafactory",
+        "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;"
+        "Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;"
+    )
+    sp_lbm = sp.add_bootstrap_method(
+        sp.cp_method_handle(sp.REF_invokeStatic, lmf_ref),
+        [
+            sp.cp_method_type("(Ljava/lang/Object;)V"),
+            sp.cp_method_handle(sp.REF_invokeStatic, sp.cp_methodref(sp_cls, "handlePacket", f"(L{sp_cls};)V")),
+            sp.cp_method_type(f"(L{sp_cls};)V"),
+        ]
+    )
+    sp_ml = CodeBuilder(sp)
+    sp_ml.invokedynamic(sp_lbm, "accept", "()Ljava/util/function/Consumer;")
+    sp_ml.emit(0xB0)
+    sp.add_method(sp.ACC_PUBLIC | sp.ACC_STATIC, "makeListener", "()Ljava/util/function/Consumer;", sp_ml, max_stack=2, max_locals=0)
+    sp_csq = CodeBuilder(sp); sp_csq.emit(0x2A); sp_csq.checkcast(sq_cls); sp_csq.emit(0xB0)
+    sp.add_method(sp.ACC_PUBLIC | sp.ACC_STATIC, "castToSquare", f"(Ljava/lang/Object;)L{sq_cls};", sp_csq, max_stack=1, max_locals=1)
+    sp_cst = CodeBuilder(sp); sp_cst.emit(0x2A); sp_cst.checkcast("com/example/j25/MissingStubIface"); sp_cst.emit(0xB0)
+    sp.add_method(sp.ACC_PUBLIC | sp.ACC_STATIC, "castToStubIface", "(Ljava/lang/Object;)Lcom/example/j25/MissingStubIface;", sp_cst, max_stack=1, max_locals=1)
+    classes[sp_cls + ".class"] = sp.to_bytes()
+
+    sub_stub_cls = "com/example/j25/SubOfUnknownStub"
+    ss = JvmClassBuilder(sub_stub_cls, super_class="com/example/j25/MissingStubBase", major=69)
+    ss.add_default_init("com/example/j25/MissingStubBase")
+    classes[sub_stub_cls + ".class"] = ss.to_bytes()
+
+    # 5. Switch25Helper (SwitchBootstraps.typeSwitch w/ String, Integer, Class, CONSTANT_Dynamic EnumDesc + enumSwitch + NestMembers + IC test)
+    sw_cls = "com/example/j25/Switch25Helper"
+    sw = JvmClassBuilder(sw_cls, major=69)
+    sw.add_class_attr("NestMembers", struct.pack(">HH", 1, sw.cp_class(rec_cls)))
+    sw.add_default_init()
+    cb_invoke_ref = sw.cp_methodref(
+        "java/lang/invoke/ConstantBootstraps", "invoke",
+        "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/Class;Ljava/lang/invoke/MethodHandle;[Ljava/lang/Object;)Ljava/lang/Object;"
+    )
+    cb_invoke_mh = sw.cp_method_handle(sw.REF_invokeStatic, cb_invoke_ref)
+    cd_of_ref = sw.cp_iface_methodref("java/lang/constant/ClassDesc", "ofDescriptor", "(Ljava/lang/String;)Ljava/lang/constant/ClassDesc;")
+    cd_bsm = sw.add_bootstrap_method(cb_invoke_mh, [sw.cp_method_handle(sw.REF_invokeStatic, cd_of_ref), sw.cp_string(f"L{ce_cls};")])
+    cd_condy = sw.cp_dynamic(cd_bsm, "_", "Ljava/lang/constant/ClassDesc;")
+    ed_of_ref = sw.cp_methodref("java/lang/Enum$EnumDesc", "of", "(Ljava/lang/constant/ClassDesc;Ljava/lang/String;)Ljava/lang/Enum$EnumDesc;")
+    ed_bsm = sw.add_bootstrap_method(cb_invoke_mh, [sw.cp_method_handle(sw.REF_invokeStatic, ed_of_ref), cd_condy, sw.cp_string("RED")])
+    ed_condy = sw.cp_dynamic(ed_bsm, "_", "Ljava/lang/Enum$EnumDesc;")
+    ts_ref = sw.cp_methodref(
+        "java/lang/runtime/SwitchBootstraps", "typeSwitch",
+        "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;[Ljava/lang/Object;)Ljava/lang/invoke/CallSite;"
+    )
+    ts_bsm = sw.add_bootstrap_method(
+        sw.cp_method_handle(sw.REF_invokeStatic, ts_ref),
+        [sw.cp_string("alpha"), sw.cp_int(42), sw.cp_class(ci_cls), sw.cp_class(sq_cls), ed_condy]
+    )
+    sw_cl = CodeBuilder(sw)
+    sw_cl.emit(0x2A, 0x03)  # aload_0, iconst_0
+    sw_cl.invokedynamic(ts_bsm, "typeSwitch", "(Ljava/lang/Object;I)I")
+    sw_cl.emit(0xAC)
+    sw.add_method(sw.ACC_PUBLIC | sw.ACC_STATIC, "classify", "(Ljava/lang/Object;)I", sw_cl, max_stack=2, max_locals=1)
+
+    es_ref = sw.cp_methodref(
+        "java/lang/runtime/SwitchBootstraps", "enumSwitch",
+        "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;[Ljava/lang/Object;)Ljava/lang/invoke/CallSite;"
+    )
+    es_bsm = sw.add_bootstrap_method(
+        sw.cp_method_handle(sw.REF_invokeStatic, es_ref),
+        [sw.cp_string("RED"), sw.cp_string("BLUE")]
+    )
+    sw_en = CodeBuilder(sw)
+    sw_en.emit(0x2A, 0x03)
+    sw_en.invokedynamic(es_bsm, "enumSwitch", f"(L{ce_cls};I)I")
+    sw_en.emit(0xAC)
+    sw.add_method(sw.ACC_PUBLIC | sw.ACC_STATIC, "switchEnum", f"(L{ce_cls};)I", sw_en, max_stack=2, max_locals=1)
+
+    sw_add = CodeBuilder(sw); sw_add.emit(0x1A, 0x1B, 0x60, 0xAC)  # iload_0; iload_1; iadd; ireturn
+    sw.add_method(sw.ACC_PUBLIC | sw.ACC_STATIC, "addTwo", "(II)I", sw_add, max_stack=2, max_locals=2)
+    sw_call = CodeBuilder(sw); sw_call.emit(0x1A, 0x1B); sw_call.invokestatic(sw_cls, "addTwo", "(II)I"); sw_call.emit(0xAC)
+    sw.add_method(sw.ACC_PUBLIC | sw.ACC_STATIC, "callAddTwo", "(II)I", sw_call, max_stack=2, max_locals=2)
+    classes[sw_cls + ".class"] = sw.to_bytes()
+
+    # 6. Multi-Release JAR class (base returns 8, META-INF/versions/21 returns 21)
+    mr_cls = "com/example/j25/MrVersion"
+    mr8 = JvmClassBuilder(mr_cls, major=65)
+    mr8_m = CodeBuilder(mr8); mr8_m.emit(0x10, 8, 0xAC)
+    mr8.add_method(mr8.ACC_PUBLIC | mr8.ACC_STATIC, "getVersion", "()I", mr8_m, max_stack=1, max_locals=0)
+    mr21 = JvmClassBuilder(mr_cls, major=69)
+    mr21_m = CodeBuilder(mr21); mr21_m.emit(0x10, 21, 0xAC)
+    mr21.add_method(mr21.ACC_PUBLIC | mr21.ACC_STATIC, "getVersion", "()I", mr21_m, max_stack=1, max_locals=0)
+    mr8_bytes = mr8.to_bytes()
+    mr21_bytes = mr21.to_bytes()
+
+    parsed = []
+    for path, raw in classes.items():
+        parsed.append(verify_classfile_binary(raw, path[:-6]))
+    parsed.append(verify_classfile_binary(mr8_bytes, mr_cls))
+    parsed.append(verify_classfile_binary(mr21_bytes, mr_cls))
+
+    fmj = {
+        "schemaVersion": 1,
+        "id": "java25_reg",
+        "version": "1.0.0",
+        "name": "Java 25 Translator Regression Fixture",
+    }
+    jar_buf = io.BytesIO()
+    with zipfile.ZipFile(jar_buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("fabric.mod.json", json.dumps(fmj))
+        zf.writestr("assets/java25_reg/lang/en_us.json", '{"java25_reg.ok":"yes"}')
+        zf.writestr("assets/java25_reg/textures/icon.png", b"\x89PNG\r\n\x1a\n" + b"\x00" * 32)
+        for path, raw in classes.items():
+            zf.writestr(path, raw)
+        zf.writestr(mr_cls + ".class", mr8_bytes)
+        zf.writestr("META-INF/versions/21/" + mr_cls + ".class", mr21_bytes)
+    return jar_buf.getvalue(), parsed
+
 def check_wiring_and_packaging() -> list:
     report = []
 
@@ -1641,9 +1904,13 @@ def find_native_js_engine():
             return ("qjs", extra)
     return None
 
-def build_live_js_harness(translator_path: Path, bridge_path: Path, jar_bytes: bytes, engine_kind: str) -> str:
+def build_live_js_harness(translator_path: Path, bridge_path: Path, jar_bytes: bytes, engine_kind: str,
+                          j25_jar_bytes: bytes = None) -> str:
     """Build a self-contained JS test harness runnable under qjs, node, bun, deno, d8, etc."""
     jar_b64 = base64.b64encode(jar_bytes).decode("ascii")
+    if j25_jar_bytes is None:
+        j25_jar_bytes, _ = build_java25_regression_jar()
+    j25_b64 = base64.b64encode(j25_jar_bytes).decode("ascii")
     t_path_js = json.dumps(str(translator_path))
     b_path_js = json.dumps(str(bridge_path))
     return f"""
@@ -2143,6 +2410,187 @@ def build_live_js_harness(translator_path: Path, bridge_path: Path, jar_bytes: b
   T.unloadMod("lenient_test");
   check("lenient_fabric_mod_json", lenientOk, "id=" + (lenientRep && lenientRep.id) + " errs=" + JSON.stringify(lenientRep && lenientRep.errors));
 
+  // === Java 21-25 & MC 26.3 Translator Regression Suite (classfile major 69) ===
+  var j25Str = g.atob({json.dumps(j25_b64)});
+  var j25Bytes = new Uint8Array(j25Str.length);
+  for (var ji = 0; ji < j25Str.length; ji++) j25Bytes[ji] = j25Str.charCodeAt(ji);
+  var j25Rep = T.loadJar("java25_reg.jar", j25Bytes);
+  check("java25_mr_jar_load_and_media_skip",
+    !!(j25Rep && j25Rep.ok && j25Rep.classesLoaded === 11 && j25Rep.errors.length === 0 &&
+       !!rt._openResourceStream("assets/java25_reg/lang/en_us.json") &&
+       !rt._openResourceStream("assets/java25_reg/textures/icon.png")),
+    "cls=" + (j25Rep && j25Rep.classesLoaded) + " errs=" + JSON.stringify(j25Rep && j25Rep.errors));
+
+  // Multi-Release JAR META-INF/versions/21/ override
+  var mrVer = rt.invokeStatic("com/example/j25/MrVersion", "getVersion", "()I", []);
+  check("java25_multi_release_jar_override", mrVer === 21, "MrVersion.getVersion()=" + mrVer);
+
+  // Java 16-25 Record + NestHost/NestMembers + ObjectMethods.bootstrap (Boolean/Double NaN & -0.0)
+  var recClsName = "com/example/j25/Java25Record";
+  var recClsObj = rt.getClassObject(recClsName);
+  var recComps = rt.invokeVirtual(recClsObj, "getRecordComponents", "()[Ljava/lang/reflect/RecordComponent;", []);
+  var recIsRec = rt.invokeVirtual(recClsObj, "isRecord", "()Z", []);
+  var nestHost = rt.invokeVirtual(recClsObj, "getNestHost", "()Ljava/lang/Class;", []);
+  var nestMembers = rt.invokeVirtual(rt.getClassObject("com/example/j25/Switch25Helper"), "getNestMembers", "()[Ljava/lang/Class;", []);
+  function makeRec(fl, sc, tg) {{
+    var r = rt.newInstance(recClsName);
+    rt.invokeSpecial(r, recClsName, "<init>", "(ZDLjava/lang/String;)V", [fl ? 1 : 0, sc, tg]);
+    return r;
+  }}
+  var r1 = makeRec(true, 2.5, "ok");
+  var r2 = makeRec(true, 2.5, "ok");
+  var rDiff = makeRec(false, 2.5, "ok");
+  var rNaN1 = makeRec(true, NaN, "n");
+  var rNaN2 = makeRec(true, NaN, "n");
+  var rPos0 = makeRec(false, 0.0, "z");
+  var rNeg0 = makeRec(false, -0.0, "z");
+  var recEqSame = rt.invokeVirtual(r1, "equals", "(Ljava/lang/Object;)Z", [r2]);
+  var recEqDiff = rt.invokeVirtual(r1, "equals", "(Ljava/lang/Object;)Z", [rDiff]);
+  var recEqNaN = rt.invokeVirtual(rNaN1, "equals", "(Ljava/lang/Object;)Z", [rNaN2]);
+  var recEqZero = rt.invokeVirtual(rPos0, "equals", "(Ljava/lang/Object;)Z", [rNeg0]);
+  var recHc1 = rt.invokeVirtual(r1, "hashCode", "()I", []);
+  var recHc2 = rt.invokeVirtual(r2, "hashCode", "()I", []);
+  var recStr = rt.invokeVirtual(r1, "toString", "()Ljava/lang/String;", []);
+  check("java25_record_objectmethods_and_nest",
+    recIsRec === 1 && recComps && recComps.length === 3 &&
+    rt.invokeVirtual(recComps[0], "getName", "()Ljava/lang/String;", []) === "flag" &&
+    nestHost && nestHost._internalName === "com/example/j25/Switch25Helper" &&
+    nestMembers && nestMembers.length === 2 &&
+    recEqSame === 1 && recEqDiff === 0 && recEqNaN === 1 && recEqZero === 0 &&
+    recHc1 === recHc2 && recStr === "Java25Record[flag=true, score=2.5, tag=ok]",
+    "eq=" + [recEqSame, recEqDiff, recEqNaN, recEqZero].join(",") + " hc=" + recHc1 + "/" + recHc2 + " str=" + recStr);
+
+  // Java 17+ PermittedSubclasses (isSealed / getPermittedSubclasses) + JVMS 6.5 invokespecial default interface method
+  var shapeClsObj = rt.getClassObject("com/example/j25/SealedShape");
+  var isSealed = rt.invokeVirtual(shapeClsObj, "isSealed", "()Z", []);
+  var permSubs = rt.invokeVirtual(shapeClsObj, "getPermittedSubclasses", "()[Ljava/lang/Class;", []);
+  var circObj = rt.newInstance("com/example/j25/SealedCircle");
+  rt.invokeSpecial(circObj, "com/example/j25/SealedCircle", "<init>", "()V", []);
+  var supDefArea = rt.invokeVirtual(circObj, "superDefaultArea", "()I", []);
+  check("java25_sealed_and_invokespecial_default_iface",
+    isSealed === 1 && permSubs && permSubs.length === 2 && supDefArea === 42,
+    "sealed=" + isSealed + " subs=" + (permSubs && permSubs.length) + " superDefaultArea=" + supDefArea);
+
+  // JVMS 4.7.9.1 Signature generic reflection + synthetic LambdaMetafactory ParameterizedType (typetools/GlitchCore)
+  var gpClsObj = rt.getClassObject("com/example/j25/GenericPacket");
+  var spClsObj = rt.getClassObject("com/example/j25/SyncPacket");
+  var gpTps = rt.invokeVirtual(gpClsObj, "getTypeParameters", "()[Ljava/lang/reflect/TypeVariable;", []);
+  var spGIfaces = rt.invokeVirtual(spClsObj, "getGenericInterfaces", "()[Ljava/lang/reflect/Type;", []);
+  var spIface0 = spGIfaces && spGIfaces[0];
+  var spRaw = spIface0 && rt.isInstanceOf(spIface0, "java/lang/reflect/ParameterizedType")
+    ? rt.invokeInterface(spIface0, "java/lang/reflect/ParameterizedType", "getRawType", "()Ljava/lang/reflect/Type;", []) : null;
+  var spArgs = spIface0 && rt.isInstanceOf(spIface0, "java/lang/reflect/ParameterizedType")
+    ? rt.invokeInterface(spIface0, "java/lang/reflect/ParameterizedType", "getActualTypeArguments", "()[Ljava/lang/reflect/Type;", []) : null;
+  var namesField = rt.invokeVirtual(spClsObj, "getDeclaredField", "(Ljava/lang/String;)Ljava/lang/reflect/Field;", ["names"]);
+  var namesGType = rt.invokeVirtual(namesField, "getGenericType", "()Ljava/lang/reflect/Type;", []);
+  var namesGArgs = namesGType && rt.isInstanceOf(namesGType, "java/lang/reflect/ParameterizedType")
+    ? rt.invokeInterface(namesGType, "java/lang/reflect/ParameterizedType", "getActualTypeArguments", "()[Ljava/lang/reflect/Type;", []) : null;
+  var lamObj = rt.invokeStatic("com/example/j25/SyncPacket", "makeListener", "()Ljava/util/function/Consumer;", []);
+  var lamCls = rt.invokeVirtual(lamObj, "getClass", "()Ljava/lang/Class;", []);
+  var lamSynth = rt.invokeVirtual(lamCls, "isSynthetic", "()Z", []);
+  var lamGIfaces = rt.invokeVirtual(lamCls, "getGenericInterfaces", "()[Ljava/lang/reflect/Type;", []);
+  var lamPt = lamGIfaces && lamGIfaces[0];
+  var lamArgs = lamPt && rt.isInstanceOf(lamPt, "java/lang/reflect/ParameterizedType")
+    ? rt.invokeInterface(lamPt, "java/lang/reflect/ParameterizedType", "getActualTypeArguments", "()[Ljava/lang/reflect/Type;", []) : null;
+  check("java25_generic_signature_and_lambda_reflection",
+    gpTps && gpTps.length === 1 && rt.invokeInterface(gpTps[0], "java/lang/reflect/TypeVariable", "getName", "()Ljava/lang/String;", []) === "T" &&
+    spRaw === gpClsObj && spArgs && spArgs.length === 1 && spArgs[0] === spClsObj &&
+    namesGArgs && namesGArgs.length === 1 && namesGArgs[0]._internalName === "java/lang/String" &&
+    lamSynth === 1 && lamArgs && lamArgs.length === 1 && lamArgs[0] === spClsObj,
+    "spArg=" + (spArgs && spArgs[0] && spArgs[0]._internalName) + " fieldArg=" + (namesGArgs && namesGArgs[0] && namesGArgs[0]._internalName) + " lamArg=" + (lamArgs && lamArgs[0] && lamArgs[0]._internalName));
+
+  // Java 21-25 SwitchBootstraps.typeSwitch (String, Integer/Short, Class, CONSTANT_Dynamic EnumDesc) + enumSwitch
+  var swCls = "com/example/j25/Switch25Helper";
+  var sqObj = rt.newInstance("com/example/j25/SealedSquare");
+  rt.invokeSpecial(sqObj, "com/example/j25/SealedSquare", "<init>", "()V", []);
+  var colorRed = rt.getStatic("com/example/j25/ColorEnum", "RED", "Lcom/example/j25/ColorEnum;");
+  var colorBlue = rt.getStatic("com/example/j25/ColorEnum", "BLUE", "Lcom/example/j25/ColorEnum;");
+  var tsNull = rt.invokeStatic(swCls, "classify", "(Ljava/lang/Object;)I", [null]);
+  var tsStr = rt.invokeStatic(swCls, "classify", "(Ljava/lang/Object;)I", ["alpha"]);
+  var tsInt = rt.invokeStatic(swCls, "classify", "(Ljava/lang/Object;)I", [{{ __cls: "java/lang/Integer", value: 42 }}]);
+  var tsShort = rt.invokeStatic(swCls, "classify", "(Ljava/lang/Object;)I", [{{ __cls: "java/lang/Short", value: 42 }}]);
+  var tsCirc = rt.invokeStatic(swCls, "classify", "(Ljava/lang/Object;)I", [circObj]);
+  var tsSq = rt.invokeStatic(swCls, "classify", "(Ljava/lang/Object;)I", [sqObj]);
+  var tsEnum = rt.invokeStatic(swCls, "classify", "(Ljava/lang/Object;)I", [colorRed]);
+  var tsMiss = rt.invokeStatic(swCls, "classify", "(Ljava/lang/Object;)I", ["other"]);
+  var esRed = rt.invokeStatic(swCls, "switchEnum", "(Lcom/example/j25/ColorEnum;)I", [colorRed]);
+  var esBlue = rt.invokeStatic(swCls, "switchEnum", "(Lcom/example/j25/ColorEnum;)I", [colorBlue]);
+  var esNull = rt.invokeStatic(swCls, "switchEnum", "(Lcom/example/j25/ColorEnum;)I", [null]);
+  check("java25_switchbootstraps_and_condy_enumdesc",
+    tsNull === -1 && tsStr === 0 && tsInt === 1 && tsShort === 1 &&
+    tsCirc === 2 && tsSq === 3 && tsEnum === 4 && tsMiss === 5 &&
+    esRed === 0 && esBlue === 1 && esNull === -1,
+    "typeSwitch=" + [tsNull, tsStr, tsInt, tsShort, tsCirc, tsSq, tsEnum, tsMiss].join(",") + " enumSwitch=" + [esRed, esBlue, esNull].join(","));
+
+  // checkcast stub-ancestor tolerance (allows cast on soft-stubbed hierarchy, still rejects real mismatch!)
+  var subStub = rt.newInstance("com/example/j25/SubOfUnknownStub");
+  rt.invokeSpecial(subStub, "com/example/j25/SubOfUnknownStub", "<init>", "()V", []);
+  var castStubOk = rt.invokeStatic("com/example/j25/SyncPacket", "castToStubIface", "(Ljava/lang/Object;)Lcom/example/j25/MissingStubIface;", [subStub]) === subStub;
+  var castRealThrows = false;
+  try {{
+    rt.invokeStatic("com/example/j25/SyncPacket", "castToSquare", "(Ljava/lang/Object;)Lcom/example/j25/SealedSquare;", [circObj]);
+  }} catch (ce) {{
+    castRealThrows = !!(ce && ce.__cls === "java/lang/ClassCastException");
+  }}
+  check("checkcast_stub_ancestor_and_strict_known",
+    castStubOk && castRealThrows,
+    "castStubOk=" + castStubOk + " castRealThrows=" + castRealThrows);
+
+  // overwriteMethod + compiled wrapper without __direct (makeStaticInvoker packing) + IC invalidation
+  var addBefore = rt.invokeStatic(swCls, "callAddTwo", "(II)I", [3, 4]);
+  var wrappedAdd = function (selfObj, argsArr) {{ return ((argsArr[0] | 0) * (argsArr[1] | 0)) | 0; }};
+  wrappedAdd.__isCompiled = true;
+  rt.overwriteMethod(swCls, "addTwo", "(II)I", wrappedAdd);
+  var addAfter = rt.invokeStatic(swCls, "callAddTwo", "(II)I", [3, 4]);
+  check("overwriteMethod_compiled_wrapper_and_ic_invalidation",
+    addBefore === 7 && addAfter === 12,
+    "before=" + addBefore + " after=" + addAfter);
+
+  // New JDK / Fastutil / Commons IO / Codec stdlib coverage
+  var eSet = rt.invokeStatic("java/util/EnumSet", "allOf", "(Ljava/lang/Class;)Ljava/util/EnumSet;", [rt.getClassObject("com/example/j25/ColorEnum")]);
+  var eSetSize = rt.invokeInterface(eSet, "java/util/Set", "size", "()I", []);
+  var eSetIt = rt.invokeInterface(eSet, "java/lang/Iterable", "iterator", "()Ljava/util/Iterator;", []);
+  var eSetHasNext = rt.invokeInterface(eSetIt, "java/util/Iterator", "hasNext", "()Z", []);
+  var intSum = rt.invokeInterface(
+    rt.invokeStatic("java/util/stream/IntStream", "range", "(II)Ljava/util/stream/IntStream;", [1, 6]),
+    "java/util/stream/IntStream", "sum", "()I", []
+  );
+  var wr = rt.newInstance("java/lang/ref/WeakReference");
+  rt.invokeSpecial(wr, "java/lang/ref/WeakReference", "<init>", "(Ljava/lang/Object;)V", ["weak-val"]);
+  var wrGet = rt.invokeVirtual(wr, "get", "()Ljava/lang/Object;", []);
+  var privAct = {{
+    __cls: "java/security/PrivilegedAction",
+    __interfaces: ["java/security/PrivilegedAction"],
+    __samMethodMap: {{ "run()Ljava/lang/Object;": function () {{ return "priv-ok"; }} }}
+  }};
+  var privOut = rt.invokeStatic("java/security/AccessController", "doPrivileged", "(Ljava/security/PrivilegedAction;)Ljava/lang/Object;", [privAct]);
+  var i2o = rt.newInstance("it/unimi/dsi/fastutil/ints/Int2ObjectOpenHashMap");
+  rt.invokeSpecial(i2o, "it/unimi/dsi/fastutil/ints/Int2ObjectOpenHashMap", "<init>", "()V", []);
+  rt.invokeVirtual(i2o, "put", "(ILjava/lang/Object;)Ljava/lang/Object;", [7, "seven"]);
+  var i2oVal = rt.invokeVirtual(i2o, "get", "(I)Ljava/lang/Object;", [7]);
+  var customOps = {{
+    __cls: "com/mojang/serialization/DynamicOps",
+    __interfaces: ["com/mojang/serialization/DynamicOps"],
+    __samMethodMap: {{ "emptyMap()Ljava/lang/Object;": function () {{ return "custom-empty-map"; }} }}
+  }};
+  var encRes = rt.invokeInterface(idCodec, "com/mojang/serialization/Codec", "encodeStart", "(Lcom/mojang/serialization/DynamicOps;Ljava/lang/Object;)Lcom/mojang/serialization/DataResult;", [customOps, {{ __cls: "DummyPojo" }}]);
+  var encVal = rt.invokeVirtual(rt.invokeInterface(encRes, "com/mojang/serialization/DataResult", "result", "()Ljava/util/Optional;", []), "orElse", "(Ljava/lang/Object;)Ljava/lang/Object;", [null]);
+  var supEx = rt.makeException("java/lang/RuntimeException", "outer");
+  var supInner = rt.makeException("java/lang/IllegalStateException", "inner");
+  rt.invokeVirtual(supEx, "addSuppressed", "(Ljava/lang/Throwable;)V", [supInner]);
+  var supArr = rt.invokeVirtual(supEx, "getSuppressed", "()[Ljava/lang/Throwable;", []);
+  var tmpFile = rt.newInstance("java/io/File");
+  rt.invokeSpecial(tmpFile, "java/io/File", "<init>", "(Ljava/lang/String;)V", ["/config/selfcheck_fu.txt"]);
+  rt.invokeStatic("org/apache/commons/io/FileUtils", "write", "(Ljava/io/File;Ljava/lang/CharSequence;)V", [tmpFile, "hello-bop"]);
+  var fuRead = rt.invokeStatic("org/apache/commons/io/FileUtils", "readFileToString", "(Ljava/io/File;)Ljava/lang/String;", [tmpFile]);
+  check("stdlib_enumset_intstream_ref_access_fastutil_fileutils_codec",
+    eSetSize === 2 && !!eSetHasNext && intSum === 15 && wrGet === "weak-val" &&
+    privOut === "priv-ok" && i2oVal === "seven" && encVal === "custom-empty-map" &&
+    supArr && supArr.length === 1 && supArr[0] === supInner && fuRead === "hello-bop",
+    "eSet=" + eSetSize + " intSum=" + intSum + " wr=" + wrGet + " priv=" + privOut + " i2o=" + i2oVal + " enc=" + encVal + " fu=" + fuRead);
+
+  T.unloadMod("java25_reg");
+
   var summary = {{ engine: {json.dumps(engine_kind)}, passed: passed.length, failed: failed.length, failures: failed }};
   if (failed.length === 0) {{
     console.log("LIVE_SELFCHECK_PASS:" + JSON.stringify(summary));
@@ -2548,12 +2996,12 @@ def run_live_js_benchmarks(jar_bytes: bytes) -> tuple:
         except OSError:
             pass
 
-def run_live_js_tests(jar_bytes: bytes) -> tuple:
+def run_live_js_tests(jar_bytes: bytes, j25_jar_bytes: bytes = None) -> tuple:
     engine = find_native_js_engine()
     if engine is None:
         return None, "No native Linux JS engine found (skipped live JS execution; run on host Node/browser)"
     kind, bin_path = engine
-    harness = build_live_js_harness(WASM_GC_DIR / TRANSLATOR_FILE, WASM_GC_DIR / BRIDGE_FILE, jar_bytes, kind)
+    harness = build_live_js_harness(WASM_GC_DIR / TRANSLATOR_FILE, WASM_GC_DIR / BRIDGE_FILE, jar_bytes, kind, j25_jar_bytes=j25_jar_bytes)
     with tempfile.NamedTemporaryFile("w", suffix=".js", encoding="utf-8", delete=False) as tf:
         tf.write(harness)
         harness_path = tf.name
@@ -2602,6 +3050,8 @@ def main():
             f"attrs={info['class_attrs']}, {info['bytes']} B)"
         )
     print(f"  [PASS] Synthetic Fabric JAR assembled in memory: {len(jar_bytes)} bytes, sha256={hashlib.sha256(jar_bytes).hexdigest()[:12]}")
+    j25_jar_bytes, j25_parsed = build_java25_regression_jar()
+    print(f"  [PASS] Synthetic Java 25 (major 69) Multi-Release regression JAR: {len(j25_parsed)} verified classes, {len(j25_jar_bytes)} bytes")
     if args.emit_jar:
         args.emit_jar.write_bytes(jar_bytes)
         print(f"  [INFO] Wrote fixture JAR to {args.emit_jar}")
@@ -2617,12 +3067,12 @@ def main():
         print("  [PASS]", line)
 
     if args.emit_js_harness:
-        harness = build_live_js_harness(WASM_GC_DIR / TRANSLATOR_FILE, WASM_GC_DIR / BRIDGE_FILE, jar_bytes, "host")
+        harness = build_live_js_harness(WASM_GC_DIR / TRANSLATOR_FILE, WASM_GC_DIR / BRIDGE_FILE, jar_bytes, "host", j25_jar_bytes=j25_jar_bytes)
         args.emit_js_harness.write_text(harness, encoding="utf-8")
         print(f"  [INFO] Wrote standalone JS harness to {args.emit_js_harness}")
 
     print("=== 4. Live Native Linux JS Runtime Execution ===")
-    result, skip_reason = run_live_js_tests(jar_bytes)
+    result, skip_reason = run_live_js_tests(jar_bytes, j25_jar_bytes=j25_jar_bytes)
     if skip_reason:
         print("  [SKIP]", skip_reason)
     else:

@@ -2,19 +2,17 @@
 
 package net.minecraft.client.web.mods;
 
-import com.mojang.blaze3d.webgpu.WebGpuBackend;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.ObjectSelectionList;
+import net.minecraft.client.gui.screens.ConfirmScreen;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.client.renderer.RenderPipelines;
-import net.minecraft.client.web.shaderpack.ShaderPacks;
 import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
@@ -22,8 +20,8 @@ import org.jspecify.annotations.Nullable;
 
 /**
  * Minecraft-styled Modrinth project details &amp; version picker screen.
- * Works both directly over HTTPS and through configured WISP Relays, previews required
- * dependencies, and auto-installs missing dependencies bottom-up.
+ * Connects directly over HTTPS with automatic relay fallback, previews required
+ * dependencies, warns on outdated MC versions, and auto-installs missing dependencies bottom-up.
  */
 public class ModrinthProjectScreen extends Screen {
 	private static final int COLOR_WHITE = -1;
@@ -55,9 +53,6 @@ public class ModrinthProjectScreen extends Screen {
 	private String depPreviewText = "";
 	private String depPreviewVersionId = "";
 	private boolean loadedInitial;
-	private @Nullable String installedShaderFilename;
-	private boolean shaderNeedsWebGlReload;
-	private @Nullable String lastSelectedVersionId;
 
 	private @Nullable VersionList versionList;
 	private @Nullable Button installButton;
@@ -165,9 +160,7 @@ public class ModrinthProjectScreen extends Screen {
 					this.statusMessage = "No downloadable files found on Modrinth";
 					this.statusColor = COLOR_AMBER;
 				} else {
-					ModrinthClient.RelayInfo ri = ModrinthClient.relayInfo();
-					this.statusMessage = list.size() + " versions via " + ri.badgeText() + " - double-click or press Enter to install";
-					this.statusColor = COLOR_MUTED;
+					this.updateSelectedVersionStatus(list.size());
 				}
 				this.updateDepPreview();
 				this.updateButtons();
@@ -232,37 +225,28 @@ public class ModrinthProjectScreen extends Screen {
 		return this.versionList.getSelected().version;
 	}
 
+	private void updateSelectedVersionStatus(final int totalVersions) {
+		if (this.installing) {
+			return;
+		}
+		ModrinthClient.ProjectVersion sel = this.selectedVersion();
+		if (sel != null && sel.isOutdatedMcVersion()) {
+			this.statusMessage = "Warning: targets MC " + sel.mcVersionsShort() + " (outdated for 26.3, may have issues)";
+			this.statusColor = COLOR_AMBER;
+		} else {
+			this.statusMessage = totalVersions + " versions - double-click or press Enter to install";
+			this.statusColor = COLOR_MUTED;
+		}
+	}
+
 	private void onInstallButtonClicked() {
 		if (this.installing) {
 			return;
 		}
-		if (this.shaderNeedsWebGlReload && this.installedShaderFilename != null && !this.installedShaderFilename.isEmpty()) {
-			ShaderPacks.select(this.installedShaderFilename);
-			WebMods.reloadNow();
-			return;
-		}
-		this.installSelected();
+		this.installSelected(false);
 	}
 
-	private static String resolveInstalledShaderFilename(final String rawFilename) {
-		StringBuilder out = new StringBuilder();
-		for (int i = 0; i < rawFilename.length() && out.length() < 80; i++) {
-			char c = rawFilename.charAt(i);
-			out.append(c == '/' || c == '\\' || c == ':' || c < ' ' ? '_' : c);
-		}
-		String sanitized = out.toString();
-		if (!sanitized.toLowerCase(Locale.ROOT).endsWith(".zip")) {
-			sanitized = sanitized + ".zip";
-		}
-		for (String existing : ShaderPacks.list()) {
-			if (existing.equals(sanitized) || existing.equalsIgnoreCase(sanitized) || existing.equalsIgnoreCase(rawFilename)) {
-				return existing;
-			}
-		}
-		return sanitized;
-	}
-
-	private void installSelected() {
+	private void installSelected(final boolean confirmedOutdated) {
 		if (this.installing) {
 			return;
 		}
@@ -270,17 +254,32 @@ public class ModrinthProjectScreen extends Screen {
 		if (v == null || v.fileUrl.isEmpty()) {
 			return;
 		}
+		String title = this.hit.title.isEmpty() ? this.hit.slug : this.hit.title;
+		if (!confirmedOutdated && v.isOutdatedMcVersion()) {
+			String kindLabel = "shader".equals(this.hit.projectType) ? "shader pack" : "mod";
+			this.minecraft.gui.setScreen(new ConfirmScreen(
+				accepted -> {
+					this.minecraft.gui.setScreen(this);
+					if (accepted) {
+						this.installSelected(true);
+					}
+				},
+				Component.literal("Outdated MC Version").withColor(COLOR_AMBER),
+				Component.literal(title + " (" + v.versionNumber + ") targets MC " + v.mcVersionsShort()
+					+ " instead of 26.3. This " + kindLabel + " may have compatibility issues. Install anyway?"),
+				Component.literal("Install Anyway"),
+				CommonComponents.GUI_CANCEL));
+			return;
+		}
 		this.installing = true;
-		this.shaderNeedsWebGlReload = false;
-		this.installedShaderFilename = null;
 		this.progressLoaded = 0;
 		this.progressTotal = (int) Math.min(Integer.MAX_VALUE, Math.max(0L, v.fileSize));
 		this.statusMessage = "Downloading " + v.filename + "...";
 		this.statusColor = COLOR_SKY;
 		this.updateButtons();
 
-		String title = this.hit.title.isEmpty() ? this.hit.slug : this.hit.title;
-		final String installedFile = v.filename;
+		final boolean isOutdated = v.isOutdatedMcVersion();
+		final String targetMc = v.mcVersionsShort();
 		ModrinthClient.downloadAndInstall(
 			this.hit.id,
 			this.hit.slug,
@@ -306,15 +305,13 @@ public class ModrinthProjectScreen extends Screen {
 				this.progressLoaded = 0;
 				this.progressTotal = 0;
 				if (ok && "shader".equals(this.hit.projectType)) {
-					this.installedShaderFilename = resolveInstalledShaderFilename(installedFile);
-					if (WebGpuBackend.live() && !ShaderPacks.webgpuShadersEnabled()) {
-						this.shaderNeedsWebGlReload = true;
-						this.statusMessage = "Installed " + title + " - click 'Enable & Reload' to activate";
-					} else {
-						ShaderPacks.select(this.installedShaderFilename);
-						this.statusMessage = "Installed & selected " + title;
-					}
-					this.statusColor = COLOR_SUCCESS;
+					this.statusMessage = isOutdated
+						? ("Installed " + title + " (MC " + targetMc + " - may have issues)")
+						: ("Installed " + title);
+					this.statusColor = isOutdated ? COLOR_AMBER : COLOR_SUCCESS;
+				} else if (ok && isOutdated) {
+					this.statusMessage = msg + " [MC " + targetMc + " - outdated, may have issues]";
+					this.statusColor = COLOR_AMBER;
 				} else {
 					this.statusMessage = msg;
 					this.statusColor = ok ? COLOR_SUCCESS : COLOR_ERROR;
@@ -329,9 +326,6 @@ public class ModrinthProjectScreen extends Screen {
 			if (this.installing) {
 				this.installButton.setMessage(Component.literal("Installing..."));
 				this.installButton.active = false;
-			} else if (this.shaderNeedsWebGlReload && this.installedShaderFilename != null) {
-				this.installButton.setMessage(Component.literal("Enable & Reload").withColor(COLOR_SUCCESS));
-				this.installButton.active = true;
 			} else if (sel != null) {
 				this.installButton.setMessage(Component.literal("Install Version"));
 				this.installButton.active = true;
@@ -347,7 +341,7 @@ public class ModrinthProjectScreen extends Screen {
 
 	@Override
 	public boolean keyPressed(final KeyEvent event) {
-		if (event.isConfirmation() && !this.installing && (this.shaderNeedsWebGlReload || this.selectedVersion() != null)) {
+		if (event.isConfirmation() && !this.installing && this.selectedVersion() != null) {
 			this.onInstallButtonClicked();
 			return true;
 		}
@@ -367,13 +361,8 @@ public class ModrinthProjectScreen extends Screen {
 		int panelL = (this.width - panelW) / 2;
 		int panelR = panelL + panelW;
 
-		// Header title & subtle route badge
+		// Header title
 		graphics.centeredText(this.font, this.title, this.width / 2, 10, COLOR_WHITE);
-		ModrinthClient.RelayInfo ri = ModrinthClient.relayInfo();
-		String routeBadge = ri.badgeText();
-		int badgeColor = ri.needsRelaySetup() ? COLOR_AMBER : COLOR_MUTED;
-		int badgeW = this.font.width(routeBadge);
-		graphics.text(this.font, routeBadge, Math.min(this.width - badgeW - 8, panelR - badgeW), 10, badgeColor);
 
 		// Hero project summary card
 		int cardTop = HERO_TOP;
@@ -586,15 +575,10 @@ public class ModrinthProjectScreen extends Screen {
 		@Override
 		public void setSelected(final @Nullable Entry selected) {
 			super.setSelected(selected);
-			String nextId = (selected != null && selected.version != null) ? selected.version.id : null;
-			if (!ModrinthProjectScreen.this.installing
-					&& ModrinthProjectScreen.this.lastSelectedVersionId != null
-					&& !ModrinthProjectScreen.this.lastSelectedVersionId.equals(nextId)) {
-				ModrinthProjectScreen.this.shaderNeedsWebGlReload = false;
-				ModrinthProjectScreen.this.installedShaderFilename = null;
-			}
-			ModrinthProjectScreen.this.lastSelectedVersionId = nextId;
 			ModrinthProjectScreen.this.updateDepPreview();
+			if (!ModrinthProjectScreen.this.loadingVersions && !ModrinthProjectScreen.this.versions.isEmpty()) {
+				ModrinthProjectScreen.this.updateSelectedVersionStatus(ModrinthProjectScreen.this.versions.size());
+			}
 			ModrinthProjectScreen.this.updateButtons();
 		}
 
@@ -639,8 +623,10 @@ public class ModrinthProjectScreen extends Screen {
 				String rightInfo = buildRightMeta(this.version);
 				int rightW = ModrinthProjectScreen.this.font.width(rightInfo);
 				int rightX = x + w - rightW - 3;
-				boolean is26x = has26x(this.version.gameVersions);
-				graphics.text(ModrinthProjectScreen.this.font, rightInfo, rightX, y + 3, is26x ? COLOR_SKY : COLOR_MUTED);
+				boolean is263 = this.version.supports263();
+				boolean isOutdated = this.version.isOutdatedMcVersion();
+				int rightColor = is263 ? COLOR_SKY : (isOutdated ? COLOR_AMBER : COLOR_MUTED);
+				graphics.text(ModrinthProjectScreen.this.font, rightInfo, rightX, y + 3, rightColor);
 
 				String label = this.version.name.isEmpty() ? this.version.versionNumber : this.version.name;
 				int maxLabelW = Math.max(24, rightX - (x + 3 + badgeW + 5) - 6);
@@ -659,7 +645,7 @@ public class ModrinthProjectScreen extends Screen {
 				}
 				VersionList.this.setSelected(this);
 				if (doubleClick) {
-					ModrinthProjectScreen.this.installSelected();
+					ModrinthProjectScreen.this.installSelected(false);
 				}
 				return super.mouseClicked(event, doubleClick);
 			}
@@ -676,11 +662,12 @@ public class ModrinthProjectScreen extends Screen {
 		private String buildRightMeta(final ModrinthClient.ProjectVersion v) {
 			String mc = v.mcVersionsShort();
 			String size = v.formattedSize();
-			if (!mc.isEmpty() && !size.isEmpty()) {
-				return "MC " + mc + " | " + size;
+			String mcTag = mc.isEmpty() ? "" : (v.isOutdatedMcVersion() ? ("! MC " + mc + " (Outdated)") : ("MC " + mc));
+			if (!mcTag.isEmpty() && !size.isEmpty()) {
+				return mcTag + " | " + size;
 			}
-			if (!mc.isEmpty()) {
-				return "MC " + mc;
+			if (!mcTag.isEmpty()) {
+				return mcTag;
 			}
 			return size;
 		}

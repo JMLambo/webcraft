@@ -359,7 +359,7 @@
         {
           "path": "port263/java/net/minecraft/client/Options.java",
           "edits": "port263/net/minecraft/client/Options.json",
-          "sha256": "6b0b21afa37e597efe3608ad268eef9e064010251f92fb3ec5a62ee984a00e8e"
+          "sha256": "2606514fa12836045ff32d6c0924dd84f14f7598cfb7404c87d400274356d79a"
         }
       ]
     },
@@ -689,7 +689,7 @@
         {
           "path": "port263/java/net/minecraft/client/multiplayer/ClientLevel.java",
           "edits": "port263/net/minecraft/client/multiplayer/ClientLevel.json",
-          "sha256": "7798649f164891ce6578b2486c683c40c1cc3992264e5ba230ba58db3b080832"
+          "sha256": "769c5182978cf43117269820cb08120f9e9c090c1f17bb158cbfe5b845e9b156"
         }
       ]
     },
@@ -1009,7 +1009,7 @@
         {
           "path": "port263/java/net/minecraft/client/renderer/fog/FogRenderer.java",
           "edits": "port263/net/minecraft/client/renderer/fog/FogRenderer.json",
-          "sha256": "6b42c48e79fa872324c3dbfd2565b613a2cbde7d14eb506e4e356939c464d210"
+          "sha256": "659f78f0ffaabc10750ee397b2ebcce7b9bdc9aa2a6d5ddd8d3b1f4d7b4bf01e"
         }
       ]
     },
@@ -1139,7 +1139,7 @@
         {
           "path": "port263/java/net/minecraft/client/sounds/SoundManager.java",
           "edits": "port263/net/minecraft/client/sounds/SoundManager.json",
-          "sha256": "b7a25401d77ab37300c76d6f643d13a57108fa19677e5f82d748e795f7ed0077"
+          "sha256": "739a7ad49d39fe20ad08aeac0eb400df77ca6237d77dde4c521bee0d5536fa00"
         }
       ]
     },
