@@ -15,19 +15,13 @@ import com.mojang.renderpearl.api.commands.RenderPass;
 import com.mojang.renderpearl.backend.api.RenderPassBackend;
 import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
 import com.mojang.renderpearl.api.buffers.TransientMemory;
-import com.mojang.renderpearl.api.textures.GpuSampler;
 import com.mojang.renderpearl.api.textures.GpuTexture;
-import com.mojang.renderpearl.api.textures.GpuTextureView;
 import java.nio.ByteBuffer;
 import java.nio.IntBuffer;
 import java.util.ArrayList;
-import java.util.Collection;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalDouble;
-import java.util.function.BiConsumer;
 import java.util.function.Supplier;
 import org.joml.Vector4fc;
 import org.jspecify.annotations.Nullable;
@@ -1059,15 +1053,17 @@ final class WebGpuTransientMemory implements TransientMemory {
 final class WebGpuRenderPass implements RenderPassBackend {
 	static final class BindGroup {
 		final JSObject group;
-		final List<GpuBuffer> buffers = new ArrayList<>(4);
-		final List<WebGpuTextureView> views = new ArrayList<>(4);
+		final List<GpuBuffer> buffers;
+		final List<WebGpuTextureView> views;
 
 		final int id;
 		int[] parts;
 		int partsLen;
 
-		BindGroup(JSObject group) {
+		BindGroup(JSObject group, List<GpuBuffer> buffers, List<WebGpuTextureView> views) {
 			this.group = group;
+			this.buffers = buffers;
+			this.views = views;
 			this.id = WebGpuNatives.put(group);
 		}
 
@@ -1148,6 +1144,13 @@ final class WebGpuRenderPass implements RenderPassBackend {
 	private final int[] hookUboOffsets = new int[3];
 	private final int[] hookUboSizes = new int[3];
 	private final int[] hookOutResult = new int[6];
+	private boolean hookCacheValid;
+	private WebGpuPackBridge.WorldHook lastHook;
+	private int lastHookVersion;
+	private int lastHookCloseGen;
+	private int hookConstVbId;
+	private int hookConstVbSlot;
+	private boolean hookStagedAnyUbo;
 	private final int[] activeColorViews = new int[9];
 	private int activeColorCount;
 	private int activeDepthView;
@@ -1215,6 +1218,8 @@ final class WebGpuRenderPass implements RenderPassBackend {
 		this.indexType = IndexType.SHORT;
 		this.indexDirty = true;
 		this.bindingsDirty = true;
+		this.hookCacheValid = false;
+		this.lastHook = null;
 		this.lastBoundGroupId = -1;
 		this.lastBoundDyn = -1;
 		this.maskPipeline = null;
@@ -1277,6 +1282,7 @@ final class WebGpuRenderPass implements RenderPassBackend {
 		lastBoundGroupId = -1;
 		lastBoundDyn = -1;
 		bindingsDirty = true;
+		hookCacheValid = false;
 		java.util.Arrays.fill(boundVbId, -1);
 		int mask = 0;
 		for (int i = 0; i < 16; i++) {
@@ -1445,6 +1451,8 @@ final class WebGpuRenderPass implements RenderPassBackend {
 		this.targetsSwitched = false;
 		this.activeColorCount = 0;
 		this.activeDepthView = 0;
+		this.hookCacheValid = false;
+		this.lastHook = null;
 	}
 
 	void setDefaultScissor(int x, int y, int w, int h) {
@@ -1485,6 +1493,7 @@ final class WebGpuRenderPass implements RenderPassBackend {
 			uniformLen = len;
 			bound = null;
 			bindingsDirty = true;
+			hookCacheValid = false;
 			texturesVersion++;
 		}
 	}
@@ -1497,6 +1506,7 @@ final class WebGpuRenderPass implements RenderPassBackend {
 		if (uniformValues[index] != value) {
 			uniformValues[index] = value;
 			bindingsDirty = true;
+			hookCacheValid = false;
 			if (value == null || value instanceof TextureViewAndSampler) {
 				texturesVersion++;
 			}
@@ -1745,8 +1755,10 @@ final class WebGpuRenderPass implements RenderPassBackend {
 				WebGpuTransientMemory.Region r = encoder.stageUniformSlice(b, off, len, uniformAlignment);
 				b = r.block();
 				off = r.offset();
+				hookStagedAnyUbo = true;
 			}
 			b.lastReadFrame = encoder.frameIndex;
+			b.boundInGroup = true;
 			hookUboHandles[slot] = b.jsId;
 			hookUboOffsets[slot] = off;
 			hookUboSizes[slot] = len;
@@ -1814,18 +1826,59 @@ final class WebGpuRenderPass implements RenderPassBackend {
 		}
 		WebGpuPackBridge.WorldHook hook = WebGpuPackBridge.worldHook;
 		if (hook != null && hook.isActive()) {
+			int hookVersion = hook.stateVersion();
+			if (hookCacheValid && !bindingsDirty && pass != null
+				&& hook == lastHook && hookVersion == lastHookVersion
+				&& WebGpuIds.closeGeneration == lastHookCloseGen) {
+				emitPendingVertexBuffers();
+				int constVbId = hookConstVbId;
+				int constVbSlot = hookConstVbSlot;
+				if (constVbId > 0 && constVbSlot >= 0 && constVbSlot < 16) {
+					if (boundVbId[constVbSlot] != constVbId || boundVbOff[constVbSlot] != 0 || boundVbLen[constVbSlot] != 0) {
+						cmd4(WebGpuNatives.CMD_VERTEX_BUFFER, constVbSlot, constVbId, 0, 0);
+						boundVbId[constVbSlot] = constVbId;
+						boundVbOff[constVbSlot] = 0;
+						boundVbLen[constVbSlot] = 0;
+					}
+					if (vertexBuffers[constVbSlot] != null) {
+						vbPendingMask |= 1 << constVbSlot;
+					}
+				}
+				if (type != null && indexDirty && indexBuffer instanceof WebGpuBuffer ib && ib.jsId != 0) {
+					cmd4(WebGpuNatives.CMD_INDEX_BUFFER, ib.jsId, type == IndexType.INT ? 1 : 0, 0, (int) ib.size() & ~1);
+					ib.lastReadFrame = encoder.frameIndex;
+					indexDirty = false;
+				}
+				if (scissorDirty) {
+					applyScissor();
+					scissorDirty = false;
+				}
+				return true;
+			}
+			hookCacheValid = false;
+			hookStagedAnyUbo = false;
 			TextureViewAndSampler t0 = texture(pipeline.idxSampler0);
 			if (t0 != null && !t0.view().isClosed()) {
-				hookTexHandles[0] = ((WebGpuTextureView) t0.view()).jsId();
-				hookSampHandles[0] = ((WebGpuSampler) t0.sampler()).jsId();
+				WebGpuTextureView v0 = (WebGpuTextureView) t0.view();
+				WebGpuSampler s0 = (WebGpuSampler) t0.sampler();
+				v0.boundInGroup = true;
+				v0.tex.boundInGroup = true;
+				s0.boundInGroup = true;
+				hookTexHandles[0] = v0.jsId();
+				hookSampHandles[0] = s0.jsId();
 			} else {
 				hookTexHandles[0] = 0;
 				hookSampHandles[0] = 0;
 			}
 			TextureViewAndSampler t2 = texture(pipeline.idxSampler2);
 			if (t2 != null && !t2.view().isClosed()) {
-				hookTexHandles[1] = ((WebGpuTextureView) t2.view()).jsId();
-				hookSampHandles[1] = ((WebGpuSampler) t2.sampler()).jsId();
+				WebGpuTextureView v2 = (WebGpuTextureView) t2.view();
+				WebGpuSampler s2 = (WebGpuSampler) t2.sampler();
+				v2.boundInGroup = true;
+				v2.tex.boundInGroup = true;
+				s2.boundInGroup = true;
+				hookTexHandles[1] = v2.jsId();
+				hookSampHandles[1] = s2.jsId();
 			} else {
 				hookTexHandles[1] = 0;
 				hookSampHandles[1] = 0;
@@ -1906,6 +1959,15 @@ final class WebGpuRenderPass implements RenderPassBackend {
 				if (scissorDirty) {
 					applyScissor();
 					scissorDirty = false;
+				}
+				if (!hookStagedAnyUbo) {
+					bindingsDirty = false;
+					hookCacheValid = true;
+					lastHook = hook;
+					lastHookVersion = hook.stateVersion();
+					lastHookCloseGen = WebGpuIds.closeGeneration;
+					hookConstVbId = constVbId;
+					hookConstVbSlot = constVbSlot;
 				}
 				return true;
 			}
@@ -2210,9 +2272,6 @@ final class WebGpuRenderPass implements RenderPassBackend {
 				}
 			}
 		}
-		BindGroup g = new BindGroup(WebGpuNatives.bindGroupEnd(v.layout));
-		g.buffers.addAll(buffers);
-		g.views.addAll(views);
-		return g;
+		return new BindGroup(WebGpuNatives.bindGroupEnd(v.layout), buffers, views);
 	}
 }

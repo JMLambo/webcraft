@@ -298,8 +298,12 @@ public final class GlslTranslator {
 	// Exact std140 field order verified from assets/minecraft/shaders/include/dynamictransforms.glsl
 	private static final String DYNAMIC_TRANSFORMS_UBO =
 		"layout(std140) uniform iris_DynamicTransforms { mat4 iris_DynModelViewMat; mat4 iris_DynTextureMat; vec4 iris_DynColorModulator; vec3 iris_DynModelOffset; };\n";
+	private static final String ENTITY_MODEL_VIEW_DECL =
+		DYNAMIC_TRANSFORMS_UBO
+		+ "uniform mat4 iris_CameraBob;\n"
+		+ "mat4 iris_entityModelView() { return iris_CameraBob * iris_DynModelViewMat; }\n";
 	private static final String DYN_NORMAL_MATRIX_FN =
-		"mat3 iris_dynNormalMatrix() { mat3 m = mat3(iris_DynModelViewMat); return abs(determinant(m)) > 1e-8 ? transpose(inverse(m)) : mat3(1.0); }\n";
+		"mat3 iris_dynNormalMatrix() { mat3 m = mat3(iris_entityModelView()); return abs(determinant(m)) > 1e-8 ? transpose(inverse(m)) : mat3(1.0); }\n";
 
 	private static final String ENTITY_VERTEX_DECLS =
 		DYNAMIC_TRANSFORMS_UBO
@@ -336,32 +340,32 @@ public final class GlslTranslator {
 
 	private static final IdentMap GBUFFERS_ENTITY_FRAG_MAP = new IdentMap()
 		.put("gl_ModelViewProjectionMatrixInverseTranspose",
-			"transpose(inverse(iris_DynModelViewMat) * iris_gbProjectionInverse)",
-			DYNAMIC_TRANSFORMS_UBO + "uniform mat4 iris_gbProjectionInverse;\n")
+			"transpose(inverse(iris_entityModelView()) * iris_gbProjectionInverse)",
+			ENTITY_MODEL_VIEW_DECL + "uniform mat4 iris_gbProjectionInverse;\n")
 		.put("gl_ModelViewProjectionMatrixInverse",
-			"(inverse(iris_DynModelViewMat) * iris_gbProjectionInverse)",
-			DYNAMIC_TRANSFORMS_UBO + "uniform mat4 iris_gbProjectionInverse;\n")
+			"(inverse(iris_entityModelView()) * iris_gbProjectionInverse)",
+			ENTITY_MODEL_VIEW_DECL + "uniform mat4 iris_gbProjectionInverse;\n")
 		.put("gl_ModelViewProjectionMatrixTranspose",
-			"transpose(iris_gbProjection * iris_DynModelViewMat)",
-			DYNAMIC_TRANSFORMS_UBO + "uniform mat4 iris_gbProjection;\n")
+			"transpose(iris_gbProjection * iris_entityModelView())",
+			ENTITY_MODEL_VIEW_DECL + "uniform mat4 iris_gbProjection;\n")
 		.put("gl_ModelViewProjectionMatrix",
-			"(iris_gbProjection * iris_DynModelViewMat)",
-			DYNAMIC_TRANSFORMS_UBO + "uniform mat4 iris_gbProjection;\n")
+			"(iris_gbProjection * iris_entityModelView())",
+			ENTITY_MODEL_VIEW_DECL + "uniform mat4 iris_gbProjection;\n")
 		.put("gl_ModelViewMatrixInverseTranspose",
-			"transpose(inverse(iris_DynModelViewMat))", DYNAMIC_TRANSFORMS_UBO)
+			"transpose(inverse(iris_entityModelView()))", ENTITY_MODEL_VIEW_DECL)
 		.put("gl_ProjectionMatrixInverseTranspose",
 			"transpose(iris_gbProjectionInverse)", "uniform mat4 iris_gbProjectionInverse;\n")
 		.put("gl_ModelViewMatrixInverse",
-			"inverse(iris_DynModelViewMat)", DYNAMIC_TRANSFORMS_UBO)
+			"inverse(iris_entityModelView())", ENTITY_MODEL_VIEW_DECL)
 		.put("gl_ProjectionMatrixInverse",
 			"iris_gbProjectionInverse", "uniform mat4 iris_gbProjectionInverse;\n")
 		.put("gl_ModelViewMatrixTranspose",
-			"transpose(iris_DynModelViewMat)", DYNAMIC_TRANSFORMS_UBO)
+			"transpose(iris_entityModelView())", ENTITY_MODEL_VIEW_DECL)
 		.put("gl_ProjectionMatrixTranspose",
 			"transpose(iris_gbProjection)", "uniform mat4 iris_gbProjection;\n")
-		.put("gl_ModelViewMatrix", "iris_DynModelViewMat", DYNAMIC_TRANSFORMS_UBO)
+		.put("gl_ModelViewMatrix", "iris_entityModelView()", ENTITY_MODEL_VIEW_DECL)
 		.put("gl_ProjectionMatrix", "iris_gbProjection", "uniform mat4 iris_gbProjection;\n")
-		.put("gl_NormalMatrix", "iris_dynNormalMatrix()", DYNAMIC_TRANSFORMS_UBO + DYN_NORMAL_MATRIX_FN)
+		.put("gl_NormalMatrix", "iris_dynNormalMatrix()", ENTITY_MODEL_VIEW_DECL + DYN_NORMAL_MATRIX_FN)
 		.put("iris_ColorModulator", "iris_DynColorModulator", DYNAMIC_TRANSFORMS_UBO);
 
 	private static final IdentMap GBUFFERS_ENTITY_VERT_MAP = new IdentMap();
@@ -542,8 +546,8 @@ public final class GlslTranslator {
 				}
 				if (vertex && s.contains("ftransform")) {
 					s = FTRANSFORM.matcher(s).replaceAll(
-						"(iris_gbProjection * iris_DynModelViewMat * vec4(iris_Position + iris_DynModelOffset, 1.0))");
-					ensureDecl(decls, DYNAMIC_TRANSFORMS_UBO + "uniform mat4 iris_gbProjection;\n");
+						"(iris_gbProjection * iris_entityModelView() * vec4(iris_Position + iris_DynModelOffset, 1.0))");
+					ensureDecl(decls, ENTITY_MODEL_VIEW_DECL + "uniform mat4 iris_gbProjection;\n");
 				}
 			} else {
 				if (s.contains("gl_")) {
@@ -1001,7 +1005,7 @@ public final class GlslTranslator {
 					break;
 				case "modelViewMatrix":
 					if (gbuffers && entity) {
-						s = replaceBareIfPresent(s, "modelViewMatrix", "iris_DynModelViewMat", decls, DYNAMIC_TRANSFORMS_UBO);
+						s = replaceBareIfPresent(s, "modelViewMatrix", "iris_entityModelView()", decls, ENTITY_MODEL_VIEW_DECL);
 					} else if (gbuffers) {
 						s = replaceBareIfPresent(s, "modelViewMatrix", "iris_gbModelView", decls, "uniform mat4 iris_gbModelView;\n");
 					} else {
@@ -1010,7 +1014,7 @@ public final class GlslTranslator {
 					break;
 				case "modelViewMatrixInverse":
 					if (gbuffers && entity) {
-						s = replaceBareIfPresent(s, "modelViewMatrixInverse", "inverse(iris_DynModelViewMat)", decls, DYNAMIC_TRANSFORMS_UBO);
+						s = replaceBareIfPresent(s, "modelViewMatrixInverse", "inverse(iris_entityModelView())", decls, ENTITY_MODEL_VIEW_DECL);
 					} else if (gbuffers) {
 						s = replaceBareIfPresent(s, "modelViewMatrixInverse", "iris_gbModelViewInverse", decls, "uniform mat4 iris_gbModelViewInverse;\n");
 					} else {
@@ -1033,8 +1037,8 @@ public final class GlslTranslator {
 					break;
 				case "modelViewProjectionMatrix":
 					if (gbuffers && entity) {
-						s = replaceBareIfPresent(s, "modelViewProjectionMatrix", "(iris_gbProjection * iris_DynModelViewMat)",
-							decls, DYNAMIC_TRANSFORMS_UBO + "uniform mat4 iris_gbProjection;\n");
+						s = replaceBareIfPresent(s, "modelViewProjectionMatrix", "(iris_gbProjection * iris_entityModelView())",
+							decls, ENTITY_MODEL_VIEW_DECL + "uniform mat4 iris_gbProjection;\n");
 					} else if (gbuffers) {
 						s = replaceBareIfPresent(s, "modelViewProjectionMatrix", "iris_gbModelViewProjection", decls, "uniform mat4 iris_gbModelViewProjection;\n");
 					} else {
@@ -1044,7 +1048,7 @@ public final class GlslTranslator {
 					break;
 				case "normalMatrix":
 					if (gbuffers && entity) {
-						s = replaceBareIfPresent(s, "normalMatrix", "iris_dynNormalMatrix()", decls, DYNAMIC_TRANSFORMS_UBO + DYN_NORMAL_MATRIX_FN);
+						s = replaceBareIfPresent(s, "normalMatrix", "iris_dynNormalMatrix()", decls, ENTITY_MODEL_VIEW_DECL + DYN_NORMAL_MATRIX_FN);
 					} else if (gbuffers) {
 						s = replaceBareIfPresent(s, "normalMatrix", "iris_gbNormalMatrix", decls, "uniform mat3 iris_gbNormalMatrix;\n");
 					} else {
@@ -2439,7 +2443,6 @@ public final class GlslTranslator {
 	}
 
 	private static final class IntFloatCoercer {
-		// Token kinds
 		private static final int TK_EOF = 0;
 		private static final int TK_IDENT = 1;
 		private static final int TK_INT = 2;
@@ -2487,7 +2490,6 @@ public final class GlslTranslator {
 		private static final int TK_INT_ASSIGN = 44;
 		private static final int TK_OTHER = 45;
 
-		// Type codes
 		private static final int T_UNKNOWN = 0;
 		private static final int T_VOID = 1;
 		private static final int T_FLOAT = 2;

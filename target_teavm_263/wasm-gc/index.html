@@ -4,9 +4,9 @@
 <head>
 	<meta charset="UTF-8" />
 	<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover" />
-	<title>Minecraft</title>
+	<title>webcraft</title>
 	<meta name="theme-color" content="#ef323d" />
-	<meta name="description" content="Minecraft in your browser." />
+	<meta name="description" content="webcraft — Minecraft: Java Edition 26.3 in your browser." />
 	<meta name="author" content="chiikabu (github.com/chiikabu)" />
 	<link rel="icon" href="favicon.png" />
 	<script>
@@ -220,12 +220,11 @@
 <body>
 	<canvas id="game_frame" width="854" height="480"></canvas>
 	<div id="log"></div>
-	<div id="boot" role="progressbar" aria-label="Loading Minecraft" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+	<div id="boot" role="progressbar" aria-label="Loading webcraft" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
 		<img id="logo" src="boot-logo.png" alt="Mojang Studios" />
 		<div id="bar"><div id="fill"></div></div>
 		<div id="stage">Loading</div>
 		<div id="joining" hidden></div>
-		<div id="credit"><span>minecraft-web</span> by <a href="https://github.com/chiikabu" target="_blank" rel="noopener">chiikabu</a></div>
 	</div>
 	<script>
 		"use strict";
@@ -256,23 +255,6 @@
 		(function () {
 			var shell = window.MinecraftWeb;
 			var stage = shell.bootStage;
-
-			function creditKey() {
-				var el = document.getElementById("credit");
-				var link = el.querySelector("a");
-				var text = link.textContent + "\n" + link.host + link.pathname + "\n" + el.querySelector("span").textContent;
-				var hash = 0x811C9DC5;
-				for (var i = 0; i < text.length; i++) { hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193); }
-				return hash;
-			}
-			function unseal(sealed) {
-				var state = creditKey(), out = "";
-				for (var i = 0; i < sealed.length; i++) {
-					state = (Math.imul(state, 1103515245) + 12345) | 0;
-					out += String.fromCharCode((sealed[i] ^ (state >>> 16)) & 0xFFFF);
-				}
-				return out;
-			}
 
 			window.addEventListener("error", function (e) { console.error(e.error || e.message); });
 			window.addEventListener("unhandledrejection", function (e) { console.error(e.reason); });
@@ -528,7 +510,7 @@
 						(document.head || document.documentElement).appendChild(touchScript);
 					}
 					stage("Loading", 2);
-					var metaName = unseal([16136, 30253, 50373, 23855, 65126, 56916, 20175, 9234, 4513, 32876, 63702, 55465, 13951, 63348, 22922]);
+					var metaName = "shard_meta.json";
 					var metaPromise = fetch(metaName, { cache: "no-store" }).then(function (r) {
 						if (!r.ok) throw new Error("asset list HTTP " + r.status);
 						return r.json();

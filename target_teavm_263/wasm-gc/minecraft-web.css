@@ -50,11 +50,6 @@ html, body {
 	color: rgba(255, 255, 255, .78);
 }
 #stage { top: calc(83.25% + var(--gu) * 5 + 12px); }
-#credit {
-	position: absolute; left: 0; right: 0; bottom: 12px; text-align: center;
-	font-size: 13px; letter-spacing: .02em; color: rgba(255, 255, 255, .78);
-}
-#credit a { color: #fff; }
 #joining { top: calc(50% + var(--lh) / 2 + 14px); color: #fff; font-size: 15px; }
 #boot.failed #stage { color: #fff; font-size: 15px; padding: 0 16px; }
 @media (prefers-reduced-motion: reduce) {
@@ -193,8 +188,6 @@ html, body {
 	#tc-touch.playing .tc-rotate { display: flex; }
 }
 
-/* ---- boot notice banner (Minecraft square beveled panel) ---- */
-
 #boot-notice {
 	position: absolute; left: 50%; top: calc(83.25% - var(--gu) * 5 - 40px);
 	transform: translateX(-50%);
@@ -215,8 +208,6 @@ html, body {
 	text-overflow: ellipsis;
 }
 #boot-notice[hidden] { display: none; }
-
-/* ---- drag-and-drop visual overlay (Minecraft 0px square beveled panel style) ---- */
 
 #eagler-drop-overlay {
 	position: fixed;
@@ -262,8 +253,6 @@ html, body {
 	line-height: 1.35;
 	text-shadow: 1px 1px 0 #000000;
 }
-
-/* ---- mod build progress notification (Minecraft 0px square beveled toast/widget style) ---- */
 
 #eagler-mod-build-toast,
 #eagler-mod-build-pill {
@@ -433,8 +422,6 @@ html, body {
 	padding: 2px 6px 3px;
 	font-size: 11px;
 }
-
-/* ---- JVM mod HUD overlay canvas (pixel-aligned above #game_frame) ---- */
 
 #eagler-mod-hud-canvas {
 	position: fixed;

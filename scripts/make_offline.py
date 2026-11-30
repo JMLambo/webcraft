@@ -1437,7 +1437,7 @@ def render(fmt, parts, archive, variant, html_encoding="b122"):
     head = [
         '<meta charset="%s" />' % charset,
         '<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover" />',
-        '<title>Minecraft</title>',
+        '<title>webcraft</title>',
         '<meta name="author" content="chiikabu (github.com/chiikabu)" />',
         '<meta name="theme-color" content="%s" />' % BG,
         '<meta name="minecraft-build" content="%s" />' % build_tag,
@@ -1453,12 +1453,11 @@ def render(fmt, parts, archive, variant, html_encoding="b122"):
     body = [
         '<canvas id="game_frame" width="854" height="480"></canvas>',
         '<div id="log"></div>',
-        '<div id="boot" role="progressbar" aria-label="Loading Minecraft" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">',
+        '<div id="boot" role="progressbar" aria-label="Loading webcraft" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">',
         '<img id="logo" src="%s" alt="Mojang Studios" />' % parts["logo"],
         '<div id="bar"><div id="fill"></div></div>',
         '<div id="stage">Loading. If this stays here, open the file with Chrome, Edge or Safari instead of a file viewer.</div>',
         '<div id="joining" hidden="hidden"></div>',
-        '<div id="credit"><span>minecraft-web</span> by <a href="https://github.com/chiikabu">chiikabu</a></div>',
         '</div>',
         data("p-loader", archive["loader"]),
     ]
@@ -1497,7 +1496,7 @@ def render(fmt, parts, archive, variant, html_encoding="b122"):
 
     return ('<?xml version="1.0" encoding="UTF-8"?>\n'
             '<svg xmlns="http://www.w3.org/2000/svg" width="100%%" height="100%%" style="display:block;background:%s;">\n'
-            '<title>Minecraft</title>\n'
+            '<title>webcraft</title>\n'
             '<foreignObject x="0" y="0" width="100%%" height="100%%">\n'
             '<html xmlns="%s" %s>\n%s\n</html>\n'
             '</foreignObject>\n</svg>\n' % (BG, XHTML_NS, html_attrs, page))

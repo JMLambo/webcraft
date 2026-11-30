@@ -17,16 +17,13 @@
 	var REQUEST_TIMEOUT_MS = 25000;
 	var DOWNLOAD_TIMEOUT_MS = 120000;
 	var SEARCH_CACHE_TTL_MS = 90000;
+	var SEARCH_CACHE_MAX = 64;
 	var THUMB_CACHE_MAX = 160;
 	var ALLOWED_HOSTS = {
 		"api.modrinth.com": 1,
 		"cdn.modrinth.com": 1,
 		"cdn-raw.modrinth.com": 1
 	};
-
-	// =========================================================================
-	// 1. Byte helpers & UTF-8
-	// =========================================================================
 
 	var textEncoder = typeof TextEncoder === "function" ? new TextEncoder() : null;
 	var textDecoder = typeof TextDecoder === "function" ? new TextDecoder("utf-8") : null;
@@ -80,10 +77,6 @@
 		for (var i = 0; i < a.length; i++) { diff |= a[i] ^ b[i]; }
 		return diff === 0;
 	}
-
-	// =========================================================================
-	// 2. Pure-JS SHA-256, HMAC-SHA256, HKDF-SHA256 (RFC 8446 §7.1)
-	// =========================================================================
 
 	var SHA256_K = new Uint32Array([
 		0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -284,10 +277,6 @@
 		return chain;
 	}
 
-	// =========================================================================
-	// 3. Pure-JS X25519 (RFC 7748) using BigInt Montgomery Ladder
-	// =========================================================================
-
 	var P25519 = (BigInt(1) << BigInt(255)) - BigInt(19);
 	var A24 = BigInt(121665);
 	var X25519_BASE = new Uint8Array(32);
@@ -370,10 +359,6 @@
 		}
 		return encodeLittleEndian25519((x2 * invP(z2)) % P25519);
 	}
-
-	// =========================================================================
-	// 4. AES-128-GCM: WebCrypto fast path + Pure-JS fallback (for file:// / HTTP)
-	// =========================================================================
 
 	var AES_SBOX = new Uint8Array([
 		0x63,0x7c,0x77,0x7b,0xf2,0x6b,0x6f,0xc5,0x30,0x01,0x67,0x2b,0xfe,0xd7,0xab,0x76,
@@ -587,10 +572,6 @@
 		iv[11] ^= lo & 0xff;
 		return iv;
 	}
-
-	// =========================================================================
-	// 5. Relay resolution & multiplexed WISP Carrier (WebRTC + WebSocket)
-	// =========================================================================
 
 	var KEY_SELECTED = "minecraft_web:relay.selected";
 	var KEY_CUSTOM = "minecraft_web:relays.custom";
@@ -1098,10 +1079,6 @@
 		return openP;
 	}
 
-	// =========================================================================
-	// 5b. Minimal ASN.1 DER / X.509 Parser & TLS 1.3 CertificateVerify
-	// =========================================================================
-
 	function asn1Read(buf, off, end) {
 		if (off >= end) { throw new Error("ASN.1 truncated"); }
 		var start = off;
@@ -1363,10 +1340,6 @@
 			return { verified: true, skippedSubtle: false };
 		});
 	}
-
-	// =========================================================================
-	// 6. RFC 8446 TLS 1.3 Client over WISP TCP stream
-	// =========================================================================
 
 	var HRR_RANDOM = new Uint8Array([
 		0xcf, 0x21, 0xad, 0x74, 0xe5, 0x9a, 0x61, 0x11, 0xbe, 0x1d, 0x8c, 0x02, 0x1e, 0x65, 0xb8, 0x91,
@@ -1875,10 +1848,6 @@
 		});
 	}
 
-	// =========================================================================
-	// 7. HTTP/1.1 Keep-Alive Pool over TLS 1.3 + Gzip & Chunked Decoding
-	// =========================================================================
-
 	var connPools = Object.create(null); // host -> { idle: [], active: 0, max: N, queue: [] }
 
 	function getPool(host) {
@@ -2370,15 +2339,25 @@
 		});
 	}
 
-	// =========================================================================
-	// 8. Modrinth v2 Wrapper, Search Cache & 64x64 RGBA Thumbnail Decoder
-	// =========================================================================
-
 	var searchCache = Object.create(null);
+	var searchCacheOrder = [];
 	var thumbCache = Object.create(null);
 	var thumbOrder = [];
 	var thumbInflight = Object.create(null);
+	var thumbDecodeCanvas = null;
 	var lastRelayInfo = { relayLabel: "", transport: "" };
+
+	function putSearchCache(key, data) {
+		var now = Date.now();
+		if (!Object.prototype.hasOwnProperty.call(searchCache, key)) {
+			searchCacheOrder.push(key);
+		}
+		searchCache[key] = { at: now, data: data };
+		while (searchCacheOrder.length > SEARCH_CACHE_MAX) {
+			var oldest = searchCacheOrder.shift();
+			if (oldest !== key) { delete searchCache[oldest]; }
+		}
+	}
 
 	function recordRelay(res) {
 		if (res && res.relayLabel) {
@@ -2496,7 +2475,7 @@
 				relayLabel: res.relayLabel,
 				transport: res.transport
 			};
-			searchCache[url] = { at: Date.now(), data: out };
+			putSearchCache(url, out);
 			return out;
 		});
 	}
@@ -2886,9 +2865,12 @@
 		}
 		var blob = new Blob([bytes], { type: contentType || "image/png" });
 		function drawSource(src, sw, sh) {
-			var canvas = document.createElement("canvas");
-			canvas.width = dim;
-			canvas.height = dim;
+			if (!thumbDecodeCanvas) {
+				thumbDecodeCanvas = document.createElement("canvas");
+			}
+			var canvas = thumbDecodeCanvas;
+			if (canvas.width !== dim) { canvas.width = dim; }
+			if (canvas.height !== dim) { canvas.height = dim; }
 			var ctx = canvas.getContext("2d");
 			ctx.clearRect(0, 0, dim, dim);
 			ctx.imageSmoothingEnabled = true;
@@ -3067,10 +3049,6 @@
 		}
 		return Promise.all(pool).then(function () { return results; });
 	}
-
-	// =========================================================================
-	// 9. Public API & Self-Test Hooks
-	// =========================================================================
 
 	function getProjectNames(ids) {
 		var clean = [];

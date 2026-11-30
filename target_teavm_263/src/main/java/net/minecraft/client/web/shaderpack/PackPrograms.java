@@ -16,40 +16,28 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/**
- * Turns a shader pack's world and post-processing programs (gbuffers_*, shadow*, prepare*,
- * deferred*, composite*, final) into GLSL ES 3.00 sources plus the settings the runtime needs.
- * Pure Java: the game and the desktop harness (scripts/shaderpack/ShaderPackCheck.java) share it.
- */
 public final class PackPrograms {
-	/** One translated program, before it is compiled. */
 	public static final class Program {
 		public final String name;
 		public String vertex;
 		public String fragment;
-		/** colortex index per fragment output location (-1 = GL_NONE). */
+		// colortex index per fragment output location (-1 = GL_NONE)
 		public int[] drawBuffers;
-		/** Fragment output variable per location. */
 		public Map<Integer, String> outputs = new HashMap<>();
-		/** Fragment output GLSL base type per location (vec4, vec3, ivec4, uvec4, ...). */
 		public Map<Integer, String> outputTypes = new HashMap<>();
 		public final List<String> notes = new ArrayList<>();
 		public final List<String> errors = new ArrayList<>();
-		/** Pass-level flip overrides from shaders.properties (colortex index -> flip). */
 		public final Map<Integer, Boolean> flips = new HashMap<>();
 		public float scale = 1.0F;
 		public float scaleX = 1.0F;
 		public float scaleY = 1.0F;
 		public String blend;
-		/** Per-buffer blend overrides from {@code blend.<prog>.<buf>}. */
 		public final Map<Integer, String> bufferBlends = new HashMap<>();
-		/** Alpha test override from {@code alphaTest.<prog>}. */
 		public String alphaTest;
-		/** Dynamic per-frame enable expression when {@code program.<name>.enabled} references runtime uniforms, or null. */
 		public PackExpression enabledExpr;
-		/** Bitmask of colortex targets (bit {@code 1 << idx}) whose mipmaps this program samples. */
+		// bit 1 << idx for each colortex whose mipmaps this program samples
 		public int mipmapMask;
-		/** Exact Iris execution order index for full-screen post passes (-1 for world/shadow programs). */
+		// Iris post-pass execution order (-1 for world/shadow programs)
 		public int postOrderIndex = -1;
 
 		Program(final String name) {
@@ -57,9 +45,8 @@ public final class PackPrograms {
 		}
 	}
 
-	/** Notification item emitted as soon as a program finishes translating (for pipelined compile/link). */
 	public static final class BuiltEntry {
-		/** Logical world/shadow program name (e.g. {@code gbuffers_terrain}), or null for a full-screen post pass. */
+		// null for full-screen post passes
 		public final String worldRole;
 		public final boolean terrainLayout;
 		public final boolean isShadow;
@@ -73,7 +60,6 @@ public final class PackPrograms {
 		}
 	}
 
-	/** Iris fallback chains for world & shadow programs (program -> immediate fallback). */
 	private static final Map<String, String> FALLBACKS = new LinkedHashMap<>();
 
 	static {
@@ -105,7 +91,6 @@ public final class PackPrograms {
 		FALLBACKS.put("shadow_block", "shadow");
 	}
 
-	/** All additional Iris world/shadow programs to discover and map via {@link #worldPrograms}. */
 	private static final String[] EXTRA_WORLD_PROGRAMS = {
 		"gbuffers_terrain_solid", "gbuffers_terrain_cutout", "gbuffers_skybasic", "gbuffers_skytextured",
 		"gbuffers_clouds", "gbuffers_weather", "gbuffers_particles", "gbuffers_block",
@@ -114,13 +99,11 @@ public final class PackPrograms {
 		"gbuffers_damagedblock", "shadow_solid", "shadow_cutout", "shadow_entities", "shadow_block"
 	};
 
-	/** World programs drawn with chunk-offset terrain vertex layout (BLOCK format). */
 	private static final Set<String> TERRAIN_LAYOUT_PROGRAMS = new HashSet<>(Arrays.asList(
 		"gbuffers_terrain", "gbuffers_terrain_solid", "gbuffers_terrain_cutout",
 		"gbuffers_water", "gbuffers_damagedblock", "shadow", "shadow_solid", "shadow_cutout"
 	));
 
-	/** Known Iris/OptiFine runtime uniform names for detecting dynamic {@code program.*.enabled} expressions. */
 	private static final Set<String> RUNTIME_UNIFORMS = new HashSet<>(Arrays.asList(
 		"rainStrength", "thunderStrength", "wetness", "worldTime", "worldDay", "moonPhase",
 		"sunAngle", "shadowAngle", "frameCounter", "frameTime", "frameTimeCounter", "isEyeInWater",
@@ -148,44 +131,26 @@ public final class PackPrograms {
 	public final Map<String, String> options;
 	public final ShaderPack.Directives directives = new ShaderPack.Directives();
 	public ShaderPack.Properties properties = new ShaderPack.Properties();
-	/** block.properties after preprocessing ({@code block.<id>} -> entries), empty without one. */
 	public Map<String, String> blockProperties = new HashMap<>();
-	/** prepare*, deferred*, composite*, final, in run order. Disabled and missing ones left out. */
+	// prepare*, deferred*, composite*, final in run order
 	public final List<Program> programs = new ArrayList<>();
 	public final List<String> log = new ArrayList<>();
-	/** Names the pack's programs use for things this runtime cannot provide (shadow maps, ...). */
 	public final List<String> unsupported = new ArrayList<>();
-	/**
-	 * The colortex the pack's own world programs write their colour to (location 0 of
-	 * gbuffers_terrain, falling back like Iris: textured_lit, textured, basic).
-	 */
+	// colortex index for gbuffers_terrain location 0
 	public int sceneTarget;
-	/** The pack's world program for solid and cutout terrain (gbuffers_terrain or its fallback), or null. */
 	public Program terrain;
-	/** gbuffers_water for translucent terrain, or null (the runtime then uses {@link #terrain}). */
 	public Program water;
-	/** The pack's program for vanilla's entity pipelines (gbuffers_entities, falling back like Iris), or null. */
 	public Program entities;
-	/** The shadow program (shadow.vsh/fsh) for the shadow pass, or null. Built without the reversed-depth flip. */
 	public Program shadow;
-	/** All resolved Iris world/shadow programs keyed by requested program id (e.g. {@code gbuffers_clouds}). */
 	public final Map<String, Program> worldPrograms = new LinkedHashMap<>();
-	/**
-	 * Every option's current value as a macro (defaults filled in), for shaders.properties.
-	 * Set by the caller before {@link #load}; when empty, populated via {@link PackOptions#parse}.
-	 */
+	// populated via PackOptions if left empty by caller
 	public final Map<String, String> optionMacros = new LinkedHashMap<>();
-	/** Optional pre-parsed PackOptions to avoid re-scanning option sources. */
 	public PackOptions packOptions;
-	/** Programs disabled by the active profile ({@code !program.X}). */
 	public final Set<String> disabledPrograms = new LinkedHashSet<>();
-	/** Enables GL_ANGLE_multi_draw + Web263SectionTable in terrain/water/shadow vertex shaders. */
 	public boolean terrainMultiDraw;
-	/** Enables WebGPU canonical vertex input {@code layout(location = N)} bindings. */
 	public boolean webgpuMode;
-	/** Enables WebGPU DrawIndirect instanced terrain attributes (loc 4 ChunkPosition, loc 5 ChunkVisibility). */
 	public boolean webgpuInstancedTerrain;
-	/** Optional cap on GLSL {@code const int shadowMapResolution} (0 = uncapped). */
+	// 0 = uncapped
 	public int maxShadowResolution;
 
 	private final Map<String, PackExpression> dynamicEnabled = new HashMap<>();
@@ -193,9 +158,7 @@ public final class PackPrograms {
 	private final Map<String, String> staticOptionValues = new HashMap<>();
 	private final Map<String, Program> builtWorldCache = new HashMap<>();
 	private final Map<String, String> virtualFiles = new HashMap<>();
-	/** Cached pre-split lines per file path shared across every preprocessed program in this pack load. */
 	private final Map<String, List<GlslPreprocessor.SourceLine>> splitCache = new HashMap<>();
-	/** Bitmask of colortex targets enabled for mipmapping globally via {@code shaders.properties}. */
 	private int propertiesMipmapMask;
 	private boolean directivesReady;
 	private final List<BuiltEntry> streamed = new ArrayList<>();
@@ -204,7 +167,6 @@ public final class PackPrograms {
 		return this.directivesReady;
 	}
 
-	/** Drains programs translated since the last call (for pipelined GPU compile/link). */
 	public List<BuiltEntry> drainStreamed() {
 		if (this.streamed.isEmpty()) {
 			return Collections.emptyList();
@@ -225,7 +187,6 @@ public final class PackPrograms {
 		return this.worldPrograms.get(name);
 	}
 
-	/** Iris's standard macros, with values that describe WebGL2 honestly. */
 	public static Map<String, String> standardMacros(final String dimensionId) {
 		Map<String, String> m = new LinkedHashMap<>();
 		m.put("MC_VERSION", "260300");
@@ -250,7 +211,6 @@ public final class PackPrograms {
 		m.put("PPT_NONE", "0");
 		m.put("PPT_RAIN", "1");
 		m.put("PPT_SNOW", "2");
-		// Iris biome category macros
 		String[] cats = {"NONE", "TAIGA", "EXTREME_HILLS", "JUNGLE", "MESA", "PLAINS", "SAVANNA", "ICY",
 			"THE_END", "BEACH", "FOREST", "OCEAN", "DESERT", "RIVER", "SWAMP", "MUSHROOM", "NETHER",
 			"UNDERGROUND", "MOUNTAIN"};
@@ -266,11 +226,9 @@ public final class PackPrograms {
 		return m;
 	}
 
-	/** Loads shaders.properties and every enabled program. */
 	public void load() {
 		this.loadBegin();
 		while (this.loadStep()) {
-			// one program per step
 		}
 	}
 
@@ -293,7 +251,6 @@ public final class PackPrograms {
 		return this.nextStep < this.steps.size();
 	}
 
-	/** Reads shaders.properties and block.properties and lists the programs; {@link #loadStep} translates them. */
 	public void loadBegin() {
 		this.steps.clear();
 		this.nextStep = 0;
@@ -308,24 +265,18 @@ public final class PackPrograms {
 		this.propertiesMipmapMask = 0;
 		this.directivesReady = false;
 
-		// Ensure optionMacros & disabledPrograms are populated without double-preprocessing shader files
 		if (this.optionMacros.isEmpty()) {
-			PackOptions po = this.packOptions != null ? this.packOptions : PackOptions.parse(this.pack);
-			this.packOptions = po;
-			this.optionMacros.putAll(po.macros(this.options));
+			if (this.packOptions == null) {
+				this.packOptions = PackOptions.parse(this.pack);
+			}
+			this.optionMacros.putAll(this.packOptions.macros(this.options));
+		}
+		if (this.packOptions != null) {
+			Map<String, String> resolvedValues = this.packOptions.values(this.options);
 			if (this.disabledPrograms.isEmpty()) {
-				this.disabledPrograms.addAll(po.disabledPrograms(po.values(this.options)));
+				this.disabledPrograms.addAll(this.packOptions.disabledPrograms(resolvedValues));
 			}
-			for (Map.Entry<String, String> e : po.values(this.options).entrySet()) {
-				this.staticOptionValues.put(e.getKey(), e.getValue());
-			}
-		} else if (this.packOptions != null) {
-			if (this.disabledPrograms.isEmpty()) {
-				this.disabledPrograms.addAll(this.packOptions.disabledPrograms(this.packOptions.values(this.options)));
-			}
-			for (Map.Entry<String, String> e : this.packOptions.values(this.options).entrySet()) {
-				this.staticOptionValues.put(e.getKey(), e.getValue());
-			}
+			this.staticOptionValues.putAll(resolvedValues);
 		}
 		for (Map.Entry<String, String> e : this.optionMacros.entrySet()) {
 			this.staticOptionValues.putIfAbsent(e.getKey(), e.getValue().isEmpty() ? "true" : e.getValue());
@@ -336,7 +287,6 @@ public final class PackPrograms {
 			propertyMacros.put(e.getKey(), e.getValue().isEmpty() ? "1" : e.getValue());
 		}
 
-		// Preprocess shaders.properties in propertiesMode (keeps \ continuations, ignores comments, no body expansion)
 		String props = this.pack.text("/shaders.properties");
 		if (props != null) {
 			GlslPreprocessor pp = GlslPreprocessor.forProperties(this::loadFile, propertyMacros, this.options);
@@ -344,14 +294,12 @@ public final class PackPrograms {
 			this.properties = ShaderPack.parseProperties(pp.process("/shaders.properties").code.toString());
 		}
 		this.parsePackProperties();
-		// Adjust MC_OLD_LIGHTING / MC_OLD_HAND_LIGHT according to shaders.properties
 		if (Boolean.FALSE.equals(this.directives.oldLighting)) {
 			this.macros.remove("MC_OLD_LIGHTING");
 		}
 		if (Boolean.FALSE.equals(this.directives.oldHandLight)) {
 			this.macros.remove("MC_OLD_HAND_LIGHT");
 		}
-		// Collect custom uniform/variable names so enabled() knows which identifiers are dynamic
 		for (String k : this.properties.asMap().keySet()) {
 			if (k.startsWith("uniform.") || k.startsWith("variable.")) {
 				String[] parts = k.split("\\.", 3);
@@ -361,7 +309,6 @@ public final class PackPrograms {
 			}
 		}
 
-		// Preprocess block.properties in propertiesMode
 		String blocks = this.pack.text("/block.properties");
 		if (blocks != null) {
 			GlslPreprocessor bp = GlslPreprocessor.forProperties(this::loadFile, new LinkedHashMap<>(propertyMacros), this.options);
@@ -369,7 +316,6 @@ public final class PackPrograms {
 			this.blockProperties = ShaderPack.parseProperties(bp.process("/block.properties").code.toString()).asMap();
 		}
 
-		// Discover post-processing programs in exact Iris order: prepare*, deferred*, composite*, final
 		List<String> postNames = new ArrayList<>();
 		for (String group : new String[] {"prepare", "deferred", "composite"}) {
 			if (this.pack.programFile(this.folder, group, ".fsh") != null) {
@@ -385,15 +331,14 @@ public final class PackPrograms {
 			postNames.add("final");
 		}
 
-		// Identify the small set of post programs whose sources/#includes declare buffer Formats or noiseTextureResolution
-		// so directives.formats[] is complete BEFORE gbuffers_terrain starts compiling in pipelined mode.
+		// Translate post passes declaring buffer formats/noiseTextureResolution before gbuffers_terrain
+		// so directives are complete before pipelined GPU compilation starts.
 		Set<Integer> prereqPostIndices = this.findDirectivePrereqPosts(postNames);
 		for (int orderIdx : prereqPostIndices) {
 			final String name = postNames.get(orderIdx);
 			this.steps.add(() -> this.runPostStep(name, orderIdx));
 		}
 
-		// Primary terrain program (determines sceneTarget & unlocks pipelined GPU compile/link)
 		this.steps.add(() -> {
 			String resolved = this.resolveWorldName("gbuffers_terrain");
 			if (resolved != null && this.enabled(resolved)) {
@@ -413,7 +358,6 @@ public final class PackPrograms {
 			this.directivesReady = true;
 		});
 
-		// Critical-path world programs next: water, shadow, entities (start ANGLE compiling ASAP)
 		this.steps.add(() -> {
 			if (this.terrain != null) {
 				if (this.hasProgramFiles("gbuffers_water") && this.enabled("gbuffers_water")) {
@@ -456,7 +400,6 @@ public final class PackPrograms {
 			this.log.add("scene colour goes to colortex" + this.sceneTarget);
 		});
 
-		// Additional Iris world & shadow programs: queue build steps ONLY for distinct present programs
 		List<String> extraPresent = new ArrayList<>();
 		for (String req : EXTRA_WORLD_PROGRAMS) {
 			if (this.hasProgramFiles(req)) {
@@ -480,10 +423,8 @@ public final class PackPrograms {
 				}
 			});
 		}
-		// Resolve fallback mappings for all remaining EXTRA_WORLD_PROGRAMS (fast O(1) map lookups)
 		this.steps.add(this::populateWorldFallbacks);
 
-		// Remaining post-processing programs (prepare*, deferred*, composite*, final)
 		for (int i = 0; i < postNames.size(); i++) {
 			if (prereqPostIndices.contains(i)) {
 				continue;
@@ -492,7 +433,7 @@ public final class PackPrograms {
 			final int orderIdx = i;
 			this.steps.add(() -> this.runPostStep(name, orderIdx));
 		}
-		// Final step: re-apply shaders.properties buffer overrides so they win over shader consts
+		// Re-apply shaders.properties overrides so they win over shader const declarations.
 		this.steps.add(this::applyPropertyBufferOverrides);
 	}
 
@@ -509,10 +450,8 @@ public final class PackPrograms {
 		}
 	}
 
-	/** Inserts {@code p} into {@link #programs} maintaining exact Iris {@code postOrderIndex} order. */
 	private void insertPostProgram(final Program p) {
-		int n = this.programs.size();
-		int at = n;
+		int at = this.programs.size();
 		while (at > 0 && this.programs.get(at - 1).postOrderIndex > p.postOrderIndex) {
 			at--;
 		}
@@ -521,11 +460,6 @@ public final class PackPrograms {
 
 	private static final Pattern RAW_INCLUDE_LINE = Pattern.compile("(?m)^[ \\t]*#[ \\t]*include[ \\t]+[\"<]([^\"<>]+)[\">]");
 
-	/**
-	 * Lightweight raw-text {@code #include} BFS to find post programs declaring buffer {@code *Format}
-	 * or {@code noiseTextureResolution} directives, so they translate before {@code gbuffers_terrain}
-	 * unlocks pipelined GPU compilation.
-	 */
 	private Set<Integer> findDirectivePrereqPosts(final List<String> postNames) {
 		Set<Integer> out = new LinkedHashSet<>();
 		if (postNames.isEmpty()) {
@@ -623,12 +557,7 @@ public final class PackPrograms {
 				continue;
 			}
 			boolean entityLayout = !TERRAIN_LAYOUT_PROGRAMS.contains(req);
-			String key = resolved + "|" + (entityLayout ? "E" : "T");
-			Program cached = this.builtWorldCache.get(key);
-			if (cached == null) {
-				// Avoid building duplicate variants unless this resolved program was not yet built in this layout
-				cached = this.buildCachedWorld(resolved, entityLayout);
-			}
+			Program cached = this.buildCachedWorld(resolved, entityLayout);
 			if (cached != null) {
 				this.worldPrograms.put(req, cached);
 				this.streamed.add(new BuiltEntry(req, !entityLayout, req.startsWith("shadow"), cached));
@@ -648,7 +577,6 @@ public final class PackPrograms {
 		return 0;
 	}
 
-	/** Only called if gbuffers_terrain was disabled or had no .vsh (avoids double-preprocessing). */
 	private int findSceneTargetFallback() {
 		for (String name : new String[] {"gbuffers_terrain", "gbuffers_textured_lit", "gbuffers_textured", "gbuffers_basic"}) {
 			String fsh = this.pack.programFile(this.folder, name, ".fsh");
@@ -672,8 +600,6 @@ public final class PackPrograms {
 		String v = this.virtualFiles.get(path);
 		return v != null ? v : this.pack.text(path);
 	}
-
-	// ---- shaders.properties parsing ----
 
 	private String dimProperty(final String prefix, final String suffix) {
 		if (!this.folder.isEmpty()) {
@@ -838,14 +764,6 @@ public final class PackPrograms {
 		}
 	}
 
-	// ---- program.<name>.enabled ----
-
-	/**
-	 * Evaluates {@code !program.<name>} (profile disable) and {@code program.<name>.enabled}
-	 * (optionally with dimension folder) using real option values (not wrapping value options in
-	 * {@code defined(...)}). Expressions referencing runtime uniforms are parsed into
-	 * {@link Program#enabledExpr} for per-frame evaluation.
-	 */
 	private boolean enabled(final String name) {
 		if (this.disabledPrograms.contains(name)) {
 			return false;
@@ -858,7 +776,6 @@ public final class PackPrograms {
 		if (trimmed.isEmpty()) {
 			return true;
 		}
-		// Resolve any `defined(NAME)` / `defined NAME` statically first
 		String resolved = resolveStaticDefined(trimmed);
 		try {
 			PackExpression parsed = PackExpression.parse(resolved);
@@ -870,7 +787,6 @@ public final class PackPrograms {
 				}
 			}
 			if (dynamic) {
-				// Substitute static option/macro values into the expression so runtime scope only needs uniforms
 				String substituted = this.substituteStaticVars(resolved);
 				this.dynamicEnabled.put(name, PackExpression.parse(substituted));
 				return true;
@@ -928,7 +844,6 @@ public final class PackPrograms {
 			if (!t.isEmpty() && GlslPreprocessor.isIdentStart(t.charAt(0))
 				&& !RUNTIME_UNIFORMS.contains(t) && !this.customUniformNames.contains(t)
 				&& !t.equals("true") && !t.equals("false") && !t.equals("pi")) {
-				// Do not replace function call names
 				int j = i + 1;
 				while (j < tokens.size() && tokens.get(j).trim().isEmpty()) {
 					j++;
@@ -1025,7 +940,6 @@ public final class PackPrograms {
 		if (!p.errors.isEmpty()) {
 			return p;
 		}
-		// Scan BOTH .vsh and .fsh for const directives
 		ShaderPack.collectDirectives(vert, this.directives);
 		ShaderPack.collectDirectives(frag, this.directives);
 		int[] draw = ShaderPack.drawBuffers(frag);
@@ -1072,12 +986,10 @@ public final class PackPrograms {
 
 	private void applyPassProperties(final Program p, final String name) {
 		String dimPrefix = this.folder.isEmpty() ? null : this.folder + "/";
-		// flip.<prog>.<buf> (base first, then dimension-prefixed override)
 		this.scanFlipPrefix(p, "flip." + name + ".");
 		if (dimPrefix != null) {
 			this.scanFlipPrefix(p, "flip." + dimPrefix + name + ".");
 		}
-		// scale.<prog> = sx [sy]
 		String scale = this.dimProperty("scale.", name);
 		if (scale != null) {
 			String[] parts = scale.trim().split("\\s+");
@@ -1088,16 +1000,13 @@ public final class PackPrograms {
 				p.scaleX = sx;
 				p.scaleY = sy;
 			} catch (NumberFormatException ignored) {
-				// keep 1
 			}
 		}
-		// blend.<prog> and blend.<prog>.<buf>
 		p.blend = this.dimProperty("blend.", name);
 		this.scanBlendPrefix(p, "blend." + name + ".");
 		if (dimPrefix != null) {
 			this.scanBlendPrefix(p, "blend." + dimPrefix + name + ".");
 		}
-		// alphaTest.<prog>
 		p.alphaTest = this.dimProperty("alphaTest.", name);
 	}
 
@@ -1165,12 +1074,7 @@ public final class PackPrograms {
 		}
 	}
 
-	/**
-	 * ES rejects a fragment input the vertex shader does not write, and requires {@code flat}
-	 * qualifiers to match between stages. Handles comma-separated declarations, arrays, qualifier
-	 * matching, and inserts synthesized outputs after global {@code const}/{@code struct}
-	 * declarations (before the first function definition).
-	 */
+	// GLSL ES rejects fragment inputs absent from vertex outputs and requires matching flat qualifiers.
 	static String matchVaryings(String vertex, final String fragment) {
 		Map<String, Varying> fragIns = collectStageVaryings(fragment, "in");
 		if (fragIns.isEmpty()) {
@@ -1333,10 +1237,7 @@ public final class PackPrograms {
 		return out.toString();
 	}
 
-	/**
-	 * Finds a safe insertion point after #version/#extension/precision and global const/struct declarations,
-	 * right before the first function definition (so const array sizes & struct types are in scope).
-	 */
+	// Insert after global const/struct declarations and before the first function so array sizes and struct types are in scope.
 	private static int findSafeInsertOffset(final String vertex) {
 		int afterHeader = 0;
 		int pos = 0;
@@ -1352,7 +1253,6 @@ public final class PackPrograms {
 				break;
 			}
 		}
-		// Walk top-level items until the first function body `{` (preceded by `)`)
 		int depth = 0;
 		int parens = 0;
 		int stmtStart = afterHeader;
@@ -1366,7 +1266,6 @@ public final class PackPrograms {
 				if (depth == 0) {
 					String head = vertex.substring(stmtStart, i).trim();
 					if (head.endsWith(")")) {
-						// First function definition starts at stmtStart!
 						return stmtStart;
 					}
 				}
@@ -1390,11 +1289,7 @@ public final class PackPrograms {
 	private static final Pattern HELPER_SAMPLER_FN = Pattern.compile(
 		"\\b(?:void|float|int|uint|bool|[iub]?vec[234]|mat[234](?:x[234])?)\\s+(\\w+)\\s*\\(([^)]*\\bsampler2D\\b[^)]*)\\)\\s*\\{");
 
-	/**
-	 * Fallback mipmap detector: sets bit {@code 1 << idx} for any colortex sampler passed to
-	 * {@code textureLod*} / {@code textureGrad*} / {@code texelFetch*} / 3-arg {@code texture(..., bias)}
-	 * with a non-zero LOD/bias (directly or through a 1-hop helper function accepting a {@code sampler2D} parameter).
-	 */
+	// Sets bit 1 << idx for colortex samplers read with non-zero explicit LOD/bias or gradients (including 1-hop helpers).
 	static int scanTextureLodMipmapMask(final String src) {
 		if (src == null || (!src.contains("texture") && !src.contains("texelFetch"))) {
 			return 0;
@@ -1419,10 +1314,7 @@ public final class PackPrograms {
 			} else if (fn.equals("textureOffset")) {
 				// textureOffset(s, P, offset [, bias])
 				needsMip = args.size() >= 4 && !isLiteralZero(args.get(3));
-			} else if (fn.equals("texture") || fn.equals("textureProj")) {
-				needsMip = args.size() >= 3 && !isLiteralZero(args.get(2));
 			} else {
-				// textureLod, textureLodOffset, textureProjLod, textureProjLodOffset, texelFetch, texelFetchOffset
 				needsMip = args.size() >= 3 && !isLiteralZero(args.get(2));
 			}
 			if (!needsMip) {
@@ -1445,12 +1337,7 @@ public final class PackPrograms {
 		return mask;
 	}
 
-	/**
-	 * Detects colortex samplers read via implicit-derivative 2-arg {@code texture*} calls.
-	 * When {@code skipUnitScreenUv} is true, ignores 1:1 full-screen UV reads ({@code texcoord}, {@code uv},
-	 * {@code iris_TexCoord0.xy}) whose screen-space derivatives are unity (LOD 0), so passes that only
-	 * sample mip 0 do not trigger redundant full-resolution mipmap regeneration.
-	 */
+	// When skipUnitScreenUv is true, ignores 1:1 screen UV reads (LOD 0) to avoid redundant mipmap generation.
 	static int scanImplicitMipSampleMask(final String src, final boolean skipUnitScreenUv) {
 		if (src == null || !src.contains("texture")) {
 			return 0;

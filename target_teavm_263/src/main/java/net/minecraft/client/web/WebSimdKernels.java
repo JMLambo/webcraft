@@ -38,6 +38,7 @@ public final class WebSimdKernels {
 	private static final int BEARD_KERNEL_FLOATS = 13_824;
 	private static final int PERLIN_PERM_SLOTS = 32;
 	private static final int LZ4_HASH_TABLE_BYTES = 4096 * 4;
+	private static final int SORT_SHRINK_THRESHOLD = 4096;
 
 	private static int simdState;
 	private static int perlinState;
@@ -279,8 +280,6 @@ public final class WebSimdKernels {
 		}
 	}
 
-	// ---- Kernels 8 & 9: simd_perlin_add_to_volume & simd_smeared_perlin_add_to_volume ----
-
 	public static boolean perlinAddToVolume(
 		final byte[] perms,
 		final double offsetX, final double offsetY, final double offsetZ,
@@ -368,8 +367,6 @@ public final class WebSimdKernels {
 		}
 		return true;
 	}
-
-	// ---- Kernels 10, 11, 12: WASM XXHash32 + LZ4 Block Codec ----
 
 	private static void ensureLz4Buffers(final int srcNeeded, final int dstNeeded) {
 		if (lz4HashTablePtr == MemoryUtil.NULL) {
@@ -462,8 +459,6 @@ public final class WebSimdKernels {
 		hashOut[0] = jsXxHash32((int) lz4SrcPtr, len, seed);
 		return true;
 	}
-
-	// ---- Kernel 2: simd_aquifer_voronoi_batch ----
 
 	public static boolean aquiferVoronoiBatch(
 		final int[] cellXyz, final int cellCount,
@@ -560,8 +555,6 @@ public final class WebSimdKernels {
 		);
 		return true;
 	}
-
-	// ---- Kernel 3: simd_beardifier_volume ----
 
 	private static boolean exceedsFloatExactInt(final int v) {
 		return v < -FLOAT_EXACT_INT_MAX || v > FLOAT_EXACT_INT_MAX;
@@ -737,8 +730,6 @@ public final class WebSimdKernels {
 		return true;
 	}
 
-	// ---- Kernel 4: simd_biome_fiddle_batch ----
-
 	public static boolean biomeFiddleBatch(
 		final long seed,
 		final int[] coordsXyz,
@@ -779,8 +770,6 @@ public final class WebSimdKernels {
 		}
 		return true;
 	}
-
-	// ---- Kernel 5: simd_cull_aabb_frustum_fog ----
 
 	private static void ensureCullArena(final int count) {
 		if (cullPassPlanesPtr == MemoryUtil.NULL) {
@@ -860,8 +849,8 @@ public final class WebSimdKernels {
 		long maxXPtr = minZPtr + stride;
 		long maxYPtr = maxXPtr + stride;
 		long maxZPtr = maxYPtr + stride;
-		for (int i = 0; i < count; i++) {
-			long off = (long) i * 4L;
+		long off = 0L;
+		for (int i = 0; i < count; i++, off += 4L) {
 			MemoryUtil.memPutFloat(minXPtr + off, minX[i]);
 			MemoryUtil.memPutFloat(minYPtr + off, minY[i]);
 			MemoryUtil.memPutFloat(minZPtr + off, minZ[i]);
@@ -879,8 +868,9 @@ public final class WebSimdKernels {
 			count, (int) cullMaskPtr
 		);
 
-		for (int w = 0; w < words; w++) {
-			outVisibleMask[w] = MemoryUtil.memGetInt(cullMaskPtr + (long) w * 4L);
+		long mp = cullMaskPtr;
+		for (int w = 0; w < words; w++, mp += 4L) {
+			outVisibleMask[w] = MemoryUtil.memGetInt(mp);
 		}
 		return true;
 	}
@@ -914,8 +904,6 @@ public final class WebSimdKernels {
 		return true;
 	}
 
-	// ---- Kernel 6: simd_sort_translucent_quads ----
-
 	private static void ensureSortScratch(final int quadCount) {
 		if (sortScratchPtr == MemoryUtil.NULL || sortScratchCap < quadCount) {
 			if (sortScratchPtr != MemoryUtil.NULL) {
@@ -938,6 +926,35 @@ public final class WebSimdKernels {
 			int cap = growCap(sortCentroidsCap, quadCount, 256);
 			sortCentroidsVertsPtr = MemoryUtil.nmemAlloc((long) cap * 112L);
 			sortCentroidsCap = cap;
+		}
+	}
+
+	private static void trimSortArenasIfOversized() {
+		if (sortCentroidsCap > SORT_SHRINK_THRESHOLD && sortCentroidsVertsPtr != MemoryUtil.NULL) {
+			MemoryUtil.nmemFree(sortCentroidsVertsPtr);
+			sortCentroidsVertsPtr = MemoryUtil.NULL;
+			sortCentroidsCap = 0;
+		}
+		if (sortScratchCap > SORT_SHRINK_THRESHOLD && sortScratchPtr != MemoryUtil.NULL) {
+			MemoryUtil.nmemFree(sortScratchPtr);
+			sortScratchPtr = MemoryUtil.NULL;
+			sortScratchCap = 0;
+		}
+	}
+
+	private static void packCentroids(final CompactVectorArray centroids, final int quadCount) {
+		long vp = sortCentroidsVertsPtr;
+		for (int q = 0; q < quadCount; q++) {
+			float cx = centroids.getX(q);
+			float cy = centroids.getY(q);
+			float cz = centroids.getZ(q);
+			MemoryUtil.memPutFloat(vp, cx);
+			MemoryUtil.memPutFloat(vp + 4L, cy);
+			MemoryUtil.memPutFloat(vp + 8L, cz);
+			MemoryUtil.memPutFloat(vp + 56L, cx);
+			MemoryUtil.memPutFloat(vp + 60L, cy);
+			MemoryUtil.memPutFloat(vp + 64L, cz);
+			vp += 112L;
 		}
 	}
 
@@ -981,6 +998,7 @@ public final class WebSimdKernels {
 			order[i] = MemoryUtil.memGetInt(p);
 			p += 4L;
 		}
+		trimSortArenasIfOversized();
 		return order;
 	}
 
@@ -997,20 +1015,7 @@ public final class WebSimdKernels {
 		}
 		ensureSortScratch(quadCount);
 		ensureSortCentroidsVerts(quadCount);
-
-		long vp = sortCentroidsVertsPtr;
-		for (int q = 0; q < quadCount; q++) {
-			float cx = centroids.getX(q);
-			float cy = centroids.getY(q);
-			float cz = centroids.getZ(q);
-			MemoryUtil.memPutFloat(vp, cx);
-			MemoryUtil.memPutFloat(vp + 4L, cy);
-			MemoryUtil.memPutFloat(vp + 8L, cz);
-			MemoryUtil.memPutFloat(vp + 56L, cx);
-			MemoryUtil.memPutFloat(vp + 60L, cy);
-			MemoryUtil.memPutFloat(vp + 64L, cz);
-			vp += 112L;
-		}
+		packCentroids(centroids, quadCount);
 
 		long distBytes = align16((long) sortScratchCap * 4L);
 		long orderBytes = align16((long) sortScratchCap * 4L);
@@ -1030,6 +1035,7 @@ public final class WebSimdKernels {
 			order[i] = MemoryUtil.memGetInt(p);
 			p += 4L;
 		}
+		trimSortArenasIfOversized();
 		return order;
 	}
 
@@ -1048,20 +1054,7 @@ public final class WebSimdKernels {
 		}
 		ensureSortScratch(quadCount);
 		ensureSortCentroidsVerts(quadCount);
-
-		long vp = sortCentroidsVertsPtr;
-		for (int q = 0; q < quadCount; q++) {
-			float cx = centroids.getX(q);
-			float cy = centroids.getY(q);
-			float cz = centroids.getZ(q);
-			MemoryUtil.memPutFloat(vp, cx);
-			MemoryUtil.memPutFloat(vp + 4L, cy);
-			MemoryUtil.memPutFloat(vp + 8L, cz);
-			MemoryUtil.memPutFloat(vp + 56L, cx);
-			MemoryUtil.memPutFloat(vp + 60L, cy);
-			MemoryUtil.memPutFloat(vp + 64L, cz);
-			vp += 112L;
-		}
+		packCentroids(centroids, quadCount);
 
 		long distBytes = align16((long) sortScratchCap * 4L);
 		long orderBytes = align16((long) sortScratchCap * 4L);
@@ -1069,6 +1062,7 @@ public final class WebSimdKernels {
 		long orderPtr = distPtr + distBytes;
 		long scratchIdxPtr = orderPtr + orderBytes;
 
+		ByteBufferBuilder.Result result;
 		IndexType indexType = state.indexType();
 		if (indexType == IndexType.INT) {
 			long outPtr = target.reserve(quadCount * 6 * 4);
@@ -1077,7 +1071,7 @@ public final class WebSimdKernels {
 				camX, camY, camZ,
 				(int) distPtr, (int) orderPtr, (int) outPtr
 			);
-			return target.build();
+			result = target.build();
 		} else {
 			jsSortTranslucentQuads(
 				(int) sortCentroidsVertsPtr, quadCount,
@@ -1098,8 +1092,10 @@ public final class WebSimdKernels {
 				MemoryUtil.memPutShort(dst + 10L, (short) base);
 				dst += 12L;
 			}
-			return target.build();
+			result = target.build();
 		}
+		trimSortArenasIfOversized();
+		return result;
 	}
 
 	public static boolean sortTranslucentQuadsLinear(
@@ -1123,6 +1119,7 @@ public final class WebSimdKernels {
 			camX, camY, camZ,
 			(int) distPtr, (int) orderPtr, (int) outIndicesPtr
 		);
+		trimSortArenasIfOversized();
 		return true;
 	}
 
@@ -1154,8 +1151,6 @@ public final class WebSimdKernels {
 		}
 	}
 
-	// ---- Kernel 7: simd_mat4_mul_batch ----
-
 	public static boolean mat4MulBatch(final float[] a, final float[] b, final float[] out, final int count) {
 		if (!MemoryUtil.LINEAR || !ready() || a == null || b == null || out == null || count < MIN_BATCH_SIZE) {
 			return false;
@@ -1177,14 +1172,15 @@ public final class WebSimdKernels {
 		long aPtr = mat4ArenaPtr;
 		long bPtr = aPtr + segBytes;
 		long oPtr = bPtr + segBytes;
-		for (int i = 0; i < floats; i++) {
-			long off = (long) i * 4L;
+		long off = 0L;
+		for (int i = 0; i < floats; i++, off += 4L) {
 			MemoryUtil.memPutFloat(aPtr + off, a[i]);
 			MemoryUtil.memPutFloat(bPtr + off, b[i]);
 		}
 		jsMat4MulBatch((int) aPtr, (int) bPtr, (int) oPtr, count);
-		for (int i = 0; i < floats; i++) {
-			out[i] = MemoryUtil.memGetFloat(oPtr + (long) i * 4L);
+		long op = oPtr;
+		for (int i = 0; i < floats; i++, op += 4L) {
+			out[i] = MemoryUtil.memGetFloat(op);
 		}
 		return true;
 	}
@@ -1201,26 +1197,24 @@ public final class WebSimdKernels {
 		return true;
 	}
 
-	// ---- Strict ES5 @JSBody bindings to (globalThis.__mcWebSimd || globalThis.__twitSimd).exports ----
-
-	@JSBody(script = "var G = typeof globalThis !== 'undefined' ? globalThis : self; var S = G && (G.__mcWebSimd || G.__twitSimd); return (S && typeof S.ensure === 'function' && S.ensure()) ? 1 : 0;")
+	@JSBody(script = "var G = typeof globalThis !== 'undefined' ? globalThis : self; var S = G && (G.__mcWebSimd || G.__twitSimd); if (S && typeof S.ensure === 'function' && S.ensure()) { G.__mcSimdEx = S.exports; return 1; } return 0;")
 	private static native int ensureJs();
 
 	@JSBody(params = {"ptr"}, script = "var G = typeof globalThis !== 'undefined' ? globalThis : self; var S = G && (G.__mcWebSimd || G.__twitSimd); if (S && typeof S.setScratch === 'function') { S.setScratch(ptr >>> 0); }")
 	private static native void setScratchJs(int ptr);
 
-	@JSBody(script = "return typeof BigInt === 'function' ? 1 : 0;")
+	@JSBody(script = "if (typeof BigInt === 'function') { (typeof globalThis !== 'undefined' ? globalThis : self).__mcSimdBi32 = BigInt(32); return 1; } return 0;")
 	private static native int hasBigIntJs();
 
-	@JSBody(script = "var G = typeof globalThis !== 'undefined' ? globalThis : self; var S = G && (G.__mcWebSimd || G.__twitSimd); return (S && S.exports && typeof S.exports.simd_perlin_add_to_volume === 'function' && typeof S.exports.simd_smeared_perlin_add_to_volume === 'function') ? 1 : 0;")
+	@JSBody(script = "var E = (typeof globalThis !== 'undefined' ? globalThis : self).__mcSimdEx; return (E && typeof E.simd_perlin_add_to_volume === 'function' && typeof E.simd_smeared_perlin_add_to_volume === 'function') ? 1 : 0;")
 	private static native int hasPerlinJs();
 
-	@JSBody(script = "var G = typeof globalThis !== 'undefined' ? globalThis : self; var S = G && (G.__mcWebSimd || G.__twitSimd); return (S && S.exports && typeof S.exports.wasm_xxhash32 === 'function' && typeof S.exports.wasm_lz4_compress_block === 'function' && typeof S.exports.wasm_lz4_decompress_block === 'function') ? 1 : 0;")
+	@JSBody(script = "var E = (typeof globalThis !== 'undefined' ? globalThis : self).__mcSimdEx; return (E && typeof E.wasm_xxhash32 === 'function' && typeof E.wasm_lz4_compress_block === 'function' && typeof E.wasm_lz4_decompress_block === 'function') ? 1 : 0;")
 	private static native int hasLz4Js();
 
 	@JSBody(
 		params = {"permPtr", "offsetX", "offsetY", "offsetZ", "minX", "minY", "minZ", "stepX", "stepY", "stepZ", "nx", "ny", "nz", "xzScale", "yScale", "amplitude", "outPtr", "accumulate"},
-		script = "var G = typeof globalThis !== 'undefined' ? globalThis : self; var S = G.__mcWebSimd || G.__twitSimd; S.exports.simd_perlin_add_to_volume(permPtr >>> 0, offsetX, offsetY, offsetZ, minX | 0, minY | 0, minZ | 0, stepX | 0, stepY | 0, stepZ | 0, nx | 0, ny | 0, nz | 0, xzScale, yScale, amplitude, outPtr >>> 0, accumulate | 0);"
+		script = "globalThis.__mcSimdEx.simd_perlin_add_to_volume(permPtr >>> 0, offsetX, offsetY, offsetZ, minX | 0, minY | 0, minZ | 0, stepX | 0, stepY | 0, stepZ | 0, nx | 0, ny | 0, nz | 0, xzScale, yScale, amplitude, outPtr >>> 0, accumulate | 0);"
 	)
 	private static native void jsPerlinAddToVolume(
 		int permPtr,
@@ -1235,7 +1229,7 @@ public final class WebSimdKernels {
 
 	@JSBody(
 		params = {"permPtr", "offsetX", "offsetY", "offsetZ", "fudgeYScale", "minX", "minY", "minZ", "stepX", "stepY", "stepZ", "nx", "ny", "nz", "xzScale", "yScale", "amplitude", "outPtr", "accumulate"},
-		script = "var G = typeof globalThis !== 'undefined' ? globalThis : self; var S = G.__mcWebSimd || G.__twitSimd; S.exports.simd_smeared_perlin_add_to_volume(permPtr >>> 0, offsetX, offsetY, offsetZ, fudgeYScale, minX | 0, minY | 0, minZ | 0, stepX | 0, stepY | 0, stepZ | 0, nx | 0, ny | 0, nz | 0, xzScale, yScale, amplitude, outPtr >>> 0, accumulate | 0);"
+		script = "globalThis.__mcSimdEx.simd_smeared_perlin_add_to_volume(permPtr >>> 0, offsetX, offsetY, offsetZ, fudgeYScale, minX | 0, minY | 0, minZ | 0, stepX | 0, stepY | 0, stepZ | 0, nx | 0, ny | 0, nz | 0, xzScale, yScale, amplitude, outPtr >>> 0, accumulate | 0);"
 	)
 	private static native void jsSmearedPerlinAddToVolume(
 		int permPtr,
@@ -1251,25 +1245,25 @@ public final class WebSimdKernels {
 
 	@JSBody(
 		params = {"srcPtr", "len", "seed"},
-		script = "var G = typeof globalThis !== 'undefined' ? globalThis : self; var S = G.__mcWebSimd || G.__twitSimd; return S.exports.wasm_xxhash32(srcPtr >>> 0, len | 0, seed >>> 0) | 0;"
+		script = "return globalThis.__mcSimdEx.wasm_xxhash32(srcPtr >>> 0, len | 0, seed >>> 0) | 0;"
 	)
 	private static native int jsXxHash32(int srcPtr, int len, int seed);
 
 	@JSBody(
 		params = {"srcPtr", "srcLen", "dstPtr", "dstCap", "hashPtr"},
-		script = "var G = typeof globalThis !== 'undefined' ? globalThis : self; var S = G.__mcWebSimd || G.__twitSimd; return S.exports.wasm_lz4_compress_block(srcPtr >>> 0, srcLen | 0, dstPtr >>> 0, dstCap | 0, hashPtr >>> 0) | 0;"
+		script = "return globalThis.__mcSimdEx.wasm_lz4_compress_block(srcPtr >>> 0, srcLen | 0, dstPtr >>> 0, dstCap | 0, hashPtr >>> 0) | 0;"
 	)
 	private static native int jsLz4CompressBlock(int srcPtr, int srcLen, int dstPtr, int dstCap, int hashPtr);
 
 	@JSBody(
 		params = {"srcPtr", "srcLen", "dstPtr", "dstCap"},
-		script = "var G = typeof globalThis !== 'undefined' ? globalThis : self; var S = G.__mcWebSimd || G.__twitSimd; return S.exports.wasm_lz4_decompress_block(srcPtr >>> 0, srcLen | 0, dstPtr >>> 0, dstCap | 0) | 0;"
+		script = "return globalThis.__mcSimdEx.wasm_lz4_decompress_block(srcPtr >>> 0, srcLen | 0, dstPtr >>> 0, dstCap | 0) | 0;"
 	)
 	private static native int jsLz4DecompressBlock(int srcPtr, int srcLen, int dstPtr, int dstCap);
 
 	@JSBody(
 		params = {"cellPtr", "cellCount", "queryPtr", "queryCount", "outIdxPtr", "outDistPtr"},
-		script = "var G = typeof globalThis !== 'undefined' ? globalThis : self; var S = G.__mcWebSimd || G.__twitSimd; S.exports.simd_aquifer_voronoi_batch(cellPtr >>> 0, cellCount | 0, queryPtr >>> 0, queryCount | 0, outIdxPtr >>> 0, outDistPtr >>> 0);"
+		script = "globalThis.__mcSimdEx.simd_aquifer_voronoi_batch(cellPtr >>> 0, cellCount | 0, queryPtr >>> 0, queryCount | 0, outIdxPtr >>> 0, outDistPtr >>> 0);"
 	)
 	private static native void jsAquiferVoronoiBatch(
 		int cellPtr, int cellCount,
@@ -1279,7 +1273,7 @@ public final class WebSimdKernels {
 
 	@JSBody(
 		params = {"rigidsPtr", "rigidCount", "junctionsPtr", "junctionCount", "kernelPtr", "minX", "minY", "minZ", "nx", "ny", "nz", "outPtr"},
-		script = "var G = typeof globalThis !== 'undefined' ? globalThis : self; var S = G.__mcWebSimd || G.__twitSimd; S.exports.simd_beardifier_volume(rigidsPtr >>> 0, rigidCount | 0, junctionsPtr >>> 0, junctionCount | 0, kernelPtr >>> 0, minX | 0, minY | 0, minZ | 0, nx | 0, ny | 0, nz | 0, outPtr >>> 0);"
+		script = "globalThis.__mcSimdEx.simd_beardifier_volume(rigidsPtr >>> 0, rigidCount | 0, junctionsPtr >>> 0, junctionCount | 0, kernelPtr >>> 0, minX | 0, minY | 0, minZ | 0, nx | 0, ny | 0, nz | 0, outPtr >>> 0);"
 	)
 	private static native void jsBeardifierVolume(
 		int rigidsPtr, int rigidCount,
@@ -1292,7 +1286,7 @@ public final class WebSimdKernels {
 
 	@JSBody(
 		params = {"seedLo", "seedHi", "coordsPtr", "count", "outQuartPtr"},
-		script = "var G = typeof globalThis !== 'undefined' ? globalThis : self; var S = G.__mcWebSimd || G.__twitSimd; var seed = (BigInt(seedHi | 0) << BigInt(32)) | BigInt(seedLo >>> 0); S.exports.simd_biome_fiddle_batch(seed, coordsPtr >>> 0, count | 0, outQuartPtr >>> 0);"
+		script = "var seed = (BigInt(seedHi | 0) << globalThis.__mcSimdBi32) | BigInt(seedLo >>> 0); globalThis.__mcSimdEx.simd_biome_fiddle_batch(seed, coordsPtr >>> 0, count | 0, outQuartPtr >>> 0);"
 	)
 	private static native void jsBiomeFiddleBatch(
 		int seedLo, int seedHi,
@@ -1301,7 +1295,7 @@ public final class WebSimdKernels {
 
 	@JSBody(
 		params = {"planesPtr", "camX", "camY", "camZ", "sphRadSq", "cylRadSq", "minXPtr", "minYPtr", "minZPtr", "maxXPtr", "maxYPtr", "maxZPtr", "count", "outMaskPtr"},
-		script = "var G = typeof globalThis !== 'undefined' ? globalThis : self; var S = G.__mcWebSimd || G.__twitSimd; S.exports.simd_cull_aabb_frustum_fog(planesPtr >>> 0, camX, camY, camZ, sphRadSq, cylRadSq, minXPtr >>> 0, minYPtr >>> 0, minZPtr >>> 0, maxXPtr >>> 0, maxYPtr >>> 0, maxZPtr >>> 0, count | 0, outMaskPtr >>> 0);"
+		script = "globalThis.__mcSimdEx.simd_cull_aabb_frustum_fog(planesPtr >>> 0, camX, camY, camZ, sphRadSq, cylRadSq, minXPtr >>> 0, minYPtr >>> 0, minZPtr >>> 0, maxXPtr >>> 0, maxYPtr >>> 0, maxZPtr >>> 0, count | 0, outMaskPtr >>> 0);"
 	)
 	private static native void jsCullAabbFrustumFog(
 		int planesPtr,
@@ -1314,7 +1308,7 @@ public final class WebSimdKernels {
 
 	@JSBody(
 		params = {"vertsPtr", "quadCount", "camX", "camY", "camZ", "scratchDistPtr", "scratchOrderPtr", "outIndicesPtr"},
-		script = "var G = typeof globalThis !== 'undefined' ? globalThis : self; var S = G.__mcWebSimd || G.__twitSimd; S.exports.simd_sort_translucent_quads(vertsPtr >>> 0, quadCount | 0, camX, camY, camZ, scratchDistPtr >>> 0, scratchOrderPtr >>> 0, outIndicesPtr >>> 0);"
+		script = "globalThis.__mcSimdEx.simd_sort_translucent_quads(vertsPtr >>> 0, quadCount | 0, camX, camY, camZ, scratchDistPtr >>> 0, scratchOrderPtr >>> 0, outIndicesPtr >>> 0);"
 	)
 	private static native void jsSortTranslucentQuads(
 		int vertsPtr, int quadCount,
@@ -1324,7 +1318,7 @@ public final class WebSimdKernels {
 
 	@JSBody(
 		params = {"aPtr", "bPtr", "outPtr", "count"},
-		script = "var G = typeof globalThis !== 'undefined' ? globalThis : self; var S = G.__mcWebSimd || G.__twitSimd; S.exports.simd_mat4_mul_batch(aPtr >>> 0, bPtr >>> 0, outPtr >>> 0, count | 0);"
+		script = "globalThis.__mcSimdEx.simd_mat4_mul_batch(aPtr >>> 0, bPtr >>> 0, outPtr >>> 0, count | 0);"
 	)
 	private static native void jsMat4MulBatch(int aPtr, int bPtr, int outPtr, int count);
 }

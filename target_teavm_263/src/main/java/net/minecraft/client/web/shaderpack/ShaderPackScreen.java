@@ -25,14 +25,6 @@ import net.minecraft.resources.Identifier;
 import org.jspecify.annotations.Nullable;
 import org.teavm.jso.JSBody;
 
-/**
- * Shader Packs manager &amp; Modrinth Shader Browser screen:
- * <ul>
- *   <li><b>Installed</b> tab: select, configure, add, or remove installed shader packs and adjust render scale.</li>
- *   <li><b>Browse Modrinth</b> tab: search, browse, preview, and 1-click install Iris/OptiFine shader packs
- *       directly from Modrinth (works directly over HTTPS without a relay, or through configured relays).</li>
- * </ul>
- */
 public class ShaderPackScreen extends Screen {
 	private static final Component TITLE = Component.literal("Shader Packs");
 	private static final Component OFF = Component.literal("(Off)");
@@ -69,13 +61,11 @@ public class ShaderPackScreen extends Screen {
 	private final Screen lastScreen;
 	private final Options options;
 
-	// Shared top header controls
 	private int activeTab = TAB_INSTALLED;
 	private @Nullable Button installedTabButton;
 	private @Nullable Button modrinthTabButton;
 	private @Nullable Button routeButton;
 
-	// Installed tab state
 	private @Nullable PackList packList;
 	private @Nullable Button optionsButton;
 	private @Nullable Button renderScaleButton;
@@ -83,7 +73,6 @@ public class ShaderPackScreen extends Screen {
 	private @Nullable Button removeButton;
 	private boolean reloading;
 
-	// Modrinth Browse Shaders tab state (persisted across resizes & Details sub-screen)
 	private @Nullable EditBox searchBox;
 	private @Nullable Button clearSearchButton;
 	private @Nullable Button sortFilterButton;
@@ -96,7 +85,7 @@ public class ShaderPackScreen extends Screen {
 	private String searchQuery = "";
 	private int sortIdx;
 	private boolean userPinnedSort;
-	private int mcIdx; // 0 = MC: Any (shader packs are version-independent)
+	private int mcIdx;
 	private final List<ModrinthClient.ProjectHit> browseHits = new ArrayList<>();
 	private int browseTotalHits;
 	private boolean browseHasMore;
@@ -143,7 +132,6 @@ public class ShaderPackScreen extends Screen {
 			this.routeButton = null;
 		}
 
-		// Clear stale pointers before building active tab
 		this.packList = null;
 		this.optionsButton = null;
 		this.renderScaleButton = null;
@@ -285,11 +273,7 @@ public class ShaderPackScreen extends Screen {
 
 	private void onRouteButtonClicked() {
 		ModrinthClient.RelayInfo ri = ModrinthClient.relayInfo();
-		if (ri.needsRelaySetup()) {
-			this.minecraft.gui.setScreen(new RelaysScreen(this));
-			return;
-		}
-		if (ri.relayCount <= 0) {
+		if (ri.needsRelaySetup() || ri.relayCount <= 0) {
 			this.minecraft.gui.setScreen(new RelaysScreen(this));
 			return;
 		}
@@ -411,8 +395,6 @@ public class ShaderPackScreen extends Screen {
 			}
 		}
 	}
-
-	// ---- Installed Tab Actions ----
 
 	private static Component renderScaleLabel() {
 		int pct = Math.round(ShaderPacks.renderScale() * 100.0F);
@@ -553,8 +535,6 @@ public class ShaderPackScreen extends Screen {
 		this.onDone();
 	}
 
-	// ---- Modrinth Shader Browser Actions ----
-
 	private void onSearchInputChanged(final String value) {
 		String next = value == null ? "" : value;
 		if (next.equals(this.searchQuery)) {
@@ -568,12 +548,12 @@ public class ShaderPackScreen extends Screen {
 		}
 		if (!this.userPinnedSort) {
 			if (wasEmpty && !nowEmpty && this.sortIdx == 0) {
-				this.sortIdx = 1; // Relevance
+				this.sortIdx = 1;
 				if (this.sortFilterButton != null) {
 					this.sortFilterButton.setMessage(Component.literal(SORT_LABELS[this.sortIdx]));
 				}
 			} else if (!wasEmpty && nowEmpty && this.sortIdx == 1) {
-				this.sortIdx = 0; // Downloads
+				this.sortIdx = 0;
 				if (this.sortFilterButton != null) {
 					this.sortFilterButton.setMessage(Component.literal(SORT_LABELS[this.sortIdx]));
 				}
@@ -806,8 +786,6 @@ public class ShaderPackScreen extends Screen {
 		}
 	}
 
-	// ---- Helpers ----
-
 	private static String stripZip(final String file) {
 		return file.endsWith(".zip") ? file.substring(0, file.length() - 4) : file;
 	}
@@ -840,8 +818,6 @@ public class ShaderPackScreen extends Screen {
 
 	@JSBody(script = "setTimeout(function() { window.location.reload(); }, 150);")
 	private static native void reloadPageSoon();
-
-	// ---- Installed Shader Packs List ----
 
 	private final class PackList extends ObjectSelectionList<PackList.Entry> {
 		PackList(final Minecraft minecraft, final int width, final int height, final int y) {
@@ -929,8 +905,6 @@ public class ShaderPackScreen extends Screen {
 			}
 		}
 	}
-
-	// ---- Modrinth Shader Browser List ----
 
 	private final class ModrinthList extends ObjectSelectionList<ModrinthList.Entry> {
 		ModrinthList(final Minecraft minecraft, final int width, final int height, final int y) {

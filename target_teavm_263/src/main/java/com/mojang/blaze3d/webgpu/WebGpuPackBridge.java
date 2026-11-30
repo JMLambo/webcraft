@@ -10,10 +10,6 @@ import java.util.function.Consumer;
 import java.util.function.IntConsumer;
 import org.lwjgl.system.MemoryUtil;
 
-/**
- * Public WebGPU bridge exposing resource creation, render-pass splitting, and world draw
- * interception primitives to the shader-pack runtime without leaking package-private WebGPU types.
- */
 public final class WebGpuPackBridge {
 	private static final int CLEAR_BATCH_MAX = 8;
 	private static final int CLEAR_BATCH_ENTRY_BYTES = 20;
@@ -22,6 +18,10 @@ public final class WebGpuPackBridge {
 
 	public interface WorldHook {
 		boolean isActive();
+
+		default int stateVersion() {
+			return 0;
+		}
 
 		int overridePipelineHandle(
 			Object renderPass,
@@ -44,6 +44,10 @@ public final class WebGpuPackBridge {
 	static WorldHook worldHook;
 
 	private WebGpuPackBridge() {
+	}
+
+	public static int closeGeneration() {
+		return WebGpuIds.closeGeneration;
 	}
 
 	static boolean hasActiveWorldHook() {

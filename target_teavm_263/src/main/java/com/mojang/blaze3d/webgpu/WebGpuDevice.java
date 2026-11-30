@@ -44,7 +44,10 @@ import org.teavm.jso.typedarrays.Int8Array;
 
 final class WebGpuDevice implements GpuDeviceBackend {
 	static final String WGSL_ROOT = "assets/minecraft/shaders/wgsl/";
+	private static final int UPLOAD_SCRATCH_MAX = 524_288;
 	private static final Set<String> WARNED = new HashSet<>();
+	private static long uploadScratchPtr;
+	private static int uploadScratchCap;
 	static WebGpuDevice current;
 
 	private final DeviceInfo info;
@@ -236,26 +239,101 @@ final class WebGpuDevice implements GpuDeviceBackend {
 		return buf;
 	}
 
+	private static long acquireUploadScratch(int len) {
+		if (uploadScratchPtr == 0L || uploadScratchCap < len) {
+			if (uploadScratchPtr != 0L) {
+				MemoryUtil.nmemFree(uploadScratchPtr);
+			}
+			int cap = Math.max(4096, Math.min(UPLOAD_SCRATCH_MAX, (len + 4095) & ~4095));
+			uploadScratchPtr = MemoryUtil.nmemAlloc(cap);
+			uploadScratchCap = cap;
+		}
+		return uploadScratchPtr;
+	}
+
+	static void copyBytesInFast(byte[] src, int srcOff, long dstPtr, int len) {
+		int i = 0;
+		int limit = len & ~3;
+		long p = dstPtr;
+		while (i < limit) {
+			int idx = srcOff + i;
+			int word = (src[idx] & 0xFF)
+				| ((src[idx + 1] & 0xFF) << 8)
+				| ((src[idx + 2] & 0xFF) << 16)
+				| ((src[idx + 3] & 0xFF) << 24);
+			MemoryUtil.memPutInt(p, word);
+			p += 4L;
+			i += 4;
+		}
+		while (i < len) {
+			MemoryUtil.memPutByte(p, src[srcOff + i]);
+			p += 1L;
+			i++;
+		}
+	}
+
 	@Override
 	public GpuBuffer createBuffer(@Nullable Supplier<String> label, int usage, ByteBuffer data) {
-		WebGpuBuffer buf = (WebGpuBuffer) createBuffer(label, usage | GpuBuffer.USAGE_COPY_DST, data.remaining());
 		int len = data.remaining();
-		long addr = MemoryUtil.memLinearAddress(data);
-		if (addr >= 0 && (len & 3) == 0) {
+		WebGpuBuffer buf = (WebGpuBuffer) createBuffer(label, usage | GpuBuffer.USAGE_COPY_DST, len);
+		if (len <= 0) {
+			return buf;
+		}
+		int padded = (len + 3) & ~3;
+		long addr = data.hasArray() ? -1L : MemoryUtil.memLinearAddress(data);
+		if (addr >= 0) {
 			if (buf.cpu != 0) {
 				MemoryUtil.memCopy(addr, buf.cpu, len);
 			} else if (buf.shadow != null) {
 				MemoryUtil.copyOut(addr, buf.shadow, 0, len);
 			}
 			if (buf.handle != null) {
-				WebGpuNatives.writeBufferMem(buf.handle, 0, (int) addr, len);
+				if ((len & 3) == 0) {
+					WebGpuNatives.writeBufferMem(buf.handle, 0, (int) addr, len);
+				} else if (buf.cpu != 0) {
+					WebGpuNatives.writeBufferMem(buf.handle, 0, (int) buf.cpu, padded);
+				} else if (padded <= UPLOAD_SCRATCH_MAX) {
+					long scratch = acquireUploadScratch(padded);
+					MemoryUtil.memCopy(addr, scratch, len);
+					for (int z = len; z < padded; z++) {
+						MemoryUtil.memPutByte(scratch + z, (byte) 0);
+					}
+					WebGpuNatives.writeBufferMem(buf.handle, 0, (int) scratch, padded);
+				} else {
+					byte[] bytes = new byte[padded];
+					MemoryUtil.copyOut(addr, bytes, 0, len);
+					WebGpuNatives.writeBuffer(buf.handle, 0, toJs(bytes, 0, padded));
+				}
 			}
 			return buf;
 		}
-		byte[] bytes = new byte[(len + 3) & ~3];
+		if (MemoryUtil.LINEAR && data.hasArray() && padded <= UPLOAD_SCRATCH_MAX) {
+			byte[] arr = data.array();
+			int arrOff = data.arrayOffset() + data.position();
+			if (buf.cpu != 0) {
+				copyBytesInFast(arr, arrOff, buf.cpu, len);
+				if (buf.handle != null) {
+					WebGpuNatives.writeBufferMem(buf.handle, 0, (int) buf.cpu, padded);
+				}
+			} else {
+				if (buf.shadow != null) {
+					System.arraycopy(arr, arrOff, buf.shadow, 0, len);
+				}
+				if (buf.handle != null) {
+					long scratch = acquireUploadScratch(padded);
+					copyBytesInFast(arr, arrOff, scratch, len);
+					for (int z = len; z < padded; z++) {
+						MemoryUtil.memPutByte(scratch + z, (byte) 0);
+					}
+					WebGpuNatives.writeBufferMem(buf.handle, 0, (int) scratch, padded);
+				}
+			}
+			return buf;
+		}
+		byte[] bytes = new byte[padded];
 		data.duplicate().get(bytes, 0, len);
 		if (buf.cpu != 0) {
-			MemoryUtil.copyIn(bytes, 0, buf.cpu, len);
+			copyBytesInFast(bytes, 0, buf.cpu, len);
 		} else if (buf.shadow != null) {
 			System.arraycopy(bytes, 0, buf.shadow, 0, len);
 		}
@@ -290,6 +368,21 @@ final class WebGpuDevice implements GpuDeviceBackend {
 	@Override
 	public void close() {
 		modules.clear();
+		dummyView.close();
+		dummyView.tex.close();
+		dummyCubeView.close();
+		dummyCubeView.tex.close();
+		dummySampler.close();
+		dummyUniform.close();
+		if (uploadScratchPtr != 0L) {
+			MemoryUtil.nmemFree(uploadScratchPtr);
+			uploadScratchPtr = 0L;
+			uploadScratchCap = 0;
+		}
+		WebGpuBuffer.releaseMapScratch();
+		if (current == this) {
+			current = null;
+		}
 	}
 
 	@Override
@@ -475,7 +568,7 @@ final class WebGpuDevice implements GpuDeviceBackend {
 		int end = (offset + len + 3) & ~3;
 		if (buf.handle == null) {
 			if (buf.cpu != 0) {
-				MemoryUtil.copyIn(src, srcOff, buf.cpu + offset, len);
+				copyBytesInFast(src, srcOff, buf.cpu + offset, len);
 			} else if (buf.shadow != null && !(src == buf.shadow && srcOff == offset)) {
 				System.arraycopy(src, srcOff, buf.shadow, offset, len);
 			}
@@ -484,7 +577,7 @@ final class WebGpuDevice implements GpuDeviceBackend {
 		if (buf.coalesceWrites) {
 			boolean stage = prepareMapWrite(buf, start, end);
 			if (buf.cpu != 0) {
-				MemoryUtil.copyIn(src, srcOff, buf.cpu + offset, len);
+				copyBytesInFast(src, srcOff, buf.cpu + offset, len);
 			} else if (buf.shadow != null && !(src == buf.shadow && srcOff == offset)) {
 				System.arraycopy(src, srcOff, buf.shadow, offset, len);
 			}
@@ -492,12 +585,33 @@ final class WebGpuDevice implements GpuDeviceBackend {
 			return;
 		}
 		if (buf.cpu != 0) {
-			MemoryUtil.copyIn(src, srcOff, buf.cpu + offset, len);
+			copyBytesInFast(src, srcOff, buf.cpu + offset, len);
 			pushLinear(buf, start, buf.cpu + start, end - start);
 			return;
 		}
 		if (buf.shadow != null && !(src == buf.shadow && srcOff == offset)) {
 			System.arraycopy(src, srcOff, buf.shadow, offset, len);
+		}
+		int n = end - start;
+		if (MemoryUtil.LINEAR && n <= UPLOAD_SCRATCH_MAX) {
+			long scratch = acquireUploadScratch(n);
+			if (start == offset && end == offset + len) {
+				copyBytesInFast(src, srcOff, scratch, n);
+			} else if (buf.shadow != null) {
+				copyBytesInFast(buf.shadow, start, scratch, n);
+			} else {
+				warnOnce("unaligned write to a buffer without a shadow (offset " + offset + ", len " + len + "); neighbour bytes zeroed");
+				int head = offset - start;
+				for (int z = 0; z < head; z++) {
+					MemoryUtil.memPutByte(scratch + z, (byte) 0);
+				}
+				copyBytesInFast(src, srcOff, scratch + head, len);
+				for (int z = head + len; z < n; z++) {
+					MemoryUtil.memPutByte(scratch + z, (byte) 0);
+				}
+			}
+			pushLinear(buf, start, scratch, n);
+			return;
 		}
 		byte[] bytes;
 		int off;
@@ -509,11 +623,10 @@ final class WebGpuDevice implements GpuDeviceBackend {
 			off = start;
 		} else {
 			warnOnce("unaligned write to a buffer without a shadow (offset " + offset + ", len " + len + "); neighbour bytes zeroed");
-			bytes = new byte[end - start];
+			bytes = new byte[n];
 			System.arraycopy(src, srcOff, bytes, offset - start, len);
 			off = 0;
 		}
-		int n = end - start;
 		WebGpuCommandEncoder enc = current == null ? null : current.encoder;
 		if (enc != null && enc.frameHasGpuWork() && !enc.passOpen() && buf.owned) {
 			enc.stagedWrite(buf, start, bytes, off, n);
@@ -590,42 +703,18 @@ final class WebGpuDevice implements GpuDeviceBackend {
 		return Int8Array.copyFromJavaArray(tmp);
 	}
 
-	private static Int8Array toJsLegacy(byte[] bytes, int off, int len) {
-		Int8Array arr = WebGpuNatives.alloc(len);
-		if (off == 0 && len == bytes.length) {
-			arr.set(bytes);
-		} else {
-			byte[] tmp = new byte[len];
-			System.arraycopy(bytes, off, tmp, 0, len);
-			arr.set(tmp);
-		}
-		return arr;
-	}
-
-	static void bridgeBench() {
-		byte[] src = new byte[65536];
-		for (int i = 0; i < src.length; i++) {
-			src[i] = (byte) i;
-		}
-		long t0 = System.nanoTime();
-		int sink = 0;
-		for (int i = 0; i < 200; i++) {
-			sink += toJsLegacy(src, 0, src.length).get(i);
-		}
-		long t1 = System.nanoTime();
-		for (int i = 0; i < 200; i++) {
-			sink += toJs(src, 0, src.length).get(i);
-		}
-		long t2 = System.nanoTime();
-		System.out.println("[26.3-web] bridgebench 64KB x200: set(byte[]) " + (t1 - t0) / 1_000_000 + " ms, copyFromJavaArray " + (t2 - t1) / 1_000_000 + " ms (sink " + sink + ")");
-	}
-
 	static void writeTex(WebGpuTexture tex, ByteBuffer data, int mip, int layer, int x, int y, int w, int h) {
 		int bpp = Math.max(1, tex.getFormat().blockSize());
 		int len = w * h * bpp;
 		long addr = data.hasArray() ? -1L : MemoryUtil.memLinearAddress(data);
 		if (addr >= 0) {
 			WebGpuNatives.writeTextureMem(tex.handle, mip, x, y, layer, w, h, (int) addr, w * bpp);
+			return;
+		}
+		if (MemoryUtil.LINEAR && data.hasArray() && len <= UPLOAD_SCRATCH_MAX) {
+			long scratch = acquireUploadScratch(len);
+			copyBytesInFast(data.array(), data.arrayOffset() + data.position(), scratch, len);
+			WebGpuNatives.writeTextureMem(tex.handle, mip, x, y, layer, w, h, (int) scratch, w * bpp);
 			return;
 		}
 		Int8Array js;

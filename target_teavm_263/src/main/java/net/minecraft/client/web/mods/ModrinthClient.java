@@ -75,8 +75,6 @@ public final class ModrinthClient {
 	private ModrinthClient() {
 	}
 
-	// ---- Public DTOs ----
-
 	public static final class RelayInfo {
 		public final boolean ready;
 		public final int relayCount;
@@ -391,8 +389,6 @@ public final class ModrinthClient {
 			return this.gameVersions.get(0) + ".." + this.gameVersions.get(this.gameVersions.size() - 1);
 		}
 	}
-
-	// ---- Public API ----
 
 	public static boolean isAvailable() {
 		return jsAvailable();
@@ -1241,8 +1237,6 @@ public final class ModrinthClient {
 		return raw.length() > 140 ? raw.substring(0, 140) + "..." : raw;
 	}
 
-	// ---- JSON Parsers (Gson) ----
-
 	private static SearchResult parseSearchResult(final String json) {
 		JsonObject root = JsonParser.parseString(json).getAsJsonObject();
 		List<ProjectHit> hits = new ArrayList<>();
@@ -1379,7 +1373,7 @@ public final class ModrinthClient {
 		return out;
 	}
 
-	// ---- Strict ES5 @JSBody bindings ----
+	// Strict ES5 @JSBody bindings
 
 	@JSFunctor
 	private interface TextCallback extends JSObject {

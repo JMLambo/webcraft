@@ -339,7 +339,7 @@
         {
           "path": "port263/java/net/minecraft/client/Minecraft.java",
           "edits": "port263/net/minecraft/client/Minecraft.json",
-          "sha256": "ba568e53e48fe010ccfc5e22ae40b76c85e0de97927e2ace2fcfe8a95584bdb0"
+          "sha256": "9178ee02c7e51596cd0ae8ac8554f633ec35f88687a0f4486fb2afa67c7d9a50"
         }
       ]
     },
@@ -349,7 +349,7 @@
         {
           "path": "port263/java/net/minecraft/client/MouseHandler.java",
           "edits": "port263/net/minecraft/client/MouseHandler.json",
-          "sha256": "9606370ad8c7083543edca979905bca0030847d9962b86f73999b951c8546133"
+          "sha256": "a1362eaae4ef8cfbc8dbd90fec49f3efec618e442da4e12f33863fc8c7e9ae7f"
         }
       ]
     },
@@ -359,7 +359,7 @@
         {
           "path": "port263/java/net/minecraft/client/Options.java",
           "edits": "port263/net/minecraft/client/Options.json",
-          "sha256": "4cd07c981c65efdee95f31617b2a2ba78b7657c181ab9e96e50e4bd1b1178e24"
+          "sha256": "6b0b21afa37e597efe3608ad268eef9e064010251f92fb3ec5a62ee984a00e8e"
         }
       ]
     },
@@ -399,7 +399,7 @@
         {
           "path": "port263/java/net/minecraft/client/gui/GuiGraphicsExtractor.java",
           "edits": "port263/net/minecraft/client/gui/GuiGraphicsExtractor.json",
-          "sha256": "e7c91038d9313384fe53530d78592dde204e00ca152b67d70414f65d015e4d44"
+          "sha256": "dad23dc7150e9b6d2c643981b3cd26602feec2a79cea8f21c6e4cc8d205b7cb6"
         }
       ]
     },
@@ -699,7 +699,7 @@
         {
           "path": "port263/java/net/minecraft/client/multiplayer/ClientPacketListener.java",
           "edits": "port263/net/minecraft/client/multiplayer/ClientPacketListener.json",
-          "sha256": "a9ce2b4c004def11cd974316fdc82bc370fec6b7407c546a87d046dddd9d0ccf"
+          "sha256": "8622b59140ebffe8b0f9367f0a6ea5ab29eff50dc513623a93a2c15eaf2a2572"
         }
       ]
     },

@@ -520,7 +520,7 @@ def stage_page(args, jar, out, work):
     if wgsl_wasm:
         shutil.copyfile(wgsl_wasm, engine / WGSL_TRANSLATOR_WASM)
     html = (out / "index.html").read_text(encoding="utf-8")
-    for needle in ("id=\"credit\"", "__minecraftInstallWebStore"):
+    for needle in ("id=\"boot\"", "__minecraftInstallWebStore"):
         if needle not in html:
             raise StageError("index.html is not the shard launcher (%s missing)" % needle)
     for ref in re.findall(r'(?:src|href)="([^":?#]+)"', html):

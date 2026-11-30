@@ -425,8 +425,6 @@ public class ModsScreen extends Screen {
 		}
 	}
 
-	// ---- Modrinth Browse Actions ----
-
 	private void onSearchInputChanged(final String value) {
 		String next = value == null ? "" : value;
 		if (next.equals(this.searchQuery)) {
@@ -667,8 +665,6 @@ public class ModsScreen extends Screen {
 			this.mrRefreshButton.active = !this.browseLoading && !this.mrInstalling;
 		}
 	}
-
-	// ---- Installed Mods Actions ----
 
 	private WebMods.@Nullable InstalledMod selectedMod() {
 		if (this.modList == null || this.modList.getSelected() == null) {
@@ -984,8 +980,6 @@ public class ModsScreen extends Screen {
 		return Math.max(1, bytes / 1024) + " KB";
 	}
 
-	// ---- Modrinth Results List ----
-
 	private final class ModrinthList extends ObjectSelectionList<ModrinthList.Entry> {
 		ModrinthList(final Minecraft minecraft, final int width, final int height, final int y) {
 			super(minecraft, width, height, y, 42);
@@ -1192,8 +1186,6 @@ public class ModsScreen extends Screen {
 			}
 		}
 	}
-
-	// ---- Installed Mods List ----
 
 	private final class ModList extends ObjectSelectionList<ModList.Entry> {
 		ModList(final Minecraft minecraft, final int width, final int height, final int y) {

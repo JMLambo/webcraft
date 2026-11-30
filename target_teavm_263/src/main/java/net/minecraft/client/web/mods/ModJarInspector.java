@@ -157,8 +157,6 @@ public final class ModJarInspector {
 		}
 	}
 
-	// ---- Public inspection API ----
-
 	/** Inspect a {@code .js}, {@code .mjs}, {@code .mcmod.zip}, {@code .zip}, or {@code .jar} mod. */
 	public static ModInfo inspect(final String rawFilename, final byte[] bytes) {
 		String filename = rawFilename == null ? "" : rawFilename.trim();
@@ -505,8 +503,6 @@ public final class ModJarInspector {
 		return sb.toString();
 	}
 
-	// ---- Pack extraction implementation ----
-
 	private static byte[] buildExtractedPackZip(
 			final byte[] modArchive,
 			final ModInfo info,
@@ -594,8 +590,6 @@ public final class ModJarInspector {
 		}
 		return baos.toByteArray();
 	}
-
-	// ---- JS script & JS bundle inspection ----
 
 	private static ModInfo inspectJsScript(
 			final String filename, final String fallbackId, final String fallbackName, final byte[] bytes) {
@@ -786,8 +780,6 @@ public final class ModJarInspector {
 		}
 		return singleTopLevelJs == null ? "" : singleTopLevelJs;
 	}
-
-	// ---- Fabric / Quilt / Forge / NeoForge metadata parsers ----
 
 	private static final class ParsedMeta {
 		String id;
@@ -1084,8 +1076,6 @@ public final class ModJarInspector {
 		out.author = extractAuthors(first.get("authorList"), first.get("authors"));
 	}
 
-	// ---- ZIP utilities ----
-
 	private static boolean isZipMagic(final byte[] bytes) {
 		return bytes.length >= 4 && bytes[0] == 0x50 && bytes[1] == 0x4B
 			&& (bytes[2] == 0x03 || bytes[2] == 0x05 || bytes[2] == 0x07);
@@ -1308,8 +1298,6 @@ public final class ModJarInspector {
 		return out;
 	}
 
-	// ---- Formatting & Helpers ----
-
 	private static ModInfo invalid(final String filename, final String id, final String name, final String reason) {
 		return new ModInfo(
 			filename, ModKind.INVALID, id, name, "", "", "", "invalid", "",
@@ -1399,8 +1387,6 @@ public final class ModJarInspector {
 		return "";
 	}
 
-	// ---- Minimal zero-dependency JSON parser ----
-
 	static Object parseJson(final String text) {
 		if (text == null) {
 			return null;
@@ -1466,7 +1452,13 @@ public final class ModJarInspector {
 			}
 			while (this.pos < this.len) {
 				skipWs();
-				if (this.pos >= this.len || this.src.charAt(this.pos) != '"') {
+				if (this.pos >= this.len || this.src.charAt(this.pos) == '}') {
+					if (this.pos < this.len) {
+						this.pos++;
+					}
+					break;
+				}
+				if (this.src.charAt(this.pos) != '"') {
 					break;
 				}
 				String key = readString();
@@ -1492,13 +1484,20 @@ public final class ModJarInspector {
 
 		private List<Object> readArray() {
 			List<Object> list = new ArrayList<>();
-			this.pos++; // '['
+			this.pos++;
 			skipWs();
 			if (this.pos < this.len && this.src.charAt(this.pos) == ']') {
 				this.pos++;
 				return list;
 			}
 			while (this.pos < this.len) {
+				skipWs();
+				if (this.pos >= this.len || this.src.charAt(this.pos) == ']') {
+					if (this.pos < this.len) {
+						this.pos++;
+					}
+					break;
+				}
 				list.add(readValue());
 				skipWs();
 				if (this.pos < this.len && this.src.charAt(this.pos) == ',') {
@@ -1583,6 +1582,17 @@ public final class ModJarInspector {
 				char c = this.src.charAt(this.pos);
 				if (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\uFEFF') {
 					this.pos++;
+				} else if (c == '/' && this.pos + 1 < this.len && this.src.charAt(this.pos + 1) == '/') {
+					this.pos += 2;
+					while (this.pos < this.len && this.src.charAt(this.pos) != '\n') {
+						this.pos++;
+					}
+				} else if (c == '/' && this.pos + 1 < this.len && this.src.charAt(this.pos + 1) == '*') {
+					this.pos += 2;
+					while (this.pos + 1 < this.len && !(this.src.charAt(this.pos) == '*' && this.src.charAt(this.pos + 1) == '/')) {
+						this.pos++;
+					}
+					this.pos = Math.min(this.len, this.pos + 2);
 				} else {
 					break;
 				}

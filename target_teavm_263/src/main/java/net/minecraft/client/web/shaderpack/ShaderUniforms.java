@@ -33,7 +33,6 @@ import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.dimension.DimensionType;
 import net.minecraft.world.level.material.FogType;
-import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.CollisionContext;
@@ -215,7 +214,6 @@ public final class ShaderUniforms {
 	private float wetness;
 	private float centerDepth = 1.0F;
 
-	// Pre-allocated scratch math objects (zero allocations per frame in update())
 	private final Matrix4f scratchBobbed = new Matrix4f();
 	private final Matrix4f scratchProj = new Matrix4f();
 	private final Matrix4f scratchProjInv = new Matrix4f();
@@ -240,13 +238,11 @@ public final class ShaderUniforms {
 	private final float[] scratchMat16 = new float[16];
 	private final float[] scratchMat9 = new float[9];
 
-	// Pre-bound frequently updated slots (zero HashMap lookups for per-frame & per-draw updates)
 	private final Slot renderStageSlot;
 	private final Slot alphaTestRefSlot;
 	private final Slot entityColorSlot;
 	private final Slot colorModulatorSlot;
 
-	// Direct cached Slot references for built-in uniforms (zero HashMap.get in update())
 	private final Slot s_gbufferModelView;
 	private final Slot s_gbufferModelViewInverse;
 	private final Slot s_gbufferProjection;
@@ -257,6 +253,8 @@ public final class ShaderUniforms {
 	private final Slot s_iris_gbProjectionInverse;
 	private final Slot s_iris_gbModelViewProjection;
 	private final Slot s_iris_gbNormalMatrix;
+	private final Slot s_iris_CameraBob;
+	private final Slot s_iris_ModelViewMatrix;
 	private final Slot s_gbufferPreviousModelView;
 	private final Slot s_gbufferPreviousProjection;
 	private final Slot s_shadowModelView;
@@ -430,6 +428,8 @@ public final class ShaderUniforms {
 		this.s_iris_gbProjectionInverse = this.slot("iris_gbProjectionInverse", 16);
 		this.s_iris_gbModelViewProjection = this.slot("iris_gbModelViewProjection", 16);
 		this.s_iris_gbNormalMatrix = this.slot("iris_gbNormalMatrix", 9);
+		this.s_iris_CameraBob = this.slot("iris_CameraBob", 16);
+		this.s_iris_ModelViewMatrix = this.slot("iris_ModelViewMatrix", 16);
 		this.s_gbufferPreviousModelView = this.slot("gbufferPreviousModelView", 16);
 		this.s_gbufferPreviousProjection = this.slot("gbufferPreviousProjection", 16);
 		this.s_shadowModelView = this.slot("shadowModelView", 16);
@@ -726,6 +726,7 @@ public final class ShaderUniforms {
 		putMat4("shadowProjection", this.shadowProj);
 		putMat4("shadowProjectionInverse", this.shadowProjInv);
 		putMat4("iris_ModelViewMatrix", IDENTITY_MAT4);
+		putMat4("iris_CameraBob", IDENTITY_MAT4);
 		aliasExisting("iris_ModelViewMatrixInverse", "iris_ModelViewMatrix");
 		putMat4("iris_ProjectionMatrix", ORTHO_MAT4);
 		putMat4("iris_ProjectionMatrixInverse", ORTHO_MAT4_INV);
@@ -984,6 +985,7 @@ public final class ShaderUniforms {
 		purePerspectiveInto(this.scratchBobbed, this.scratchProj, this.scratchRow0, this.scratchRow1, this.scratchRow2, this.scratchRow3);
 		this.scratchProjInv.set(this.scratchProj).invert();
 		this.scratchBob.set(this.scratchProjInv).mul(this.scratchBobbed);
+		this.writeMat4(this.s_iris_CameraBob, this.scratchBob);
 		this.scratchModelView.set(this.scratchBob).mul(camera.viewRotationMatrix);
 
 		if (this.first) {
@@ -1401,7 +1403,6 @@ public final class ShaderUniforms {
 		return v != null && v.length > 0 && v[0] != 0.0F;
 	}
 
-	/** Updates the active Iris render stage ({@code MC_RENDER_STAGE_*}). */
 	public void setRenderStage(final int stage) {
 		float f = (float) stage;
 		if (this.renderStageSlot.version == 0 || this.renderStageSlot.value[0] != f) {
@@ -1410,7 +1411,6 @@ public final class ShaderUniforms {
 		}
 	}
 
-	/** Updates {@code iris_AlphaTestRef} and {@code alphaTestRef} (0.0 disables alpha test). */
 	public void setAlphaTestRef(final float ref) {
 		if (this.alphaTestRefSlot.version == 0 || this.alphaTestRefSlot.value[0] != ref) {
 			this.alphaTestRefSlot.value[0] = ref;
@@ -1418,7 +1418,6 @@ public final class ShaderUniforms {
 		}
 	}
 
-	/** Updates {@code entityColor} (hurt/flash overlay color). */
 	public void setDynamicEntityColor(final float r, final float g, final float b, final float a) {
 		float[] v = this.entityColorSlot.value;
 		if (this.entityColorSlot.version == 0 || v[0] != r || v[1] != g || v[2] != b || v[3] != a) {
@@ -1430,7 +1429,6 @@ public final class ShaderUniforms {
 		}
 	}
 
-	/** Updates {@code iris_ColorModulator} and {@code colorModulator}. */
 	public void setColorModulator(final float r, final float g, final float b, final float a) {
 		float[] v = this.colorModulatorSlot.value;
 		if (this.colorModulatorSlot.version == 0 || v[0] != r || v[1] != g || v[2] != b || v[3] != a) {
@@ -1573,17 +1571,14 @@ public final class ShaderUniforms {
 		return i < v.length ? v[i] : v[v.length - 1];
 	}
 
-	/** Zero-alloc scalar setter for runtime-provided values (iris_* internals). */
 	public void set(final String name, final float v0) {
 		this.put1(name, v0);
 	}
 
-	/** Zero-alloc vec4 setter for runtime-provided values. */
 	public void set(final String name, final float v0, final float v1, final float v2, final float v3) {
 		this.put4(name, v0, v1, v2, v3);
 	}
 
-	/** Sets a runtime-provided value (iris_* internals). */
 	public void set(final String name, final float... v) {
 		if (v == null || v.length == 0) {
 			return;
@@ -1602,7 +1597,6 @@ public final class ShaderUniforms {
 		}
 	}
 
-	/** Value lookup for debugging and the status line. */
 	public float[] value(final String name) {
 		Slot s = this.slots.get(name);
 		return s == null ? null : s.value;
@@ -1642,6 +1636,8 @@ public final class ShaderUniforms {
 						return this.s_iris_shModelViewProjection;
 					case "normalMatrix":
 						return this.s_iris_shNormalMatrix;
+					case "iris_CameraBob":
+						return this.s_iris_ModelViewMatrix;
 					default:
 						break;
 				}
@@ -1679,6 +1675,9 @@ public final class ShaderUniforms {
 		if (s == this.s_iris_gbNormalMatrix) {
 			return this.s_iris_shNormalMatrix;
 		}
+		if (s == this.s_iris_CameraBob) {
+			return this.s_iris_ModelViewMatrix;
+		}
 		return s;
 	}
 
@@ -1698,7 +1697,10 @@ public final class ShaderUniforms {
 		if (shadowRemap) {
 			s = this.resolveShadowSlot(s);
 		}
-		float[] v = s.value;
+		packValueToLinear(s.value, dstAddr, typeKind);
+	}
+
+	static void packValueToLinear(final float[] v, final long dstAddr, final int typeKind) {
 		if (v == null || v.length == 0) {
 			return;
 		}
@@ -1779,9 +1781,22 @@ public final class ShaderUniforms {
 				break;
 			case KIND_MAT4:
 				if (v.length >= 16) {
-					for (int i = 0; i < 16; i++) {
-						MemoryUtil.memPutFloat(dstAddr + (long) i * 4L, v[i]);
-					}
+					MemoryUtil.memPutFloat(dstAddr, v[0]);
+					MemoryUtil.memPutFloat(dstAddr + 4L, v[1]);
+					MemoryUtil.memPutFloat(dstAddr + 8L, v[2]);
+					MemoryUtil.memPutFloat(dstAddr + 12L, v[3]);
+					MemoryUtil.memPutFloat(dstAddr + 16L, v[4]);
+					MemoryUtil.memPutFloat(dstAddr + 20L, v[5]);
+					MemoryUtil.memPutFloat(dstAddr + 24L, v[6]);
+					MemoryUtil.memPutFloat(dstAddr + 28L, v[7]);
+					MemoryUtil.memPutFloat(dstAddr + 32L, v[8]);
+					MemoryUtil.memPutFloat(dstAddr + 36L, v[9]);
+					MemoryUtil.memPutFloat(dstAddr + 40L, v[10]);
+					MemoryUtil.memPutFloat(dstAddr + 44L, v[11]);
+					MemoryUtil.memPutFloat(dstAddr + 48L, v[12]);
+					MemoryUtil.memPutFloat(dstAddr + 52L, v[13]);
+					MemoryUtil.memPutFloat(dstAddr + 56L, v[14]);
+					MemoryUtil.memPutFloat(dstAddr + 60L, v[15]);
 				} else {
 					for (int i = 0; i < 16; i++) {
 						MemoryUtil.memPutFloat(dstAddr + (long) i * 4L, i < v.length ? v[i] : ((i % 5) == 0 ? 1.0F : 0.0F));

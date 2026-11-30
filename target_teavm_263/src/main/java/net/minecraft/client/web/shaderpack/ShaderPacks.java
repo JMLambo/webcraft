@@ -15,7 +15,6 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
@@ -161,8 +160,6 @@ public final class ShaderPacks {
 	@JSBody(params = {"select", "status"}, script = "window.__shaderPack = select; window.__shaderPackStatus = status;")
 	private static native void installPageHooks(SelectHook select, StatusHook status);
 
-	// ---- storage ----
-
 	public static List<String> list() {
 		File dir = new File(DIR);
 		String[] names = dir.list();
@@ -286,9 +283,6 @@ public final class ShaderPacks {
 		net.minecraft.client.web.mods.ModrinthClient.forgetInstalled("", name);
 	}
 
-	// ---- per-pack options ----
-
-	/** Parsed option menus by pack file name; parsing scans every source file, so it is done once. */
 	private static final Map<String, PackOptions> optionsCache = new HashMap<>();
 
 	/** OptiFine keeps a pack's option values next to it as {@code <pack>.zip.txt}; so do we. */
@@ -409,24 +403,18 @@ public final class ShaderPacks {
 			Component.literal(title), Component.literal(message));
 	}
 
-	// ---- lifecycle & per frame ----
-
-	/** True when a shader pack runtime is active and healthy. */
 	public static boolean isActive() {
 		return runtime != null && !runtime.broken();
 	}
 
-	/** Alias of {@link #isActive()} for callers checking active state. */
 	public static boolean active() {
 		return isActive();
 	}
 
-	/** Package-private accessor for the active shader pack backend (WebGL2 or WebGPU), or null. */
 	static ShaderPackBackend activeBackend() {
 		return runtime;
 	}
 
-	/** Package-private accessor for the active uniform table, or null. */
 	static ShaderUniforms activeUniforms() {
 		return uniforms;
 	}
@@ -781,7 +769,7 @@ public final class ShaderPacks {
 	public static boolean shaderCacheEnabled = true;
 	private static final String SHADER_CACHE_DB = "minecraft-web-shader-cache";
 	private static final int SHADER_CACHE_DB_VERSION = 1;
-	private static final String TRANSLATOR_SCHEMA_VERSION = "mw-sp-v5";
+	private static final String TRANSLATOR_SCHEMA_VERSION = "mw-sp-v6";
 	private static final int SHADER_CACHE_MAGIC = 0x4D575343;
 	private static final int SHADER_CACHE_FORMAT = 2;
 	private static final int RAM_CACHE_MAX_ENTRIES = 3;
@@ -1371,8 +1359,6 @@ public final class ShaderPacks {
 			return 0;
 		}
 	}
-
-	// ---- translated shader-pack IndexedDB + RAM LRU cache ----
 
 	private static String buildCacheKey(final String name, final byte[] zip, final byte[] optBytes,
 		final String dimension, final boolean userSetShadowRes) {
@@ -2217,8 +2203,6 @@ public final class ShaderPacks {
 		+ "  };"
 		+ "} catch (e) {}")
 	private static native void idbPut(String dbName, int version, String key, Int8Array data, int maxEntries);
-
-	// ---- file picker ----
 
 	@JSFunctor
 	private interface PackHandler extends JSObject {

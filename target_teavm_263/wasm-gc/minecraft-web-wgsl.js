@@ -1,6 +1,4 @@
-// minecraft-web
-// Lazy loader + ephemeral Web Worker pool for the Naga GLSL->WGSL WASM translator.
-// Zero bytes fetched on normal boot; WASM is only loaded when a shader pack activates on WebGPU.
+// minecraft-web by chiikabu (https://github.com/chiikabu)
 (function () {
 	"use strict";
 	var g = typeof window !== "undefined" ? window : (typeof globalThis !== "undefined" ? globalThis : this);
@@ -8,19 +6,25 @@
 
 	var WORKER_COUNT = 2;
 	var DEFAULT_WASM_PATH = "wasm-gc/minecraft_web_wgsl.wasm";
+	var MAX_WASM_HEAP_BYTES = 24 * 1024 * 1024;
 
 	var compiledModule = null;
 	var compilePromise = null;
 	var workerBlobUrl = null;
 	var workers = [];
 	var mainExports = null;
+	var mainMemBuf = null;
+	var mainMemU8 = null;
+	var mainMemDv = null;
+	var mainInPtr = 0;
+	var mainInCap = 0;
 	var useMainThread = false;
 	var initState = 0; // 0 = idle, 1 = loading, 2 = ready
 	var pendingReady = [];
 	var pendingError = [];
 	var nextWorker = 0;
 	var nextSeq = 1;
-	var inflight = {};
+	var inflight = Object.create(null);
 
 	var textEncoder = typeof TextEncoder === "function" ? new TextEncoder() : null;
 	var textDecoder = typeof TextDecoder === "function" ? new TextDecoder() : null;
@@ -106,33 +110,65 @@
 	function workerScriptSource() {
 		return [
 			"\"use strict\";",
+			"var MAX_HEAP = " + MAX_WASM_HEAP_BYTES + ";",
 			"var wasmMod = null;",
 			"var ex = null;",
+			"var memBuf = null;",
+			"var memU8 = null;",
+			"var memDv = null;",
+			"var inPtr = 0;",
+			"var inCap = 0;",
 			"var enc = new TextEncoder();",
 			"var dec = new TextDecoder();",
+			"var hasEncodeInto = typeof enc.encodeInto === \"function\";",
+			"function resetInst() {",
+			"  ex = null; memBuf = null; memU8 = null; memDv = null; inPtr = 0; inCap = 0;",
+			"}",
 			"function initInst() {",
+			"  resetInst();",
 			"  ex = new WebAssembly.Instance(wasmMod, {}).exports;",
+			"}",
+			"function syncMem() {",
+			"  var b = ex.memory.buffer;",
+			"  if (b !== memBuf) { memBuf = b; memU8 = new Uint8Array(b); memDv = new DataView(b); }",
+			"}",
+			"function ensureIn(need) {",
+			"  if (need < 16) { need = 16; }",
+			"  if (inPtr && inCap >= need) { return; }",
+			"  if (inPtr) { ex.mcw_free(inPtr, inCap); inPtr = 0; inCap = 0; }",
+			"  var cap = (need + 4095) & ~4095;",
+			"  inPtr = ex.mcw_alloc(cap);",
+			"  inCap = cap;",
 			"}",
 			"function runTranslate(vs, fs) {",
 			"  if (!ex) { initInst(); }",
-			"  var va = enc.encode(vs || \"\");",
-			"  var fb = enc.encode(fs || \"\");",
-			"  var pa = ex.mcw_alloc(va.length);",
-			"  var pb = ex.mcw_alloc(fb.length);",
-			"  try {",
-			"    var mem = new Uint8Array(ex.memory.buffer);",
-			"    mem.set(va, pa);",
-			"    mem.set(fb, pb);",
-			"    var r = ex.mcw_translate(2, pa, va.length, pb, fb.length);",
-			"    var view = new DataView(ex.memory.buffer);",
-			"    var len = view.getUint32(r, true);",
-			"    var json = dec.decode(new Uint8Array(ex.memory.buffer, r + 4, len));",
-			"    ex.mcw_free_result(r);",
-			"    return json;",
-			"  } finally {",
-			"    try { ex.mcw_free(pa, va.length); } catch (e1) {}",
-			"    try { ex.mcw_free(pb, fb.length); } catch (e2) {}",
+			"  var s1 = vs || \"\", s2 = fs || \"\";",
+			"  var vaLen, fbLen, pa, pb;",
+			"  if (hasEncodeInto) {",
+			"    var maxNeed = (s1.length + s2.length) * 3 + 16;",
+			"    ensureIn(maxNeed);",
+			"    syncMem();",
+			"    pa = inPtr;",
+			"    var r1 = enc.encodeInto(s1, memU8.subarray(pa, pa + s1.length * 3 + 4));",
+			"    vaLen = r1.written;",
+			"    pb = pa + vaLen;",
+			"    var r2 = enc.encodeInto(s2, memU8.subarray(pb, pb + s2.length * 3 + 4));",
+			"    fbLen = r2.written;",
+			"  } else {",
+			"    var va = enc.encode(s1), fb = enc.encode(s2);",
+			"    vaLen = va.length; fbLen = fb.length;",
+			"    ensureIn(vaLen + fbLen);",
+			"    syncMem();",
+			"    pa = inPtr; pb = pa + vaLen;",
+			"    memU8.set(va, pa); memU8.set(fb, pb);",
 			"  }",
+			"  var r = ex.mcw_translate(2, pa, vaLen, pb, fbLen);",
+			"  syncMem();",
+			"  var len = memDv.getUint32(r, true);",
+			"  var json = dec.decode(memU8.subarray(r + 4, r + 4 + len));",
+			"  ex.mcw_free_result(r);",
+			"  if (ex.memory.buffer.byteLength > MAX_HEAP) { resetInst(); }",
+			"  return json;",
 			"}",
 			"self.onmessage = function (ev) {",
 			"  var d = ev.data;",
@@ -152,7 +188,7 @@
 			"    try {",
 			"      json = runTranslate(d.vs, d.fs);",
 			"    } catch (err) {",
-			"      ex = null;",
+			"      resetInst();",
 			"      try { initInst(); } catch (e2) {}",
 			"      json = JSON.stringify({ ok: false, error: \"translator trapped: \" + String(err) });",
 			"    }",
@@ -162,33 +198,63 @@
 		].join("\n");
 	}
 
+	function resetMainInstance() {
+		mainExports = null;
+		mainMemBuf = null;
+		mainMemU8 = null;
+		mainMemDv = null;
+		mainInPtr = 0;
+		mainInCap = 0;
+	}
+
+	function syncMainMem() {
+		var b = mainExports.memory.buffer;
+		if (b !== mainMemBuf) {
+			mainMemBuf = b;
+			mainMemU8 = new Uint8Array(b);
+			mainMemDv = new DataView(b);
+		}
+	}
+
+	function ensureMainIn(need) {
+		if (need < 16) { need = 16; }
+		if (mainInPtr && mainInCap >= need) { return; }
+		if (mainInPtr) {
+			mainExports.mcw_free(mainInPtr, mainInCap);
+			mainInPtr = 0;
+			mainInCap = 0;
+		}
+		var cap = (need + 4095) & ~4095;
+		mainInPtr = mainExports.mcw_alloc(cap);
+		mainInCap = cap;
+	}
+
 	function runMainThread(vs, fs) {
 		if (!mainExports) {
 			mainExports = new WebAssembly.Instance(compiledModule, {}).exports;
 		}
-		var va = encodeUtf8(vs || "");
-		var fb = encodeUtf8(fs || "");
-		var pa = mainExports.mcw_alloc(va.length);
-		var pb = mainExports.mcw_alloc(fb.length);
 		try {
-			var mem = new Uint8Array(mainExports.memory.buffer);
-			mem.set(va, pa);
-			mem.set(fb, pb);
+			var va = encodeUtf8(vs || "");
+			var fb = encodeUtf8(fs || "");
+			ensureMainIn(va.length + fb.length);
+			syncMainMem();
+			var pa = mainInPtr;
+			var pb = pa + va.length;
+			mainMemU8.set(va, pa);
+			mainMemU8.set(fb, pb);
 			var r = mainExports.mcw_translate(2, pa, va.length, pb, fb.length);
-			var view = new DataView(mainExports.memory.buffer);
-			var len = view.getUint32(r, true);
-			var json = decodeUtf8(new Uint8Array(mainExports.memory.buffer, r + 4, len));
+			syncMainMem();
+			var len = mainMemDv.getUint32(r, true);
+			var json = decodeUtf8(mainMemU8.subarray(r + 4, r + 4 + len));
 			mainExports.mcw_free_result(r);
+			if (mainExports.memory.buffer.byteLength > MAX_WASM_HEAP_BYTES) {
+				resetMainInstance();
+			}
 			return json;
 		} catch (err) {
-			mainExports = null;
+			resetMainInstance();
 			try { mainExports = new WebAssembly.Instance(compiledModule, {}).exports; } catch (e2) {}
 			return errorJson("translator trapped: " + String(err));
-		} finally {
-			if (mainExports) {
-				try { mainExports.mcw_free(pa, va.length); } catch (e1) {}
-				try { mainExports.mcw_free(pb, fb.length); } catch (e2) {}
-			}
 		}
 	}
 
@@ -228,6 +294,7 @@
 					compilePromise = WebAssembly.compile(raw).then(function (mod) {
 						compiledModule = mod;
 						compilePromise = null;
+						g.__minecraftWgslTranslatorBytes = null;
 						return mod;
 					}, function (err) {
 						compilePromise = null;
@@ -291,13 +358,14 @@
 
 	function activateMainThreadFallback() {
 		destroyWorkersOnly();
+		resetMainInstance();
 		useMainThread = true;
 		try {
 			mainExports = new WebAssembly.Instance(compiledModule, {}).exports;
 			initState = 2;
 			flushWaiters(true);
 		} catch (err) {
-			mainExports = null;
+			resetMainInstance();
 			useMainThread = false;
 			initState = 0;
 			flushWaiters(false, "WGSL WASM instantiation failed: " + String(err));
@@ -336,7 +404,6 @@
 				}
 			}
 		}
-		// Main-thread fallback (keeps async callback semantics)
 		setTimeout(function () {
 			if (!inflight[job.seq]) { return; }
 			delete inflight[job.seq];
@@ -346,6 +413,8 @@
 			} else {
 				json = runMainThread(job.vs, job.fs);
 			}
+			job.vs = null;
+			job.fs = null;
 			invokeSafe(job.cb, job.id, json);
 		}, 0);
 	}
@@ -354,9 +423,12 @@
 		if (slot.dead) { return; }
 		slot.dead = true;
 		slot.ready = false;
-		try { slot.w.terminate(); } catch (e) {}
+		if (slot.w) {
+			try { slot.w.onmessage = null; } catch (e0) {}
+			try { slot.w.onerror = null; } catch (e1) {}
+			try { slot.w.terminate(); } catch (e2) {}
+		}
 
-		// Re-dispatch any jobs that were assigned to this dead worker.
 		var seqKeys = Object.keys(inflight);
 		for (var i = 0; i < seqKeys.length; i++) {
 			var job = inflight[seqKeys[i]];
@@ -366,7 +438,6 @@
 			}
 		}
 
-		// If still initializing and all workers failed, fall back to main thread.
 		if (initState === 1) {
 			var anyAlive = false;
 			var allDone = true;
@@ -379,6 +450,10 @@
 			if (!anyAlive) {
 				activateMainThreadFallback();
 			} else if (allDone) {
+				if (workerBlobUrl) {
+					try { URL.revokeObjectURL(workerBlobUrl); } catch (e3) {}
+					workerBlobUrl = null;
+				}
 				initState = 2;
 				flushWaiters(true);
 			}
@@ -424,6 +499,10 @@
 								if (!workers[k].dead && !workers[k].ready) { allSettled = false; break; }
 							}
 							if (allSettled && readyCount > 0) {
+								if (workerBlobUrl) {
+									try { URL.revokeObjectURL(workerBlobUrl); } catch (e3) {}
+									workerBlobUrl = null;
+								}
 								initState = 2;
 								flushWaiters(true);
 							}
@@ -522,11 +601,13 @@
 			var job = inflight[seqKeys[i]];
 			delete inflight[seqKeys[i]];
 			if (job) {
+				job.vs = null;
+				job.fs = null;
 				invokeSafe(job.cb, job.id, errorJson("WGSL translator workers released"));
 			}
 		}
 		destroyWorkersOnly();
-		mainExports = null;
+		resetMainInstance();
 		useMainThread = false;
 		if (initState === 1) {
 			initState = 0;

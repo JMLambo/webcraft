@@ -10,10 +10,6 @@
 (function (globalScope) {
 	"use strict";
 
-	// =========================================================================
-	// 1. PURE-JS RFC 1951 RAW DEFLATE INFLATE & SYNCHRONOUS ZIP/JAR EXTRACTOR
-	// =========================================================================
-
 	const CL_ORDER = new Uint8Array([
 		16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15
 	]);
@@ -330,6 +326,60 @@
 		return out;
 	}
 
+	function parseLenientJson(text) {
+		if (!text) return null;
+		let s = String(text);
+		if (s.charCodeAt(0) === 0xFEFF) s = s.slice(1);
+		try {
+			return JSON.parse(s);
+		} catch (_strictErr) {
+			// Fabric Loader uses Gson lenient mode: escape raw control chars inside strings, strip comments & trailing commas
+			let out = "";
+			let inStr = false;
+			let esc = false;
+			for (let i = 0, n = s.length; i < n; i++) {
+				const ch = s[i];
+				const code = s.charCodeAt(i);
+				if (inStr) {
+					if (esc) {
+						out += ch;
+						esc = false;
+					} else if (ch === "\\") {
+						out += ch;
+						esc = true;
+					} else if (ch === '"') {
+						out += ch;
+						inStr = false;
+					} else if (code < 0x20) {
+						if (code === 0x0A) out += "\\n";
+						else if (code === 0x0D) out += "\\r";
+						else if (code === 0x09) out += "\\t";
+						else out += "\\u" + code.toString(16).padStart(4, "0");
+					} else {
+						out += ch;
+					}
+				} else {
+					if (ch === '"') {
+						inStr = true;
+						out += ch;
+					} else if (ch === "/" && i + 1 < n && s[i + 1] === "/") {
+						i += 2;
+						while (i < n && s[i] !== "\n") i++;
+						if (i < n) out += "\n";
+					} else if (ch === "/" && i + 1 < n && s[i + 1] === "*") {
+						i += 2;
+						while (i + 1 < n && !(s[i] === "*" && s[i + 1] === "/")) i++;
+						i++;
+					} else {
+						out += ch;
+					}
+				}
+			}
+			out = out.replace(/,(\s*[}\]])/g, "$1");
+			return JSON.parse(out);
+		}
+	}
+
 	function toUint8Array(input) {
 		if (input instanceof Uint8Array) return input;
 		if (input instanceof ArrayBuffer) return new Uint8Array(input);
@@ -353,7 +403,7 @@
 		return hi * 4294967296 + lo;
 	}
 
-	function unzipJar(input) {
+	function scanZipDirectory(input) {
 		const bytes = toUint8Array(input);
 		const len = bytes.length;
 		const entries = new Map();
@@ -361,7 +411,6 @@
 			throw new Error("Invalid ZIP/JAR archive (too short)");
 		}
 
-		// Locate End of Central Directory (0x06054b50)
 		const minEocd = Math.max(0, len - 65557);
 		let eocd = -1;
 		for (let pos = len - 22; pos >= minEocd; pos--) {
@@ -384,7 +433,6 @@
 		let cdSize = readU32LE(bytes, eocd + 12);
 		let cdOffset = readU32LE(bytes, eocd + 16);
 
-		// Support ZIP64 EOCD if needed
 		if ((totalEntries === 0xFFFF || cdSize === 0xFFFFFFFF || cdOffset === 0xFFFFFFFF) && eocd >= 20) {
 			const loc = eocd - 20;
 			if (readU32LE(bytes, loc) === 0x07064B50) {
@@ -454,23 +502,37 @@
 			const localExtraLen = readU16LE(bytes, localOff + 28);
 			const dataStart = localOff + 30 + localNameLen + localExtraLen;
 			const dataEnd = dataStart + compSize;
-			if (dataEnd > len) {
+			if (dataEnd > len || (method !== 0 && method !== 8)) {
 				continue;
 			}
-
-			if (method === 0) {
-				entries.set(entryName, bytes.slice(dataStart, dataEnd));
-			} else if (method === 8) {
-				entries.set(entryName, inflateRaw(bytes.subarray(dataStart, dataEnd), uncompSize));
-			}
+			entries.set(entryName, { method, compSize, uncompSize, dataStart, dataEnd });
 		}
-
-		return entries;
+		return { bytes, entries };
 	}
 
-	// =========================================================================
-	// 2. JVM .CLASS FILE PARSER (Java 8..25, major 45..69+, ALL CP tags 1..20)
-	// =========================================================================
+	function extractZipEntry(dir, entry) {
+		if (!entry) return null;
+		if (entry.method === 0) {
+			return dir.bytes.slice(entry.dataStart, entry.dataEnd);
+		}
+		return inflateRaw(dir.bytes.subarray(entry.dataStart, entry.dataEnd), entry.uncompSize);
+	}
+
+	function materializeLazyBuffer(entry) {
+		if (!entry) return null;
+		if (entry instanceof Uint8Array) return entry;
+		if (entry.method === 0) return entry.comp;
+		return inflateRaw(entry.comp, entry.uncompSize);
+	}
+
+	function unzipJar(input) {
+		const dir = scanZipDirectory(input);
+		const entries = new Map();
+		for (const [entryName, meta] of dir.entries.entries()) {
+			entries.set(entryName, extractZipEntry(dir, meta));
+		}
+		return entries;
+	}
 
 	function decodeModifiedUtf8(bytes, offset, length) {
 		if (length === 0) return "";
@@ -879,10 +941,6 @@
 		};
 	}
 
-	// =========================================================================
-	// 3. DESCRIPTOR PARSING & NUMERIC / TYPE HELPERS
-	// =========================================================================
-
 	const METHOD_DESC_CACHE = new Map();
 
 	function parseMethodDescriptor(desc) {
@@ -974,10 +1032,6 @@
 	const ACC_NATIVE = 0x0100;
 	const ACC_INTERFACE = 0x0200;
 	const ACC_ABSTRACT = 0x0400;
-
-	// =========================================================================
-	// 4. BYTECODE COMPILER (SCALAR LOCALS, STRAIGHT-LINE, IC, INTRINSICS)
-	// =========================================================================
 
 	const INT_BOX_CACHE = new Array(256);
 	for (let _icIdx = -128; _icIdx <= 127; _icIdx++) {
@@ -2658,6 +2712,7 @@
 		boundFn.__clsName = cls.name;
 		boundFn.__methodName = method.name;
 		boundFn.__descriptor = method.descriptor;
+		method.code = null; // Release raw bytecode buffer once compiled to JS
 		rt.compiledMethodCount++;
 		return boundFn;
 	}
@@ -2717,7 +2772,7 @@
 			trackIC(rt, ic);
 			return invoker;
 		}
-		if (cls.isStub || cls.isNative) {
+		if (cls.isStub || cls.isNative || rt._hasStubAncestor(cls)) {
 			return null;
 		}
 		throw rt.makeException("java/lang/NoSuchMethodError", cls.name + "." + rName + ic.d);
@@ -2756,8 +2811,8 @@
 		if (typeof obj === "object" && typeof obj[rName] === "function") {
 			return { kind: 2, jsFn: obj[rName] };
 		}
-		if (cls.isStub || cls.isNative || (ic.o && rt._resolveClassNoInit(ic.o).isStub)) {
-			return { kind: 3, val: rt._stubReturn(obj, cls.name, rName, ic.d) };
+		if (cls.isStub || cls.isNative || rt._hasStubAncestor(cls) || (ic.o && rt._resolveClassNoInit(ic.o).isStub)) {
+			return { kind: 3, clsName: cls.name, rName };
 		}
 		throw rt.makeException(
 			ic.isIface ? "java/lang/AbstractMethodError" : "java/lang/NoSuchMethodError",
@@ -2811,47 +2866,47 @@
 		},
 		icStatic0(rt, ic) {
 			const inv = resolveIcStatic(rt, ic);
-			return inv ? inv(rt) : rt._stubReturn(null, rt.resolveClassName(ic.o), rt.resolveMemberAlias(ic.o, ic.n), ic.d);
+			return inv ? inv(rt) : rt._stubReturn(null, rt.resolveClassName(ic.o), rt.resolveMemberAlias(ic.o, ic.n), ic.d, EMPTY_ARGS);
 		},
 		icStatic1(rt, ic, a0) {
 			const inv = resolveIcStatic(rt, ic);
-			return inv ? inv(rt, a0) : rt._stubReturn(null, rt.resolveClassName(ic.o), rt.resolveMemberAlias(ic.o, ic.n), ic.d);
+			return inv ? inv(rt, a0) : rt._stubReturn(null, rt.resolveClassName(ic.o), rt.resolveMemberAlias(ic.o, ic.n), ic.d, [a0]);
 		},
 		icStatic2(rt, ic, a0, a1) {
 			const inv = resolveIcStatic(rt, ic);
-			return inv ? inv(rt, a0, a1) : rt._stubReturn(null, rt.resolveClassName(ic.o), rt.resolveMemberAlias(ic.o, ic.n), ic.d);
+			return inv ? inv(rt, a0, a1) : rt._stubReturn(null, rt.resolveClassName(ic.o), rt.resolveMemberAlias(ic.o, ic.n), ic.d, [a0, a1]);
 		},
 		icStatic3(rt, ic, a0, a1, a2) {
 			const inv = resolveIcStatic(rt, ic);
-			return inv ? inv(rt, a0, a1, a2) : rt._stubReturn(null, rt.resolveClassName(ic.o), rt.resolveMemberAlias(ic.o, ic.n), ic.d);
+			return inv ? inv(rt, a0, a1, a2) : rt._stubReturn(null, rt.resolveClassName(ic.o), rt.resolveMemberAlias(ic.o, ic.n), ic.d, [a0, a1, a2]);
 		},
 		icStatic4(rt, ic, a0, a1, a2, a3) {
 			const inv = resolveIcStatic(rt, ic);
-			return inv ? inv(rt, a0, a1, a2, a3) : rt._stubReturn(null, rt.resolveClassName(ic.o), rt.resolveMemberAlias(ic.o, ic.n), ic.d);
+			return inv ? inv(rt, a0, a1, a2, a3) : rt._stubReturn(null, rt.resolveClassName(ic.o), rt.resolveMemberAlias(ic.o, ic.n), ic.d, [a0, a1, a2, a3]);
 		},
 		icStaticN(rt, ic, arr) {
 			const inv = resolveIcStatic(rt, ic);
-			return inv ? inv(rt, arr) : rt._stubReturn(null, rt.resolveClassName(ic.o), rt.resolveMemberAlias(ic.o, ic.n), ic.d);
+			return inv ? inv(rt, arr) : rt._stubReturn(null, rt.resolveClassName(ic.o), rt.resolveMemberAlias(ic.o, ic.n), ic.d, arr);
 		},
 		icSpecial0(rt, ic, obj) {
 			const inv = resolveIcSpecial(rt, ic, obj);
-			return inv ? inv(rt, obj) : rt._stubReturn(obj, rt.resolveClassName(ic.o), rt.resolveMemberAlias(ic.o, ic.n), ic.d);
+			return inv ? inv(rt, obj) : rt._stubReturn(obj, rt.resolveClassName(ic.o), rt.resolveMemberAlias(ic.o, ic.n), ic.d, EMPTY_ARGS);
 		},
 		icSpecial1(rt, ic, obj, a0) {
 			const inv = resolveIcSpecial(rt, ic, obj);
-			return inv ? inv(rt, obj, a0) : rt._stubReturn(obj, rt.resolveClassName(ic.o), rt.resolveMemberAlias(ic.o, ic.n), ic.d);
+			return inv ? inv(rt, obj, a0) : rt._stubReturn(obj, rt.resolveClassName(ic.o), rt.resolveMemberAlias(ic.o, ic.n), ic.d, [a0]);
 		},
 		icSpecial2(rt, ic, obj, a0, a1) {
 			const inv = resolveIcSpecial(rt, ic, obj);
-			return inv ? inv(rt, obj, a0, a1) : rt._stubReturn(obj, rt.resolveClassName(ic.o), rt.resolveMemberAlias(ic.o, ic.n), ic.d);
+			return inv ? inv(rt, obj, a0, a1) : rt._stubReturn(obj, rt.resolveClassName(ic.o), rt.resolveMemberAlias(ic.o, ic.n), ic.d, [a0, a1]);
 		},
 		icSpecial3(rt, ic, obj, a0, a1, a2) {
 			const inv = resolveIcSpecial(rt, ic, obj);
-			return inv ? inv(rt, obj, a0, a1, a2) : rt._stubReturn(obj, rt.resolveClassName(ic.o), rt.resolveMemberAlias(ic.o, ic.n), ic.d);
+			return inv ? inv(rt, obj, a0, a1, a2) : rt._stubReturn(obj, rt.resolveClassName(ic.o), rt.resolveMemberAlias(ic.o, ic.n), ic.d, [a0, a1, a2]);
 		},
 		icSpecialN(rt, ic, obj, arr) {
 			const inv = resolveIcSpecial(rt, ic, obj);
-			return inv ? inv(rt, obj, arr) : rt._stubReturn(obj, rt.resolveClassName(ic.o), rt.resolveMemberAlias(ic.o, ic.n), ic.d);
+			return inv ? inv(rt, obj, arr) : rt._stubReturn(obj, rt.resolveClassName(ic.o), rt.resolveMemberAlias(ic.o, ic.n), ic.d, arr);
 		},
 		icVirt0(rt, ic, obj) {
 			if (obj != null) {
@@ -2866,7 +2921,7 @@
 			const r = resolveIcVirt(rt, ic, obj);
 			if (r.kind === 1) return r.invoker(rt, obj);
 			if (r.kind === 2) return r.jsFn.call(obj);
-			return r.val;
+			return rt._stubReturn(obj, r.clsName, r.rName, ic.d, EMPTY_ARGS);
 		},
 		icVirt1(rt, ic, obj, a0) {
 			if (obj != null) {
@@ -2881,7 +2936,7 @@
 			const r = resolveIcVirt(rt, ic, obj);
 			if (r.kind === 1) return r.invoker(rt, obj, a0);
 			if (r.kind === 2) return r.jsFn.call(obj, a0);
-			return r.val;
+			return rt._stubReturn(obj, r.clsName, r.rName, ic.d, [a0]);
 		},
 		icVirt2(rt, ic, obj, a0, a1) {
 			if (obj != null) {
@@ -2896,7 +2951,7 @@
 			const r = resolveIcVirt(rt, ic, obj);
 			if (r.kind === 1) return r.invoker(rt, obj, a0, a1);
 			if (r.kind === 2) return r.jsFn.call(obj, a0, a1);
-			return r.val;
+			return rt._stubReturn(obj, r.clsName, r.rName, ic.d, [a0, a1]);
 		},
 		icVirt3(rt, ic, obj, a0, a1, a2) {
 			if (obj != null) {
@@ -2911,7 +2966,7 @@
 			const r = resolveIcVirt(rt, ic, obj);
 			if (r.kind === 1) return r.invoker(rt, obj, a0, a1, a2);
 			if (r.kind === 2) return r.jsFn.call(obj, a0, a1, a2);
-			return r.val;
+			return rt._stubReturn(obj, r.clsName, r.rName, ic.d, [a0, a1, a2]);
 		},
 		icVirtN(rt, ic, obj, arr) {
 			if (obj != null) {
@@ -2926,7 +2981,7 @@
 			const r = resolveIcVirt(rt, ic, obj);
 			if (r.kind === 1) return r.invoker(rt, obj, arr);
 			if (r.kind === 2) return r.jsFn.apply(obj, arr);
-			return r.val;
+			return rt._stubReturn(obj, r.clsName, r.rName, ic.d, arr);
 		},
 		icGetStatic(rt, ic) {
 			const cls = rt.loadClass(ic.o);
@@ -2972,6 +3027,15 @@
 					}
 				}
 				cur = cur.superName ? rt.loadClass(cur.superName) : null;
+			}
+			const synth = rt._stubStaticField(cls, rName, ic.d);
+			if (synth !== undefined) {
+				if (cls.initState === 2) {
+					ic.sf = cls.staticFields;
+					ic.fn = rName;
+					trackIC(rt, ic);
+				}
+				return synth;
 			}
 			return defaultValueForDesc(ic.d);
 		},
@@ -3124,10 +3188,6 @@
 		castore(rt, arr, idx, val) { arr[checkArrayAccess(rt, arr, idx)] = val & 0xFFFF; },
 		sastore(rt, arr, idx, val) { arr[checkArrayAccess(rt, arr, idx)] = (val << 16) >> 16; }
 	};
-
-	// =========================================================================
-	// 5. CORE BUILT-IN JDK NATIVE CLASSES (OVERRIDABLE BY EaglerJvmBridge)
-	// =========================================================================
 
 	const PRIMITIVE_BOX_CLASS = {
 		Z: "java/lang/Boolean",
@@ -7015,8 +7075,42 @@
 			});
 		}
 
-		// Minimal DFU Codec, Netty ByteBufUtil, MC VarInt, StreamCodec, ByteBufCodecs, CustomPacketPayload & Fabric Attachment Accessor
+		// Minimal DFU Codec, MapCodec, DataResult, JsonOps, RecordCodecBuilder, StreamCodec, ByteBufCodecs, CustomPacketPayload
 		const dummyCodec = { __cls: "com/mojang/serialization/Codec" };
+		const dummyMapCodec = { __cls: "com/mojang/serialization/MapCodec" };
+		const dummyDataResult = { __cls: "com/mojang/serialization/DataResult", _val: null };
+		const dummyCodecMethods = {
+			"xmap": function () { return dummyCodec; },
+			"comapFlatMap": function () { return dummyCodec; },
+			"flatXmap": function () { return dummyCodec; },
+			"flatComapMap": function () { return dummyCodec; },
+			"listOf": function () { return dummyCodec; },
+			"sizeLimitedListOf": function () { return dummyCodec; },
+			"fieldOf": function () { return dummyMapCodec; },
+			"optionalFieldOf": function () { return dummyMapCodec; },
+			"lenientOptionalFieldOf": function () { return dummyMapCodec; },
+			"unit": function () { return dummyCodec; },
+			"dispatch": function () { return dummyCodec; },
+			"unboundedMap": function () { return dummyCodec; },
+			"orElse": function () { return dummyCodec; },
+			"withAlternative": function () { return dummyCodec; },
+			"intRange": function () { return dummyCodec; },
+			"doubleRange": function () { return dummyCodec; },
+			"floatRange": function () { return dummyCodec; },
+			"recursive": function () { return dummyCodec; },
+			"either": function () { return dummyCodec; },
+			"pair": function () { return dummyCodec; },
+			"validate": function () { return dummyCodec; },
+			"promotePartial": function () { return dummyCodec; },
+			"encodeStart": function (_ops, v) { return { __cls: "com/mojang/serialization/DataResult", _val: v != null ? v : (rt.nativeClasses.has("com/google/gson/JsonObject") ? rt.newInstance("com/google/gson/JsonObject") : rt.newInstance("java/util/LinkedHashMap")) }; },
+			"encode": function (v, _ops, prefix) { return { __cls: "com/mojang/serialization/DataResult", _val: prefix != null ? prefix : (v != null ? v : (rt.nativeClasses.has("com/google/gson/JsonObject") ? rt.newInstance("com/google/gson/JsonObject") : rt.newInstance("java/util/LinkedHashMap"))) }; },
+			"parse": function () { return dummyDataResult; },
+			"decode": function () { return dummyDataResult; },
+			"mapResult": function () { return dummyCodec; },
+			"withLifecycle": function () { return dummyCodec; },
+			"codec": function () { return dummyCodec; },
+			"forGetter": function () { return dummyMapCodec; }
+		};
 		rt.registerNativeClass("com/mojang/serialization/Codec", {
 			superName: "java/lang/Object",
 			isInterface: true,
@@ -7025,19 +7119,106 @@
 				LONG: dummyCodec, FLOAT: dummyCodec, DOUBLE: dummyCodec, STRING: dummyCodec,
 				BYTE_BUFFER: dummyCodec, INT_STREAM: dummyCodec, LONG_STREAM: dummyCodec, PASSTHROUGH: dummyCodec
 			},
+			methods: dummyCodecMethods
+		});
+		rt.registerNativeClass("com/mojang/serialization/MapCodec", {
+			superName: "java/lang/Object",
+			methods: Object.assign({}, dummyCodecMethods, {
+				"codec": function () { return dummyCodec; },
+				"xmap": function () { return dummyMapCodec; },
+				"comapFlatMap": function () { return dummyMapCodec; },
+				"flatXmap": function () { return dummyMapCodec; },
+				"orElse": function () { return dummyMapCodec; },
+				"forGetter": function () { return dummyMapCodec; },
+				"unit": function () { return dummyMapCodec; }
+			})
+		});
+		rt.registerNativeClass("com/mojang/serialization/DataResult", {
+			superName: "java/lang/Object",
+			isInterface: true,
 			methods: {
-				"xmap": function () { return dummyCodec; },
-				"comapFlatMap": function () { return dummyCodec; },
-				"flatXmap": function () { return dummyCodec; },
-				"flatComapMap": function () { return dummyCodec; },
-				"listOf": function () { return dummyCodec; },
-				"fieldOf": function () { return dummyCodec; },
-				"optionalFieldOf": function () { return dummyCodec; },
-				"unit": function () { return dummyCodec; },
-				"dispatch": function () { return dummyCodec; },
-				"unboundedMap": function () { return dummyCodec; }
+				"success": function (v) { return { __cls: "com/mojang/serialization/DataResult", _val: v }; },
+				"error": function () {
+					if (arguments.length === 0) {
+						return rt.invokeStatic("java/util/Optional", "empty", "()Ljava/util/Optional;", EMPTY_ARGS);
+					}
+					return dummyDataResult;
+				},
+				"error()Ljava/util/Optional;": function () {
+					return rt.invokeStatic("java/util/Optional", "empty", "()Ljava/util/Optional;", EMPTY_ARGS);
+				},
+				"isError()Z": function () { return 0; },
+				"isSuccess()Z": function () { return 1; },
+				"result": function () {
+					return this._val != null
+						? rt.invokeStatic("java/util/Optional", "of", "(Ljava/lang/Object;)Ljava/util/Optional;", [this._val])
+						: rt.invokeStatic("java/util/Optional", "empty", "()Ljava/util/Optional;", EMPTY_ARGS);
+				},
+				"resultOrPartial": function () {
+					return this._val != null
+						? rt.invokeStatic("java/util/Optional", "of", "(Ljava/lang/Object;)Ljava/util/Optional;", [this._val])
+						: rt.invokeStatic("java/util/Optional", "empty", "()Ljava/util/Optional;", EMPTY_ARGS);
+				},
+				"promotePartial": function () { return this; },
+				"map": function () { return this; },
+				"flatMap": function () { return this; },
+				"orElse": function (d) { return this._val != null ? this._val : d; },
+				"getOrThrow": function () { return this._val; }
 			}
 		});
+		const makeOpsEmptyObj = function () {
+			return rt.nativeClasses.has("com/google/gson/JsonObject")
+				? rt.newInstance("com/google/gson/JsonObject")
+				: rt.newInstance("java/util/LinkedHashMap");
+		};
+		rt.registerNativeClass("com/mojang/serialization/RecordBuilder", {
+			superName: "java/lang/Object",
+			isInterface: true,
+			methods: {
+				"add": function (k, v) {
+					if (this._entries) this._entries.push([k, v]);
+					return this;
+				},
+				"withErrorsFrom": function () { return this; },
+				"build": function (prefix) {
+					const out = prefix != null ? prefix : makeOpsEmptyObj();
+					return { __cls: "com/mojang/serialization/DataResult", _val: out };
+				},
+				"ops": function () { return jsonOpsInst; }
+			}
+		});
+		rt.registerNativeClass("com/mojang/serialization/DynamicOps", {
+			superName: "java/lang/Object",
+			isInterface: true,
+			methods: {
+				"mapBuilder": function () { return { __cls: "com/mojang/serialization/RecordBuilder", _entries: [] }; },
+				"empty": function () { return makeOpsEmptyObj(); },
+				"emptyMap": function () { return makeOpsEmptyObj(); },
+				"emptyList": function () { return rt.newInstance("java/util/ArrayList"); },
+				"createString": function (s) { return s; },
+				"createInt": function (v) { return v; },
+				"createBoolean": function (v) { return v; },
+				"createFloat": function (v) { return v; },
+				"createDouble": function (v) { return v; },
+				"createLong": function (v) { return v; }
+			}
+		});
+		rt.registerNativeClass("com/mojang/serialization/codecs/RecordCodecBuilder", {
+			superName: "java/lang/Object",
+			methods: {
+				"create": function () { return dummyCodec; },
+				"mapCodec": function () { return dummyMapCodec; }
+			}
+		});
+		const jsonOpsInst = { __cls: "com/mojang/serialization/JsonOps", __interfaces: ["com/mojang/serialization/DynamicOps"] };
+		rt.registerNativeClass("com/mojang/serialization/JsonOps", {
+			superName: "java/lang/Object",
+			interfaces: ["com/mojang/serialization/DynamicOps"],
+			staticFields: { INSTANCE: jsonOpsInst, COMPRESSED: jsonOpsInst }
+		});
+		if (rt.nativeClasses.has("net/minecraft/resources/Identifier")) {
+			rt.registerNativeClass("net/minecraft/resources/Identifier", { staticFields: { CODEC: dummyCodec } });
+		}
 
 		const dummyStreamCodec = { __cls: "net/minecraft/network/codec/StreamCodec" };
 		rt.registerNativeClass("net/minecraft/network/codec/StreamCodec", {
@@ -7368,10 +7549,6 @@
 		});
 	}
 
-	// =========================================================================
-	// 6. JVM RUNTIME (createRuntime)
-	// =========================================================================
-
 	function createRuntime() {
 		const nativeClasses = new Map();
 		const definedClasses = new Map();
@@ -7383,10 +7560,12 @@
 		const aliases = new Map();
 		const memberAliases = new Map(); // owner -> Map(fromName -> toName)
 		const resolvedNameCache = new Map();
+		const assignCache = new Map();
+		const modOwned = new Map(); // modId -> { classes: Set, pending: Set, resources: Set, subModIds: Set, services: Array }
 		const classObjects = new Map();
 		const hooks = new Map(); // hookName -> Array<{ modId, fn }>
 		const services = new Map(); // serviceDotName -> Array<implDotName>
-		const resources = new Map(); // resourcePath -> Uint8Array
+		const resources = new Map(); // resourcePath -> Uint8Array | { comp, method, uncompSize }
 		const modEntrypoints = new Map(); // entrypointKey -> Array<{ modId, modName, modVersion, spec }>
 		const mods = new Map(); // modId -> { id, name, version, description }
 		const annotationProxyCache = new WeakMap();
@@ -7397,6 +7576,17 @@
 		let cacheEpoch = 1;
 		let nextIdentityHash = 1;
 
+		function getModOwned(modId) {
+			const mid = String(modId || "");
+			if (!mid) return null;
+			let rec = modOwned.get(mid);
+			if (!rec) {
+				rec = { classes: new Set(), pending: new Set(), resources: new Set(), subModIds: new Set(), services: [] };
+				modOwned.set(mid, rec);
+			}
+			return rec;
+		}
+
 		const rawMapHas = Map.prototype.has;
 		const rawMapGet = Map.prototype.get;
 		const rawMapSet = Map.prototype.set;
@@ -7405,8 +7595,21 @@
 			const buf = pendingClassBuffers.get(internalName);
 			if (!buf) return undefined;
 			pendingClassBuffers.delete(internalName);
-			const parsed = parseClass(buf);
-			return rt.defineClass(parsed, true);
+			const rawBytes = materializeLazyBuffer(buf);
+			if (!rawBytes || rawBytes.length < 10 || rawBytes[0] !== 0xCA || rawBytes[1] !== 0xFE || rawBytes[2] !== 0xBA || rawBytes[3] !== 0xBE) {
+				return undefined;
+			}
+			const parsed = parseClass(rawBytes);
+			const ownerMod = buf && buf.modId ? buf.modId : null;
+			const clsObj = rt.defineClass(parsed, true);
+			if (ownerMod) {
+				const mo = getModOwned(ownerMod);
+				if (mo) {
+					mo.pending.delete(internalName);
+					mo.classes.add(parsed.name);
+				}
+			}
+			return clsObj;
 		}
 
 		definedClasses.has = function (key) {
@@ -7424,6 +7627,7 @@
 		function invalidateCaches() {
 			cacheEpoch++;
 			resolvedNameCache.clear();
+			assignCache.clear();
 			if (activeICs.length > 0) {
 				for (let i = 0; i < activeICs.length; i++) {
 					const ic = activeICs[i];
@@ -7470,13 +7674,21 @@
 				return systemClassLoaderObj;
 			},
 
-			_registerLazyClass(internalName, bytes) {
+			_registerLazyClass(internalName, bytes, modId) {
 				if (!internalName || nativeClasses.has(internalName)) return;
+				const mid = modId || this.currentModId || null;
+				if (bytes && !(bytes instanceof Uint8Array) && mid) {
+					bytes.modId = mid;
+				}
 				pendingClassBuffers.set(internalName, bytes);
 				stubClasses.delete(internalName);
+				if (mid) {
+					const mo = getModOwned(mid);
+					if (mo) mo.pending.add(internalName);
+				}
 			},
 
-			_registerServiceProvider(serviceName, providerName) {
+			_registerServiceProvider(serviceName, providerName, modId) {
 				if (!serviceName || !providerName) return;
 				const key = String(serviceName).trim().replace(/\//g, ".");
 				const impl = String(providerName).trim().replace(/\//g, ".");
@@ -7485,20 +7697,34 @@
 					list = [];
 					services.set(key, list);
 				}
-				if (list.indexOf(impl) === -1) list.push(impl);
+				if (list.indexOf(impl) === -1) {
+					list.push(impl);
+					const mid = modId || this.currentModId || null;
+					if (mid) {
+						const mo = getModOwned(mid);
+						if (mo) mo.services.push([key, impl]);
+					}
+				}
 			},
 
-			_registerResource(path, bytes) {
+			_registerResource(path, bytes, modId) {
 				if (!path || !bytes) return;
 				const clean = String(path).replace(/^\/+/, "");
 				if (!resources.has(clean)) {
 					resources.set(clean, bytes);
+					const mid = modId || this.currentModId || null;
+					if (mid) {
+						const mo = getModOwned(mid);
+						if (mo) mo.resources.add(clean);
+					}
 				}
 			},
 
 			_openResourceStream(path) {
 				const clean = String(path || "").replace(/^\/+/, "");
-				const data = resources.get(clean);
+				const raw = resources.get(clean);
+				if (!raw) return null;
+				const data = materializeLazyBuffer(raw);
 				if (!data) return null;
 				const signed = new Int8Array(data.length);
 				for (let i = 0; i < data.length; i++) signed[i] = (data[i] << 24) >> 24;
@@ -8168,6 +8394,10 @@
 
 				rawMapSet.call(definedClasses, name, clsObj);
 				pendingClassBuffers.delete(name);
+				if (this.currentModId) {
+					const mo = getModOwned(this.currentModId);
+					if (mo) mo.classes.add(name);
+				}
 				const hadStub = stubClasses.delete(name);
 				if (!deferInvalidate || hadStub) {
 					invalidateCaches();
@@ -8227,7 +8457,7 @@
 					};
 					stubClasses.set(canonName, stub);
 					if (!loggedStubs.has(canonName)) {
-						loggedStubs.add(canonName);
+						if (loggedStubs.size < 512) loggedStubs.add(canonName);
 						if (typeof console !== "undefined" && console.warn) {
 							console.warn("[EaglerJvmTranslator] Soft-stubbing unknown class:", canonName);
 						}
@@ -8257,6 +8487,8 @@
 							cls.methods["<clinit>()V"] = fn;
 						}
 						fn(this, EMPTY_ARGS);
+						delete cls.methods["<clinit>()V"];
+						delete cls.methodDefs["<clinit>()V"];
 					}
 					cls.initState = 2;
 				} catch (err) {
@@ -8449,24 +8681,128 @@
 				}
 			},
 
-			_stubReturn(receiver, clsName, name, desc) {
+			_hasStubAncestor(cls) {
+				let cur = cls;
+				let depth = 0;
+				while (cur && depth++ < 32) {
+					if (cur.isStub) return true;
+					if (!cur.superName || cur.superName === "java/lang/Object") break;
+					cur = this._resolveClassNoInit(cur.superName);
+				}
+				return false;
+			},
+
+			_stubStaticField(cls, rName, desc) {
+				if (!cls || (!cls.isStub && !cls.isNative)) return undefined;
+				let val;
+				if (desc === "Lnet/fabricmc/fabric/api/event/Event;") {
+					val = { __cls: "net/fabricmc/fabric/api/event/Event", register: function () {}, invoker: function () { return null; } };
+				} else if (desc === "Lcom/mojang/serialization/Codec;") {
+					val = { __cls: "com/mojang/serialization/Codec" };
+				} else if (desc === "Lcom/mojang/serialization/MapCodec;") {
+					val = { __cls: "com/mojang/serialization/MapCodec" };
+				} else if (desc === "Lnet/minecraft/network/codec/StreamCodec;") {
+					val = { __cls: "net/minecraft/network/codec/StreamCodec" };
+				} else {
+					return undefined;
+				}
+				cls.staticFields[rName] = val;
+				return val;
+			},
+
+			_stubReturn(receiver, clsName, name, desc, callArgs) {
 				if (name === "<init>") return undefined;
 				if (name === "toString" && desc === "()Ljava/lang/String;") return "[Stub:" + clsName + "]";
 				if (name === "hashCode" && desc === "()I") return this._identityHash(receiver);
 				const ret = parseMethodDescriptor(desc).ret;
 				if (ret === "V") return undefined;
+				if (receiver && receiver._stubHeldValue !== undefined && (!callArgs || callArgs.length === 0) &&
+					(name === "value" || name === "get" || name === "getRealValue" || name === "getDefaultValue" || name === "defaultValue")) {
+					return this._adaptValue(receiver._stubHeldValue, "Ljava/lang/Object;", ret);
+				}
 				const ch = ret.charCodeAt(0);
 				if (ch === 74) return 0n; // J
-				if (ch === 91) return []; // array
+				if (ch === 91) {
+					const emptyArr = [];
+					emptyArr.__cls = ret;
+					emptyArr.__elemType = ret.slice(1);
+					return emptyArr;
+				}
 				if (ch !== 76) return 0; // primitive
 				const retClsName = this.resolveClassName(descToInternalName(ret));
 				if (retClsName === "java/lang/String") return "";
 				if (retClsName === "java/util/Optional") return this.invokeStatic("java/util/Optional", "empty", "()Ljava/util/Optional;", EMPTY_ARGS);
+				if (retClsName === "java/util/List" || retClsName === "java/util/Collection" || retClsName === "java/lang/Iterable") {
+					return this.newInstance("java/util/ArrayList", EMPTY_ARGS);
+				}
+				if (retClsName === "java/util/Set") return this.newInstance("java/util/LinkedHashSet", EMPTY_ARGS);
+				if (retClsName === "java/util/Map") return this.newInstance("java/util/LinkedHashMap", EMPTY_ARGS);
+				if (retClsName === "java/util/stream/Stream") return this.invokeStatic("java/util/stream/Stream", "empty", "()Ljava/util/stream/Stream;", EMPTY_ARGS);
+				if (retClsName === "com/mojang/serialization/Codec") return { __cls: "com/mojang/serialization/Codec" };
+				if (retClsName === "com/mojang/serialization/MapCodec") return { __cls: "com/mojang/serialization/MapCodec" };
+				if (retClsName === "net/minecraft/network/codec/StreamCodec") return { __cls: "net/minecraft/network/codec/StreamCodec" };
+				if (retClsName === "net/fabricmc/fabric/api/event/Event") {
+					return { __cls: "net/fabricmc/fabric/api/event/Event", register: function () {}, invoker: function () { return null; } };
+				}
 				if (receiver && retClsName === clsName) return receiver; // fluent builder stub
-				if (!nativeClasses.has(retClsName) && !definedClasses.has(retClsName)) {
-					return this.newInstance(retClsName);
+				const isRetUnimplemented = !nativeClasses.has(retClsName) && !rawMapHas.call(definedClasses, retClsName) && !pendingClassBuffers.has(retClsName);
+				if (isRetUnimplemented) {
+					// If a stubbed holder carries a captured target config class (e.g. AutoConfig ConfigHolder.getConfig()), instantiate & cache it
+					if (receiver && receiver._stubTargetClass && this._isAssignableFrom(receiver._stubTargetClass, retClsName)) {
+						if (!receiver._stubTargetInst) {
+							receiver._stubTargetInst = this._tryInstantiateConcrete(receiver._stubTargetClass);
+						}
+						if (receiver._stubTargetInst) return receiver._stubTargetInst;
+					}
+					// If a stubbed factory receives a concrete mod Class<?> arg (e.g. ConfigFactory.create(..., MyConfig.class)), instantiate or attach it
+					let foundArgCls = null;
+					if (callArgs && callArgs.length > 0) {
+						for (let ai = 0; ai < callArgs.length; ai++) {
+							const arg = callArgs[ai];
+							if (arg && arg.__cls === "java/lang/Class" && arg._internalName) {
+								const an = this.resolveClassName(arg._internalName);
+								if (rawMapHas.call(definedClasses, an) || pendingClassBuffers.has(an)) {
+									foundArgCls = an;
+									break;
+								}
+							}
+						}
+					}
+					if (foundArgCls) {
+						if (this._isAssignableFrom(foundArgCls, retClsName)) {
+							const inst = this._tryInstantiateConcrete(foundArgCls);
+							if (inst) return inst;
+						}
+						const holder = this.newInstance(retClsName);
+						holder._stubTargetClass = foundArgCls;
+						return holder;
+					}
+					const holder = this.newInstance(retClsName);
+					if (callArgs && callArgs.length > 0) {
+						const candVal = callArgs.length === 1
+							? callArgs[0]
+							: (callArgs.length >= 2 && typeof callArgs[0] === "string" ? callArgs[1] : undefined);
+						if (candVal !== undefined && candVal !== null) {
+							holder._stubHeldValue = candVal;
+						}
+					}
+					return holder;
 				}
 				return null;
+			},
+
+			_tryInstantiateConcrete(internalName) {
+				try {
+					const c = this.loadClass(internalName);
+					if (!c || c.isInterface) return null;
+					const obj = this._getAllocFn(c)();
+					if (c.methodDefs && c.methodDefs["<init>()V"]) {
+						try { this.invokeSpecial(obj, c.name, "<init>", "()V", EMPTY_ARGS); } catch (_e) {}
+					}
+					return obj;
+				} catch (_e) {
+					return null;
+				}
 			},
 
 			_newForBytecode(internalName) {
@@ -8728,6 +9064,8 @@
 					}
 					cur = cur.superName ? this.loadClass(cur.superName) : null;
 				}
+				const synth = this._stubStaticField(cls, rName, desc);
+				if (synth !== undefined) return synth;
 				return defaultValueForDesc(desc);
 			},
 
@@ -8853,12 +9191,12 @@
 				if (typeof obj === "object" && typeof obj[rName] === "function") {
 					return obj[rName].apply(obj, a);
 				}
-				if (cls.isStub || (declaredOwner && this._resolveClassNoInit(declaredOwner).isStub)) {
-					return this._stubReturn(obj, cls.name, rName, desc);
+				if (cls.isStub || this._hasStubAncestor(cls) || (declaredOwner && this._resolveClassNoInit(declaredOwner).isStub)) {
+					return this._stubReturn(obj, cls.name, rName, desc, a);
 				}
 				// Graceful fallback for unimplemented optional methods on native bridge classes
 				if (cls.isNative) {
-					return this._stubReturn(obj, cls.name, rName, desc);
+					return this._stubReturn(obj, cls.name, rName, desc, a);
 				}
 				throw this.makeException("java/lang/NoSuchMethodError", cls.name + "." + rName + desc);
 			},
@@ -8890,8 +9228,8 @@
 					}
 					return undefined;
 				}
-				if (cls.isStub || cls.isNative) {
-					return this._stubReturn(obj, cls.name, rName, desc);
+				if (cls.isStub || cls.isNative || this._hasStubAncestor(cls)) {
+					return this._stubReturn(obj, cls.name, rName, desc, a);
 				}
 				throw this.makeException("java/lang/NoSuchMethodError", cls.name + "." + rName + desc);
 			},
@@ -8906,7 +9244,7 @@
 					return this._callFound(found, undefined, a);
 				}
 				if (cls.isStub || cls.isNative) {
-					return this._stubReturn(null, cls.name, rName, desc);
+					return this._stubReturn(null, cls.name, rName, desc, a);
 				}
 				throw this.makeException("java/lang/NoSuchMethodError", cls.name + "." + rName + desc);
 			},
@@ -8935,8 +9273,8 @@
 				if (typeof obj === "object" && typeof obj[rName] === "function") {
 					return obj[rName].apply(obj, a);
 				}
-				if (cls.isStub || cls.isNative || this._resolveClassNoInit(owner).isStub) {
-					return this._stubReturn(obj, cls.name, rName, desc);
+				if (cls.isStub || cls.isNative || this._hasStubAncestor(cls) || this._resolveClassNoInit(owner).isStub) {
+					return this._stubReturn(obj, cls.name, rName, desc, a);
 				}
 				throw this.makeException("java/lang/AbstractMethodError", owner + "." + rName + desc);
 			},
@@ -8963,32 +9301,41 @@
 				const tgt = this.resolveClassName(targetName);
 				if (src === tgt) return true;
 				if (tgt === "java/lang/Object") return true;
+				const cacheKey = src + "\0" + tgt;
+				const cached = assignCache.get(cacheKey);
+				if (cached !== undefined) return cached;
+				let res = false;
 				if (src.charCodeAt(0) === 91) {
-					if (tgt === "java/lang/Cloneable" || tgt === "java/io/Serializable") return true;
-					if (tgt.charCodeAt(0) !== 91) return false;
-					const se = src.slice(1);
-					const te = tgt.slice(1);
-					if (se === te) return true;
-					if ((se.charCodeAt(0) === 76 || se.charCodeAt(0) === 91) && (te.charCodeAt(0) === 76 || te.charCodeAt(0) === 91)) {
-						return this._isAssignableFrom(descToInternalName(se), descToInternalName(te));
+					if (tgt === "java/lang/Cloneable" || tgt === "java/io/Serializable") {
+						res = true;
+					} else if (tgt.charCodeAt(0) === 91) {
+						const se = src.slice(1);
+						const te = tgt.slice(1);
+						if (se === te) {
+							res = true;
+						} else if ((se.charCodeAt(0) === 76 || se.charCodeAt(0) === 91) && (te.charCodeAt(0) === 76 || te.charCodeAt(0) === 91)) {
+							res = this._isAssignableFrom(descToInternalName(se), descToInternalName(te));
+						}
 					}
-					return false;
-				}
-				const queue = [src];
-				const visited = new Set();
-				while (queue.length > 0) {
-					const curName = this.resolveClassName(queue.shift());
-					if (!curName || visited.has(curName)) continue;
-					visited.add(curName);
-					if (curName === tgt) return true;
-					const cls = this._resolveClassNoInit(curName);
-					if (!cls) continue;
-					if (cls.superName) queue.push(cls.superName);
-					if (cls.interfaces) {
-						for (let i = 0; i < cls.interfaces.length; i++) queue.push(cls.interfaces[i]);
+				} else {
+					const queue = [src];
+					const visited = new Set();
+					let qi = 0;
+					while (qi < queue.length) {
+						const curName = this.resolveClassName(queue[qi++]);
+						if (!curName || visited.has(curName)) continue;
+						visited.add(curName);
+						if (curName === tgt) { res = true; break; }
+						const cls = this._resolveClassNoInit(curName);
+						if (!cls) continue;
+						if (cls.superName) queue.push(cls.superName);
+						if (cls.interfaces) {
+							for (let i = 0; i < cls.interfaces.length; i++) queue.push(cls.interfaces[i]);
+						}
 					}
 				}
-				return false;
+				if (assignCache.size < 4096) assignCache.set(cacheKey, res);
+				return res;
 			},
 
 			isInstanceOf(obj, targetName) {
@@ -9461,6 +9808,70 @@
 						hooks.delete(hookName);
 					}
 				}
+				const owned = modOwned.get(mid);
+				let classesChanged = false;
+				if (owned) {
+					modOwned.delete(mid);
+					for (const pn of owned.pending) {
+						const cur = pendingClassBuffers.get(pn);
+						if (!cur || !cur.modId || cur.modId === mid) {
+							pendingClassBuffers.delete(pn);
+						}
+					}
+					for (const cn of owned.classes) {
+						if (rawMapHas.call(definedClasses, cn)) {
+							definedClasses.delete(cn);
+							classObjects.delete(cn);
+							classesChanged = true;
+						}
+					}
+					for (const rp of owned.resources) {
+						resources.delete(rp);
+					}
+					for (let si = 0; si < owned.services.length; si++) {
+						const [sKey, sImpl] = owned.services[si];
+						const sList = services.get(sKey);
+						if (sList) {
+							const idx = sList.indexOf(sImpl);
+							if (idx >= 0) sList.splice(idx, 1);
+							if (sList.length === 0) services.delete(sKey);
+						}
+					}
+					const idsToDrop = new Set(owned.subModIds);
+					idsToDrop.add(mid);
+					for (const dropId of idsToDrop) {
+						mods.delete(dropId);
+					}
+					for (const [epKey, epList] of modEntrypoints.entries()) {
+						for (let i = epList.length - 1; i >= 0; i--) {
+							if (idsToDrop.has(epList[i].modId)) epList.splice(i, 1);
+						}
+						if (epList.length === 0) modEntrypoints.delete(epKey);
+					}
+				} else {
+					mods.delete(mid);
+					for (const [epKey, epList] of modEntrypoints.entries()) {
+						for (let i = epList.length - 1; i >= 0; i--) {
+							if (epList[i].modId === mid) epList.splice(i, 1);
+						}
+						if (epList.length === 0) modEntrypoints.delete(epKey);
+					}
+				}
+				if (this._loggedHookErrors) {
+					const prefix = mid + "|";
+					const errKeys = Object.keys(this._loggedHookErrors);
+					for (let i = 0; i < errKeys.length; i++) {
+						if (errKeys[i].startsWith(prefix)) delete this._loggedHookErrors[errKeys[i]];
+					}
+				}
+				if (classesChanged) {
+					invalidateCaches();
+				}
+			},
+
+			_trackSubMod(parentModId, subModId) {
+				const mo = getModOwned(parentModId);
+				if (mo && subModId) mo.subModIds.add(String(subModId));
 			},
 
 			dispatchHook(hookName, ctx) {
@@ -9472,10 +9883,16 @@
 					const desc = err && err.__cls
 						? err.__cls + (err.detailMessage ? ": " + err.detailMessage : "")
 						: (err && err.message ? String(err.message) : String(err));
-					if (!this._loggedHookErrors) this._loggedHookErrors = Object.create(null);
+					if (!this._loggedHookErrors) {
+						this._loggedHookErrors = Object.create(null);
+						this._loggedHookErrorCount = 0;
+					}
 					const k = modId + "|" + hookName + "|" + desc;
 					if (this._loggedHookErrors[k]) return;
-					this._loggedHookErrors[k] = true;
+					if (this._loggedHookErrorCount < 256) {
+						this._loggedHookErrors[k] = true;
+						this._loggedHookErrorCount++;
+					}
 					if (typeof console !== "undefined" && console.warn) {
 						console.warn("[EaglerJvmTranslator] Hook skipped in " + modId + " (" + hookName + "): " + desc);
 					}
@@ -9529,10 +9946,6 @@
 			if (d) Object.defineProperty(dst, k, d);
 		}
 	}
-
-	// =========================================================================
-	// 7. HIGH-LEVEL FABRIC MOD LOADER & SHARED RUNTIME SINGLETON
-	// =========================================================================
 
 	let sharedRuntime = null;
 	const loadedModsById = new Map();
@@ -9620,9 +10033,9 @@
 		let classesLoaded = 0;
 		const compiledBefore = rt.compiledMethodCount;
 
-		let outerEntries;
+		let outerDir;
 		try {
-			outerEntries = unzipJar(uint8Array);
+			outerDir = scanZipDirectory(uint8Array);
 		} catch (err) {
 			const report = {
 				ok: false,
@@ -9642,12 +10055,12 @@
 			return report;
 		}
 
-		// Parse fabric.mod.json if present
+		// Parse fabric.mod.json if present (lenient JSON: tolerates literal newlines, comments, trailing commas, BOM)
 		let modJson = null;
-		const fmjBytes = outerEntries.get("fabric.mod.json");
-		if (fmjBytes) {
+		const fmjMeta = outerDir.entries.get("fabric.mod.json");
+		if (fmjMeta) {
 			try {
-				modJson = JSON.parse(decodeUtf8Bytes(fmjBytes));
+				modJson = parseLenientJson(decodeUtf8Bytes(extractZipEntry(outerDir, fmjMeta)));
 			} catch (err) {
 				errors.push("Invalid fabric.mod.json: " + formatErrorShort(err));
 			}
@@ -9658,6 +10071,13 @@
 		const modVersion = (modJson && modJson.version) ? String(modJson.version) : "0.0.0";
 		const modDesc = (modJson && modJson.description) ? String(modJson.description) : "";
 
+		// Cleanly remove any previous load of this mod before registering new classes/resources/hooks
+		rt.unregisterMod(modId);
+		if (safeFilename !== modId) rt.unregisterMod(safeFilename);
+
+		const prevModId = rt.currentModId;
+		rt.currentModId = modId;
+
 		function registerServiceEntry(entryPath, data) {
 			const svcName = entryPath.slice("META-INF/services/".length).trim();
 			if (!svcName) return;
@@ -9667,76 +10087,91 @@
 				const hash = lines[i].indexOf("#");
 				const clean = (hash >= 0 ? lines[i].slice(0, hash) : lines[i]).trim();
 				if (clean) {
-					rt._registerServiceProvider(svcName, clean);
+					rt._registerServiceProvider(svcName, clean, modId);
 				}
 			}
+		}
+
+		function makeLazySlice(dir, meta) {
+			return {
+				comp: dir.bytes.slice(meta.dataStart, meta.dataEnd),
+				method: meta.method,
+				uncompSize: meta.uncompSize,
+				modId
+			};
 		}
 
 		const MAX_RESOURCE_BYTES = 512 * 1024;
-		// Unpack 1 level of nested META-INF/jars/*.jar (skipping huge/unsupported libraries)
-		const allClassBuffers = new Map(); // internalName -> Uint8Array
-		const allJsonBuffers = new Map();
-		for (const [entryPath, data] of outerEntries.entries()) {
+		// Index classes lazily without upfront DEFLATE; unpack 1 level of nested META-INF/jars/*.jar
+		const allClassEntries = new Map(); // internalName -> { dir, meta } | lazySlice
+		const allJsonEntries = new Map(); // path -> lazySlice
+		const nestedJars = [];
+		for (const [entryPath, meta] of outerDir.entries.entries()) {
 			if (entryPath.endsWith(".class") && !entryPath.startsWith("META-INF/versions/") && !entryPath.endsWith("module-info.class")) {
-				allClassBuffers.set(entryPath.slice(0, -6), data);
+				allClassEntries.set(entryPath.slice(0, -6), makeLazySlice(outerDir, meta));
+			} else if (entryPath.startsWith("META-INF/jars/") && entryPath.endsWith(".jar")) {
+				const base = entryPath.slice("META-INF/jars/".length);
+				if (meta.uncompSize <= MAX_JIJ_BYTES && !SKIP_JIJ_PATTERNS.test(base)) {
+					nestedJars.push({ base, meta });
+				}
 			} else {
 				if (entryPath.startsWith("META-INF/services/")) {
-					registerServiceEntry(entryPath, data);
+					registerServiceEntry(entryPath, extractZipEntry(outerDir, meta));
 				}
 				if (entryPath.endsWith(".json")) {
-					allJsonBuffers.set(entryPath, data);
+					allJsonEntries.set(entryPath, makeLazySlice(outerDir, meta));
 				}
-				if (data.length <= MAX_RESOURCE_BYTES && !entryPath.startsWith("META-INF/jars/")) {
-					rt._registerResource(entryPath, data);
+				if (meta.uncompSize <= MAX_RESOURCE_BYTES) {
+					rt._registerResource(entryPath, makeLazySlice(outerDir, meta), modId);
 				}
 			}
 		}
 
-		for (const [entryPath, data] of outerEntries.entries()) {
-			if (entryPath.startsWith("META-INF/jars/") && entryPath.endsWith(".jar")) {
-				const base = entryPath.slice("META-INF/jars/".length);
-				if (data.length > MAX_JIJ_BYTES || SKIP_JIJ_PATTERNS.test(base)) {
-					continue;
+		for (let ni = 0; ni < nestedJars.length; ni++) {
+			const { base, meta } = nestedJars[ni];
+			try {
+				const innerBytes = extractZipEntry(outerDir, meta);
+				if (!innerBytes || innerBytes.length > MAX_JIJ_BYTES) continue;
+				const innerDir = scanZipDirectory(innerBytes);
+				const innerFmjMeta = innerDir.entries.get("fabric.mod.json");
+				if (innerFmjMeta) {
+					try {
+						const ij = parseLenientJson(decodeUtf8Bytes(extractZipEntry(innerDir, innerFmjMeta)));
+						if (ij && ij.id) {
+							const subInfo = {
+								id: String(ij.id),
+								name: ij.name ? String(ij.name) : String(ij.id),
+								version: ij.version ? String(ij.version) : "0.0.0",
+								description: ij.description ? String(ij.description) : ""
+							};
+							if (!rt.mods.has(subInfo.id)) {
+								rt.mods.set(subInfo.id, subInfo);
+								if (typeof rt._trackSubMod === "function") rt._trackSubMod(modId, subInfo.id);
+							}
+							if (ij.entrypoints) rt._registerModEntrypoints(subInfo, ij.entrypoints);
+						}
+					} catch (_ijErr) {}
 				}
-				try {
-					const inner = unzipJar(data);
-					const innerFmj = inner.get("fabric.mod.json");
-					if (innerFmj) {
-						try {
-							const ij = JSON.parse(decodeUtf8Bytes(innerFmj));
-							if (ij && ij.id) {
-								const subInfo = {
-									id: String(ij.id),
-									name: ij.name ? String(ij.name) : String(ij.id),
-									version: ij.version ? String(ij.version) : "0.0.0",
-									description: ij.description ? String(ij.description) : ""
-								};
-								if (!rt.mods.has(subInfo.id)) rt.mods.set(subInfo.id, subInfo);
-								if (ij.entrypoints) rt._registerModEntrypoints(subInfo, ij.entrypoints);
-							}
-						} catch (_ijErr) {}
-					}
-					for (const [inPath, inData] of inner.entries()) {
-						if (inPath.endsWith(".class") && !inPath.startsWith("META-INF/versions/") && !inPath.endsWith("module-info.class")) {
-							const inInternal = inPath.slice(0, -6);
-							if (!allClassBuffers.has(inInternal)) {
-								allClassBuffers.set(inInternal, inData);
-							}
-						} else {
-							if (inPath.startsWith("META-INF/services/")) {
-								registerServiceEntry(inPath, inData);
-							}
-							if (inPath.endsWith(".json") && !allJsonBuffers.has(inPath)) {
-								allJsonBuffers.set(inPath, inData);
-							}
-							if (inData.length <= MAX_RESOURCE_BYTES) {
-								rt._registerResource(inPath, inData);
-							}
+				for (const [inPath, inMeta] of innerDir.entries.entries()) {
+					if (inPath.endsWith(".class") && !inPath.startsWith("META-INF/versions/") && !inPath.endsWith("module-info.class")) {
+						const inInternal = inPath.slice(0, -6);
+						if (!allClassEntries.has(inInternal)) {
+							allClassEntries.set(inInternal, makeLazySlice(innerDir, inMeta));
+						}
+					} else {
+						if (inPath.startsWith("META-INF/services/")) {
+							registerServiceEntry(inPath, extractZipEntry(innerDir, inMeta));
+						}
+						if (inPath.endsWith(".json") && !allJsonEntries.has(inPath)) {
+							allJsonEntries.set(inPath, makeLazySlice(innerDir, inMeta));
+						}
+						if (inMeta.uncompSize <= MAX_RESOURCE_BYTES) {
+							rt._registerResource(inPath, makeLazySlice(innerDir, inMeta), modId);
 						}
 					}
-				} catch (err) {
-					errors.push("Nested JAR " + base + " skipped: " + formatErrorShort(err));
 				}
+			} catch (err) {
+				errors.push("Nested JAR " + base + " skipped: " + formatErrorShort(err));
 			}
 		}
 
@@ -9756,15 +10191,17 @@
 				cfgFile = mEntry.config;
 			}
 			if (!cfgFile) continue;
-			const cfgBytes = allJsonBuffers.get(cfgFile) || outerEntries.get(cfgFile);
+			const cfgSlice = allJsonEntries.get(cfgFile);
+			const cfgBytes = cfgSlice ? materializeLazyBuffer(cfgSlice) : (outerDir.entries.has(cfgFile) ? extractZipEntry(outerDir, outerDir.entries.get(cfgFile)) : null);
 			if (!cfgBytes) continue;
 			try {
-				const cfgObj = JSON.parse(decodeUtf8Bytes(cfgBytes));
+				const cfgObj = parseLenientJson(decodeUtf8Bytes(cfgBytes));
 				let refmapData = null;
 				if (cfgObj && typeof cfgObj.refmap === "string") {
-					const rmBytes = allJsonBuffers.get(cfgObj.refmap) || outerEntries.get(cfgObj.refmap);
+					const rmSlice = allJsonEntries.get(cfgObj.refmap);
+					const rmBytes = rmSlice ? materializeLazyBuffer(rmSlice) : (outerDir.entries.has(cfgObj.refmap) ? extractZipEntry(outerDir, outerDir.entries.get(cfgObj.refmap)) : null);
 					if (rmBytes) {
-						try { refmapData = JSON.parse(decodeUtf8Bytes(rmBytes)); } catch (_e) {}
+						try { refmapData = parseLenientJson(decodeUtf8Bytes(rmBytes)); } catch (_e) {}
 					}
 				}
 				if (cfgObj && typeof cfgObj === "object") {
@@ -9788,13 +10225,11 @@
 			}
 		}
 
-		// Register all valid .class files lazily; eagerly parse mixin classes (or small JARs)
+		// Register all valid .class files lazily; eagerly inflate & parse only mixin classes (or tiny JARs)
 		const parsedClasses = new Map();
-		const eagerAll = (mixinConfigs.length > 0 && needFullMixinScan) || allClassBuffers.size <= 32;
-		for (const [internalName, data] of allClassBuffers.entries()) {
-			if (data.length < 10 || data[0] !== 0xCA || data[1] !== 0xFE || data[2] !== 0xBA || data[3] !== 0xBE) {
-				continue;
-			}
+		const eagerAll = (mixinConfigs.length > 0 && needFullMixinScan) || allClassEntries.size <= 32;
+		for (const [internalName, lazySlice] of allClassEntries.entries()) {
+			if (lazySlice.uncompSize < 10) continue;
 			let shouldParseNow = eagerAll || mixinCandidateNames.has(internalName);
 			if (!shouldParseNow && mixinPkgPrefixes.length > 0) {
 				for (let p = 0; p < mixinPkgPrefixes.length; p++) {
@@ -9806,6 +10241,10 @@
 			}
 			if (shouldParseNow) {
 				try {
+					const data = materializeLazyBuffer(lazySlice);
+					if (!data || data.length < 10 || data[0] !== 0xCA || data[1] !== 0xFE || data[2] !== 0xBA || data[3] !== 0xBE) {
+						continue;
+					}
 					const parsed = parseClass(data);
 					parsedClasses.set(parsed.name, parsed);
 					rt.defineClass(parsed, true);
@@ -9814,7 +10253,7 @@
 					errors.push("Class parse failed (" + internalName + ".class): " + formatErrorShort(err));
 				}
 			} else {
-				rt._registerLazyClass(internalName, data);
+				rt._registerLazyClass(internalName, lazySlice, modId);
 				classesLoaded++;
 			}
 		}
@@ -9826,13 +10265,6 @@
 		if (modJson && modJson.entrypoints) {
 			rt._registerModEntrypoints(selfModInfo, modJson.entrypoints);
 		}
-
-		// Unregister any previous hooks for this mod before re-running
-		rt.unregisterMod(modId);
-		if (safeFilename !== modId) rt.unregisterMod(safeFilename);
-
-		const prevModId = rt.currentModId;
-		rt.currentModId = modId;
 
 		const modRecord = {
 			ok: true,
@@ -9853,30 +10285,7 @@
 		loadedModsByFilename.set(safeFilename, modRecord);
 
 		try {
-			// Run main entrypoints first, then client entrypoints
-			const mainEps = normalizeEntrypointList(modJson && modJson.entrypoints && modJson.entrypoints.main);
-			const clientEps = normalizeEntrypointList(modJson && modJson.entrypoints && modJson.entrypoints.client);
-
-			for (let i = 0; i < mainEps.length; i++) {
-				const ep = mainEps[i];
-				try {
-					runEntrypoint(rt, "main", ep);
-					entrypointsRun.push("main:" + ep);
-				} catch (err) {
-					errors.push("Entrypoint main:" + ep + " failed: " + formatErrorShort(err));
-				}
-			}
-			for (let i = 0; i < clientEps.length; i++) {
-				const ep = clientEps[i];
-				try {
-					runEntrypoint(rt, "client", ep);
-					entrypointsRun.push("client:" + ep);
-				} catch (err) {
-					errors.push("Entrypoint client:" + ep + " failed: " + formatErrorShort(err));
-				}
-			}
-
-			// Attach mixins via EaglerJvmBridge if installed
+			// Attach mixins before running entrypoints so @Accessor/@Invoker/duck interfaces are ready during mod init
 			const bridge = getBridge();
 			if (bridge && typeof bridge.attachMixins === "function" && mixinConfigs.length > 0) {
 				try {
@@ -9898,6 +10307,29 @@
 					}
 				} catch (err) {
 					errors.push("Mixin attachment failed: " + formatErrorShort(err));
+				}
+			}
+
+			// Run main entrypoints first, then client entrypoints
+			const mainEps = normalizeEntrypointList(modJson && modJson.entrypoints && modJson.entrypoints.main);
+			const clientEps = normalizeEntrypointList(modJson && modJson.entrypoints && modJson.entrypoints.client);
+
+			for (let i = 0; i < mainEps.length; i++) {
+				const ep = mainEps[i];
+				try {
+					runEntrypoint(rt, "main", ep);
+					entrypointsRun.push("main:" + ep);
+				} catch (err) {
+					errors.push("Entrypoint main:" + ep + " failed: " + formatErrorShort(err));
+				}
+			}
+			for (let i = 0; i < clientEps.length; i++) {
+				const ep = clientEps[i];
+				try {
+					runEntrypoint(rt, "client", ep);
+					entrypointsRun.push("client:" + ep);
+				} catch (err) {
+					errors.push("Entrypoint client:" + ep + " failed: " + formatErrorShort(err));
 				}
 			}
 		} finally {
@@ -9958,9 +10390,10 @@
 		return sharedRuntime.hasHook(hookName);
 	}
 
-	// =========================================================================
-	// 8. PUBLIC API EXPORT
-	// =========================================================================
+	function hasAnyHooks() {
+		if (!sharedRuntime) return false;
+		return sharedRuntime.hooks.size > 0;
+	}
 
 	const api = {
 		unzipJar,
@@ -9972,7 +10405,8 @@
 		getModReport,
 		listTranslatedMods,
 		dispatchHook,
-		hasHook
+		hasHook,
+		hasAnyHooks
 	};
 
 	if (globalScope) {

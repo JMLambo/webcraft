@@ -13,8 +13,9 @@ import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
 
 public class CreditsScreen extends Screen {
+	private static final String DISPLAY_NAME = "webcraft";
 	private static final Component TITLE = Component.literal(Credits.BUTTON);
-	private static final String PREFIX = Credits.PROJECT + " by ";
+	private static final String PREFIX = DISPLAY_NAME + " by ";
 	private static final int GREY = -6250336;
 	private static int lineFrames;
 
@@ -32,8 +33,8 @@ public class CreditsScreen extends Screen {
 	}
 
 	/**
-	 * Mojang-style hover-underlined clickable author link ({@code chiikabu}) positioned
-	 * directly after {@code minecraft-web by } in the bottom-left of the Title Screen.
+	 * Hover-underlined clickable author link ({@code chiikabu}) positioned
+	 * directly after {@code webcraft by } in the bottom-left of the Title Screen.
 	 */
 	public static PlainTextButton authorButton(final Screen parent, final Font font, final int height) {
 		Component label = Component.literal(Credits.AUTHOR);
@@ -102,7 +103,7 @@ public class CreditsScreen extends Screen {
 		int x = this.width / 2;
 		int y = this.height / 2 - 50;
 		graphics.centeredText(this.font, this.title, x, 15, -1);
-		graphics.centeredText(this.font, Component.literal(Credits.PROJECT), x, y, -1);
+		graphics.centeredText(this.font, Component.literal(DISPLAY_NAME), x, y, -1);
 		graphics.centeredText(this.font, Component.literal("Minecraft: Java Edition in the browser"), x, y + 14, GREY);
 		graphics.centeredText(this.font, Component.literal("Made by " + Credits.AUTHOR), x, y + 38, -1);
 		graphics.centeredText(this.font, Component.literal(Credits.GITHUB), x, y + 52, GREY);

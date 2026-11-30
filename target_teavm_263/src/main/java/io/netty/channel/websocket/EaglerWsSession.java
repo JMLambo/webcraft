@@ -75,7 +75,6 @@ public final class EaglerWsSession implements WebSocketChannel.Transport {
 	private long acceptedUuidLsb;
 	private final List<byte[]> postFinishBuffer = new ArrayList<>();
 
-	// Eaglercraft MOTD state
 	private JsonObject pendingMotdJson;
 	private boolean statusResponseDelivered;
 
@@ -147,7 +146,6 @@ public final class EaglerWsSession implements WebSocketChannel.Transport {
 				this.openedOnce = true;
 				this.channel.onOpen();
 			} else if (this.mode == MODE_RAW_TCP) {
-				// Replaying buffered initial MC packets onto a raw TCP-over-WS socket
 				this.state = ST_PASSTHROUGH;
 				this.channel.setRawPipe(true);
 				for (byte[] pkt : this.initialOutbound) {
@@ -239,37 +237,29 @@ public final class EaglerWsSession implements WebSocketChannel.Transport {
 			return;
 		}
 		if (this.state == ST_WAIT_LOGIN_ACK) {
-			// EaglercraftXServer already injected ServerboundLoginAcknowledged (0x03) into the backend for protocol >= 764.
-			// Swallow MC 26.3's single LoginAcknowledged packet, switch to passthrough, and flush buffered Configuration packets!
-			if (frame.length == 1 && (frame[0] & 0xFF) == 0x03) {
-				this.state = ST_PASSTHROUGH;
-				for (byte[] buffered : this.postFinishBuffer) {
-					this.channel.onPacketFrame(buffered);
-				}
-				this.postFinishBuffer.clear();
-				return;
-			}
+			// EaglercraftXServer already injected ServerboundLoginAcknowledged (0x03) for protocol >= 764;
+			// swallow MC 26.3's duplicate LoginAcknowledged and flush buffered Configuration packets.
+			boolean isLoginAck = frame.length == 1 && (frame[0] & 0xFF) == 0x03;
 			this.state = ST_PASSTHROUGH;
 			for (byte[] buffered : this.postFinishBuffer) {
 				this.channel.onPacketFrame(buffered);
 			}
 			this.postFinishBuffer.clear();
-			this.sendRawBytes(frame);
+			if (!isLoginAck) {
+				this.sendRawBytes(frame);
+			}
 			return;
 		}
 		if (this.state == ST_INIT) {
-			// Expect ClientIntentionPacket: [VarInt(0x00), VarInt(proto), String(host), u16(port), VarInt(intent)]
 			this.initialOutbound.add(frame);
 			if (!this.parseClientIntention(frame)) {
 				this.fallbackToRawTcpOrSendNow();
 				return;
 			}
 			if (this.intent == 1) {
-				// STATUS ping -> query Eaglercraft MOTD
 				this.state = ST_MOTD_WAIT_JSON;
 				this.sendText("Accept: MOTD");
 			} else if (this.intent == 2 || this.intent == 3) {
-				// LOGIN -> wait for ServerboundHelloPacket (0x00) to grab player username
 				this.state = ST_WAIT_HELLO;
 			} else {
 				this.fallbackToRawTcpOrSendNow();
@@ -277,13 +267,11 @@ public final class EaglerWsSession implements WebSocketChannel.Transport {
 			return;
 		}
 		if (this.state == ST_MOTD_WAIT_JSON || this.state == ST_MOTD_WAIT_ICON || this.state == ST_MOTD_READY) {
-			// ServerboundStatusRequestPacket (0x00) or ServerboundPingRequestPacket (0x01 + long)
 			int[] pos = { 0 };
 			int pktId = readVarInt(frame, pos);
 			if (pktId == 0x00) {
 				this.initialOutbound.add(frame);
 			} else if (pktId == 0x01 && pos[0] + 8 <= frame.length) {
-				// Reply with ClientboundPongResponsePacket echoing the exact 8-byte ping payload
 				byte[] pong = new byte[9];
 				pong[0] = 0x01;
 				System.arraycopy(frame, pos[0], pong, 1, 8);
@@ -292,7 +280,6 @@ public final class EaglerWsSession implements WebSocketChannel.Transport {
 			return;
 		}
 		if (this.state == ST_WAIT_HELLO) {
-			// Expect ServerboundHelloPacket: [VarInt(0x00), String(username), UUID(16)]
 			this.initialOutbound.add(frame);
 			String parsedName = parseServerboundHelloName(frame);
 			if (parsedName != null && !parsedName.isEmpty()) {
@@ -312,8 +299,6 @@ public final class EaglerWsSession implements WebSocketChannel.Transport {
 		}
 		this.initialOutbound.clear();
 	}
-
-	// ---- EaglercraftX MOTD handling ----
 
 	private void onTextFrame(final String text) {
 		if (this.state != ST_MOTD_WAIT_JSON && this.state != ST_MOTD_WAIT_ICON) {
@@ -417,8 +402,6 @@ public final class EaglerWsSession implements WebSocketChannel.Transport {
 		this.channel.onPacketFrame(encodeVarIntStringPacket(0x00, statusJson.toString()));
 	}
 
-	// ---- EaglercraftX Binary Handshake (v3) & Gameplay Framing ----
-
 	private void onBinaryMessage(final byte[] bytes) {
 		if (this.state == ST_PASSTHROUGH) {
 			if (this.mode == MODE_RAW_TCP) {
@@ -488,10 +471,8 @@ public final class EaglerWsSession implements WebSocketChannel.Transport {
 		ByteArrayOutputStream out = new ByteArrayOutputStream(64);
 		out.write(0x01); // PROTOCOL_CLIENT_VERSION
 		out.write(0x02); // multi-version handshake marker
-		// Supported Eagler handshake versions: [3]
 		writeU16(out, 1);
-		writeU16(out, 3);
-		// Supported Minecraft protocol versions: [this.mcProtocol]
+		writeU16(out, 3); // Eagler handshake v3
 		writeU16(out, 1);
 		writeU16(out, this.mcProtocol);
 		writeU8Ascii(out, "minecraft-web");
@@ -634,7 +615,7 @@ public final class EaglerWsSession implements WebSocketChannel.Transport {
 		byte[] nameBytes = this.acceptedUsername.getBytes(StandardCharsets.UTF_8);
 		writeVarInt(out, nameBytes.length);
 		out.write(nameBytes, 0, nameBytes.length);
-		writeVarInt(out, 0); // 0 properties
+		writeVarInt(out, 0);
 		UUID sessionId = UUID.randomUUID();
 		writeLong(out, sessionId.getMostSignificantBits());
 		writeLong(out, sessionId.getLeastSignificantBits());
@@ -654,8 +635,6 @@ public final class EaglerWsSession implements WebSocketChannel.Transport {
 		this.channel.onPacketFrame(encodeVarIntStringPacket(0x00, json));
 		this.close();
 	}
-
-	// ---- MC packet parsing helpers ----
 
 	private boolean parseClientIntention(final byte[] frame) {
 		int[] pos = { 0 };
@@ -748,8 +727,6 @@ public final class EaglerWsSession implements WebSocketChannel.Transport {
 			this.iconTimeout = 0;
 		}
 	}
-
-	// ---- Byte / JSON utilities ----
 
 	private static int readVarInt(final byte[] b, final int[] pos) {
 		int numRead = 0;
