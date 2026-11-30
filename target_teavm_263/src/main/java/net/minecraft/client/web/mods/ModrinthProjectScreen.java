@@ -305,10 +305,15 @@ public class ModrinthProjectScreen extends Screen {
 				this.installing = false;
 				this.progressLoaded = 0;
 				this.progressTotal = 0;
-				if (ok && "shader".equals(this.hit.projectType) && WebGpuBackend.live() && !ShaderPacks.webgpuShadersEnabled()) {
+				if (ok && "shader".equals(this.hit.projectType)) {
 					this.installedShaderFilename = resolveInstalledShaderFilename(installedFile);
-					this.shaderNeedsWebGlReload = true;
-					this.statusMessage = "Installed " + title + " - click 'Enable & Reload' to activate";
+					if (WebGpuBackend.live() && !ShaderPacks.webgpuShadersEnabled()) {
+						this.shaderNeedsWebGlReload = true;
+						this.statusMessage = "Installed " + title + " - click 'Enable & Reload' to activate";
+					} else {
+						ShaderPacks.select(this.installedShaderFilename);
+						this.statusMessage = "Installed & selected " + title;
+					}
 					this.statusColor = COLOR_SUCCESS;
 				} else {
 					this.statusMessage = msg;

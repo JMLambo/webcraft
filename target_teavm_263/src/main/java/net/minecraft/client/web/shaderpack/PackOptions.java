@@ -17,46 +17,14 @@ import java.util.TreeMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/**
- * A shader pack's user options, discovered the way OptiFine and Iris do it, plus the option menu
- * layout, the profiles and the English labels.
- *
- * <p>Options come from the raw lines of every shader source in the pack and of every file those
- * include (not just the files one program reaches, so the result depends on neither the dimension
- * nor the option values):
- * <ul>
- * <li>value options: {@code #define NAME VALUE // comment [v1 v2 v3]} or {@code /* [v1 v2 v3] *\/}
- * (the list is required; the default is appended when the list lacks it);</li>
- * <li>boolean options: {@code #define NAME} (on) and {@code //#define NAME} (off), each with an
- * optional trailing comment, counted only when {@code #ifdef NAME}, {@code #ifndef NAME},
- * {@code #if/#elif defined(NAME)}, or a {@code shaders.properties}/{@code block.properties}
- * reference appears somewhere in the pack;</li>
- * <li>const options: {@code const int|float NAME = V; // [list]}, and {@code const bool NAME = true|false;}
- * for the engine settings Iris accepts.</li>
- * </ul>
- * The same name with different defaults in different places is ambiguous and ignored, as in Iris.
- *
- * <p>The menu ({@code screen}, {@code screen.<NAME>}, {@code *.columns}), {@code sliders} and
- * {@code profile.*} are read from {@code shaders.properties} preprocessed in properties mode with
- * standard macros ({@code IS_IRIS}, {@code MC_VERSION}, etc.), without user option values.
- *
- * <p>Pure Java (no TeaVM or Minecraft imports) so the desktop harness can run it over real packs.
- */
 public final class PackOptions {
-	/** One user option. */
 	public static final class Option {
 		public final String name;
-		/** A boolean define, or a {@code const bool}. Its values are "true"/"false". */
 		public final boolean bool;
-		/** A {@code const} line rather than a {@code #define}. */
 		public final boolean isConst;
-		/** "true"/"false" for booleans, else the value as written. */
 		public final String defaultValue;
-		/** Allowed values in the pack's order (booleans: false, true). */
 		public final List<String> values;
-		/** The trailing source comment without the value list; the fallback tooltip. */
 		public final String sourceComment;
-		/** Where it was first found. */
 		public final String file;
 
 		Option(final String name, final boolean bool, final boolean isConst, final String defaultValue, final List<String> values,
@@ -71,18 +39,12 @@ public final class PackOptions {
 		}
 	}
 
-	/** One cell of an option screen. */
 	public static final class Element {
 		public enum Kind {
-			/** An option button or slider. */
 			OPTION,
-			/** {@code [NAME]}: a button opening another screen. */
 			SCREEN,
-			/** {@code <profile>}: the profile switcher. */
 			PROFILE,
-			/** {@code <empty>}: a blank cell. */
 			EMPTY,
-			/** A name that is neither an option nor known; shown disabled so the layout keeps its shape. */
 			UNKNOWN
 		}
 
@@ -95,8 +57,8 @@ public final class PackOptions {
 		}
 	}
 
-	/** The main screen ({@code name == null}) or a sub screen. */
 	public static final class Screen {
+		// null for the main screen
 		public final String name;
 		public final int columns;
 		public final List<Element> elements;
@@ -108,12 +70,9 @@ public final class PackOptions {
 		}
 	}
 
-	/** {@code profile.<NAME>}, with inherited profiles already folded in. */
 	public static final class Profile {
 		public final String name;
-		/** Option values the profile sets, in order. */
 		public final Map<String, String> values = new LinkedHashMap<>();
-		/** {@code !program.X} entries disabled by this profile. */
 		public final List<String> disabledPrograms = new ArrayList<>();
 
 		Profile(final String name) {
@@ -121,10 +80,7 @@ public final class PackOptions {
 		}
 	}
 
-	/**
-	 * {@code const} names Iris accepts as options. Numeric consts are also accepted under any name
-	 * when they carry a value list; {@code const bool} lines have no list, so only these count.
-	 */
+	// Iris-recognized const bool option names (numeric consts are discovered via their [value list]).
 	private static final Set<String> CONST_NAMES = new HashSet<>();
 
 	static {
@@ -176,9 +132,7 @@ public final class PackOptions {
 	private final Set<String> profileOptions = new LinkedHashSet<>();
 	private final Set<String> sliders = new LinkedHashSet<>();
 	private final Map<String, String> lang = new HashMap<>();
-	/** Ambiguous options, unknown menu entries and the like, for the log. */
 	public final List<String> warnings = new ArrayList<>();
-	/** Counts by kind, for logs and the desktop check. */
 	public int boolCount;
 	public int valueCount;
 	public int constCount;
@@ -186,9 +140,6 @@ public final class PackOptions {
 	private PackOptions() {
 	}
 
-	// ---- discovery ----
-
-	/** One sighting of an option-shaped line. */
 	private static final class Sighting {
 		final int kind; // 0 boolean define, 1 value define, 2 numeric const, 3 const bool
 		final String value;
@@ -238,7 +189,6 @@ public final class PackOptions {
 				}
 			}
 		}
-		// Preprocess shaders.properties in propertiesMode with standard macros (IS_IRIS, MC_VERSION, ...)
 		String rawProps = pack.text("/shaders.properties");
 		ShaderPack.Properties menuProps;
 		if (rawProps != null) {
@@ -332,14 +282,11 @@ public final class PackOptions {
 			String rawLine = text.substring(start, end);
 			start = end + 1;
 
-			// Track /* ... */ block comments so commented-out #define / const lines are ignored
+			// Skip /* ... */ block comments so commented-out options are ignored.
 			String line = rawLine.trim();
 			if (inBlock) {
 				int close = line.indexOf("*/");
 				if (close < 0) {
-					if (end == n) {
-						break;
-					}
 					continue;
 				}
 				inBlock = false;
@@ -354,15 +301,11 @@ public final class PackOptions {
 				}
 				line = line.substring(close + 2).trim();
 			}
-			// Update inBlock for subsequent lines (ignoring // line comments)
 			if (!inBlock && line.contains("/*")) {
 				inBlock = hasUnclosedBlockComment(line);
 			}
 
 			if (line.length() < 4) {
-				if (end == n) {
-					break;
-				}
 				continue;
 			}
 			char c = line.charAt(0);
@@ -370,9 +313,6 @@ public final class PackOptions {
 				Matcher m = IFDEF.matcher(line);
 				if (m.matches()) {
 					ifdefs.add(m.group(1));
-					if (end == n) {
-						break;
-					}
 					continue;
 				}
 				m = IF_ELIF.matcher(line);
@@ -381,17 +321,11 @@ public final class PackOptions {
 					while (def.find()) {
 						ifdefs.add(def.group(1) != null ? def.group(1) : def.group(2));
 					}
-					if (end == n) {
-						break;
-					}
 					continue;
 				}
 				m = INCLUDE.matcher(line);
 				if (m.matches()) {
 					includes.add(m.group(1));
-					if (end == n) {
-						break;
-					}
 					continue;
 				}
 				m = DEFINE_VALUE.matcher(line);
@@ -400,9 +334,6 @@ public final class PackOptions {
 					Matcher list = LIST.matcher(comment);
 					if (list.find()) {
 						add(seen, m.group(1), new Sighting(1, m.group(2), splitList(list.group(1)), stripList(comment), path));
-					}
-					if (end == n) {
-						break;
 					}
 					continue;
 				}
@@ -435,9 +366,6 @@ public final class PackOptions {
 						}
 					}
 				}
-			}
-			if (end == n) {
-				break;
 			}
 		}
 	}
@@ -492,7 +420,7 @@ public final class PackOptions {
 		return out;
 	}
 
-	/** The comment without its value list and without leading slashes ({@code // [0 1] // text}). */
+	// Strips the [values] list and leading slashes (e.g. "// [0 1] // text").
 	private static String stripList(final String comment) {
 		String s = LIST.matcher(comment).replaceFirst("").trim();
 		int i = 0;
@@ -502,7 +430,7 @@ public final class PackOptions {
 		return s.substring(i);
 	}
 
-	/** True when two option values match literally or represent the same numeric value ({@code 128} vs {@code 128.0}). */
+	// Matches literally or by numeric value (e.g. 128 vs 128.0).
 	public static boolean valuesEqual(final String a, final String b) {
 		if (a == null || b == null) {
 			return false;
@@ -616,8 +544,6 @@ public final class PackOptions {
 		}
 	}
 
-	// ---- shaders.properties: screens, sliders, profiles ----
-
 	private void readMenu(final ShaderPack.Properties props) {
 		Map<String, String> raw = props.asMap();
 		Map<String, Integer> columns = new HashMap<>();
@@ -648,8 +574,11 @@ public final class PackOptions {
 		}
 		// profiles after the options are known: bare names mean "on" only for boolean options
 		for (Map.Entry<String, String> e : raw.entrySet()) {
-			if (e.getKey().startsWith("profile.") && !this.profiles.containsKey(e.getKey().substring("profile.".length()))) {
-				this.resolveProfile(e.getKey().substring("profile.".length()), raw, new HashSet<>());
+			if (e.getKey().startsWith("profile.")) {
+				String profName = e.getKey().substring("profile.".length());
+				if (!this.profiles.containsKey(profName)) {
+					this.resolveProfile(profName, raw, new HashSet<>());
+				}
 			}
 		}
 		for (Profile p : this.profiles.values()) {
@@ -813,8 +742,6 @@ public final class PackOptions {
 		return p;
 	}
 
-	// ---- language ----
-
 	private void readLang(final ShaderPack pack) {
 		String text = pack.text("/lang/en_US.lang");
 		if (text == null) {
@@ -825,7 +752,6 @@ public final class PackOptions {
 		}
 	}
 
-	/** Java-properties-style lines with the common escapes ({@code \n}, {@code \t}, {@code \\uXXXX}). */
 	static void parseLang(final String text, final Map<String, String> out) {
 		StringBuilder logical = new StringBuilder();
 		for (String rawLine : text.split("\n")) {
@@ -899,7 +825,6 @@ public final class PackOptions {
 							i += 4;
 							break;
 						} catch (NumberFormatException e) {
-							// fall through to the literal
 						}
 					}
 					out.append('u');
@@ -910,7 +835,6 @@ public final class PackOptions {
 		return out.toString();
 	}
 
-	/** Removes Minecraft {@code §x} formatting codes. */
 	public static String stripFormatting(final String s) {
 		if (s == null || s.indexOf('§') < 0) {
 			return s;
@@ -927,8 +851,6 @@ public final class PackOptions {
 		return out.toString();
 	}
 
-	// ---- queries ----
-
 	public Collection<Option> options() {
 		return Collections.unmodifiableCollection(this.options.values());
 	}
@@ -941,7 +863,6 @@ public final class PackOptions {
 		return this.main;
 	}
 
-	/** A sub screen by name, or null. */
 	public Screen screen(final String name) {
 		return this.screens.get(name);
 	}
@@ -969,12 +890,10 @@ public final class PackOptions {
 		return Collections.unmodifiableSet(this.sliders);
 	}
 
-	/** A value option the pack wants as a slider. */
 	public boolean isSlider(final Option o) {
 		return !o.bool && this.sliders.contains(o.name);
 	}
 
-	/** A raw language entry (may hold {@code §} codes), or null. */
 	public String lang(final String key) {
 		return this.lang.get(key);
 	}
@@ -984,7 +903,6 @@ public final class PackOptions {
 		return s != null ? s : o.name;
 	}
 
-	/** The tooltip: {@code option.NAME.comment}, else the source comment; null if neither. */
 	public String optionComment(final Option o) {
 		String s = this.lang.get("option." + o.name + ".comment");
 		if (s != null) {
@@ -993,7 +911,6 @@ public final class PackOptions {
 		return o.sourceComment.isEmpty() ? null : o.sourceComment;
 	}
 
-	/** {@code value.NAME.VALUE}, else {@code prefix.NAME + value + suffix.NAME}. Booleans are left to the caller. */
 	public String valueLabel(final Option o, final String value) {
 		String s = this.lang.get("value." + o.name + "." + value);
 		if (s != null) {
@@ -1027,9 +944,6 @@ public final class PackOptions {
 		return findMatchingValue(o.values, value) != null;
 	}
 
-	// ---- values ----
-
-	/** Every option's value: the user's where valid, else the default. */
 	public Map<String, String> values(final Map<String, String> userValues) {
 		Map<String, String> out = new LinkedHashMap<>();
 		for (Option o : this.options.values()) {
@@ -1040,10 +954,6 @@ public final class PackOptions {
 		return out;
 	}
 
-	/**
-	 * The overrides for {@link PackPrograms} / {@link GlslPreprocessor}: only options whose value
-	 * differs from the pack default, booleans as "true"/"false", others as the value.
-	 */
 	public Map<String, String> effective(final Map<String, String> userValues) {
 		Map<String, String> out = new TreeMap<>();
 		if (userValues == null) {
@@ -1058,10 +968,7 @@ public final class PackOptions {
 		return out;
 	}
 
-	/**
-	 * The options as macros, the way Iris defines them for {@code shaders.properties}: a boolean that
-	 * is on becomes {@code #define NAME}, a value option {@code #define NAME value}. Consts are left out.
-	 */
+	// Booleans become empty defines when true; consts are omitted.
 	public Map<String, String> macros(final Map<String, String> userValues) {
 		Map<String, String> out = new LinkedHashMap<>();
 		for (Map.Entry<String, String> e : this.values(userValues).entrySet()) {
@@ -1078,11 +985,6 @@ public final class PackOptions {
 		return out;
 	}
 
-	/**
-	 * The best-fit profile whose values all match and whose unspecified profile-controlled options
-	 * remain at their defaults, preferring the most specific profile (most option entries), or null
-	 * ("Custom").
-	 */
 	public String currentProfile(final Map<String, String> values) {
 		String bestName = null;
 		int bestSize = -1;
@@ -1125,10 +1027,6 @@ public final class PackOptions {
 		return bestName;
 	}
 
-	/**
-	 * Applies a profile: resets options controlled by other profiles back to their defaults so
-	 * switching profiles never leaves conflicting values behind, then applies the profile's values.
-	 */
 	public void applyProfile(final String name, final Map<String, String> values) {
 		Profile p = this.profiles.get(name);
 		if (p == null) {
@@ -1143,7 +1041,6 @@ public final class PackOptions {
 		values.putAll(p.values);
 	}
 
-	/** Programs disabled via {@code !program.X} by the currently matched profile, or empty if none. */
 	public Set<String> disabledPrograms(final Map<String, String> values) {
 		String prof = this.currentProfile(values);
 		if (prof == null) {
@@ -1156,7 +1053,6 @@ public final class PackOptions {
 		return Collections.unmodifiableSet(new LinkedHashSet<>(p.disabledPrograms));
 	}
 
-	/** Reads an OptiFine {@code <pack>.txt}: {@code NAME=value} lines. */
 	public static Map<String, String> readValues(final String text) {
 		Map<String, String> out = new LinkedHashMap<>();
 		if (text == null) {
@@ -1175,7 +1071,6 @@ public final class PackOptions {
 		return out;
 	}
 
-	/** Writes {@code NAME=value} lines for the given (non-default) values, sorted by name. */
 	public static String writeValues(final Map<String, String> nonDefault) {
 		StringBuilder out = new StringBuilder();
 		for (Map.Entry<String, String> e : new TreeMap<>(nonDefault).entrySet()) {

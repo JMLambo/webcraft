@@ -24,30 +24,8 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.teavm.jso.JSBody;
 
-/**
- * Runs a shader pack's world, shadow and full-screen programs (prepare, gbuffers, shadow,
- * deferred, composite, final) on WebGL2.
- *
- * <p>Iris frame order: clear targets -> prepare* -> shadow* -> opaque world (terrain, entities,
- * block entities, sky) -> vanilla scene/depth prep -> deferred* -> translucent world (water,
- * translucent entities, particles, weather) -> composite* -> final.
- *
- * <p>Performance architecture:
- * <ul>
- *   <li>Per-pass validated FBO cache keyed by (depth, color texture IDs) and {@link #resizeGen}:
- *       steady-state frames issue ONE {@code glBindFramebuffer} with zero attachment mutations or
- *       {@code glCheckFramebufferStatus} IPC stalls.</li>
- *   <li>Single-bind MRT clear FBO batches clear {@code t.main} in a tight loop ({@code t.alt} is
- *       cleared only on resize).</li>
- *   <li>Per-pass {@code lastUniformFrame} skips full uniform loops when already applied this frame,
- *       updating only dynamic per-draw uniforms ({@code renderStage}, {@code iris_AlphaTestRef},
- *       {@code entityColor}).</li>
- *   <li>Staggered 1x1 PSO warmup draws ({@link #warmupStep}) trigger D3D11/ANGLE multi-RT shader
- *       compilation one pass per frame before Frame 1.</li>
- * </ul>
- */
+/** Runs a shader pack's world, shadow, and full-screen passes on WebGL2 in Iris order. */
 public final class ShaderPackRuntime implements ShaderPackBackend {
-	// GL enums
 	static final int TEXTURE_2D = 3553;
 	static final int FRAMEBUFFER = 36160;
 	static final int READ_FRAMEBUFFER = 36008;
@@ -100,7 +78,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 	private static final int SRC_ALPHA = 770;
 	private static final int ONE_MINUS_SRC_ALPHA = 771;
 
-	// Texture pixel formats
 	private static final int RGBA = 6408;
 	private static final int RED = 6403;
 	private static final int RG = 33319;
@@ -109,7 +86,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 	private static final int RG_INTEGER = 33320;
 	private static final int RGBA_INTEGER = 36249;
 
-	// Uniform GLSL types
 	static final int T_FLOAT = 5126;
 	static final int T_VEC2 = 35664;
 	static final int T_VEC3 = 35665;
@@ -134,11 +110,9 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 	static final int T_ISAMPLER_2D = 36298;
 	static final int T_USAMPLER_2D = 36306;
 
-	/** Bit flags for custom texture {@code .png.mcmeta} settings. */
 	static final int CUSTOM_FLAG_BLUR = 1;
 	static final int CUSTOM_FLAG_CLAMP = 2;
 
-	// Pre-allocated static draw-buffer / clear arrays (zero per-pass allocations)
 	private static final int[] DRAW_BUF_0 = {COLOR_ATTACHMENT0};
 	private static final int[] DRAW_BUF_NONE = {0};
 	private static final float[] DEPTH_ONE = {1.0F};
@@ -157,13 +131,11 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		0.0F, 0.0F, 1.0F
 	};
 
-	/** Dynamic per-draw uniform names that may change between draws within the same frame. */
 	private static final Set<String> PER_DRAW_UNIFORM_NAMES = new HashSet<>(Arrays.asList(
 		"renderStage", "iris_AlphaTestRef", "alphaTestRef", "entityColor",
 		"iris_ColorModulator", "colorModulator", "iris_KeepSky", "iris_DirectScene"
 	));
 
-	/** A colortex pair (main and alt), allocated on first resize. */
 	private static final class Target {
 		final int index;
 		final Format format;
@@ -175,7 +147,7 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		boolean nearest;
 		boolean clear = true;
 		boolean blendedWrite;
-		/** False when no full-screen pass writes it and translucents do not copy it: alt is never used. */
+		// False when no full-screen pass writes it and translucents do not copy it: alt is never used.
 		boolean needsAlt = true;
 		float[] clearColor = {0, 0, 0, 0};
 		int[] clearColorInt = {0, 0, 0, 0};
@@ -186,13 +158,12 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		}
 	}
 
-	/** Internal format, format, type, and integer-kind for WebGL2 texImage2D and clears. */
 	static final class Format {
 		final String name;
 		final int internal;
 		final int format;
 		final int type;
-		/** 0 = float/normalized, 1 = signed integer, 2 = unsigned integer. */
+		// 0 = float/normalized, 1 = signed integer, 2 = unsigned integer
 		final int intKind;
 
 		Format(final String name, final int internal, final int format, final int type) {
@@ -217,19 +188,9 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		}
 	}
 
-	/**
-	 * Maps a pack's format name to a colour-renderable WebGL2 format:
-	 * <ul>
-	 *   <li>Native WebGL2 integer formats ({@code R/RG/RGBA} x {@code 8/16/32} x {@code I/UI}) are
-	 *       preserved natively (RGB*I/UI widened to RGBA*I/UI since 3-channel int is non-renderable).</li>
-	 *   <li>{@code R8_SNORM} maps to {@code R16F} (not {@code RGBA16F}).</li>
-	 *   <li>16-bit UNORM/SNORM packed-data targets promote to 32F ONLY when non-mipmapped AND both
-	 *       {@code EXT_float_blend} and {@code OES_texture_float_linear} are available; otherwise 16F.</li>
-	 * </ul>
-	 */
 	static Format format(final String name, final boolean floatTargets, final boolean float32Ok, final boolean mipmap) {
 		String n = name == null ? "RGBA8" : name.toUpperCase(Locale.ROOT);
-		// Native WebGL2 integer render targets (always color-renderable in WebGL2 without extensions)
+		// RGB*I/UI widened to RGBA*I/UI because 3-channel integer formats are not color-renderable in WebGL2
 		switch (n) {
 			case "R8I": return new Format(n, 33329, RED_INTEGER, BYTE, 1);
 			case "R8UI": return new Format(n, 33330, RED_INTEGER, UNSIGNED_BYTE, 2);
@@ -304,18 +265,13 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 				return floatTargets ? new Format("RGBA32F", 34836, RGBA, FLOAT) : rgba8;
 			case "R11F_G11F_B10F": return floatTargets ? new Format(n, 35898, RGB, HALF_FLOAT) : rgba8;
 			default:
-				// RGB16F, RGBA16F, RGB16, RGBA16, RGB*_SNORM, RGBA*_SNORM
 				return rgba16f;
 		}
 	}
 
-	/**
-	 * {@code __minecraftTune('packNativeNorm', 0/1)}: 8-bit SNORM and 16-bit UNORM/SNORM targets keep
-	 * their declared width as native textures (EXT_render_snorm, EXT_texture_norm16) instead of
-	 * RGBA16F/RGBA32F stand-ins twice or four times as wide. Applies from the next pack load.
-	 */
+	/** {@code __minecraftTune('packNativeNorm', 0/1)}: use native EXT_render_snorm / EXT_texture_norm16 storage. */
 	public static boolean nativeNorm = true;
-	/** Bit 1: EXT_render_snorm enabled, bit 2: EXT_texture_norm16 enabled; -1 = not probed yet. */
+	// Bit 1: EXT_render_snorm, bit 2: EXT_texture_norm16; -1 = not probed
 	private static int normExtensions = -1;
 
 	static int normExtensionFlags() {
@@ -353,15 +309,11 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		+ " return (gl.getExtension('EXT_render_snorm') ? 1 : 0) | (gl.getExtension('EXT_texture_norm16') ? 2 : 0); } catch (e) { return 0; }")
 	private static native int enableNormExtensions();
 
-	/** Legacy overload preserved for compatibility. */
 	static Format format(final String name, final boolean floatTargets, final boolean float32) {
 		return format(name, floatTargets, float32 && GlApi.hasFloatLinear(), false);
 	}
 
-	/**
-	 * {min, steps} of a fixed-point format this runtime stores as float (16-bit UNORM and the SNORM
-	 * formats), or null: writes to it are clamped to [min, 1] and rounded to steps levels.
-	 */
+	/** {min, steps} for fixed-point formats emulated in float storage, or null. */
 	static float[] fixedPointRange(final String name) {
 		if (name == null) {
 			return null;
@@ -412,10 +364,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 
 	private static final Pattern MAIN_DECL = Pattern.compile("\\bvoid\\s+main\\s*\\(\\s*(void\\s*)?\\)");
 
-	/**
-	 * Wraps {@code main()} to clamp and round outputs targeting emulated fixed-point float buffers.
-	 * Skips {@code -1} ({@code GL_NONE}) slots and never wraps integer outputs ({@code ivec*}/{@code uvec*}).
-	 */
 	private String emulateFixedPoint(final String fs, final int[] drawBuffers,
 		final Map<Integer, String> outputs, final Map<Integer, String> outputTypes) {
 		if (outputs == null || !this.floatTargets || drawBuffers == null) {
@@ -456,7 +404,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 			+ "\nvoid main() { iris_fixedMain();" + tail + " }\n";
 	}
 
-	/** One pre-validated FBO configuration cached on a {@link Pass}. */
 	private static final class FboEntry {
 		final int fbo;
 		final int depth;
@@ -481,7 +428,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		}
 	}
 
-	/** Pre-built MRT FBO batch for single-bind clearing of {@code t.main} targets sharing dimensions. */
 	private static final class ClearBatch {
 		final int fbo;
 		final int altFbo;
@@ -494,7 +440,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		}
 	}
 
-	/** One linked program pass (world, shadow, or full-screen). */
 	private static final class Pass {
 		String name;
 		int program;
@@ -507,22 +452,18 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		float scaleY = 1.0F;
 		PackExpression enabledExpr;
 		final Map<Integer, Boolean> flips = new HashMap<>();
-		// Parsed blend directives
 		boolean hasCustomBlend;
 		boolean blendOff;
 		int[] globalBlend; // {srcRgb, dstRgb, srcAlpha, dstAlpha}
-		Map<Integer, int[]> perBufferBlend; // colortex idx -> {srcRgb, dstRgb, srcAlpha, dstAlpha} or empty = off
-		// Active uniforms split for fast per-frame skip + per-draw updates
+		Map<Integer, int[]> perBufferBlend; // colortex idx -> {srcRgb, dstRgb, srcAlpha, dstAlpha}, empty = off
 		final List<ShaderUniforms.UniformEntry> uniforms = new ArrayList<>();
 		final List<ShaderUniforms.UniformEntry> perDrawUniforms = new ArrayList<>();
 		int lastUniformFrame = -1;
 		String vertexSource;
 		String fragmentSource;
 		final List<int[]> samplers = new ArrayList<>(); // {unit, kind, index_or_loc, glType}
-		// Pre-validated FBO cache (2-4 entries per pass for ping-pong polarities)
 		final List<FboEntry> fboCache = new ArrayList<>(4);
 		int fboGen = -1;
-		// World-program state
 		com.mojang.renderpearl.backend.opengl.GlRenderPipeline lastVanillaPipeline;
 		int unboundColorLoc = -1;
 		int unboundNormalLoc = -1;
@@ -531,7 +472,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		boolean isDepthOnly;
 		int mipmapMask;
 		int postOrderIndex = -1;
-		// Cached UBO block indices & bound slots (queried once in finishPass)
 		int globalsBlock = -1;
 		int chunkSectionBlock = -1;
 		int dynTransformsBlock = -1;
@@ -544,12 +484,9 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		int boundVanillaDynTransformsSlot = -1;
 		int boundAtlasUnit = -1;
 		int boundLightUnit = -1;
-		// Depth pre-pass variant of an opaque terrain program (null when not built): the same
-		// shaders with every output zeroed at the end of main.
 		Pass depthOnly;
 	}
 
-	/** Deduplicated world/shadow program group backed by one {@link PackPrograms.Program}. */
 	private static final class WorldProgramGroup {
 		final PackPrograms.Program source;
 		final String fragment;
@@ -560,7 +497,7 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		Pass terrainPass;
 		Pending pendingTerrain;
 		Pending pendingDepthOnly;
-		/** Layout-specialized variants for non-terrain formats (null value = link failed). */
+		// null value = link failed
 		final Map<String, Pass> variants = new HashMap<>();
 		final Map<String, Pending> pendingVariants = new HashMap<>();
 
@@ -574,7 +511,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		}
 	}
 
-	/** Routing metadata for a vanilla world {@link com.mojang.renderpearl.backend.opengl.GlRenderPipeline}. */
 	private static final class WorldPipelineBinding {
 		final com.mojang.renderpearl.frontend.FrontendRenderPipeline frontend;
 		final WorldProgramGroup group;
@@ -599,12 +535,10 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		}
 	}
 
-	// Sampler kinds
 	private static final int K_COLOR = 0;
 	private static final int K_DEPTH = 1;
 	private static final int K_NOISE = 2;
 	private static final int K_SHADOW = 3;
-	private static final int K_WHITE = 4;
 	private static final int K_BLACK = 5;
 	private static final int K_CUSTOM = 6;
 	private static final int K_NONE = 7;
@@ -640,7 +574,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 	private boolean hasIndexedBlend;
 	private static int maxTexUnits = 32;
 
-	// ---- world programs ----
 	private final Map<PackPrograms.Program, WorldProgramGroup> worldGroupsByProgram = new IdentityHashMap<>();
 	private final Map<String, WorldProgramGroup> worldGroupsByName = new HashMap<>();
 	private Pass terrainPass;
@@ -651,11 +584,8 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 	private Pass shadowSolidPass;
 	private Pass shadowCutoutPass;
 
-	/** True between beginWorld and endWorldPass/render. */
 	private boolean worldFrame;
-	/** True once any world program drew this frame. */
 	private boolean worldRan;
-	/** True once prepare* ran in beginWorld() this frame. */
 	private boolean prepareRanThisFrame;
 	private boolean sceneTargetPrepared;
 	private boolean skyBasicRanThisFrame;
@@ -665,7 +595,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 	private int worldMainDepth;
 	private int savedFbo;
 
-	// Cached vanilla pipeline references
 	private boolean worldPipelinesInitialized;
 	private com.mojang.renderpearl.frontend.FrontendRenderPipeline solidFrontend;
 	private Object solidPipeline;
@@ -675,18 +604,15 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 	private Object translucentPipeline;
 	private Object translucentMultiPipeline;
 	private final Map<Object, WorldPipelineBinding> worldPipelineBindings = new IdentityHashMap<>();
-	/** Cached {globalsSlot, chunkSectionSlot, dynTransformsSlot, atlasUnit, lightUnit} per vanilla GlRenderPipeline. */
+	// {globalsSlot, chunkSectionSlot, dynTransformsSlot, atlasUnit, lightUnit} per vanilla GlRenderPipeline
 	private final Map<Object, int[]> pipelineInterfaceCache = new IdentityHashMap<>();
 
-	// World FBO ownership tracking (covers terrain, water, entities, extra world passes, sceneRedirect)
 	private final Set<Integer> ourWorldFbos = new HashSet<>();
 	private final Map<Integer, Pass> worldPassByFbo = new HashMap<>();
 
-	// ---- shadow pass ----
 	private int shadowFbo;
 	private int shadowRes;
 	private float shadowDist = 160.0F;
-	/** True when the user explicitly overrode shadowMapResolution / SHADOW_QUALITY in pack options. */
 	public boolean customShadowResolution;
 	private boolean shadowMode;
 	private int shadowReturnFbo;
@@ -696,7 +622,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 	private int worldWidth;
 	private int worldHeight;
 
-	// ---- deferred before translucent terrain (Iris order) ----
 	private boolean midDeferred;
 	private boolean depthSnapshotted;
 	private boolean needsOpaqueDepth;
@@ -708,23 +633,15 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 	private boolean directScene;
 	private boolean packedSceneTarget;
 	private final Set<Integer> translucentReadWrite = new HashSet<>();
-	/** Colour targets some prepare/deferred/composite pass draws into (null until the build finishes). */
 	private boolean[] fullScreenWritten;
-	/**
-	 * {@code __minecraftTune('packSharedAlt', 0/1)}: a target no full-screen pass writes gets no second
-	 * (ping-pong) texture; its alt is the main texture. Applies to targets allocated after the switch
-	 * (next resize or pack load).
-	 */
+	/** {@code __minecraftTune('packSharedAlt', 0/1)}: reuse main as alt when no full-screen pass writes a target. */
 	public static boolean sharedAlt = true;
 	private ShaderUniforms worldUniforms;
-	/** Bitmask of colortex targets written by clears/world passes since last mipmap flush. */
 	private int worldWrittenTargetsMask;
-	/** Per-pass mipmap mask active during {@link #startPass} for {@link GlslDerivativeHoist}. */
 	private int currentPassMipmapMask;
-	/** Pack-wide bitmask of colortex targets actually sampled with mip > 0 by at least one pass (-1 before buildFinish). */
+	// -1 before buildFinish
 	private int anyPassMipmapMask = -1;
 
-	// ---- shared GL resources ----
 	private int vao;
 	private int vbo;
 	private int dummySectionTableUbo;
@@ -751,7 +668,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 	public static int debugShow = -1;
 	private int copySource;
 
-	// ---- translation/repair shader source cache ----
 	private Map<String, CachedPassSource> cachedPassSources;
 
 	@Override
@@ -769,7 +685,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		this.cachedPassSources = sources;
 	}
 
-	/** Exports final verified GLSL ES 3.00 sources for all linked passes so reloads skip derivative hoisting & repairs. */
 	@Override
 	public Map<String, CachedPassSource> exportFinalPassSources() {
 		Map<String, CachedPassSource> out = new LinkedHashMap<>();
@@ -801,7 +716,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		return out;
 	}
 
-	// ---- staggered 4x4 exact-format PSO warmup ----
 	private static final long WARMUP_FENCE_TIMEOUT_MS = 20000L;
 	private static final int WARMUP_SIZE = 4;
 	private final List<Pass> warmupQueue = new ArrayList<>();
@@ -841,11 +755,9 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		return this.floatTargets;
 	}
 
-	// ---- building ----
-
 	private static final String PREP_VS = "#version 300 es\nlayout(location = 0) in vec3 iris_Position;\nout vec2 uv;\n"
 		+ "void main() { uv = iris_Position.xy; gl_Position = vec4(iris_Position.xy * 2.0 - 1.0, 0.0, 1.0); }\n";
-	/** Scene colour to sceneTarget (preserving alpha!); reversed depth (near = 1) to standard depth (near = 0). */
+	// Converts reversed depth (near = 1) to standard depth (near = 0) while preserving scene alpha
 	private static final String PREP_FS = "#version 300 es\nprecision highp float;\nuniform sampler2D iris_SceneColor;\n"
 		+ "uniform highp sampler2D iris_SceneDepth;\nin vec2 uv;\nlayout(location = 0) out vec4 color;\n"
 		+ "uniform int iris_KeepSky;\nuniform int iris_DirectScene;\n"
@@ -855,7 +767,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 	private static final String COPY_FS = "#version 300 es\nprecision highp float;\nuniform sampler2D colortex0;\nin vec2 uv;\n"
 		+ "layout(location = 0) out vec4 color;\nvoid main() { color = texture(colortex0, uv); }\n";
 
-	/** Repairs a shader that failed deferred compilation via up to 10 GlslFixer rounds. */
 	private int compileAfterError(final int type, String source, final String what, String errors) {
 		for (int round = 0; round < 10; round++) {
 			String fixed = GlslFixer.fix(source, errors);
@@ -999,8 +910,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		boolean linkingEntity;
 		int[] entityLocations;
 		int[] drawBuffers;
-		Map<Integer, String> outputs;
-		Map<Integer, String> outputTypes;
 		String vertexSource;
 		String fragmentSource;
 		PackPrograms.Program source;
@@ -1066,7 +975,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		return this.buildNext < this.buildSteps.size();
 	}
 
-	/** Convenience overload without explicit custom texture flags. */
 	public boolean buildBegin(final PackPrograms programs, final Map<String, byte[]> customTextureImages, final ImageDecoder decoder) {
 		return this.buildBegin(programs, customTextureImages, null, decoder);
 	}
@@ -1092,17 +1000,11 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		return this.buildBeginStreaming(programs, customTextureImages, customTextureFlags, ShaderPacks::uploadPng);
 	}
 
-	/**
-	 * Initializes shared GL objects for pipelined streaming compilation (called as soon as
-	 * {@link PackPrograms#directivesReady()} becomes true); programs are then submitted immediately
-	 * via {@link #submitBuiltEntry(PackPrograms.BuiltEntry)} as each finishes translating.
-	 */
 	public boolean buildBeginStreaming(final PackPrograms programs, final Map<String, byte[]> customTextureImages,
 		final Map<String, Integer> customTextureFlags, final ImageDecoder decoder) {
 		return this.initSharedResources(programs, customTextureImages, customTextureFlags, decoder);
 	}
 
-	/** Immediately submits a newly translated world/shadow/post program to ANGLE for parallel compile+link. */
 	public void submitBuiltEntry(final PackPrograms.BuiltEntry entry) {
 		if (entry == null || entry.program == null) {
 			return;
@@ -1124,7 +1026,7 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 				this.submitTerrainGroup(g);
 			} else if (entry.worldRole.equals("gbuffers_entities")
 				|| (this.buildPrograms != null && g.source == this.buildPrograms.entities)) {
-				// Pre-link ONLY the 1 primary entity layout; secondary layouts & translucent entities link lazily
+				// Pre-link only the primary entity layout; secondary layouts link lazily on demand
 				g.submitted = true;
 				this.submitPrimaryEntityLayout(g);
 			}
@@ -1146,7 +1048,7 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		CachedPassSource cached = this.cachedPassSources == null ? null
 			: this.cachedPassSources.get("P:" + p.postOrderIndex + ":" + p.name);
 		if (cached != null && cached.vertex != null && cached.fragment != null) {
-			return this.startCachedPass(p.name, cached, p.drawBuffers, p.outputs, p.outputTypes, p);
+			return this.startCachedPass(p.name, cached, p.drawBuffers, p);
 		}
 		return this.startPass(p.name, p.vertex, p.fragment, p.drawBuffers, p.outputs, p.outputTypes, p);
 	}
@@ -1157,7 +1059,7 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 			: this.cachedPassSources.get("W:" + g.source.name);
 		Pending pd;
 		if (cached != null && cached.vertex != null && cached.fragment != null && cached.marksScene == g.marksScene) {
-			pd = this.startCachedPass(g.source.name, cached, db, g.source.outputs, g.source.outputTypes, g.source);
+			pd = this.startCachedPass(g.source.name, cached, db, g.source);
 		} else {
 			boolean applyAlpha = g.isShadow || !g.source.name.equals("gbuffers_water") || g.source.alphaTest != null;
 			this.alphaTestNext = applyAlpha;
@@ -1170,7 +1072,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 			pd.marksScene = g.marksScene;
 			g.pendingTerrain = pd;
 			if (this.wantsDepthPrepass(g)) {
-				// Compiled alongside the program itself (KHR_parallel_shader_compile)
 				g.pendingDepthOnly = this.startDepthOnlyVariant(g, pd);
 			}
 		} else {
@@ -1194,12 +1095,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		}
 	}
 
-	/**
-	 * Ensures the single primary {@code gbuffers_entities} layout ({@code [0, 1, 2, 4, 5]}) is
-	 * submitted for parallel linking before Frame 1. Other world programs (skybasic, skytextured,
-	 * weather, block, entities_translucent, particles) and secondary layouts link lazily on demand
-	 * only if actually drawn.
-	 */
 	public void submitRemainingPrelinkLayouts() {
 		if (!this.buildTerrainValid) {
 			return;
@@ -1216,7 +1111,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		this.buildPrograms = programs;
 		this.maxDrawBuffers = Math.min(8, Math.max(4, GlApi.glGetInteger(34852))); // GL_MAX_DRAW_BUFFERS
 		maxTexUnits = Math.min(32, Math.max(16, GlApi.glGetInteger(34930))); // GL_MAX_TEXTURE_IMAGE_UNITS
-		// Probe OES_draw_buffers_indexed safely once so we never crash when absent
 		try {
 			GlApi.glDisablei(BLEND, 1);
 			this.hasIndexedBlend = true;
@@ -1316,16 +1210,12 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		return true;
 	}
 
-	/**
-	 * Sets up shared GL objects and queues compilation steps (one program/variant per frame).
-	 */
 	public boolean buildBegin(final PackPrograms programs, final Map<String, byte[]> customTextureImages,
 		final Map<String, Integer> customTextureFlags, final ImageDecoder decoder) {
 		if (!this.initSharedResources(programs, customTextureImages, customTextureFlags, decoder)) {
 			return false;
 		}
 
-		// Register world/shadow programs deduplicated by PackPrograms.Program identity
 		if (this.buildTerrainValid) {
 			this.registerWorldProgram("gbuffers_terrain", programs.terrain, true, false);
 			this.registerWorldProgram("gbuffers_terrain_solid", programs.worldProgram("gbuffers_terrain_solid"), true, false);
@@ -1351,7 +1241,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 			}
 		}
 
-		// Queue terrain & shadow world program compiles + all Frame-1 entity/sky/block/particle layouts
 		for (WorldProgramGroup g : this.buildWorldGroups) {
 			if (g.terrainLayout) {
 				this.buildSteps.add(() -> {
@@ -1385,7 +1274,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 			}
 		}
 
-		// Queue full-screen passes (prepare*, deferred*, composite*, final)
 		for (PackPrograms.Program p : programs.programs) {
 			this.buildSteps.add(() -> {
 				if (!p.errors.isEmpty()) {
@@ -1448,11 +1336,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		return prog.drawBuffers;
 	}
 
-	/**
-	 * Collects ONLY the single primary {@code gbuffers_entities} vertex layout ({@code [0, 1, 2, 4, 5]})
-	 * for pre-linking during pack load; skybasic, skytextured, weather, block, entities_translucent,
-	 * particles, and secondary layouts link lazily on demand only if drawn.
-	 */
 	private Map<WorldProgramGroup, Map<String, int[]>> collectPrelinkLayouts() {
 		Map<WorldProgramGroup, Map<String, int[]>> out = new IdentityHashMap<>();
 		WorldProgramGroup entitiesGroup = this.worldGroupsByName.get("gbuffers_entities");
@@ -1472,7 +1355,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 				return pipelineLayout(f.backendRenderPipeline(), f);
 			}
 		} catch (RuntimeException ignored) {
-			// fallback
 		}
 		return new int[] {0, 1, 2, 4, 5};
 	}
@@ -1490,9 +1372,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		return null;
 	}
 
-	/**
-	 * Maps a vanilla RenderPipeline to an Iris world program name, or null if not a supported world pipeline.
-	 */
 	private static String classifyWorldPipelineProgram(final com.mojang.renderpearl.api.pipeline.RenderPipeline rp) {
 		net.minecraft.resources.Identifier vs = rp.getShaders().get(com.mojang.renderpearl.api.pipeline.ShaderType.VERTEX);
 		if (vs == null) {
@@ -1579,14 +1458,10 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		return 0.1F;
 	}
 
-	/**
-	 * Collects finished program links and initializes shadow targets + 1x1 warmup queue.
-	 */
 	public boolean buildFinish() {
 		PackPrograms programs = this.buildPrograms;
 		this.buildPrograms = null;
 
-		// Finish all world/shadow program groups
 		for (WorldProgramGroup g : this.buildWorldGroups) {
 			if (g.pendingTerrain != null) {
 				Pending pd = g.pendingTerrain;
@@ -1652,7 +1527,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 				+ " given gradients taken before the branch, " + this.hoistKept + " left as written");
 		}
 
-		// Finish full-screen passes in exact Iris order (prepare* -> deferred* -> composite* -> final)
 		this.pendingPasses.sort((a, b) -> Integer.compare(a.postOrderIndex, b.postOrderIndex));
 		int built = 0;
 		for (Pending pd : this.pendingPasses) {
@@ -1676,13 +1550,11 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		}
 		this.pendingPasses.clear();
 
-		// Set up shadow FBO (and optional shadowcolor textures if used)
 		if (this.shadowPass != null) {
 			this.setupShadowFramebuffer();
 		}
 
-		// Translucent read-write conflict detection (WebGL forbids sampling an attached render target).
-		// Scan both linked variants and lazy unlinked translucent world programs so sharedAlt stays safe.
+		// WebGL forbids sampling an attached render target; scan linked and lazy translucent passes so sharedAlt stays safe
 		Pass translucent = this.waterPass != null ? this.waterPass : this.terrainPass;
 		if (translucent != null) {
 			this.recordTranslucentReadWrite(translucent);
@@ -1706,7 +1578,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 			this.blitFbo = GlApi.glGenFramebuffers();
 		}
 
-		// Compute pack-wide mask of colortex targets actually sampled with mip > 0 by at least one pass
 		int mipMask = 0;
 		for (Pass p : this.passes) {
 			mipMask |= p.mipmapMask;
@@ -1726,13 +1597,12 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		}
 		this.anyPassMipmapMask = mipMask;
 
-		// Finalize target directives (mipmap, nearest, clear, clearColor, blendedWrite)
 		boolean float32Ok = GlApi.hasFloatBlend() && GlApi.hasFloatLinear();
 		for (int i = 0; i < ShaderPack.MAX_COLOR_TARGETS; i++) {
 			Target t = this.targets[i];
 			if (t != null) {
 				boolean targetWantsMip = this.directives.mipmap[i] && (this.anyPassMipmapMask & (1 << i)) != 0;
-				// If target mipmap state changed after early target creation (pipelined load) and changed 32F promotion, refresh Target before allocation
+				// Refresh Target format before allocation if mipmap usage changed 32F promotion eligibility
 				if (t.main == 0) {
 					Format wantFmt = format(this.directives.formats[i], this.floatTargets, float32Ok, targetWantsMip);
 					if (wantFmt.internal != t.format.internal) {
@@ -1751,7 +1621,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 				}
 			}
 		}
-		// Mark targets written with custom blend so clear batches know if alt needs clearing too
 		for (Pass p : this.passes) {
 			if (p.hasCustomBlend && p.drawBuffers != null) {
 				for (int idx : p.drawBuffers) {
@@ -1761,7 +1630,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 				}
 			}
 		}
-		// Which targets need a ping-pong pair: full-screen passes write the side they do not read
 		this.fullScreenWritten = new boolean[ShaderPack.MAX_COLOR_TARGETS];
 		for (Pass p : this.passes) {
 			if (p.drawBuffers != null) {
@@ -1786,7 +1654,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		return ok;
 	}
 
-	/** Collects every uniform name referenced by linked passes and dynamic pass-enable expressions. */
 	public Set<String> collectActiveUniformNames() {
 		Set<String> names = new HashSet<>();
 		this.collectPassUniforms(this.prep, names);
@@ -1887,7 +1754,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		GlStateManager._glBindFramebuffer(FRAMEBUFFER, this.shadowFbo);
 		GlApi.glFramebufferTexture2D(FRAMEBUFFER, DEPTH_ATTACHMENT, TEXTURE_2D, this.shadowTex, 0);
 
-		// Allocate shadowcolor targets ONLY when written by shadow pass AND sampled/configured by the pack
 		boolean anyShadowColor = false;
 		int[] sdb = this.shadowPass.drawBuffers;
 		if (sdb != null && sdb.length > 0) {
@@ -1949,12 +1815,10 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		}
 	}
 
-	// ---- staggered 4x4 exact-format PSO warmup ----
-
 	@JSBody(script = "try { var c = document.getElementById('game_frame'); var gl = c && c.getContext('webgl2'); return gl ? gl.getError() : 0; } catch (e) { return 0; }")
 	private static native int rawGlGetError();
 
-	/** Drains pending WebGL2 errors (used ONLY inside warmup, never in the hot render loop). Returns first non-zero error or 0. */
+	// Warmup-only: drains WebGL2 errors without touching the hot render loop
 	private static int drainWarmupGlErrors() {
 		int first = 0;
 		for (int i = 0; i < 8; i++) {
@@ -1969,15 +1833,15 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		return first;
 	}
 
-	/** Exact DefaultVertexFormat.BLOCK layout (stride 28): Pos(3f), Color(4ub norm), UV0(2f), UV2(2s int); locs 4..7 disabled. */
+	// Exact DefaultVertexFormat.BLOCK layout (stride 28): Pos(3f), Color(4ub norm), UV0(2f), UV2(2s int); locs 4..7 disabled
 	private int createWarmupTerrainVao() {
 		ByteBuffer buf = ByteBuffer.allocate(3 * 28).order(ByteOrder.LITTLE_ENDIAN);
 		float[][] pos = {{-1.0F, -1.0F, 0.0F}, {3.0F, -1.0F, 0.0F}, {-1.0F, 3.0F, 0.0F}};
 		for (int i = 0; i < 3; i++) {
-			buf.putFloat(pos[i][0]).putFloat(pos[i][1]).putFloat(pos[i][2]); // 0..11: RGB32_FLOAT
-			buf.put((byte) 255).put((byte) 255).put((byte) 255).put((byte) 255); // 12..15: RGBA8_UNORM
-			buf.putFloat(0.5F).putFloat(0.5F); // 16..23: RG32_FLOAT
-			buf.putShort((short) 240).putShort((short) 240); // 24..27: RG16_SINT
+			buf.putFloat(pos[i][0]).putFloat(pos[i][1]).putFloat(pos[i][2]);
+			buf.put((byte) 255).put((byte) 255).put((byte) 255).put((byte) 255);
+			buf.putFloat(0.5F).putFloat(0.5F);
+			buf.putShort((short) 240).putShort((short) 240);
 		}
 		buf.flip();
 		this.warmupWorldVbo = GlApi.glGenBuffers();
@@ -1999,17 +1863,17 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		return v;
 	}
 
-	/** Exact DefaultVertexFormat.ENTITY layout (stride 36): Pos(3f), Color(4ub norm), UV0(2f), UV1(2s int), UV2(2s int), Normal(4b norm). */
+	// Exact DefaultVertexFormat.ENTITY layout (stride 36): Pos(3f), Color(4ub norm), UV0(2f), UV1(2s int), UV2(2s int), Normal(4b norm)
 	private int createWarmupEntityVao() {
 		ByteBuffer buf = ByteBuffer.allocate(3 * 36).order(ByteOrder.LITTLE_ENDIAN);
 		float[][] pos = {{-1.0F, -1.0F, 0.0F}, {3.0F, -1.0F, 0.0F}, {-1.0F, 3.0F, 0.0F}};
 		for (int i = 0; i < 3; i++) {
-			buf.putFloat(pos[i][0]).putFloat(pos[i][1]).putFloat(pos[i][2]); // 0..11: RGB32_FLOAT
-			buf.put((byte) 255).put((byte) 255).put((byte) 255).put((byte) 255); // 12..15: RGBA8_UNORM
-			buf.putFloat(0.5F).putFloat(0.5F); // 16..23: RG32_FLOAT
-			buf.putShort((short) 0).putShort((short) 10); // 24..27: UV1 RG16_SINT
-			buf.putShort((short) 240).putShort((short) 240); // 28..31: UV2 RG16_SINT
-			buf.put((byte) 0).put((byte) 127).put((byte) 0).put((byte) 0); // 32..35: Normal RGBA8_SNORM
+			buf.putFloat(pos[i][0]).putFloat(pos[i][1]).putFloat(pos[i][2]);
+			buf.put((byte) 255).put((byte) 255).put((byte) 255).put((byte) 255);
+			buf.putFloat(0.5F).putFloat(0.5F);
+			buf.putShort((short) 0).putShort((short) 10);
+			buf.putShort((short) 240).putShort((short) 240);
+			buf.put((byte) 0).put((byte) 127).put((byte) 0).put((byte) 0);
 		}
 		buf.flip();
 		this.warmupEntityVbo = GlApi.glGenBuffers();
@@ -2187,7 +2051,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		}
 		this.warmupFbo = GlApi.glGenFramebuffers();
 
-		// Terrain/shadow UBO: iris_Globals + iris_ChunkSection with zero camera/chunk offset, visibility=1.0, screenSize=(4,4)
 		ByteBuffer terrainUbo = ByteBuffer.allocate(4096).order(ByteOrder.LITTLE_ENDIAN);
 		terrainUbo.putFloat(12, 1.0F); // iris_ChunkVisibility / iris_GlintAlpha
 		terrainUbo.putFloat(32, (float) WARMUP_SIZE); // iris_ScreenSize.x
@@ -2196,7 +2059,7 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		GlApi.glBindBuffer(UNIFORM_BUFFER, this.warmupUbo);
 		GlApi.glBufferData(UNIFORM_BUFFER, terrainUbo, STATIC_DRAW);
 
-		// Entity UBO: iris_DynamicTransforms with identity ModelViewMat & TextureMat and white ColorModulator
+		// Identity ModelViewMat + TextureMat, white ColorModulator
 		ByteBuffer entityUbo = ByteBuffer.allocate(4096).order(ByteOrder.LITTLE_ENDIAN);
 		entityUbo.putFloat(0, 1.0F).putFloat(20, 1.0F).putFloat(40, 1.0F).putFloat(60, 1.0F);
 		entityUbo.putFloat(64, 1.0F).putFloat(84, 1.0F).putFloat(104, 1.0F).putFloat(124, 1.0F);
@@ -2206,7 +2069,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		GlApi.glBufferData(UNIFORM_BUFFER, entityUbo, STATIC_DRAW);
 		GlApi.glBindBuffer(UNIFORM_BUFFER, 0);
 
-		// Exact DefaultVertexFormat.BLOCK and ENTITY VAOs matching real Frame-1 ANGLE D3D11 InputLayouts
 		this.warmupTerrainVao = this.createWarmupTerrainVao();
 		this.warmupEntityVao = this.createWarmupEntityVao();
 		this.warmupFloatVao = this.createWarmupFallbackFloatVao();
@@ -2217,13 +2079,13 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		this.warmupShadowDepthTex = depthTexture(WARMUP_SIZE, WARMUP_SIZE);
 		this.clearDepth(this.warmupShadowDepthTex);
 
-		// Upfront read-only dummy textures (never attached to warmupFbo -> zero feedback loops, never clobbering unit 0 mid-draw)
+		// Separate read-only dummy textures prevent FBO feedback loops
 		this.warmupRgbaReadTex = this.warmupReadTexture(32856, RGBA, UNSIGNED_BYTE, false);
 		this.warmupFloatReadTex = this.floatTargets ? this.warmupReadTexture(34842, RGBA, HALF_FLOAT, true) : 0;
 		this.warmupIntTex = int4x4Texture(36226, RGBA_INTEGER, INT);
 		this.warmupUintTex = int4x4Texture(36208, RGBA_INTEGER, UNSIGNED_INT);
 
-		// One-time completeness probe per distinct Target.Format using EXACT real colortex[i] internal formats at 4x4
+		// Probe FBO completeness once per distinct internal format
 		Arrays.fill(this.warmupColorOk, false);
 		Map<Integer, Boolean> formatCompleteness = new HashMap<>();
 		GlStateManager._glBindFramebuffer(FRAMEBUFFER, this.warmupFbo);
@@ -2246,7 +2108,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 			}
 		}
 		GlApi.glFramebufferTexture2D(FRAMEBUFFER, COLOR_ATTACHMENT0, TEXTURE_2D, 0, 0);
-		// Allocate 4x4 warmup shadowcolor textures matching real shadow FBO MRT formats
 		for (int i = 0; i < this.shadowColorFmts.length; i++) {
 			Format sf = this.shadowColorFmts[i];
 			if (sf != null && this.shadowColorTex[i] != 0) {
@@ -2259,22 +2120,25 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		drainWarmupGlErrors();
 	}
 
-	/** Number of warmup passes completed on the GPU so far. */
 	public int warmupDone() {
 		return this.warmupFence != 0 ? Math.max(0, this.warmupIndex - 1) : this.warmupIndex;
 	}
 
-	/** Total number of compiled passes queued for 4x4 exact-format PSO warmup. */
 	public int warmupTotal() {
 		return this.warmupQueue.size();
 	}
 
-	/**
-	 * Issues ONE 4x4 dummy draw into the pass's exact real MRT internal formats, vertex InputLayout,
-	 * shadow compare sampler state, and depth/blend state, pacing completion with a non-blocking WebGL2
-	 * fence ({@code clientWaitSync} with timeout 0) so D3D11/ANGLE compiles each PSO incrementally
-	 * without freezing the page thread or stalling Frame 1.
-	 */
+	private void finishWarmup() {
+		int total = this.warmupQueue.size();
+		long elapsed = System.currentTimeMillis() - this.warmupStartMs;
+		this.cleanupWarmup();
+		if (total > 0) {
+			System.out.println("[shaderpack] warmup done: " + total + " passes in " + elapsed
+				+ "ms (timeouts=" + this.warmupTimeouts + ", errors=" + this.warmupErrors + ")");
+		}
+	}
+
+	/** Issues one 4x4 PSO warmup draw paced by a non-blocking fence so ANGLE compiles incrementally. */
 	public boolean warmupStep() {
 		if (this.warmupFence != 0) {
 			boolean signaled = GlApi.glPollFence(this.warmupFence);
@@ -2302,13 +2166,7 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 			this.warmupPendingPassName = null;
 		}
 		if (this.warmupIndex >= this.warmupQueue.size()) {
-			int total = this.warmupQueue.size();
-			long elapsed = System.currentTimeMillis() - this.warmupStartMs;
-			this.cleanupWarmup();
-			if (total > 0) {
-				System.out.println("[shaderpack] warmup done: " + total + " passes in " + elapsed
-					+ "ms (timeouts=" + this.warmupTimeouts + ", errors=" + this.warmupErrors + ")");
-			}
+			this.finishWarmup();
 			return false;
 		}
 		Pass p = this.warmupQueue.get(this.warmupIndex++);
@@ -2323,7 +2181,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 			GlStateManager._viewport(0, 0, WARMUP_SIZE, WARMUP_SIZE);
 
 			GlStateManager._glBindFramebuffer(FRAMEBUFFER, this.warmupFbo);
-			// Reset all attachments on warmupFbo
 			for (int i = 0; i < this.maxDrawBuffers; i++) {
 				GlApi.glFramebufferTexture2D(FRAMEBUFFER, COLOR_ATTACHMENT0 + i, TEXTURE_2D, 0, 0);
 			}
@@ -2467,7 +2324,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 						GlApi.glBindSampler(u, this.samplerLinear);
 					}
 				}
-				// Bind exact-type, non-attached read-only dummy textures + compare-mode shadow samplers
 				for (int[] smp : p.samplers) {
 					int unit = smp[0];
 					if (unit < 0 || smp[1] == K_NONE) {
@@ -2524,7 +2380,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 					GlStateManager._glBindVertexArray(worldVao);
 					boolean patchedIntSlot = false;
 					if (p.uv2iLoc == 3) {
-						// Constant generic attributes matching useWorldProgram() for DefaultVertexFormat.BLOCK
 						GlApi.glVertexAttrib4f(4, 0.0F, 1.0F, 0.0F, 0.0F);
 						GlApi.glVertexAttrib4f(5, 0.0F, 0.0F, 0.0F, 1.0F);
 						GlApi.glVertexAttrib4f(6, 0.0F, 0.0F, 0.0F, 1.0F);
@@ -2586,13 +2441,7 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 			}
 		}
 		if (this.warmupIndex >= this.warmupQueue.size()) {
-			int total = this.warmupQueue.size();
-			long elapsed = System.currentTimeMillis() - this.warmupStartMs;
-			this.cleanupWarmup();
-			if (total > 0) {
-				System.out.println("[shaderpack] warmup done: " + total + " passes in " + elapsed
-					+ "ms (timeouts=" + this.warmupTimeouts + ", errors=" + this.warmupErrors + ")");
-			}
+			this.finishWarmup();
 			return false;
 		}
 		return true;
@@ -2756,7 +2605,7 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		forceBind(tex);
 	}
 
-	/** Deletes a texture and invalidates GlStateManager's cache so recycled GL IDs never hit stale entries. */
+	// Invalidate GlStateManager's cache so recycled GL IDs never hit stale entries
 	private static void deleteTexture(final int tex) {
 		if (tex != 0) {
 			GlApi.glDeleteTextures(tex);
@@ -2764,7 +2613,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		}
 	}
 
-	/** Deletes an FBO and invalidates GlStateManager's read/write FBO cache. */
 	private static void deleteFramebuffer(final int fbo) {
 		if (fbo != 0) {
 			GlApi.glDeleteFramebuffers(fbo);
@@ -2772,7 +2620,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		}
 	}
 
-	/** Bitmask of texture units touched since the last {@link #resyncGlState}. */
 	private static long touchedUnits;
 
 	private static void activeUnit(final int unit) {
@@ -2924,30 +2771,14 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		}
 	}
 
-	// ---- depth pre-pass for a pack's opaque terrain ----
-	//
-	// A fragment shader that can discard while depth writes are on is not depth-tested before it
-	// runs (measured on ANGLE's Direct3D 11 back end: Complementary's terrain program cost about
-	// twice the frame with its discards than without them), so every hidden layer of terrain and
-	// leaves pays for the pack's whole shader. With the pre-pass, opaque terrain is drawn twice:
-	// first depth only, by a variant of the pack's program whose outputs are zeroed at the end of
-	// main (the compiler then drops everything that does not decide a discard), then by the pack's
-	// own program with the depth test at EQUAL and depth writes off, which shades each visible
-	// pixel once. The vertex shader is the same text in both, so both produce the same depth.
-	// Measured with Complementary Reimagined r5.9.3 at 1646x872: 27.5 ms a frame without, 20 ms with.
-
+	// Fragment shaders with discard + depth write disable early-Z on ANGLE D3D11; zeroing outputs in
+	// a depth-only variant lets the driver DCE shading, then the main pass shades visible pixels at EQUAL.
 	/** {@code ?packprepass=0} turns the pre-pass off. */
 	public static boolean depthPrepass = true;
-	/**
-	 * A terrain fragment shader shorter than this (translated source, characters) is drawn
-	 * without the pre-pass: for a cheap shader the second set of draw calls costs more than the
-	 * shading it saves. {@code ?packprepassmin=N}.
-	 */
+	/** {@code ?packprepassmin=N}: skip pre-pass for terrain fragment shaders shorter than this. */
 	public static int prepassMinChars = 40000;
 
-	/** Between {@link #beginDepthPrepass} and {@link #endDepthPrepass}. */
 	private boolean prepassMode;
-	/** The pre-pass of this frame's opaque terrain is drawn; the terrain itself follows. */
 	private boolean prepassDone;
 	private boolean prepassLogged;
 
@@ -2992,6 +2823,28 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		}
 	}
 
+	private Pending createPending(final String name, final int program, final int[] drawBuffers,
+		final PackPrograms.Program source, final boolean hasCustomAlphaTest, final boolean entity) {
+		Pending pd = new Pending();
+		pd.name = name;
+		pd.program = program;
+		pd.vsShader = this.lastVsShader;
+		pd.fsShader = this.lastFsShader;
+		if (entity) {
+			pd.linkingEntity = true;
+			pd.entityLocations = this.entityLocations != null ? this.entityLocations.clone() : null;
+		}
+		pd.drawBuffers = drawBuffers;
+		pd.source = source;
+		pd.vertexSource = this.lastVertexSource;
+		pd.fragmentSource = this.lastFragmentSource;
+		pd.hasCustomAlphaTest = hasCustomAlphaTest;
+		pd.unboundColorLoc = this.lastUnboundColorLoc;
+		pd.unboundNormalLoc = this.lastUnboundNormalLoc;
+		pd.uv2iLoc = this.lastUv2iLoc;
+		return pd;
+	}
+
 	private Pending startDepthOnlyVariant(final WorldProgramGroup g, final Pending mainPd) {
 		CachedPassSource cached = this.cachedPassSources == null ? null
 			: this.cachedPassSources.get("D:" + g.source.name);
@@ -3001,8 +2854,7 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 			depthVert = cached.vertex;
 			depthFrag = cached.fragment;
 		} else {
-			// Reuse mainPd's already hoisted/alpha-tested/fixed-point fragment source directly instead of
-			// re-running GlslDerivativeHoist + alphaTest + emulateFixedPoint on the large terrain shader.
+			// Reuse mainPd's already-hoisted/alpha-tested/fixed-point fragment source directly
 			depthVert = mainPd.vertexSource;
 			depthFrag = depthOnlyFragment(mainPd.fragmentSource);
 		}
@@ -3010,24 +2862,10 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		if (program == 0) {
 			return null;
 		}
-		Pending pd = new Pending();
-		pd.name = mainPd.name;
-		pd.program = program;
-		pd.vsShader = this.lastVsShader;
-		pd.fsShader = this.lastFsShader;
-		pd.drawBuffers = mainPd.drawBuffers;
-		pd.outputs = mainPd.outputs;
-		pd.outputTypes = mainPd.outputTypes;
-		pd.source = mainPd.source;
-		pd.vertexSource = this.lastVertexSource;
-		pd.fragmentSource = this.lastFragmentSource;
+		Pending pd = this.createPending(mainPd.name, program, mainPd.drawBuffers, mainPd.source, mainPd.hasCustomAlphaTest, false);
 		pd.isWorldPass = true;
 		pd.marksScene = g.marksScene;
-		pd.hasCustomAlphaTest = mainPd.hasCustomAlphaTest;
 		pd.isDepthOnly = true;
-		pd.unboundColorLoc = this.lastUnboundColorLoc;
-		pd.unboundNormalLoc = this.lastUnboundNormalLoc;
-		pd.uv2iLoc = this.lastUv2iLoc;
 		return pd;
 	}
 
@@ -3047,11 +2885,7 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		}
 	}
 
-	/**
-	 * Finishes the depth-only variant of {@code main}. When {@code main} only compiled after its
-	 * sources were fixed up, the variant is rebuilt from the fixed sources instead of going
-	 * through the same fix-up rounds again.
-	 */
+	// If main only compiled after GlslFixer repairs, rebuild the depth-only variant from those fixed sources
 	private Pass finishDepthOnlyVariant(final Pending pd, final Pass main, final boolean mainFixed) {
 		if (pd == null) {
 			return null;
@@ -3074,24 +2908,10 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 			if (program == 0) {
 				return null;
 			}
-			use = new Pending();
-			use.name = pd.name;
-			use.program = program;
-			use.vsShader = this.lastVsShader;
-			use.fsShader = this.lastFsShader;
-			use.drawBuffers = pd.drawBuffers;
-			use.outputs = pd.outputs;
-			use.outputTypes = pd.outputTypes;
-			use.source = pd.source;
-			use.vertexSource = this.lastVertexSource;
-			use.fragmentSource = this.lastFragmentSource;
+			use = this.createPending(pd.name, program, pd.drawBuffers, pd.source, pd.hasCustomAlphaTest, false);
 			use.isWorldPass = pd.isWorldPass;
 			use.marksScene = pd.marksScene;
-			use.hasCustomAlphaTest = pd.hasCustomAlphaTest;
 			use.isDepthOnly = true;
-			use.unboundColorLoc = this.lastUnboundColorLoc;
-			use.unboundNormalLoc = this.lastUnboundNormalLoc;
-			use.uv2iLoc = this.lastUv2iLoc;
 		}
 		Pass p = this.finishPass(use);
 		if (p == null) {
@@ -3100,33 +2920,15 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		return p;
 	}
 
-	/** Fast path for cache hits: submits already-hoisted/repaired GLSL ES 3.00 straight to ANGLE. */
 	private Pending startCachedPass(final String name, final CachedPassSource cached, final int[] drawBuffers,
-		final Map<Integer, String> outputs, final Map<Integer, String> outputTypes, final PackPrograms.Program source) {
+		final PackPrograms.Program source) {
 		this.alphaTestNext = false;
 		this.alphaTestDirectiveNext = null;
 		int program = this.startLink(cached.vertex, cached.fragment, name);
 		if (program == 0) {
 			return null;
 		}
-		Pending pd = new Pending();
-		pd.name = name;
-		pd.program = program;
-		pd.vsShader = this.lastVsShader;
-		pd.fsShader = this.lastFsShader;
-		pd.linkingEntity = this.linkingEntity;
-		pd.entityLocations = this.linkingEntity && this.entityLocations != null ? this.entityLocations.clone() : null;
-		pd.drawBuffers = drawBuffers;
-		pd.outputs = outputs;
-		pd.outputTypes = outputTypes;
-		pd.source = source;
-		pd.vertexSource = this.lastVertexSource;
-		pd.fragmentSource = this.lastFragmentSource;
-		pd.hasCustomAlphaTest = cached.hasCustomAlphaTest;
-		pd.unboundColorLoc = this.lastUnboundColorLoc;
-		pd.unboundNormalLoc = this.lastUnboundNormalLoc;
-		pd.uv2iLoc = this.lastUv2iLoc;
-		return pd;
+		return this.createPending(name, program, drawBuffers, source, cached.hasCustomAlphaTest, this.linkingEntity);
 	}
 
 	private Pending startPass(final String name, final String vs, final String fs, final int[] drawBuffers,
@@ -3160,30 +2962,9 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		if (program == 0) {
 			return null;
 		}
-		Pending pd = new Pending();
-		pd.name = name;
-		pd.program = program;
-		pd.vsShader = this.lastVsShader;
-		pd.fsShader = this.lastFsShader;
-		pd.linkingEntity = this.linkingEntity;
-		pd.entityLocations = this.linkingEntity && this.entityLocations != null ? this.entityLocations.clone() : null;
-		pd.drawBuffers = drawBuffers;
-		pd.outputs = outputs;
-		pd.outputTypes = outputTypes;
-		pd.source = source;
-		pd.vertexSource = this.lastVertexSource;
-		pd.fragmentSource = this.lastFragmentSource;
-		pd.hasCustomAlphaTest = customAlpha;
-		pd.unboundColorLoc = this.lastUnboundColorLoc;
-		pd.unboundNormalLoc = this.lastUnboundNormalLoc;
-		pd.uv2iLoc = this.lastUv2iLoc;
-		return pd;
+		return this.createPending(name, program, drawBuffers, source, customAlpha, this.linkingEntity);
 	}
 
-	/**
-	 * Repairs the shaders of a program whose first link failed and starts linking the repaired pair; does not
-	 * wait for the link. On success pd.program is the new program, on failure false (and the log says why).
-	 */
 	private boolean startRepair(final Pending pd, int vs, int fs, final boolean vsOk, final boolean fsOk) {
 		String name = pd.name;
 		int program = pd.program;
@@ -3238,12 +3019,7 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 	private List<Pending> repairList;
 	private int repairIndex;
 
-	/**
-	 * {@code ?packpar=1}: once every first link is done, repairs the failed ones a few at a time (about 6 ms of
-	 * work per call) and starts each new link at once, so the driver builds them in parallel while the frame
-	 * loop keeps drawing, instead of waiting for each one in turn inside {@link #buildFinish}.
-	 * Returns true while programs remain to be repaired.
-	 */
+	/** {@code ?packpar=1}: time-sliced (~6 ms) repair and re-link of failed programs; true while work remains. */
 	public boolean repairStep() {
 		if (this.repairList == null) {
 			this.repairList = this.pendings();
@@ -3362,7 +3138,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 
 		GlStateManager._glUseProgram(program);
 		boolean world = isWorldProgramName(name);
-		// Cache UBO block indices ONCE at link time and wire Web263SectionTable permanently
 		if (world) {
 			pass.globalsBlock = GlApi.glGetUniformBlockIndex(program, "iris_Globals");
 			pass.chunkSectionBlock = GlApi.glGetUniformBlockIndex(program, "iris_ChunkSection");
@@ -3417,12 +3192,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		return pass;
 	}
 
-	/**
-	 * Injects alpha testing into {@code main()}. Never called for non-vec4 outputs (vec3, ivec*, uvec*).
-	 * Honors {@code alphaTest.<prog>} directives ({@code off}, {@code ALWAYS}, {@code NEVER},
-	 * {@code GREATER/GEQUAL/LESS/LEQUAL/EQUAL/NOTEQUAL <ref>}) or defaults to dynamic
-	 * {@code iris_AlphaTestRef} (0.0 disables discard for solid geometry, 0.1 for cutout).
-	 */
 	private static String alphaTest(final String fs, final String out0, final String directive) {
 		Matcher m = MAIN_DECL.matcher(fs);
 		if (!m.find()) {
@@ -3456,7 +3225,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 						return fs.substring(0, m.start()) + "void iris_alphaMain()" + fs.substring(m.end())
 							+ "\nvoid main() { iris_alphaMain(); if (" + out0 + ".a " + op + " " + ref + ") { discard; } }\n";
 					} catch (NumberFormatException ignored) {
-						// fall through to default dynamic alpha test
 					}
 				}
 			}
@@ -3475,8 +3243,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 			+ "\nlayout(location = " + marker + ") out vec4 iris_SceneMarker;\n"
 			+ "void main() { iris_markMain(); iris_SceneMarker = vec4(0.0); }\n";
 	}
-
-	// ---- blend directive parsing & application ----
 
 	private static void parseBlendDirectives(final Pass pass, final String globalBlend, final Map<Integer, String> bufferBlends) {
 		if (globalBlend != null && !globalBlend.trim().isEmpty()) {
@@ -3571,7 +3337,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		int[] db = p.drawBuffers;
 		int len = db == null ? 0 : Math.min(db.length, this.maxDrawBuffers);
 		if (!this.hasIndexedBlend) {
-			// Single global blend state: honor slot 0 buffer override if present, else globalBlend
 			int[] f = p.globalBlend;
 			boolean off = p.blendOff;
 			if (p.perBufferBlend != null && len > 0 && db[0] >= 0) {
@@ -3588,7 +3353,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 			}
 			return;
 		}
-		// Indexed per-draw-buffer blend via OES_draw_buffers_indexed
 		for (int i = 0; i < len; i++) {
 			int colIdx = db[i];
 			if (colIdx < 0 || colIdx >= ShaderPack.MAX_COLOR_TARGETS) {
@@ -3612,10 +3376,7 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		}
 	}
 
-	/**
-	 * Extracts SPIR-V attribute locations for {Position, Color, UV0, UV2, Normal} from a pipeline's
-	 * {@link com.mojang.renderpearl.api.vertex.VertexFormat} and {@code web263Offsets}.
-	 */
+	// SPIR-V attribute locations for {Position, Color, UV0, UV2, Normal}
 	private static int[] pipelineLayout(final Object backend, final com.mojang.renderpearl.frontend.FrontendRenderPipeline frontend) {
 		int[] out = {-1, -1, -1, -1, -1};
 		if (!(backend instanceof com.mojang.renderpearl.backend.opengl.GlRenderPipeline gl)) {
@@ -3655,8 +3416,7 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 				: this.cachedPassSources.get("E:" + group.source.name + ":" + Arrays.toString(layout));
 			Pending pd;
 			if (cached != null && cached.vertex != null && cached.fragment != null && cached.marksScene == group.marksScene) {
-				pd = this.startCachedPass(group.source.name, cached,
-					group.source.drawBuffers, group.source.outputs, group.source.outputTypes, group.source);
+				pd = this.startCachedPass(group.source.name, cached, group.source.drawBuffers, group.source);
 			} else {
 				this.alphaTestNext = true;
 				this.alphaTestDirectiveNext = group.source.alphaTest;
@@ -3673,7 +3433,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		}
 	}
 
-	/** Lazily links a layout variant in the background if not already pre-linked during loading. */
 	private Pass entityVariant(final WorldProgramGroup group, final int[] layout, final String key) {
 		Pass p = group.variants.get(key);
 		if (p != null || group.variants.containsKey(key)) {
@@ -3708,7 +3467,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 			|| type == 36293 || (type >= 36298 && type <= 36311);
 	}
 
-	/** Custom-texture stage namespace (keeps final and shadow isolated, with fallback lookup in samplerBinding). */
 	private static String stageOf(final String pass) {
 		if (pass.equals("final")) {
 			return "final";
@@ -3743,7 +3501,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		if (name.equals("iris_BlockIdTable")) {
 			return new int[] {K_CUSTOM, this.blockIdTex};
 		}
-		// Stage-isolated custom texture lookup with Iris fallbacks (final -> composite, shadow -> gbuffers)
 		Integer custom = this.customBySampler.get(stage + ":" + name);
 		if (custom == null && stage.equals("final")) {
 			custom = this.customBySampler.get("composite:" + name);
@@ -3809,7 +3566,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 			}
 			t.needsAlt = this.needsAlt(index);
 			this.targets[index] = t;
-			// If lazily requested after ensureSize() (e.g. lazy entity variant), allocate immediately
 			if (this.width > 0 && this.height > 0) {
 				int tw = this.width;
 				int th = this.height;
@@ -3828,12 +3584,11 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		return t;
 	}
 
-	/** Before the build finishes every target counts as written (a pair); after it, only real writers. */
+	// Before buildFinish every target counts as written (pair); after it, only real writers
 	private boolean needsAlt(final int index) {
 		return this.fullScreenWritten == null || this.fullScreenWritten[index] || this.translucentReadWrite.contains(index);
 	}
 
-	/** The alt side: its own texture, or with {@link #sharedAlt} the main one when no pass flips it. */
 	private static int altTexture(final Target t, final int w, final int h) {
 		return sharedAlt && !t.needsAlt ? t.main : colorTexture(t, w, h);
 	}
@@ -3845,8 +3600,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		}
 	}
 
-	// ---- resize, FBO caching, and single-bind MRT clearing ----
-
 	private void ensureSize(final int w, final int h) {
 		if (w == this.width && h == this.height) {
 			return;
@@ -3856,7 +3609,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		this.resizeGen++;
 		this.staleMips.clear();
 
-		// Tear down old MRT clear batches
 		for (ClearBatch batch : this.clearBatches) {
 			deleteFramebuffer(batch.fbo);
 			if (batch.altFbo != 0) {
@@ -3865,7 +3617,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		}
 		this.clearBatches.clear();
 
-		// Recreate depth textures
 		if (this.depthTex != 0) {
 			deleteTexture(this.depthTex);
 		}
@@ -3877,7 +3628,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 			this.depthTexOpaque = depthTexture(w, h);
 		}
 
-		// Recreate color targets honoring Directives.bufferSizes (size.buffer.*), clearing both main & alt once
 		Map<Long, List<Target>> clearGroups = new LinkedHashMap<>();
 		for (Target t : this.targets) {
 			if (t == null) {
@@ -3904,7 +3654,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 			}
 		}
 
-		// Build pre-validated MRT clear FBO batches (up to maxDrawBuffers targets per bind)
 		for (List<Target> group : clearGroups.values()) {
 			int n = group.size();
 			for (int off = 0; off < n; off += this.maxDrawBuffers) {
@@ -3921,7 +3670,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 			}
 		}
 
-		// Invalidate world FBO tracking; all Pass FBO caches auto-rebuild via fboGen != resizeGen
 		this.ourWorldFbos.clear();
 		this.worldPassByFbo.clear();
 		this.invalidateAllPassFbos();
@@ -3979,12 +3727,7 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		p.fboGen = -1;
 	}
 
-	/**
-	 * {@code __minecraftTune('packStorage', 0/1)}: targets are allocated as immutable storage with exactly
-	 * the levels they use (one, or the whole chain for a mipmapped target), instead of being defined
-	 * level 0 only with glTexImage2D. Applies to targets allocated after the switch (next resize or
-	 * pack load).
-	 */
+	/** {@code __minecraftTune('packStorage', 0/1)}: use immutable {@code glTexStorage2D} for target textures. */
 	public static boolean exactStorage = true;
 
 	private static int colorTexture(final Target t, final int w, final int h) {
@@ -4009,7 +3752,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		return tex;
 	}
 
-	/** Clears both main and alt sides of one target on resize (handles float, signed int, and uint formats). */
 	private void clearTargetBothOnResize(final Target t) {
 		GlStateManager._glBindFramebuffer(FRAMEBUFFER, this.clearFbo);
 		GlApi.glFramebufferTexture2D(FRAMEBUFFER, DEPTH_ATTACHMENT, TEXTURE_2D, 0, 0);
@@ -4033,7 +3775,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		}
 	}
 
-	/** Single-bind per-batch MRT clear of all {@code t.clear} targets' {@code main} sides. */
 	private void clearTargetsForFrame(final ShaderUniforms uniforms, final boolean includeSceneTarget) {
 		Target t0 = this.targets[0];
 		if (t0 != null && t0.clear && this.directives.clearColor[0] == null) {
@@ -4079,7 +3820,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		}
 	}
 
-	/** Marks only mipmapped targets actually modified by clears/world passes since the last flush. */
 	private void flushWorldWrittenMips() {
 		int mask = this.worldWrittenTargetsMask;
 		if (mask == 0) {
@@ -4099,8 +3839,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 			}
 		}
 	}
-
-	// ---- per frame ----
 
 	@Override
 	public void render(final GpuTexture mainColor, final GpuTexture mainDepth, final int w, final int h, final ShaderUniforms uniforms) {
@@ -4205,7 +3943,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 			this.runPass(p, mainColor, mainDepth, uniforms, w, h);
 		}
 		if (!finalRan) {
-			// Respect this.sceneTarget (not hardcoded 0) as fallback when final is absent
 			int show = debugShow >= 0 && debugShow < ShaderPack.MAX_COLOR_TARGETS && this.targets[debugShow] != null
 				? debugShow : this.sceneTarget;
 			this.copySource = show;
@@ -4226,10 +3963,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		this.prepareRanThisFrame = false;
 	}
 
-	/**
-	 * Runs clears and prepare* (unless already run in {@link #beginWorld}), copies vanilla scene +
-	 * standard depth into the scene target via {@code prep}, then runs {@code deferred*}.
-	 */
 	private void clearsAndDeferred(final int mainColor, final int mainDepth, final int w, final int h, final ShaderUniforms uniforms) {
 		if (!this.prepareRanThisFrame) {
 			this.clearTargetsForFrame(uniforms, this.hasPreparePasses);
@@ -4319,10 +4052,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		}
 	}
 
-	/**
-	 * Before the world is drawn: clears buffers and runs {@code prepare*} passes in Iris order so
-	 * shadow and world programs can sample post-prepare LUTs without being overwritten.
-	 */
 	public void beginWorld(final int mainColor, final int mainDepth, final int w, final int h, final ShaderUniforms uniforms) {
 		this.worldFrame = false;
 		this.worldRan = false;
@@ -4347,7 +4076,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 			this.clearTargetsForFrame(uniforms, this.directScene || this.hasPreparePasses);
 			Arrays.fill(this.flipped, false);
 
-			// Run prepare* passes BEFORE shadow/terrain/entities (Iris pipeline order)
 			if (this.hasPreparePasses) {
 				GlStateManager._glBindVertexArray(this.vao);
 				GlApi.glVertexAttrib4f(2, 1.0F, 1.0F, 1.0F, 1.0F);
@@ -4384,10 +4112,7 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		}
 	}
 
-	/**
-	 * Called right after the {@code "Main"} RenderPass closes, before {@code executeOutline} /
-	 * {@code executeSeeThrough}, restoring vanilla's FBO and stopping world interception.
-	 */
+	// Called after the "Main" RenderPass closes, before executeOutline / executeSeeThrough
 	public void endWorldPass() {
 		if (!this.worldFrame) {
 			return;
@@ -4462,10 +4187,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		return pipeline == this.translucentPipeline || (this.translucentMultiPipeline != null && pipeline == this.translucentMultiPipeline);
 	}
 
-	/**
-	 * True when the currently active world/shadow/prepass terrain program was compiled with
-	 * {@code Web263SectionTable} + {@code GL_ANGLE_multi_draw} and the GL backend supports multi-draw.
-	 */
 	public boolean isCurrentWorldProgramMultiDrawReady() {
 		if (!this.worldFrame || this.broken || !GlApi.terrainMultiDrawAvailable()) {
 			return false;
@@ -4522,7 +4243,7 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		if (this.isSolidTerrain(pipeline)) {
 			want = this.terrainSolidPass;
 			stage = ShaderUniforms.STAGE_TERRAIN_SOLID;
-			alphaRef = 0.0F; // solid terrain disables alpha test
+			alphaRef = 0.0F;
 			opaqueTerrain = true;
 		} else if (this.isCutoutTerrain(pipeline)) {
 			want = this.terrainCutoutPass;
@@ -4653,7 +4374,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		}
 	}
 
-	/** Binds program, constant attributes, samplers (with mipmap refresh), and frame/per-draw uniforms. */
 	private void useWorldProgram(final Pass pass, final boolean keepVanillaSampler) {
 		GlStateManager._glUseProgram(pass.program);
 		if (pass.unboundColorLoc >= 0) {
@@ -4753,12 +4473,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		GlApi.glBindSampler(unit, samplerObj);
 	}
 
-	/**
-	 * Before translucent terrain: runs {@code deferred*} over the opaque world (Iris order),
-	 * copies buffers that translucent terrain both reads and writes, and marks mipmaps stale.
-	 * When there are no deferred/prepare passes but an active program samples {@code depthtex1},
-	 * {@code depthtex2}, or {@code gdepthtex}, snapshots opaque depth into {@link #depthTexOpaque}.
-	 */
 	public boolean beforeTranslucent() {
 		if (!this.worldFrame || !this.worldRan || this.midDeferred || this.depthSnapshotted || this.broken || this.shadowMode
 			|| this.sceneRedirect == null || debugPasses >= 0) {
@@ -4884,11 +4598,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		return this.shadowPass != null && this.terrainPass != null && !this.broken;
 	}
 
-	/**
-	 * Before a pack's opaque terrain: true if solid and cutout terrain should first be drawn once
-	 * depth only (the caller draws both layers, calls {@link #endDepthPrepass}, draws them again
-	 * and calls {@link #endOpaqueTerrain}).
-	 */
 	public boolean beginDepthPrepass() {
 		this.prepassMode = false;
 		this.prepassDone = false;
@@ -4943,7 +4652,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 			GlApi.glDrawBuffers(this.shadowDrawBuffers);
 			GlStateManager._depthMask(true);
 			GlApi.glClearBufferfv(DEPTH, 0, DEPTH_ONE);
-			// Clear active shadowcolor attachments if configured
 			if (this.shadowDrawBuffers != DRAW_BUF_NONE && this.shadowPass.drawBuffers != null) {
 				GlStateManager._colorMaskAll(true, true, true, true);
 				for (int i = 0; i < this.shadowDrawBuffers.length; i++) {
@@ -5072,8 +4780,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 				int tex = !this.shadowMode && idx >= 0 && idx < this.shadowColorTex.length ? this.shadowColorTex[idx] : 0;
 				return tex != 0 ? tex : this.whiteTex;
 			}
-			case K_WHITE:
-				return this.whiteTex;
 			case K_FLAT_NORMAL:
 				return this.flatNormalTex;
 			case K_CUSTOM:
@@ -5130,11 +4836,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		return slots;
 	}
 
-	/**
-	 * Syncs a world/shadow program's UBO bindings (Globals, ChunkSection, DynamicTransforms) and
-	 * vanilla Sampler0/Sampler2 units using block indices cached in {@link #finishPass} and tracked
-	 * per-pass bound slots so identical pipeline slots issue zero WebGL calls.
-	 */
 	private void bindWorldInterface(final Pass pass, final com.mojang.renderpearl.backend.opengl.GlRenderPipeline pipeline,
 		final com.mojang.renderpearl.frontend.FrontendRenderPipeline frontend) {
 		int[] slots = this.resolvePipelineInterface(pipeline, frontend);
@@ -5183,7 +4884,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		pass.boundLightUnit = lightUnit;
 	}
 
-	/** Runs one full-screen pass into the "other" side of its draw buffers, then updates ping-pong flips & staleMips. */
 	private void runPass(final Pass p, final int mainColor, final int mainDepth, final ShaderUniforms uniforms, final int w, final int h) {
 		int[] db = p.drawBuffers;
 		int len = db == null ? 0 : Math.min(db.length, this.maxDrawBuffers);
@@ -5232,10 +4932,8 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 
 	private final Set<Integer> staleMips = new HashSet<>();
 
-	/** Debugging: a pass's final GLSL ES sources and its uniforms' current values. */
 	public String describe(final String passName, final ShaderUniforms uniforms) {
 		List<Pass> all = new ArrayList<>(this.passes);
-		// "gbuffers_terrain#depth" / "#nodiscard": the depth pre-pass variants of a terrain program
 		int hash = passName.indexOf('#');
 		String suffix = hash < 0 ? "" : passName.substring(hash + 1);
 		String baseName = hash < 0 ? passName : passName.substring(0, hash);
@@ -5273,11 +4971,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		return "no pass " + passName;
 	}
 
-	/**
-	 * Binds a pre-validated FBO for {@code p} matching {@code (colors[0..count-1], depth)}.
-	 * Steady-state frames hit the cache with ONE {@code glBindFramebuffer} and ZERO attachment,
-	 * drawBuffers, or {@code glCheckFramebufferStatus} calls.
-	 */
 	private int attach(final Pass p, final int[] colors, final int count, final int depth) {
 		if (p.fboGen != this.resizeGen) {
 			this.clearPassFbos(p);
@@ -5291,7 +4984,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 				return e.fbo;
 			}
 		}
-		// Cache miss (first use or after resize): build and validate ONCE
 		int fbo = GlApi.glGenFramebuffers();
 		GlStateManager._glBindFramebuffer(FRAMEBUFFER, fbo);
 		int[] copyColors = new int[count];
@@ -5370,9 +5062,6 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 					}
 					break;
 				}
-				case K_WHITE:
-					tex = this.whiteTex;
-					break;
 				case K_FLAT_NORMAL:
 					tex = this.flatNormalTex;
 					break;
@@ -5406,10 +5095,7 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		GlApi.glDrawArrays(TRIANGLES, 0, 6);
 	}
 
-	/**
-	 * Leaves GL state consistent with GlStateManager's caches for vanilla texture units ({@code < 12}),
-	 * never wiping pack-only units 12..31 and avoiding redundant activeTexture double-bounces.
-	 */
+	// Resyncs only vanilla texture units (< 12) tracked by GlStateManager; pack-only units 12..31 are left alone
 	public static void resyncGlState() {
 		GlStateManager._glBindVertexArray(0);
 		long touched = touchedUnits;
@@ -5434,18 +5120,7 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 	public void close() {
 		this.cleanupWarmup();
 		for (Pending p : this.pendings()) {
-			if (p.vsShader != 0) {
-				GlApi.glDeleteShader(p.vsShader);
-				p.vsShader = 0;
-			}
-			if (p.fsShader != 0) {
-				GlApi.glDeleteShader(p.fsShader);
-				p.fsShader = 0;
-			}
-			if (!p.repairFailed && p.program != 0) {
-				GlApi.glDeleteProgram(p.program);
-				p.program = 0;
-			}
+			this.discardPending(p);
 		}
 		this.pendingPasses.clear();
 		for (WorldProgramGroup g : this.worldGroupsByProgram.values()) {
@@ -5576,12 +5251,11 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		this.cachedPassSources = null;
 	}
 
-	/** Memory the colour and depth targets take (bytes, both halves of each pair); 0 before first resize. */
 	public long targetBytes() {
 		if (this.width <= 0 || this.height <= 0) {
 			return 0L;
 		}
-		long total = (long) this.width * this.height * 4L; // depthTex
+		long total = (long) this.width * this.height * 4L;
 		if (this.depthTexOpaque != 0) {
 			total += (long) this.width * this.height * 4L;
 		}

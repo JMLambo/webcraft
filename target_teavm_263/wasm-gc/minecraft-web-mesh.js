@@ -26,7 +26,9 @@
 	var maxInflight = Math.max(1, parseInt(param("meshinflight") || String(defaultMaxInflight), 10) || defaultMaxInflight);
 	var killAfter = parseInt(param("meshkillafter") || "0", 10) || 0;
 
-	var workers = [], results = [], jobs = new Map(), references = new Map(), names = new Map();
+	var workers = [], resBufs = [], resLens = [], resHead = 0, jobs = new Map(), references = new Map(), names = new Map();
+	var bufPool = [], MAX_POOL = 12, MIN_POOL_BYTES = 4096, MAX_POOL_BYTES = 524288;
+	var cachedMem = null, cachedMemU8 = null, cachedMemI32 = null;
 	var kernelCaps = 0, kernelCapsHalo2 = 0, engineHalo = 20, ready = 0, dead = 0, kernelTags = false;
 	var lastTagBuf = null;
 	var stats = {
@@ -35,32 +37,84 @@
 		verifyOk: 0, verifyBad: 0, fallbackByNeed: {}, offenders: {}, declineReasons: {}
 	};
 
+	function syncMem(memory) {
+		if (cachedMem !== memory) {
+			cachedMem = memory;
+			cachedMemU8 = new Uint8Array(memory);
+			cachedMemI32 = new Int32Array(memory);
+		}
+	}
+
+	function recycleBuf(buf) {
+		if (!buf) { return; }
+		var n = buf.byteLength;
+		if (n >= MIN_POOL_BYTES && n <= MAX_POOL_BYTES && bufPool.length < MAX_POOL) {
+			bufPool.push(buf);
+		}
+	}
+
+	function acquireBuf(need) {
+		var bestIdx = -1, bestSize = 0x7FFFFFFF;
+		var maxFit = need > 32768 ? need * 4 : 131072;
+		for (var i = 0; i < bufPool.length; i++) {
+			var sz = bufPool[i].byteLength;
+			if (sz >= need && sz < bestSize && sz <= maxFit) {
+				bestSize = sz;
+				bestIdx = i;
+				if (sz === need) { break; }
+			}
+		}
+		if (bestIdx >= 0) {
+			var got = bufPool[bestIdx];
+			var last = bufPool.length - 1;
+			if (bestIdx !== last) { bufPool[bestIdx] = bufPool[last]; }
+			bufPool.length = last;
+			return got;
+		}
+		var alloc = need <= MAX_POOL_BYTES ? Math.max(MIN_POOL_BYTES, (need + 4095) & ~4095) : need;
+		return new ArrayBuffer(alloc);
+	}
+
+	function pushResult(buf, len) {
+		resBufs.push(buf);
+		resLens.push(len);
+	}
+
 	function declineResult(jobId, epoch) {
 		var out = new ArrayBuffer(64), h = new Int32Array(out);
 		h[0] = 2; h[1] = jobId; h[2] = epoch; h[3] = 1;
 		return out;
 	}
 
-	function onResult(slot, buf) {
+	function onResult(slot, buf, len, ret) {
+		if (ret) { recycleBuf(ret); }
 		var h = new Int32Array(buf, 0, 16), jobId = h[1], job = jobs.get(jobId);
 		slot.inflight = Math.max(0, slot.inflight - 1);
-		if (!job) { return; }
+		if (!job) { recycleBuf(buf); return; }
 		jobs.delete(jobId);
 		stats.completed++;
 		stats.kernelMicros += h[11];
 		stats.roundTripMs += performance.now() - job.t0;
-		stats.resultBytes += buf.byteLength;
+		stats.resultBytes += len;
 		if (h[3] !== 0) { stats.declined++; }
 		if (job.verify) {
 			var ref = references.get(jobId);
-			if (ref) { references.delete(jobId); compare(jobId, job, ref, buf); } else { job.result = buf; references.set(-jobId, job); }
+			if (ref) {
+				references.delete(jobId);
+				compare(jobId, job, ref, buf);
+				job.bytes = null;
+				recycleBuf(buf);
+			} else {
+				job.result = buf;
+				references.set(-jobId, job);
+			}
 			return;
 		}
-		results.push(buf);
+		pushResult(buf, len);
 	}
 
 	function start(index) {
-		var slot = { w: null, inflight: 0, ready: false, dead: false };
+		var slot = { w: null, inflight: 0, ready: false, dead: false, sendNames: index === 0 };
 		try {
 			slot.w = new Worker(new URL("minecraft-web-mesh-worker.js", location.href));
 		} catch (e) {
@@ -68,9 +122,13 @@
 			slot.dead = true; dead++;
 			return slot;
 		}
+		if (!slot.sendNames) {
+			try { slot.w.postMessage({ sendNames: false }); } catch (e0) {}
+		}
 		slot.w.onmessage = function (e) {
 			var d = e.data;
-			if (d instanceof ArrayBuffer) { onResult(slot, d); return; }
+			if (d instanceof ArrayBuffer) { onResult(slot, d, d.byteLength, null); return; }
+			if (d && d.buf instanceof ArrayBuffer) { onResult(slot, d.buf, d.len | 0, d.ret || null); return; }
 			if (d && d.ready) {
 				kernelCaps = d.caps | 0; kernelCapsHalo2 = d.capsHalo2 | 0; kernelTags = !!d.tags;
 				if (lastTagBuf !== null && d.tags) {
@@ -90,8 +148,21 @@
 		slot.fail = function (why) {
 			console.warn("[minecraft-web] mesh worker " + index + " died: " + why + "; its sections go back to the main thread");
 			if (!slot.dead) { slot.dead = true; dead++; if (slot.ready) { ready--; } slot.ready = false; }
+			if (slot.w) {
+				try { slot.w.onmessage = null; slot.w.onerror = null; } catch (e1) {}
+			}
+			if (slot.sendNames) {
+				slot.sendNames = false;
+				for (var wi = 0; wi < workers.length; wi++) {
+					if (!workers[wi].dead && workers[wi].w) {
+						workers[wi].sendNames = true;
+						try { workers[wi].w.postMessage({ sendNames: true }); } catch (e2) {}
+						break;
+					}
+				}
+			}
 			jobs.forEach(function (job, jobId) {
-				if (job.slot === slot) { jobs.delete(jobId); if (!job.verify) { results.push(declineResult(jobId, job.epoch)); } }
+				if (job.slot === slot) { jobs.delete(jobId); if (!job.verify) { pushResult(declineResult(jobId, job.epoch), 64); } }
 			});
 			slot.inflight = 0;
 		};
@@ -103,10 +174,17 @@
 	}
 	var spawned = false;
 	var bootDeferred = !!(typeof window !== "undefined" && window.MinecraftWeb && typeof window.MinecraftWeb.on === "function");
+	var onBootReload = null, onBootStatus = null;
 	function ensureWorkers() {
 		bootDeferred = false;
 		if (spawned) { return; }
 		spawned = true;
+		var T = typeof window !== "undefined" && window.MinecraftWeb;
+		if (T && typeof T.off === "function") {
+			T.off("title", ensureWorkers);
+			if (onBootReload) { T.off("reloaded", onBootReload); onBootReload = null; }
+			if (onBootStatus) { T.off("status", onBootStatus); onBootStatus = null; }
+		}
 		for (var i = 0; i < workerCount; i++) { workers.push(start(i)); }
 	}
 	if (bootDeferred) {
@@ -114,13 +192,15 @@
 		if (T.titleSeen || T.inWorld) {
 			ensureWorkers();
 		} else {
-			T.on("title", ensureWorkers);
-			T.on("reloaded", function () { setTimeout(ensureWorkers, 50); });
-			T.on("status", function () {
+			onBootReload = function () { setTimeout(ensureWorkers, 50); };
+			onBootStatus = function () {
 				if (T.inWorld || T.screen === "LevelLoadingScreen" || T.screen === "ReceivingLevelScreen") {
 					ensureWorkers();
 				}
-			});
+			};
+			T.on("title", ensureWorkers);
+			T.on("reloaded", onBootReload);
+			T.on("status", onBootStatus);
 		}
 	}
 
@@ -225,13 +305,34 @@
 		},
 		post: function (memory, address, length) {
 			ensureWorkers();
-			var bytes = new Uint8Array(memory, address, length).slice().buffer;
-			var h = new Int32Array(bytes, 0, 2), kind = h[0], i;
+			syncMem(memory);
+			var kind, jobId, epoch, i;
+			if ((address & 3) === 0 && length >= 12) {
+				var base32 = address >>> 2;
+				kind = cachedMemI32[base32];
+				jobId = cachedMemI32[base32 + 1];
+				epoch = cachedMemI32[base32 + 2];
+			} else {
+				var dv = new DataView(memory, address, Math.min(12, length));
+				kind = dv.getInt32(0, true);
+				jobId = length >= 8 ? dv.getInt32(4, true) : 0;
+				epoch = length >= 12 ? dv.getInt32(8, true) : 0;
+			}
 			if (kind !== 2) {
+				if (kind === 3) {
+					names.clear();
+					references.clear();
+					bufPool.length = 0;
+				}
+				var defBytes = cachedMemU8.slice(address, address + length).buffer;
 				stats.defBytes += length;
-				for (i = 0; i < workers.length; i++) {
+				var lastAlive = -1;
+				for (i = workers.length - 1; i >= 0; i--) {
+					if (!workers[i].dead) { lastAlive = i; break; }
+				}
+				for (i = 0; i <= lastAlive; i++) {
 					if (!workers[i].dead) {
-						var copy = i === workers.length - 1 ? bytes : bytes.slice(0);
+						var copy = i === lastAlive ? defBytes : defBytes.slice(0);
 						workers[i].w.postMessage(copy, [copy]);
 						if (kind === 3 && lastTagBuf !== null) {
 							var tagCopy = lastTagBuf.slice(0);
@@ -245,13 +346,15 @@
 			for (i = 0; i < workers.length; i++) {
 				if (workers[i].ready && (best === null || workers[i].inflight < best.inflight)) { best = workers[i]; }
 			}
-			var jobId = h[1], epoch = new Int32Array(bytes, 8, 1)[0];
 			stats.jobBytes += length;
-			if (best === null) { if (!verify) { results.push(declineResult(jobId, epoch)); } return; }
-			var job = { slot: best, t0: performance.now(), verify: verify, epoch: epoch, bytes: verify ? bytes.slice(0) : null, result: null };
+			if (best === null) { if (!verify) { pushResult(declineResult(jobId, epoch), 64); } return; }
+			var bytes = acquireBuf(length);
+			new Uint8Array(bytes, 0, length).set(cachedMemU8.subarray(address, address + length));
+			var verifyCopy = verify ? cachedMemU8.slice(address, address + length).buffer : null;
+			var job = { slot: best, t0: performance.now(), verify: verify, epoch: epoch, bytes: verifyCopy, result: null };
 			jobs.set(jobId, job);
 			best.inflight++;
-			best.w.postMessage(bytes, [bytes]);
+			best.w.postMessage({ buf: bytes, len: length }, [bytes]);
 			if (killAfter > 0 && stats.jobsPosted + 1 >= killAfter) {
 				killAfter = 0;
 				for (i = 0; i < workers.length; i++) { if (!workers[i].dead) { workers[i].w.terminate(); workers[i].fail("?meshkillafter"); } }
@@ -259,14 +362,35 @@
 			stats.jobsPosted++;
 		},
 		reference: function (memory, address, length) {
-			var bytes = new Uint8Array(memory, address, length).slice().buffer;
+			syncMem(memory);
+			var bytes = cachedMemU8.slice(address, address + length).buffer;
 			var jobId = new Int32Array(bytes, 4, 1)[0], waiting = references.get(-jobId);
-			if (waiting) { references.delete(-jobId); compare(jobId, waiting, bytes, waiting.result); } else { references.set(jobId, bytes); }
+			if (waiting) {
+				references.delete(-jobId);
+				compare(jobId, waiting, bytes, waiting.result);
+				waiting.bytes = null;
+				recycleBuf(waiting.result);
+				waiting.result = null;
+			} else {
+				references.set(jobId, bytes);
+			}
 		},
-		peek: function () { return results.length ? results[0].byteLength : -1; },
+		peek: function () { return resHead < resBufs.length ? resLens[resHead] : -1; },
 		take: function (memory, address) {
-			var buf = results.shift();
-			if (buf) { new Uint8Array(memory, address, buf.byteLength).set(new Uint8Array(buf)); }
+			if (resHead >= resBufs.length) { return; }
+			var buf = resBufs[resHead], len = resLens[resHead];
+			resBufs[resHead] = null;
+			resHead++;
+			if (resHead >= resBufs.length) {
+				resBufs.length = 0;
+				resLens.length = 0;
+				resHead = 0;
+			}
+			if (buf) {
+				syncMem(memory);
+				cachedMemU8.set(new Uint8Array(buf, 0, len), address);
+				recycleBuf(buf);
+			}
 		},
 		note: function (kind, a, b) {
 			if (kind === 1) { stats.submitted++; }

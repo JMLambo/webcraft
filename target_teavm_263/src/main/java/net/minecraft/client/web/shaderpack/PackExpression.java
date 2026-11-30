@@ -12,24 +12,16 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * The expression language of {@code shaders.properties}: custom uniforms and variables
- * ({@code uniform.float.x = ...}, {@code variable.vec3.y = ...}) and program switches
- * ({@code program.composite1.enabled = BLOOM && !DOF}).
- *
- * <p>Values are float scalars, vectors (2..4), or column-major square matrices (mat2=4, mat3=9,
- * mat4=16). Booleans are 0/1, ints are truncated by the caller. Supports arithmetic, bitwise,
- * comparison and logic operators, ternary {@code ?:}, {@code if()} chains, swizzles, matrix
- * bracket indexing ({@code mat[i]}, {@code mat[i][j]}, {@code mat.1.1}), matrix*vector and
- * matrix*matrix multiplication, constructors ({@code vec2..4}, {@code ivec2..4}, {@code bvec2..4},
- * {@code mat2..4}, {@code float}, {@code int}, {@code bool}), and the OptiFine/Iris function set.
+ * Evaluates {@code shaders.properties} expressions (custom uniforms/variables and program switches).
+ * Values are float scalars, vec2..4, or column-major square matrices (mat2=4, mat3=9, mat4=16);
+ * booleans are 0/1.
  */
 public final class PackExpression {
-	/** Supplies named values; returns null for an unknown name. */
 	public interface Scope {
 		float[] get(String name);
 	}
 
-	/** Mutable value holder for pre-bound zero-lookup variable access (subclassed by {@code ShaderUniforms.Slot}). */
+	// Subclassed by ShaderUniforms.Slot for pre-bound zero-lookup access.
 	public static class Slot {
 		public float[] value;
 
@@ -38,7 +30,6 @@ public final class PackExpression {
 		}
 	}
 
-	/** Resolves a variable name to a mutable {@link Slot}, or null if unbound. */
 	public interface SlotResolver {
 		Slot resolve(String name);
 	}
@@ -68,7 +59,6 @@ public final class PackExpression {
 		}
 	}
 
-	/** Per-evaluation state: the scope plus smoothing memory and the frame time. */
 	public static final class Context {
 		public Scope scope;
 		public float frameTime;
@@ -79,7 +69,7 @@ public final class PackExpression {
 	private final String text;
 	private final Set<String> vars;
 	private boolean bound;
-	/** Every smooth() call in every expression gets its own state slot in the shared Context. */
+	// Unique key counter for unbound smooth() calls sharing a Context.
 	private static int smoothCounter;
 
 	private PackExpression(final String text, final Node root, final Set<String> vars) {
@@ -92,12 +82,10 @@ public final class PackExpression {
 		return this.text;
 	}
 
-	/** All variable names referenced by this expression. */
 	public Set<String> referencedVars() {
 		return this.vars;
 	}
 
-	/** Pre-binds every {@code Var} to its {@link Slot} and every {@code Smooth} to an inline state array. */
 	public void bind(final SlotResolver resolver) {
 		this.root.bind(resolver);
 		this.bound = true;
@@ -115,7 +103,6 @@ public final class PackExpression {
 		}
 	}
 
-	/** Parses; throws IllegalArgumentException on syntax errors. */
 	public static PackExpression parse(final String text) {
 		Parser p = new Parser(text);
 		Node n = p.ternaryOrOr();
@@ -124,8 +111,6 @@ public final class PackExpression {
 		}
 		return new PackExpression(text, n, p.vars);
 	}
-
-	// ---- parser ----
 
 	private static final class Parser {
 		final List<String> tokens = new ArrayList<>();
@@ -382,33 +367,13 @@ public final class PackExpression {
 		float[] eval(final Context ctx) {
 			float[] v = this.target.eval(ctx);
 			int i = (int) this.index.eval(ctx)[0];
-			if (v.length == 16) {
-				float[] r = this.buf(4);
-				if (i < 0 || i >= 4) {
-					r[0] = 0.0F; r[1] = 0.0F; r[2] = 0.0F; r[3] = 0.0F;
+			int dim = v.length == 16 ? 4 : v.length == 9 ? 3 : (v.length == 4 && this.target.isMatrix()) ? 2 : 0;
+			if (dim > 0) {
+				float[] r = this.buf(dim);
+				if (i < 0 || i >= dim) {
+					Arrays.fill(r, 0.0F);
 				} else {
-					int base = i * 4;
-					r[0] = v[base]; r[1] = v[base + 1]; r[2] = v[base + 2]; r[3] = v[base + 3];
-				}
-				return r;
-			}
-			if (v.length == 9) {
-				float[] r = this.buf(3);
-				if (i < 0 || i >= 3) {
-					r[0] = 0.0F; r[1] = 0.0F; r[2] = 0.0F;
-				} else {
-					int base = i * 3;
-					r[0] = v[base]; r[1] = v[base + 1]; r[2] = v[base + 2];
-				}
-				return r;
-			}
-			if (v.length == 4 && this.target.isMatrix()) {
-				float[] r = this.buf(2);
-				if (i < 0 || i >= 2) {
-					r[0] = 0.0F; r[1] = 0.0F;
-				} else {
-					int base = i * 2;
-					r[0] = v[base]; r[1] = v[base + 1];
+					System.arraycopy(v, i * dim, r, 0, dim);
 				}
 				return r;
 			}
@@ -699,28 +664,14 @@ public final class PackExpression {
 
 		@Override
 		float[] eval(final Context ctx) {
-			Node valueNode;
-			float up = 1.0F;
-			float down;
 			int n = this.args.size();
-			if (n >= 4) {
-				valueNode = this.args.get(1);
-				up = this.args.get(2).eval(ctx)[0];
-				down = this.args.get(3).eval(ctx)[0];
-			} else if (n == 3) {
-				valueNode = this.args.get(0);
-				up = this.args.get(1).eval(ctx)[0];
-				down = this.args.get(2).eval(ctx)[0];
-			} else if (n == 2) {
-				valueNode = this.args.get(0);
-				up = this.args.get(1).eval(ctx)[0];
-				down = up;
-			} else if (n == 1) {
-				valueNode = this.args.get(0);
-				down = up;
-			} else {
+			if (n == 0) {
 				return ZERO_1;
 			}
+			// 4-arg OptiFine form is smooth(id, value, timeFadeUp, timeFadeDown)
+			Node valueNode = this.args.get(n >= 4 ? 1 : 0);
+			float up = n >= 4 ? this.args.get(2).eval(ctx)[0] : n >= 2 ? this.args.get(1).eval(ctx)[0] : 1.0F;
+			float down = n >= 4 ? this.args.get(3).eval(ctx)[0] : n == 3 ? this.args.get(2).eval(ctx)[0] : up;
 			float[] target = valueNode.eval(ctx);
 			float[] state;
 			if (this.boundMode) {
@@ -1078,20 +1029,13 @@ public final class PackExpression {
 					return r;
 				}
 				case FN_ATAN:
-					if (this.args.size() > 1) {
-						float[] a = this.v(ctx, 0);
-						float[] b = this.v(ctx, 1);
-						int n = Math.max(a.length, b.length);
-						float[] r = this.buf(n);
-						for (int i = 0; i < n; i++) { r[i] = (float) Math.atan2(at(a, i), at(b, i)); }
-						return r;
-					} else {
+				case FN_ATAN2: {
+					if (this.fn == FN_ATAN && this.args.size() <= 1) {
 						float[] x = this.v(ctx, 0);
 						float[] r = this.buf(x.length);
 						for (int i = 0; i < x.length; i++) { r[i] = (float) Math.atan(x[i]); }
 						return r;
 					}
-				case FN_ATAN2: {
 					float[] a = this.v(ctx, 0);
 					float[] b = this.v(ctx, 1);
 					int n = Math.max(a.length, b.length);

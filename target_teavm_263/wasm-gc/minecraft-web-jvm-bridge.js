@@ -4,10 +4,6 @@
 (function (root) {
 	"use strict";
 
-	// =========================================================================
-	// 1. Low-Level Runtime Interop, Type Coercion & Identity Helpers
-	// =========================================================================
-
 	var nextIdentityHash = 0x100001;
 	var identityHashes = typeof WeakMap === "function" ? new WeakMap() : null;
 
@@ -122,6 +118,10 @@
 			if (typeof v.value === "boolean") { return v.value; }
 		}
 		return !!v;
+	}
+
+	function wrapJvmBoolFn(fn) {
+		return function () { return fn.apply(this, arguments) ? 1 : 0; };
 	}
 
 	function unwrapArray(a) {
@@ -535,10 +535,6 @@
 		}
 	}
 
-	// =========================================================================
-	// 2. Persistent Virtual Filesystem (localStorage "eagler.jvmfs." + RAM fallback)
-	// =========================================================================
-
 	var FS_PREFIX = "eagler.jvmfs.";
 	var FS_DIRS_KEY = "eagler.jvmfs.__dirs__";
 
@@ -822,10 +818,6 @@
 
 	var VFS = createVirtualFs();
 
-	// =========================================================================
-	// 3. Full GLFW Keycode Table & Live Browser Keyboard / Mouse Input Tracker
-	// =========================================================================
-
 	var GLFW_KEYS = {
 		GLFW_RELEASE: 0, GLFW_PRESS: 1, GLFW_REPEAT: 2,
 		GLFW_MOD_SHIFT: 1, GLFW_MOD_CONTROL: 2, GLFW_MOD_ALT: 4, GLFW_MOD_SUPER: 8,
@@ -1014,6 +1006,10 @@
 					kev.modifiers = domModsToGlfw(ev);
 					kev.cancelled = false;
 					self.fireInputHook("key", kev);
+					if (kev.cancelled) {
+						if (typeof ev.preventDefault === "function") { ev.preventDefault(); }
+						if (typeof ev.stopImmediatePropagation === "function") { ev.stopImmediatePropagation(); }
+					}
 				}
 			}, true);
 
@@ -1036,6 +1032,10 @@
 					kev.modifiers = domModsToGlfw(ev);
 					kev.cancelled = false;
 					self.fireInputHook("key", kev);
+					if (kev.cancelled) {
+						if (typeof ev.preventDefault === "function") { ev.preventDefault(); }
+						if (typeof ev.stopImmediatePropagation === "function") { ev.stopImmediatePropagation(); }
+					}
 				}
 			}, true);
 
@@ -1054,7 +1054,7 @@
 						}
 					}
 				}
-				if (self.hasInputHooks("mouse")) {
+				if (!root.__mcWebModsDrivesMouse && self.hasInputHooks("mouse")) {
 					var mev = self._mouseEv;
 					mev.button = btn;
 					mev.action = 1;
@@ -1062,7 +1062,7 @@
 					mev.cancelled = false;
 					self.fireInputHook("mouse", mev);
 				}
-				if (typeof document !== "undefined" && document.pointerLockElement) {
+				if (!root.__mcWebModsDrivesMouse && typeof document !== "undefined" && document.pointerLockElement) {
 					if (btn === 0 && self.hasInputHooks("clientLeftClick")) {
 						self.fireInputHook("clientLeftClick", { button: 0, cancelled: false });
 					} else if (btn === 2 && self.hasInputHooks("clientRightClick")) {
@@ -1082,7 +1082,7 @@
 						km._down = false;
 					}
 				}
-				if (self.hasInputHooks("mouse")) {
+				if (!root.__mcWebModsDrivesMouse && self.hasInputHooks("mouse")) {
 					var mev = self._mouseEv;
 					mev.button = btn;
 					mev.action = 0;
@@ -1093,7 +1093,7 @@
 			}, true);
 
 			window.addEventListener("wheel", function (ev) {
-				if (!self.hasInputHooks("scroll")) { return; }
+				if (root.__mcWebModsDrivesMouse || !self.hasInputHooks("scroll")) { return; }
 				var dx = -(ev.deltaX || 0) / 100;
 				var dy = -(ev.deltaY || 0) / 100;
 				var sev = self._scrollEv;
@@ -1121,10 +1121,6 @@
 			}
 		}
 	};
-
-	// =========================================================================
-	// 4. Runtime Context & Native Class Registry Builder
-	// =========================================================================
 
 	var activeBridgeCtx = null;
 
@@ -1419,6 +1415,25 @@
 				ctx._unregHudHook();
 				ctx._unregHudHook = null;
 			}
+			if (ctx._clientStartedFns && ctx._clientStartedFns.length > 0) {
+				for (var csi = ctx._clientStartedFns.length - 1; csi >= 0; csi--) {
+					var cse = ctx._clientStartedFns[csi];
+					if (cse && cse.modId === mid) { ctx._clientStartedFns.splice(csi, 1); }
+				}
+			}
+			// Clean up key mappings registered by this mod so reloads don't accumulate mappings
+			for (var ki = InputState.registeredMappings.length - 1; ki >= 0; ki--) {
+				var km = InputState.registeredMappings[ki];
+				if (km && km._modId === mid) { InputState.registeredMappings.splice(ki, 1); }
+			}
+			// Clean up commands registered by this mod
+			if (ctx.commands) {
+				var cmdKeys = Object.keys(ctx.commands);
+				for (var ci = 0; ci < cmdKeys.length; ci++) {
+					var cEntry = ctx.commands[cmdKeys[ci]];
+					if (cEntry && cEntry._modId === mid) { delete ctx.commands[cmdKeys[ci]]; }
+				}
+			}
 			// Also clean localHooks if fallback registry was used
 			var hkKeys = Object.keys(ctx.localHooks);
 			for (var hi = 0; hi < hkKeys.length; hi++) {
@@ -1429,10 +1444,6 @@
 				}
 			}
 		};
-
-		function wrapJvmBoolFn(fn) {
-			return function () { return fn.apply(this, arguments) ? 1 : 0; };
-		}
 
 		ctx.regClass = function (name, spec) {
 			var methods = Object.create(null);
@@ -1667,10 +1678,6 @@
 		return ctx;
 	}
 
-	// =========================================================================
-	// 5. Java String.format (printf) & SLF4J {} Formatter
-	// =========================================================================
-
 	function javaStringFormat(fmt, varargs) {
 		var s = toJsStr(fmt);
 		var args = unwrapArray(varargs) || [];
@@ -1768,10 +1775,6 @@
 		});
 	}
 
-	// =========================================================================
-	// 6. Core JDK Native Classes Registration (java/lang/*)
-	// =========================================================================
-
 	function installJavaLang(ctx) {
 		var rt = ctx.rt;
 
@@ -1794,7 +1797,6 @@
 			ctx.regClass(markerInterfaces[mi], { isInterface: true, superName: "java/lang/Object" });
 		}
 
-		// ---- java/lang/Object ----
 		var objMethods = {};
 		addOverloads(objMethods, function () {}, ["<init>", "<init>()V"]);
 		addOverloads(objMethods, function () {
@@ -1808,11 +1810,24 @@
 		addOverloads(objMethods, function () {}, ["notify", "notify()V", "notifyAll", "notifyAll()V", "wait", "wait()V", "wait(J)V", "wait(JI)V"]);
 		addOverloads(objMethods, function () {
 			if (!this || typeof this !== "object") { return this; }
-			return Object.assign(Object.create(Object.getPrototypeOf(this)), this);
+			if (Array.isArray(this)) {
+				var arrCopy = this.slice();
+				arrCopy.__cls = this.__cls;
+				arrCopy.__elemType = this.__elemType;
+				return arrCopy;
+			}
+			if (ArrayBuffer.isView(this)) {
+				var viewCopy = new this.constructor(this);
+				viewCopy.__cls = this.__cls;
+				viewCopy.__elemType = this.__elemType;
+				return viewCopy;
+			}
+			var copy = Object.assign(Object.create(Object.getPrototypeOf(this)), this);
+			if (this.__fields) { copy.__fields = Object.assign(Object.create(null), this.__fields); }
+			return copy;
 		}, ["clone", "clone()Ljava/lang/Object;"]);
 		ctx.regClass("java/lang/Object", { superName: null, methods: objMethods });
 
-		// ---- java/lang/Class ----
 		function clsInternalName(c) { return String((c && (c._internalName || c._name)) || "java/lang/Object"); }
 		var classMethods = {};
 		var classStatics = {};
@@ -1892,7 +1907,6 @@
 		}, ["forName", "forName(Ljava/lang/String;)Ljava/lang/Class;"]);
 		ctx.regClass("java/lang/Class", { methods: classMethods, staticMethods: classStatics });
 
-		// ---- java/lang/String ----
 		var strMethods = {};
 		var strStatics = {};
 		function setStrVal(self, v) { self.__value = v; self._strValue = v; self.value = v; }
@@ -2137,7 +2151,6 @@
 			staticMethods: strStatics
 		});
 
-		// ---- java/lang/StringBuilder & java/lang/StringBuffer ----
 		function makeStringBuilderClass(clsName) {
 			var retDesc = "L" + clsName + ";";
 			var m = {};
@@ -2249,7 +2262,6 @@
 		makeStringBuilderClass("java/lang/StringBuilder");
 		makeStringBuilderClass("java/lang/StringBuffer");
 
-		// ---- java/lang/Math & java/lang/StrictMath ----
 		var mathStatics = {};
 		var trig1 = ["sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh",
 			"exp", "expm1", "log", "log10", "log1p", "sqrt", "cbrt", "floor", "ceil"];
@@ -2302,7 +2314,6 @@
 		ctx.regClass("java/lang/Math", { statics: mathFields, staticMethods: mathStatics });
 		ctx.regClass("java/lang/StrictMath", { statics: mathFields, staticMethods: mathStatics });
 
-		// ---- java/lang/Number & Primitive Wrappers ----
 		function numValOf(o) { return o && o._numValue !== undefined ? o._numValue : (o ? o.value : 0); }
 		ctx.regClass("java/lang/Number", {
 			interfaces: ["java/io/Serializable"],
@@ -2590,7 +2601,6 @@
 			staticMethods: charStatics
 		});
 
-		// ---- java/lang/Enum & java/lang/Record ----
 		var enumMethods = {};
 		addOverloads(enumMethods, function (name, ord) { var s = toJsStr(name); this._enumName = s; this._name = s; this._ordinal = toInt(ord); }, ["<init>", "<init>(Ljava/lang/String;I)V"]);
 		addOverloads(enumMethods, function () { return this._enumName || this._name || ""; }, ["name", "name()Ljava/lang/String;", "toString", "toString()Ljava/lang/String;"]);
@@ -2649,7 +2659,6 @@
 		}, ["toString", "toString()Ljava/lang/String;"]);
 		ctx.regClass("java/lang/Record", { methods: recordMethods });
 
-		// ---- java/lang/Throwable & Exception Hierarchy ----
 		var throwableMethods = {};
 		throwableMethods["<init>()V"] = function () { this.detailMessage = null; this._message = null; this.cause = null; this._cause = null; this._stack = (new Error()).stack || ""; };
 		throwableMethods["<init>(Ljava/lang/String;)V"] = function (m) { var s = m === null || m === undefined ? null : toJsStr(m); this.detailMessage = s; this._message = s; this.cause = null; this._cause = null; this._stack = (new Error(s || "")).stack || ""; };
@@ -2721,14 +2730,9 @@
 		}
 	}
 
-	// =========================================================================
-	// 7. IO, NIO Virtual Filesystem & System (java/io/*, java/nio/*, System)
-	// =========================================================================
-
 	function installJavaIoAndSystem(ctx) {
 		var rt = ctx.rt;
 
-		// ---- java/nio/charset/Charset & StandardCharsets ----
 		var charsetMethods = {};
 		addOverloads(charsetMethods, function () { return this._charsetName || "UTF-8"; }, ["name", "name()Ljava/lang/String;", "displayName", "displayName()Ljava/lang/String;", "toString", "toString()Ljava/lang/String;"]);
 		addOverloads(charsetMethods, function (o) { return !!(o && o._charsetName === this._charsetName); }, ["equals", "equals(Ljava/lang/Object;)Z"]);
@@ -2745,7 +2749,6 @@
 			statics: { UTF_8: stdUtf8, ISO_8859_1: stdLatin1, US_ASCII: stdAscii, UTF_16: stdUtf16 }
 		});
 
-		// ---- Base IO Classes ----
 		ctx.regClass("java/io/InputStream", {
 			interfaces: ["java/io/Closeable", "java/lang/AutoCloseable"],
 			methods: {
@@ -2834,7 +2837,6 @@
 			}
 		});
 
-		// ---- PrintStream & PrintWriter ----
 		var psMethods = {};
 		psMethods["<init>"] = function (target) {
 			this._lineBuf = "";
@@ -2891,7 +2893,6 @@
 		ctx.regClass("java/io/PrintStream", { superName: "java/io/OutputStream", methods: psMethods });
 		ctx.regClass("java/io/PrintWriter", { superName: "java/io/Writer", methods: psMethods });
 
-		// ---- java/lang/System ----
 		var sysOut = ctx.makeObj("java/io/PrintStream", { _sink: "out", _lineBuf: "" });
 		var sysErr = ctx.makeObj("java/io/PrintStream", { _sink: "err", _lineBuf: "" });
 		var sysStatics = {};
@@ -2930,7 +2931,6 @@
 			staticMethods: sysStatics
 		});
 
-		// ---- java/io/File ----
 		var fileMethods = {};
 		fileMethods["<init>(Ljava/lang/String;)V"] = function (p) { this._path = VFS.normalize(toJsStr(p)); };
 		fileMethods["<init>(Ljava/lang/String;Ljava/lang/String;)V"] = function (p, c) { this._path = VFS.normalize(toJsStr(p) + "/" + toJsStr(c)); };
@@ -2994,7 +2994,6 @@
 			methods: fileMethods
 		});
 
-		// ---- FileReader / FileWriter / BufferedReader / BufferedWriter / InputStreamReader / OutputStreamWriter / StringReader / StringWriter / ByteArray*Stream ----
 		function pathOfArg(a) { return (a && typeof a === "object" && a._path) ? a._path : VFS.normalize(toJsStr(a)); }
 
 		ctx.regClass("java/io/FileReader", {
@@ -3219,7 +3218,6 @@
 			}
 		});
 
-		// ---- java/nio/file/Path, Paths, Files ----
 		function makePathObj(p) { return ctx.makeObj("java/nio/file/Path", { _path: VFS.normalize(p) }); }
 		function joinPathArgs(first, more) {
 			var acc = toJsStr(first);
@@ -3334,14 +3332,9 @@
 		ctx.regClass("java/nio/file/Files", { staticMethods: filesStatics });
 	}
 
-	// =========================================================================
-	// 8. Collections, Optional, Random, UUID, Properties, Atomics, Streams
-	// =========================================================================
-
 	function installJavaUtil(ctx) {
 		var rt = ctx.rt;
 
-		// ---- java/util/Objects ----
 		var objectsStatics = {};
 		addOverloads(objectsStatics, function (a, b) { return javaEquals(rt, a, b); }, ["equals", "equals(Ljava/lang/Object;Ljava/lang/Object;)Z", "deepEquals", "deepEquals(Ljava/lang/Object;Ljava/lang/Object;)Z"]);
 		addOverloads(objectsStatics, function (o) { return javaHashCode(rt, o); }, ["hashCode", "hashCode(Ljava/lang/Object;)I"]);
@@ -3373,7 +3366,6 @@
 		addOverloads(objectsStatics, function (i) { return toInt(i); }, ["checkIndex", "checkIndex(II)I"]);
 		ctx.regClass("java/util/Objects", { staticMethods: objectsStatics });
 
-		// ---- Iterator & Collection Interfaces ----
 		function iterArr(it) { return it && (it._arr || it._items) ? (it._arr || it._items) : []; }
 		var iterMethods = {
 			hasNext: function () { return (this._idx | 0) < iterArr(this).length; },
@@ -3434,7 +3426,6 @@
 			return ctx.makeObj(clsName || "java/util/ArrayList", { _arr: a, _items: a });
 		}
 
-		// ---- ArrayList, LinkedList, List ----
 		function arrOf(self) {
 			if (Array.isArray(self._items)) { self._arr = self._items; return self._items; }
 			if (Array.isArray(self._arr)) { self._items = self._arr; return self._arr; }
@@ -3563,15 +3554,27 @@
 		addOverloads(listMethods, function (target) {
 			var a = arrOf(this);
 			if (target) {
+				if (typeof target === "object" && (target.__samMethodMap || typeof target.apply === "function" || target.__jsCallable)) {
+					var genArr = invokeJavaCallback(rt, target, "apply", "(I)Ljava/lang/Object;", [a.length]);
+					var gDst = unwrapArray(genArr);
+					if (gDst) {
+						for (var gi = 0; gi < a.length; gi++) { gDst[gi] = a[gi]; }
+						return genArr;
+					}
+				}
 				var dst = unwrapArray(target);
 				if (dst && dst.length >= a.length) {
 					for (var i = 0; i < a.length; i++) { dst[i] = a[i]; }
 					if (dst.length > a.length) { dst[a.length] = null; }
 					return target;
 				}
+				var tgtCls = (target && target.__cls) || (dst && dst.__cls) || "";
+				if (tgtCls && tgtCls.charAt(0) === "[") {
+					return makeObjectArray(rt, tgtCls.slice(1), a.slice());
+				}
 			}
 			return makeObjectArray(rt, "Ljava/lang/Object;", a.slice());
-		}, ["toArray", "toArray()[Ljava/lang/Object;", "toArray([Ljava/lang/Object;)[Ljava/lang/Object;"]);
+		}, ["toArray", "toArray()[Ljava/lang/Object;", "toArray([Ljava/lang/Object;)[Ljava/lang/Object;", "toArray(Ljava/util/function/IntFunction;)[Ljava/lang/Object;"]);
 		addOverloads(listMethods, function () { return ctx.makeObj("java/util/stream/Stream", { _arr: arrOf(this).slice() }); }, ["stream", "stream()Ljava/util/stream/Stream;"]);
 		addOverloads(listMethods, function () {
 			var a = arrOf(this), parts = [];
@@ -3646,7 +3649,6 @@
 		ctx.regClass("java/util/LinkedList", { superName: "java/util/ArrayList", interfaces: ["java/util/List", "java/util/Deque"], methods: dequeExtras });
 		ctx.regClass("java/util/ArrayDeque", { superName: "java/util/AbstractCollection", interfaces: ["java/util/Deque"], methods: Object.assign({}, listMethods, dequeExtras) });
 
-		// ---- Map, Map$Entry, HashMap, LinkedHashMap, TreeMap, ConcurrentHashMap ----
 		var entryMethods = {
 			getKey: function () { return this._key; }, "getKey()Ljava/lang/Object;": function () { return this._key; },
 			getValue: function () { return this._val; }, "getValue()Ljava/lang/Object;": function () { return this._val; },
@@ -3856,10 +3858,16 @@
 		ctx.regClass("java/util/HashMap", { superName: "java/util/AbstractMap", interfaces: ["java/util/Map"], methods: mapMethods });
 		ctx.regClass("java/util/LinkedHashMap", { superName: "java/util/HashMap", interfaces: ["java/util/Map"], methods: mapMethods });
 		ctx.regClass("java/util/TreeMap", { superName: "java/util/AbstractMap", interfaces: ["java/util/Map"], methods: mapMethods });
+		ctx.regClass("java/util/EnumMap", { superName: "java/util/AbstractMap", interfaces: ["java/util/Map"], methods: mapMethods });
+		ctx.regClass("java/util/IdentityHashMap", { superName: "java/util/AbstractMap", interfaces: ["java/util/Map"], methods: mapMethods });
+		ctx.regClass("java/util/WeakHashMap", { superName: "java/util/AbstractMap", interfaces: ["java/util/Map"], methods: mapMethods });
 		ctx.regClass("java/util/concurrent/ConcurrentMap", { isInterface: true, interfaces: ["java/util/Map"] });
-		ctx.regClass("java/util/concurrent/ConcurrentHashMap", { superName: "java/util/HashMap", interfaces: ["java/util/concurrent/ConcurrentMap"], methods: mapMethods });
+		var chmStatics = {};
+		addOverloads(chmStatics, function () {
+			return ctx.makeObj("java/util/concurrent/ConcurrentHashMap$KeySetView", { _arr: [] });
+		}, ["newKeySet", "newKeySet()Ljava/util/concurrent/ConcurrentHashMap$KeySetView;", "newKeySet(I)Ljava/util/concurrent/ConcurrentHashMap$KeySetView;"]);
+		ctx.regClass("java/util/concurrent/ConcurrentHashMap", { superName: "java/util/HashMap", interfaces: ["java/util/concurrent/ConcurrentMap"], methods: mapMethods, staticMethods: chmStatics });
 
-		// ---- Set, HashSet, LinkedHashSet, TreeSet ----
 		var setMethods = Object.assign({}, listMethods);
 		setMethods["<init>(Ljava/util/Collection;)V"] = function (c) {
 			this._arr = [];
@@ -3914,12 +3922,121 @@
 		ctx.regClass("java/util/HashSet", { superName: "java/util/AbstractCollection", interfaces: ["java/util/Set"], methods: setMethods });
 		ctx.regClass("java/util/LinkedHashSet", { superName: "java/util/HashSet", interfaces: ["java/util/Set"], methods: setMethods });
 		ctx.regClass("java/util/TreeSet", { superName: "java/util/HashSet", interfaces: ["java/util/Set"], methods: setMethods });
+		ctx.regClass("java/util/concurrent/ConcurrentHashMap$KeySetView", { superName: "java/util/HashSet", interfaces: ["java/util/Set"], methods: setMethods });
+		ctx.regClass("java/util/concurrent/CopyOnWriteArraySet", { superName: "java/util/HashSet", interfaces: ["java/util/Set"], methods: setMethods });
 
-		// ---- java/util/Arrays ----
+		var bitSetMethods = {};
+		function bsBits(o) { return o._bits || (o._bits = []); }
+		addOverloads(bitSetMethods, function () { this._bits = []; }, ["<init>", "<init>()V", "<init>(I)V"]);
+		addOverloads(bitSetMethods, function (idx, val) {
+			var b = bsBits(this), i = toInt(idx);
+			if (i >= 0) { b[i] = arguments.length >= 2 ? toBool(val) : true; }
+		}, ["set", "set(I)V", "set(IZ)V"]);
+		addOverloads(bitSetMethods, function (idx) {
+			var b = bsBits(this);
+			if (arguments.length === 0) { b.length = 0; return; }
+			var i = toInt(idx);
+			if (i >= 0 && i < b.length) { b[i] = false; }
+		}, ["clear", "clear()V", "clear(I)V"]);
+		addOverloads(bitSetMethods, function (idx) { var i = toInt(idx); return i >= 0 && !!bsBits(this)[i]; }, ["get", "get(I)Z"]);
+		addOverloads(bitSetMethods, function (idx) { var b = bsBits(this), i = toInt(idx); if (i >= 0) { b[i] = !b[i]; } }, ["flip", "flip(I)V"]);
+		addOverloads(bitSetMethods, function () { var b = bsBits(this), c = 0; for (var i = 0; i < b.length; i++) { if (b[i]) { c++; } } return c; }, ["cardinality", "cardinality()I"]);
+		addOverloads(bitSetMethods, function () { var b = bsBits(this); for (var i = 0; i < b.length; i++) { if (b[i]) { return false; } } return true; }, ["isEmpty", "isEmpty()Z"]);
+		addOverloads(bitSetMethods, function () { var b = bsBits(this); for (var i = b.length - 1; i >= 0; i--) { if (b[i]) { return i + 1; } } return 0; }, ["length", "length()I"]);
+		addOverloads(bitSetMethods, function () { return Math.max(64, bsBits(this).length); }, ["size", "size()I"]);
+		ctx.regClass("java/util/BitSet", { methods: bitSetMethods });
+
+		var pqMethods = Object.assign({}, listMethods);
+		function pqSort(q) {
+			var a = arrOf(q);
+			if (q._cmp) {
+				a.sort(function (x, y) { return toInt(invokeJavaCallback(rt, q._cmp, "compare", "(Ljava/lang/Object;Ljava/lang/Object;)I", [x, y])); });
+			} else {
+				a.sort(function (x, y) { return javaCompare(rt, x, y); });
+			}
+		}
+		pqMethods["<init>"] = function (a, b) {
+			this._arr = [];
+			this._cmp = null;
+			if (arguments.length === 1) {
+				if (a && typeof a === "object" && (a._arr || a._items || typeof a.iterator === "function")) {
+					this._arr = extractIterableItems(a);
+				} else if (a && typeof a === "object") {
+					this._cmp = a;
+				}
+			} else if (arguments.length >= 2) {
+				this._cmp = b || null;
+			}
+			pqSort(this);
+		};
+		pqMethods["<init>()V"] = function () { this._arr = []; this._cmp = null; };
+		pqMethods["<init>(I)V"] = function () { this._arr = []; this._cmp = null; };
+		pqMethods["<init>(Ljava/util/Comparator;)V"] = function (c) { this._arr = []; this._cmp = c || null; };
+		pqMethods["<init>(ILjava/util/Comparator;)V"] = function (n, c) { this._arr = []; this._cmp = c || null; };
+		pqMethods["<init>(Ljava/util/Collection;)V"] = function (c) { this._arr = extractIterableItems(c); this._cmp = null; pqSort(this); };
+		addOverloads(pqMethods, function (e) { arrOf(this).push(e); pqSort(this); return true; },
+			["add", "add(Ljava/lang/Object;)Z", "offer", "offer(Ljava/lang/Object;)Z"]);
+		addOverloads(pqMethods, function () { var a = arrOf(this); return a.length ? a.shift() : null; },
+			["poll", "poll()Ljava/lang/Object;"]);
+		addOverloads(pqMethods, function () { var a = arrOf(this); return a.length ? a[0] : null; },
+			["peek", "peek()Ljava/lang/Object;", "element", "element()Ljava/lang/Object;"]);
+		ctx.regClass("java/util/PriorityQueue", { superName: "java/util/AbstractCollection", interfaces: ["java/util/Queue"], methods: pqMethods });
+
+		var simpleEntryMethods = {
+			"<init>": function (k, v) { this._key = k; this._val = v; },
+			"<init>(Ljava/lang/Object;Ljava/lang/Object;)V": function (k, v) { this._key = k; this._val = v; },
+			getKey: function () { return this._key; }, "getKey()Ljava/lang/Object;": function () { return this._key; },
+			getValue: function () { return this._val; }, "getValue()Ljava/lang/Object;": function () { return this._val; },
+			setValue: function (v) { var old = this._val; this._val = v; return old; },
+			"setValue(Ljava/lang/Object;)Ljava/lang/Object;": function (v) { var old = this._val; this._val = v; return old; },
+			equals: function (o) { return !!(o && javaEquals(rt, this._key, o._key) && javaEquals(rt, this._val, o._val)); },
+			"equals(Ljava/lang/Object;)Z": function (o) { return this.equals(o); },
+			hashCode: function () { return (javaHashCode(rt, this._key) ^ javaHashCode(rt, this._val)) | 0; },
+			"hashCode()I": function () { return this.hashCode(); },
+			toString: function () { return javaToString(rt, this._key) + "=" + javaToString(rt, this._val); }
+		};
+		ctx.regClass("java/util/AbstractMap$SimpleEntry", { interfaces: ["java/util/Map$Entry"], methods: simpleEntryMethods });
+		ctx.regClass("java/util/AbstractMap$SimpleImmutableEntry", { interfaces: ["java/util/Map$Entry"], methods: simpleEntryMethods });
+
+		ctx.regClass("java/time/Duration", {
+			methods: {
+				toMillis: function () { return makeLong(ctx, this._ms || 0); }, "toMillis()J": function () { return makeLong(ctx, this._ms || 0); },
+				getSeconds: function () { return makeLong(ctx, Math.floor((this._ms || 0) / 1000)); },
+				toSeconds: function () { return makeLong(ctx, Math.floor((this._ms || 0) / 1000)); }
+			},
+			staticMethods: {
+				ofMillis: function (n) { return ctx.makeObj("java/time/Duration", { _ms: toNum(n) }); },
+				ofSeconds: function (n) { return ctx.makeObj("java/time/Duration", { _ms: toNum(n) * 1000 }); },
+				ofMinutes: function (n) { return ctx.makeObj("java/time/Duration", { _ms: toNum(n) * 60000 }); },
+				ofHours: function (n) { return ctx.makeObj("java/time/Duration", { _ms: toNum(n) * 3600000 }); }
+			}
+		});
+		ctx.regClass("java/net/URI", {
+			methods: {
+				"<init>": function (s) { this._uri = toJsStr(s || ""); },
+				toString: function () { return this._uri || ""; }, "toString()Ljava/lang/String;": function () { return this._uri || ""; },
+				getScheme: function () { var m = /^([a-zA-Z][a-zA-Z0-9+.-]*):/.exec(this._uri || ""); return m ? m[1] : null; },
+				getHost: function () { var m = /^[^:]+:\/\/([^/:]+)/.exec(this._uri || ""); return m ? m[1] : null; },
+				getPath: function () { return this._uri || ""; }
+			},
+			staticMethods: {
+				create: function (s) { return ctx.makeObj("java/net/URI", { _uri: toJsStr(s || "") }); }
+			}
+		});
+		ctx.regClass("java/text/DecimalFormat", {
+			superName: "java/text/NumberFormat",
+			methods: {
+				"<init>": function (pat) { this._pat = pat ? toJsStr(pat) : "#.##"; },
+				format: function (n) { return String(toNum(n)); },
+				"format(D)Ljava/lang/String;": function (n) { return String(toNum(n)); },
+				"format(J)Ljava/lang/String;": function (n) { return String(n); }
+			}
+		});
+
 		var arraysStatics = {};
 		addOverloads(arraysStatics, function (arr) { return makeListObj((unwrapArray(arr) || []).slice()); },
 			["asList", "asList([Ljava/lang/Object;)Ljava/util/List;"]);
-		addOverloads(arraysStatics, function (arr, newLen) {
+		addOverloads(arraysStatics, function (arr, newLen, newType) {
 			var src = unwrapArray(arr) || [], n = Math.max(0, toInt(newLen));
 			if (src instanceof Int8Array) { var b = new Int8Array(n); b.set(src.subarray(0, Math.min(src.length, n))); return makeByteArray(rt, b); }
 			if (src instanceof Uint16Array) { var c = new Uint16Array(n); c.set(src.subarray(0, Math.min(src.length, n))); return makeCharArray(rt, c); }
@@ -3928,7 +4045,14 @@
 			if (src instanceof Float64Array) { var dd = new Float64Array(n); dd.set(src.subarray(0, Math.min(src.length, n))); return makeTypedArray(rt, "[D", dd); }
 			var out = new Array(n);
 			for (var i = 0; i < n; i++) { out[i] = i < src.length ? src[i] : null; }
-			return makeObjectArray(rt, "Ljava/lang/Object;", out);
+			var elemDesc = "Ljava/lang/Object;";
+			if (newType && (newType._internalName || newType._name)) {
+				var nt = String(newType._internalName || newType._name);
+				if (nt.charAt(0) === "[") { elemDesc = nt.slice(1); }
+			} else if (arr && arr.__cls && arr.__cls.charAt(0) === "[") {
+				elemDesc = arr.__cls.slice(1);
+			}
+			return makeObjectArray(rt, elemDesc, out);
 		}, ["copyOf", "copyOf([Ljava/lang/Object;I)[Ljava/lang/Object;", "copyOf([BI)[B", "copyOf([CI)[C", "copyOf([II)[I", "copyOf([FI)[F", "copyOf([DI)[D", "copyOf([ZI)[Z", "copyOf([Ljava/lang/Object;ILjava/lang/Class;)[Ljava/lang/Object;"]);
 		addOverloads(arraysStatics, function (arr, from, to) {
 			var src = unwrapArray(arr) || [], f = toInt(from), t = toInt(to), out = [];
@@ -3975,7 +4099,6 @@
 		}, ["stream", "stream([Ljava/lang/Object;)Ljava/util/stream/Stream;", "stream([I)Ljava/util/stream/IntStream;"]);
 		ctx.regClass("java/util/Arrays", { staticMethods: arraysStatics });
 
-		// ---- java/util/Collections ----
 		var colStatics = {};
 		addOverloads(colStatics, function () { return makeListObj([]); }, ["emptyList", "emptyList()Ljava/util/List;"]);
 		addOverloads(colStatics, function () { return ctx.makeObj("java/util/HashMap", { _entries: [] }); }, ["emptyMap", "emptyMap()Ljava/util/Map;"]);
@@ -4009,7 +4132,6 @@
 		}, ["addAll", "addAll(Ljava/util/Collection;[Ljava/lang/Object;)Z"]);
 		ctx.regClass("java/util/Collections", { staticMethods: colStatics });
 
-		// ---- java/util/Optional ----
 		var optEmpty = null;
 		function optVal(o) { return o._value !== undefined ? o._value : o._val; }
 		var optMethods = {};
@@ -4070,7 +4192,6 @@
 		optIntEmpty = ctx.makeObj("java/util/OptionalInt", { _present: false, _val: 0 });
 		ctx._optIntOne = ctx.makeObj("java/util/OptionalInt", { _present: true, _val: 1 });
 
-		// ---- java/util/Random ----
 		var randMethods = {};
 		randMethods["<init>()V"] = function () { this._seed = (Date.now() ^ ((Math.random() * 0x7fffffff) | 0)) >>> 0; };
 		randMethods["<init>(J)V"] = function (s) { this._seed = toInt(s) >>> 0; };
@@ -4107,7 +4228,6 @@
 		}, ["nextBytes", "nextBytes([B)V"]);
 		ctx.regClass("java/util/Random", { interfaces: ["java/io/Serializable"], methods: randMethods });
 
-		// ---- java/util/UUID ----
 		function hexPad(n, digits) { var s = (n >>> 0).toString(16); while (s.length < digits) { s = "0" + s; } return s; }
 		function makeUuidFromParts(msbHi, msbLo, lsbHi, lsbLo) {
 			var str = hexPad(msbHi, 8) + "-" + hexPad(msbLo >>> 16, 4) + "-" + hexPad(msbLo & 0xffff, 4) + "-" +
@@ -4190,7 +4310,6 @@
 		}, ["nameUUIDFromBytes", "nameUUIDFromBytes([B)Ljava/util/UUID;"]);
 		ctx.regClass("java/util/UUID", { interfaces: ["java/io/Serializable", "java/lang/Comparable"], methods: uuidMethods, staticMethods: uuidStatics });
 
-		// ---- java/util/Locale ----
 		var locMethods = {
 			"<init>": function (lang, country) { this._lang = toJsStr(lang || ""); this._country = toJsStr(country || ""); },
 			getLanguage: function () { return this._lang || ""; }, "getLanguage()Ljava/lang/String;": function () { return this._lang || ""; },
@@ -4218,7 +4337,6 @@
 		ctx.setStaticField("java/util/Locale", "ENGLISH", locEn);
 		ctx.setStaticField("java/util/Locale", "UK", ctx.makeObj("java/util/Locale", { _lang: "en", _country: "GB" }));
 
-		// ---- java/util/Properties ----
 		var propsMethods = {};
 		propsMethods["<init>()V"] = function () { this._entries = []; this._defaults = null; };
 		propsMethods["<init>(Ljava/util/Properties;)V"] = function (d) { this._entries = []; this._defaults = d || null; };
@@ -4273,7 +4391,6 @@
 		addOverloads(propsMethods, function () { return mapMethods.keySet.call(this); }, ["stringPropertyNames", "stringPropertyNames()Ljava/util/Set;"]);
 		ctx.regClass("java/util/Properties", { superName: "java/util/HashMap", methods: propsMethods });
 
-		// ---- AtomicBoolean, AtomicInteger, AtomicLong, AtomicReference ----
 		ctx.regClass("java/util/concurrent/atomic/AtomicBoolean", {
 			methods: {
 				"<init>": function (v) { this._val = toBool(v); }, "<init>()V": function () { this._val = false; }, "<init>(Z)V": function (v) { this._val = toBool(v); },
@@ -4331,7 +4448,6 @@
 			}
 		});
 
-		// ---- java/util/stream/Stream & Collectors ----
 		var streamMethods = {};
 		function sArr(self) { return Array.isArray(self._arr) ? self._arr : []; }
 		addOverloads(streamMethods, function (pred) {
@@ -4383,7 +4499,18 @@
 			for (var i = 0; i < a.length; i++) { invokeJavaCallback(rt, cons, "accept", "(Ljava/lang/Object;)V", [a[i]]); }
 		}, ["forEach", "forEach(Ljava/util/function/Consumer;)V", "forEachOrdered", "forEachOrdered(Ljava/util/function/Consumer;)V"]);
 		addOverloads(streamMethods, function () { return makeListObj(sArr(this).slice()); }, ["toList", "toList()Ljava/util/List;"]);
-		addOverloads(streamMethods, function () { return makeObjectArray(rt, "Ljava/lang/Object;", sArr(this).slice()); }, ["toArray", "toArray()[Ljava/lang/Object;"]);
+		addOverloads(streamMethods, function (generator) {
+			var a = sArr(this);
+			if (generator) {
+				var outArr = invokeJavaCallback(rt, generator, "apply", "(I)Ljava/lang/Object;", [a.length]);
+				var dst = unwrapArray(outArr);
+				if (dst) {
+					for (var i = 0; i < a.length; i++) { dst[i] = a[i]; }
+					return outArr;
+				}
+			}
+			return makeObjectArray(rt, "Ljava/lang/Object;", a.slice());
+		}, ["toArray", "toArray()[Ljava/lang/Object;", "toArray(Ljava/util/function/IntFunction;)[Ljava/lang/Object;"]);
 		addOverloads(streamMethods, function (collector) {
 			var a = sArr(this);
 			if (collector && typeof collector._collect === "function") { return collector._collect(a); }
@@ -4409,6 +4536,7 @@
 			var a = sArr(this);
 			return a.length ? ctx.makeObj("java/util/Optional", { _val: a[0] }) : optEmpty;
 		}, ["findFirst", "findFirst()Ljava/util/Optional;", "findAny", "findAny()Ljava/util/Optional;"]);
+		addOverloads(streamMethods, function () { return ctx.makeObj("java/util/Iterator", { _arr: sArr(this).slice(), _idx: 0 }); }, ["iterator", "iterator()Ljava/util/Iterator;"]);
 		addOverloads(streamMethods, function () {}, ["close", "close()V"]);
 		var streamStatics = {
 			empty: function () { return ctx.makeObj("java/util/stream/Stream", { _arr: [] }); },
@@ -4464,11 +4592,151 @@
 			});
 		}, ["toMap", "toMap(Ljava/util/function/Function;Ljava/util/function/Function;)Ljava/util/stream/Collector;"]);
 		ctx.regClass("java/util/stream/Collectors", { staticMethods: collectorsStatics });
-	}
 
-	// =========================================================================
-	// 9. Gson (Full POJO + DOM JSON) & SLF4J / Log4j Loggers
-	// =========================================================================
+		function buildJsRegex(rawPat, flagsInt, globalMode) {
+			var pat = String(rawPat || "");
+			var f = toInt(flagsInt);
+			if (f & 16) { pat = pat.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"); }
+			var jsFlags = globalMode ? "g" : "";
+			if (f & 2) { jsFlags += "i"; }
+			if (f & 8) { jsFlags += "m"; }
+			if (f & 32) { jsFlags += "s"; }
+			if (f & 64) { jsFlags += "u"; }
+			// Strip unsupported Java inline flag prefixes like (?i), (?m), (?s), (?u)
+			pat = pat.replace(/^\(\?([imsu]+)\)/, function (_, fl) {
+				for (var fi = 0; fi < fl.length; fi++) {
+					if (jsFlags.indexOf(fl[fi]) < 0) { jsFlags += fl[fi]; }
+				}
+				return "";
+			});
+			try { return new RegExp(pat, jsFlags); }
+			catch (e) { return new RegExp(pat.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), globalMode ? "g" : ""); }
+		}
+		var matcherMethods = {};
+		addOverloads(matcherMethods, function () {
+			var s = String(this._input || "");
+			var re = buildJsRegex(this._pattern, this._flags, false);
+			var m = re.exec(s);
+			if (m && m.index === 0 && m[0].length === s.length) {
+				this._match = m; this._lastIdx = s.length; return true;
+			}
+			this._match = null; return false;
+		}, ["matches", "matches()Z"]);
+		addOverloads(matcherMethods, function (startIdx) {
+			var s = String(this._input || "");
+			var re = buildJsRegex(this._pattern, this._flags, true);
+			re.lastIndex = arguments.length >= 1 ? Math.max(0, toInt(startIdx)) : (this._lastIdx | 0);
+			var m = re.exec(s);
+			if (m) {
+				this._match = m;
+				this._lastIdx = m.index + Math.max(1, m[0].length);
+				return true;
+			}
+			this._match = null;
+			return false;
+		}, ["find", "find()Z", "find(I)Z"]);
+		addOverloads(matcherMethods, function () {
+			var s = String(this._input || "");
+			var re = buildJsRegex(this._pattern, this._flags, false);
+			var m = re.exec(s);
+			if (m && m.index === 0) { this._match = m; this._lastIdx = m[0].length; return true; }
+			this._match = null; return false;
+		}, ["lookingAt", "lookingAt()Z"]);
+		addOverloads(matcherMethods, function (g) {
+			if (!this._match) { return null; }
+			if (arguments.length === 0) { return this._match[0] !== undefined ? this._match[0] : null; }
+			if (typeof g === "string") { return (this._match.groups && this._match.groups[g] !== undefined) ? this._match.groups[g] : null; }
+			var idx = toInt(g);
+			return (idx >= 0 && idx < this._match.length && this._match[idx] !== undefined) ? this._match[idx] : null;
+		}, ["group", "group()Ljava/lang/String;", "group(I)Ljava/lang/String;", "group(Ljava/lang/String;)Ljava/lang/String;"]);
+		addOverloads(matcherMethods, function () { return this._match ? Math.max(0, this._match.length - 1) : 0; }, ["groupCount", "groupCount()I"]);
+		addOverloads(matcherMethods, function () { return this._match ? (this._match.index | 0) : -1; }, ["start", "start()I", "start(I)I"]);
+		addOverloads(matcherMethods, function () { return this._match ? ((this._match.index + this._match[0].length) | 0) : -1; }, ["end", "end()I", "end(I)I"]);
+		addOverloads(matcherMethods, function (rep) {
+			var re = buildJsRegex(this._pattern, this._flags, true);
+			return String(this._input || "").replace(re, toJsStr(rep));
+		}, ["replaceAll", "replaceAll(Ljava/lang/String;)Ljava/lang/String;"]);
+		addOverloads(matcherMethods, function (rep) {
+			var re = buildJsRegex(this._pattern, this._flags, false);
+			return String(this._input || "").replace(re, toJsStr(rep));
+		}, ["replaceFirst", "replaceFirst(Ljava/lang/String;)Ljava/lang/String;"]);
+		addOverloads(matcherMethods, function (inp) {
+			if (arguments.length >= 1) { this._input = toJsStr(inp); }
+			this._lastIdx = 0; this._match = null; return this;
+		}, ["reset", "reset()Ljava/util/regex/Matcher;", "reset(Ljava/lang/CharSequence;)Ljava/util/regex/Matcher;"]);
+		ctx.regClass("java/util/regex/Matcher", { methods: matcherMethods });
+
+		var patternMethods = {};
+		addOverloads(patternMethods, function (cs) {
+			return ctx.makeObj("java/util/regex/Matcher", { _pattern: this._pattern || "", _flags: this._flags | 0, _input: toJsStr(cs), _lastIdx: 0, _match: null });
+		}, ["matcher", "matcher(Ljava/lang/CharSequence;)Ljava/util/regex/Matcher;"]);
+		addOverloads(patternMethods, function () { return this._pattern || ""; }, ["pattern", "pattern()Ljava/lang/String;", "toString", "toString()Ljava/lang/String;"]);
+		addOverloads(patternMethods, function () { return this._flags | 0; }, ["flags", "flags()I"]);
+		addOverloads(patternMethods, function (cs, limit) {
+			var s = toJsStr(cs), re = buildJsRegex(this._pattern, this._flags, false);
+			var lim = arguments.length >= 2 ? toInt(limit) : 0;
+			var parts = lim > 0 ? s.split(re, lim) : s.split(re);
+			if (lim === 0) { while (parts.length > 0 && parts[parts.length - 1] === "") { parts.pop(); } }
+			return makeObjectArray(rt, "Ljava/lang/String;", parts);
+		}, ["split", "split(Ljava/lang/CharSequence;)[Ljava/lang/String;", "split(Ljava/lang/CharSequence;I)[Ljava/lang/String;"]);
+		addOverloads(patternMethods, function () {
+			var pat = this._pattern || "", fl = this._flags | 0;
+			var fn = function (s) {
+				if (s === null || s === undefined) { return 0; }
+				return buildJsRegex(pat, fl, false).test(toJsStr(s)) ? 1 : 0;
+			};
+			return { __cls: "java/util/function/Predicate", __interfaces: ["java/util/function/Predicate"], test: fn, "test(Ljava/lang/Object;)Z": fn, __jsCallable: fn };
+		}, ["asPredicate", "asPredicate()Ljava/util/function/Predicate;"]);
+		addOverloads(patternMethods, function () {
+			var pat = this._pattern || "", fl = this._flags | 0;
+			var fn = function (s) {
+				if (s === null || s === undefined) { return 0; }
+				var str = toJsStr(s), m = buildJsRegex(pat, fl, false).exec(str);
+				return (m && m.index === 0 && m[0].length === str.length) ? 1 : 0;
+			};
+			return { __cls: "java/util/function/Predicate", __interfaces: ["java/util/function/Predicate"], test: fn, "test(Ljava/lang/Object;)Z": fn, __jsCallable: fn };
+		}, ["asMatchPredicate", "asMatchPredicate()Ljava/util/function/Predicate;"]);
+		var patternStatics = {};
+		addOverloads(patternStatics, function (regex, flags) {
+			return ctx.makeObj("java/util/regex/Pattern", { _pattern: toJsStr(regex), _flags: arguments.length >= 2 ? toInt(flags) : 0 });
+		}, ["compile", "compile(Ljava/lang/String;)Ljava/util/regex/Pattern;", "compile(Ljava/lang/String;I)Ljava/util/regex/Pattern;"]);
+		addOverloads(patternStatics, function (regex, cs) {
+			var s = toJsStr(cs), m = buildJsRegex(toJsStr(regex), 0, false).exec(s);
+			return !!(m && m.index === 0 && m[0].length === s.length);
+		}, ["matches", "matches(Ljava/lang/String;Ljava/lang/CharSequence;)Z"]);
+		addOverloads(patternStatics, function (s) {
+			return toJsStr(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+		}, ["quote", "quote(Ljava/lang/String;)Ljava/lang/String;"]);
+		ctx.regClass("java/util/regex/Pattern", {
+			statics: { UNIX_LINES: 1, CASE_INSENSITIVE: 2, COMMENTS: 4, MULTILINE: 8, LITERAL: 16, DOTALL: 32, UNICODE_CASE: 64, CANON_EQ: 128, UNICODE_CHARACTER_CLASS: 256 },
+			methods: patternMethods,
+			staticMethods: patternStatics
+		});
+
+		var defaultFs = ctx.makeObj("java/nio/file/FileSystem", {});
+		ctx.regClass("java/nio/file/FileSystem", {
+			methods: {
+				getSeparator: function () { return "/"; }, "getSeparator()Ljava/lang/String;": function () { return "/"; },
+				isOpen: function () { return true; }, "isOpen()Z": function () { return true; },
+				isReadOnly: function () { return false; }, "isReadOnly()Z": function () { return false; },
+				getPath: function (first, more) {
+					var p = toJsStr(first || "/");
+					var arr = unwrapArray(more);
+					if (arr && arr.length) { for (var i = 0; i < arr.length; i++) { p = p + "/" + toJsStr(arr[i]); } }
+					return ctx.makeObj("java/nio/file/Path", { _path: p.replace(/\/+/g, "/") });
+				},
+				"getPath(Ljava/lang/String;[Ljava/lang/String;)Ljava/nio/file/Path;": function (f, m) { return this.getPath(f, m); },
+				close: function () {}, "close()V": function () {}
+			}
+		});
+		ctx.regClass("java/nio/file/FileSystems", {
+			staticMethods: {
+				getDefault: function () { return defaultFs; },
+				"getDefault()Ljava/nio/file/FileSystem;": function () { return defaultFs; },
+				newFileSystem: function () { return defaultFs; }
+			}
+		});
+	}
 
 	function installGsonAndLoggers(ctx) {
 		var rt = ctx.rt;
@@ -4673,7 +4941,6 @@
 			return inst;
 		}
 
-		// ---- JsonElement hierarchy ----
 		var jeMethods = {
 			isJsonObject: function () { return getClassNameOf(this) === "com/google/gson/JsonObject"; },
 			"isJsonObject()Z": function () { return getClassNameOf(this) === "com/google/gson/JsonObject"; },
@@ -4784,7 +5051,6 @@
 			return toJsStr(src);
 		}
 
-		// ---- JsonParser ----
 		var jpMethods = {};
 		var jpStatics = {};
 		addOverloads(jpStatics, function (s) { return jsToJsonElement(JSON.parse(toJsStr(s))); }, ["parseString", "parseString(Ljava/lang/String;)Lcom/google/gson/JsonElement;"]);
@@ -4794,20 +5060,24 @@
 			["parse", "parse(Ljava/lang/String;)Lcom/google/gson/JsonElement;", "parse(Ljava/io/Reader;)Lcom/google/gson/JsonElement;"]);
 		ctx.regClass("com/google/gson/JsonParser", { methods: jpMethods, staticMethods: jpStatics });
 
-		// ---- Gson & GsonBuilder ----
 		var gsonMethods = {};
 		gsonMethods["<init>"] = function () { this._pretty = false; this._serializeNulls = false; };
 		gsonMethods["<init>()V"] = gsonMethods["<init>"];
 		addOverloads(gsonMethods, function (src, dst) {
 			var plain = javaObjToJsData(src, !!this._serializeNulls, []);
-			var out = JSON.stringify(plain, null, this._pretty ? 2 : 0);
-			if (arguments.length >= 2 && dst && typeof dst.write === "function") {
-				dst.write(out);
-				return;
+			var indent = (dst && typeof dst._indent === "string" && dst._indent.length > 0) ? dst._indent : (this._pretty ? 2 : 0);
+			var out = JSON.stringify(plain, null, indent);
+			if (arguments.length >= 2 && dst) {
+				var writer = dst._writer || dst;
+				if (typeof writer.write === "function") { writer.write(out); return; }
+				if (typeof writer.append === "function") { writer.append(out); return; }
 			}
 			return out;
 		}, ["toJson", "toJson(Ljava/lang/Object;)Ljava/lang/String;", "toJson(Ljava/lang/Object;Ljava/lang/reflect/Type;)Ljava/lang/String;",
-			"toJson(Lcom/google/gson/JsonElement;)Ljava/lang/String;", "toJson(Ljava/lang/Object;Ljava/lang/Appendable;)V"]);
+			"toJson(Lcom/google/gson/JsonElement;)Ljava/lang/String;", "toJson(Ljava/lang/Object;Ljava/lang/Appendable;)V",
+			"toJson(Lcom/google/gson/JsonElement;Ljava/lang/Appendable;)V",
+			"toJson(Lcom/google/gson/JsonElement;Lcom/google/gson/stream/JsonWriter;)V",
+			"toJson(Ljava/lang/Object;Ljava/lang/reflect/Type;Lcom/google/gson/stream/JsonWriter;)V"]);
 		addOverloads(gsonMethods, function (src) { return jsToJsonElement(javaObjToJsData(src, !!this._serializeNulls, [])); },
 			["toJsonTree", "toJsonTree(Ljava/lang/Object;)Lcom/google/gson/JsonElement;"]);
 		addOverloads(gsonMethods, function (src, classOfT) {
@@ -4846,12 +5116,341 @@
 			"excludeFieldsWithoutExposeAnnotation()Lcom/google/gson/GsonBuilder;": function () { return this; },
 			registerTypeAdapter: function () { return this; },
 			"registerTypeAdapter(Ljava/lang/reflect/Type;Ljava/lang/Object;)Lcom/google/gson/GsonBuilder;": function () { return this; },
+			registerTypeHierarchyAdapter: function () { return this; },
+			registerTypeAdapterFactory: function () { return this; },
+			setFieldNamingPolicy: function () { return this; },
+			enableComplexMapKeySerialization: function () { return this; },
+			excludeFieldsWithModifiers: function () { return this; },
+			addSerializationExclusionStrategy: function () { return this; },
+			addDeserializationExclusionStrategy: function () { return this; },
 			create: function () { return ctx.makeObj("com/google/gson/Gson", { _pretty: !!this._pretty, _serializeNulls: !!this._serializeNulls }); },
 			"create()Lcom/google/gson/Gson;": function () { return ctx.makeObj("com/google/gson/Gson", { _pretty: !!this._pretty, _serializeNulls: !!this._serializeNulls }); }
 		};
 		ctx.regClass("com/google/gson/GsonBuilder", { methods: gbMethods });
 
-		// ---- SLF4J & Log4j Loggers ----
+		var fnpNames = ["IDENTITY", "UPPER_CAMEL_CASE", "UPPER_CAMEL_CASE_WITH_SPACES", "UPPER_CASE_WITH_UNDERSCORES", "LOWER_CASE_WITH_UNDERSCORES", "LOWER_CASE_WITH_DASHES", "LOWER_CASE_WITH_DOTS"];
+		var fnpStatics = {};
+		ctx.regClass("com/google/gson/FieldNamingPolicy", { superName: "java/lang/Enum", statics: fnpStatics });
+		for (var fnpi = 0; fnpi < fnpNames.length; fnpi++) {
+			var fnpObj = ctx.makeObj("com/google/gson/FieldNamingPolicy", { _enumName: fnpNames[fnpi], _ordinal: fnpi });
+			fnpStatics[fnpNames[fnpi]] = fnpObj;
+			ctx.setStaticField("com/google/gson/FieldNamingPolicy", fnpNames[fnpi], fnpObj);
+		}
+		ctx.regClass("com/google/gson/stream/JsonWriter", {
+			interfaces: ["java/io/Closeable", "java/io/Flushable"],
+			methods: {
+				"<init>": function (w) { this._writer = w; this._indent = ""; },
+				"<init>(Ljava/io/Writer;)V": function (w) { this._writer = w; this._indent = ""; },
+				setIndent: function (s) { this._indent = toJsStr(s || ""); },
+				"setIndent(Ljava/lang/String;)V": function (s) { this._indent = toJsStr(s || ""); },
+				setLenient: function () {}, setSerializeNulls: function () {}, setHtmlSafe: function () {},
+				flush: function () { if (this._writer && typeof this._writer.flush === "function") { this._writer.flush(); } },
+				close: function () { if (this._writer && typeof this._writer.close === "function") { this._writer.close(); } }
+			}
+		});
+		ctx.regClass("com/google/gson/stream/JsonReader", {
+			interfaces: ["java/io/Closeable"],
+			methods: {
+				"<init>": function (r) { this._reader = r; },
+				"<init>(Ljava/io/Reader;)V": function (r) { this._reader = r; },
+				setLenient: function () {},
+				close: function () { if (this._reader && typeof this._reader.close === "function") { this._reader.close(); } }
+			}
+		});
+
+		function collectIterable(src) {
+			if (!src) { return []; }
+			if (Array.isArray(src)) { return src.slice(); }
+			if (Array.isArray(src._arr)) { return src._arr.slice(); }
+			if (Array.isArray(src._items)) { return src._items.slice(); }
+			if (Array.isArray(src.data)) { return src.data.slice(); }
+			if (rt && typeof rt.invokeInterface === "function") {
+				try {
+					var it = rt.invokeInterface(src, "java/lang/Iterable", "iterator", "()Ljava/util/Iterator;", []);
+					var out = [];
+					while (it && toBool(rt.invokeInterface(it, "java/util/Iterator", "hasNext", "()Z", []))) {
+						out.push(rt.invokeInterface(it, "java/util/Iterator", "next", "()Ljava/lang/Object;", []));
+					}
+					return out;
+				} catch (e) {}
+			}
+			return [];
+		}
+		function makeGuavaSet(clsName, src) {
+			var s = ctx.makeObj(clsName || "java/util/HashSet", { _arr: [] });
+			var items = collectIterable(src);
+			var setDef = ctx.nativeDefs["java/util/HashSet"];
+			for (var i = 0; i < items.length; i++) {
+				if (setDef && setDef.methods && setDef.methods.add) { setDef.methods.add.call(s, items[i]); }
+				else { s._arr.push(items[i]); }
+			}
+			return s;
+		}
+		function makeGuavaList(clsName, src) {
+			return ctx.makeObj(clsName || "java/util/ArrayList", { _arr: collectIterable(src) });
+		}
+		var guavaSetsStatics = {};
+		addOverloads(guavaSetsStatics, function (arg) {
+			return makeGuavaSet("java/util/HashSet", arguments.length > 0 ? arg : null);
+		}, ["newHashSet", "newHashSet()Ljava/util/HashSet;", "newHashSet(Ljava/lang/Iterable;)Ljava/util/HashSet;", "newHashSet([Ljava/lang/Object;)Ljava/util/HashSet;"]);
+		addOverloads(guavaSetsStatics, function (arg) {
+			return makeGuavaSet("java/util/LinkedHashSet", arguments.length > 0 ? arg : null);
+		}, ["newLinkedHashSet", "newLinkedHashSet()Ljava/util/LinkedHashSet;", "newLinkedHashSet(Ljava/lang/Iterable;)Ljava/util/LinkedHashSet;"]);
+		addOverloads(guavaSetsStatics, function () {
+			return ctx.makeObj("java/util/HashSet", { _arr: [] });
+		}, ["newHashSetWithExpectedSize", "newLinkedHashSetWithExpectedSize", "newConcurrentHashSet", "newIdentityHashSet", "newTreeSet"]);
+		ctx.regClass("com/google/common/collect/Sets", { staticMethods: guavaSetsStatics });
+
+		var guavaListsStatics = {};
+		addOverloads(guavaListsStatics, function (arg) {
+			return makeGuavaList("java/util/ArrayList", arguments.length > 0 ? arg : null);
+		}, ["newArrayList", "newArrayList()Ljava/util/ArrayList;", "newArrayList(Ljava/lang/Iterable;)Ljava/util/ArrayList;", "newArrayList([Ljava/lang/Object;)Ljava/util/ArrayList;"]);
+		addOverloads(guavaListsStatics, function () { return ctx.makeObj("java/util/ArrayList", { _arr: [] }); },
+			["newArrayListWithCapacity", "newArrayListWithExpectedSize", "newLinkedList", "newCopyOnWriteArrayList"]);
+		ctx.regClass("com/google/common/collect/Lists", { staticMethods: guavaListsStatics });
+
+		var guavaMapsStatics = {};
+		addOverloads(guavaMapsStatics, function (arg) {
+			var m = ctx.makeObj("java/util/HashMap", { _entries: [] });
+			if (arg && arg._entries) { var md = ctx.nativeDefs["java/util/HashMap"]; if (md && md.methods.putAll) { md.methods.putAll.call(m, arg); } }
+			return m;
+		}, ["newHashMap", "newHashMap()Ljava/util/HashMap;", "newHashMap(Ljava/util/Map;)Ljava/util/HashMap;", "newHashMapWithExpectedSize"]);
+		addOverloads(guavaMapsStatics, function (arg) {
+			var m = ctx.makeObj("java/util/LinkedHashMap", { _entries: [] });
+			if (arg && arg._entries) { var md = ctx.nativeDefs["java/util/LinkedHashMap"]; if (md && md.methods.putAll) { md.methods.putAll.call(m, arg); } }
+			return m;
+		}, ["newLinkedHashMap", "newLinkedHashMap()Ljava/util/LinkedHashMap;", "newLinkedHashMap(Ljava/util/Map;)Ljava/util/LinkedHashMap;", "newLinkedHashMapWithExpectedSize"]);
+		addOverloads(guavaMapsStatics, function () { return ctx.makeObj("java/util/concurrent/ConcurrentHashMap", { _entries: [] }); }, ["newConcurrentMap"]);
+		addOverloads(guavaMapsStatics, function () { return ctx.makeObj("java/util/EnumMap", { _entries: [] }); }, ["newEnumMap"]);
+		addOverloads(guavaMapsStatics, function () { return ctx.makeObj("java/util/IdentityHashMap", { _entries: [] }); }, ["newIdentityHashMap"]);
+		addOverloads(guavaMapsStatics, function () { return ctx.makeObj("java/util/TreeMap", { _entries: [] }); }, ["newTreeMap"]);
+		ctx.regClass("com/google/common/collect/Maps", { staticMethods: guavaMapsStatics });
+
+		var immListStatics = {
+			of: function () { return makeGuavaList("com/google/common/collect/ImmutableList", Array.prototype.slice.call(arguments)); },
+			copyOf: function (c) { return makeGuavaList("com/google/common/collect/ImmutableList", c); },
+			builder: function () { return ctx.makeObj("com/google/common/collect/ImmutableList$Builder", { _arr: [] }); },
+			toImmutableList: function () { return ctx.makeObj("java/util/stream/Collector", { _collect: function (a) { return makeGuavaList("com/google/common/collect/ImmutableList", a); } }); }
+		};
+		ctx.regClass("com/google/common/collect/ImmutableList$Builder", {
+			methods: {
+				add: function (v) { if (!this._arr) { this._arr = []; } if (Array.isArray(v)) { for (var i = 0; i < v.length; i++) { this._arr.push(v[i]); } } else { this._arr.push(v); } return this; },
+				addAll: function (c) { var items = collectIterable(c); if (!this._arr) { this._arr = []; } for (var i = 0; i < items.length; i++) { this._arr.push(items[i]); } return this; },
+				build: function () { return makeGuavaList("com/google/common/collect/ImmutableList", this._arr || []); }
+			}
+		});
+		ctx.regClass("com/google/common/collect/ImmutableList", { superName: "java/util/ArrayList", interfaces: ["java/util/List"], staticMethods: immListStatics });
+
+		var immSetStatics = {
+			of: function () { return makeGuavaSet("com/google/common/collect/ImmutableSet", Array.prototype.slice.call(arguments)); },
+			copyOf: function (c) { return makeGuavaSet("com/google/common/collect/ImmutableSet", c); },
+			builder: function () { return ctx.makeObj("com/google/common/collect/ImmutableSet$Builder", { _arr: [] }); },
+			toImmutableSet: function () { return ctx.makeObj("java/util/stream/Collector", { _collect: function (a) { return makeGuavaSet("com/google/common/collect/ImmutableSet", a); } }); }
+		};
+		ctx.regClass("com/google/common/collect/ImmutableSet$Builder", {
+			methods: {
+				add: function (v) { if (!this._arr) { this._arr = []; } this._arr.push(v); return this; },
+				addAll: function (c) { var items = collectIterable(c); if (!this._arr) { this._arr = []; } for (var i = 0; i < items.length; i++) { this._arr.push(items[i]); } return this; },
+				build: function () { return makeGuavaSet("com/google/common/collect/ImmutableSet", this._arr || []); }
+			}
+		});
+		ctx.regClass("com/google/common/collect/ImmutableSet", { superName: "java/util/LinkedHashSet", interfaces: ["java/util/Set"], staticMethods: immSetStatics });
+
+		var immMapStatics = {
+			of: function () {
+				var m = ctx.makeObj("com/google/common/collect/ImmutableMap", { _entries: [] });
+				var md = ctx.nativeDefs["java/util/LinkedHashMap"];
+				for (var i = 0; i + 1 < arguments.length; i += 2) { md.methods.put.call(m, arguments[i], arguments[i + 1]); }
+				return m;
+			},
+			copyOf: function (other) {
+				var m = ctx.makeObj("com/google/common/collect/ImmutableMap", { _entries: [] });
+				var md = ctx.nativeDefs["java/util/LinkedHashMap"];
+				if (other && md && md.methods.putAll) { md.methods.putAll.call(m, other); }
+				return m;
+			},
+			builder: function () { return ctx.makeObj("com/google/common/collect/ImmutableMap$Builder", { _entries: [] }); }
+		};
+		ctx.regClass("com/google/common/collect/ImmutableMap$Builder", {
+			methods: {
+				put: function (k, v) { if (!this._entries) { this._entries = []; } this._entries.push([k, v]); return this; },
+				putAll: function (other) { if (other && other._entries) { if (!this._entries) { this._entries = []; } for (var i = 0; i < other._entries.length; i++) { this._entries.push(other._entries[i]); } } return this; },
+				build: function () { return ctx.makeObj("com/google/common/collect/ImmutableMap", { _entries: (this._entries || []).slice() }); },
+				buildOrThrow: function () { return this.build(); }
+			}
+		});
+		ctx.regClass("com/google/common/collect/ImmutableMap", { superName: "java/util/LinkedHashMap", interfaces: ["java/util/Map"], staticMethods: immMapStatics });
+
+		function mmMap(o) { return o._mm || (o._mm = []); }
+		function mmFind(o, k) {
+			var es = mmMap(o);
+			for (var i = 0; i < es.length; i++) { if (javaEquals(rt, es[i][0], k)) { return i; } }
+			return -1;
+		}
+		var multimapMethods = {
+			put: function (k, v) {
+				var es = mmMap(this), idx = mmFind(this, k);
+				if (idx < 0) { es.push([k, [v]]); return true; }
+				es[idx][1].push(v); return true;
+			},
+			"put(Ljava/lang/Object;Ljava/lang/Object;)Z": function (k, v) { return multimapMethods.put.call(this, k, v); },
+			putAll: function (k, vals) {
+				if (arguments.length === 1 && k && k._mm) {
+					for (var i = 0; i < k._mm.length; i++) { multimapMethods.putAll.call(this, k._mm[i][0], k._mm[i][1]); }
+					return true;
+				}
+				var items = collectIterable(vals);
+				for (var j = 0; j < items.length; j++) { multimapMethods.put.call(this, k, items[j]); }
+				return items.length > 0;
+			},
+			get: function (k) {
+				var es = mmMap(this), idx = mmFind(this, k);
+				if (idx < 0) { var a = []; es.push([k, a]); return ctx.makeObj("java/util/ArrayList", { _arr: a }); }
+				return ctx.makeObj("java/util/ArrayList", { _arr: es[idx][1] });
+			},
+			containsKey: function (k) { return mmFind(this, k) >= 0; },
+			"containsKey(Ljava/lang/Object;)Z": function (k) { return mmFind(this, k) >= 0; },
+			containsEntry: function (k, v) {
+				var idx = mmFind(this, k); if (idx < 0) { return false; }
+				var arr = mmMap(this)[idx][1];
+				for (var i = 0; i < arr.length; i++) { if (javaEquals(rt, arr[i], v)) { return true; } }
+				return false;
+			},
+			remove: function (k, v) {
+				var idx = mmFind(this, k); if (idx < 0) { return false; }
+				var arr = mmMap(this)[idx][1];
+				for (var i = 0; i < arr.length; i++) { if (javaEquals(rt, arr[i], v)) { arr.splice(i, 1); if (arr.length === 0) { mmMap(this).splice(idx, 1); } return true; } }
+				return false;
+			},
+			removeAll: function (k) {
+				var idx = mmFind(this, k); if (idx < 0) { return ctx.makeObj("java/util/ArrayList", { _arr: [] }); }
+				return ctx.makeObj("java/util/ArrayList", { _arr: mmMap(this).splice(idx, 1)[0][1] });
+			},
+			clear: function () { mmMap(this).length = 0; },
+			size: function () { var es = mmMap(this), n = 0; for (var i = 0; i < es.length; i++) { n += es[i][1].length; } return n; },
+			isEmpty: function () { return multimapMethods.size.call(this) === 0; },
+			keySet: function () { var es = mmMap(this), ks = []; for (var i = 0; i < es.length; i++) { ks.push(es[i][0]); } return ctx.makeObj("java/util/LinkedHashSet", { _arr: ks }); },
+			values: function () { var es = mmMap(this), vs = []; for (var i = 0; i < es.length; i++) { for (var j = 0; j < es[i][1].length; j++) { vs.push(es[i][1][j]); } } return ctx.makeObj("java/util/ArrayList", { _arr: vs }); },
+			asMap: function () { var es = mmMap(this), out = []; for (var i = 0; i < es.length; i++) { out.push([es[i][0], ctx.makeObj("java/util/ArrayList", { _arr: es[i][1] })]); } return ctx.makeObj("java/util/LinkedHashMap", { _entries: out }); }
+		};
+		ctx.regClass("com/google/common/collect/Multimap", { isInterface: true, methods: multimapMethods });
+		ctx.regClass("com/google/common/collect/ListMultimap", { isInterface: true, interfaces: ["com/google/common/collect/Multimap"], methods: multimapMethods });
+		ctx.regClass("com/google/common/collect/SetMultimap", { isInterface: true, interfaces: ["com/google/common/collect/Multimap"], methods: multimapMethods });
+		ctx.regClass("com/google/common/collect/ArrayListMultimap", { interfaces: ["com/google/common/collect/ListMultimap"], methods: multimapMethods, staticMethods: { create: function () { return ctx.makeObj("com/google/common/collect/ArrayListMultimap", { _mm: [] }); } } });
+		ctx.regClass("com/google/common/collect/LinkedListMultimap", { interfaces: ["com/google/common/collect/ListMultimap"], methods: multimapMethods, staticMethods: { create: function () { return ctx.makeObj("com/google/common/collect/LinkedListMultimap", { _mm: [] }); } } });
+		ctx.regClass("com/google/common/collect/HashMultimap", { interfaces: ["com/google/common/collect/SetMultimap"], methods: multimapMethods, staticMethods: { create: function () { return ctx.makeObj("com/google/common/collect/HashMultimap", { _mm: [] }); } } });
+		ctx.regClass("com/google/common/collect/BiMap", { isInterface: true, interfaces: ["java/util/Map"] });
+		ctx.regClass("com/google/common/collect/HashBiMap", {
+			superName: "java/util/HashMap", interfaces: ["com/google/common/collect/BiMap"],
+			staticMethods: { create: function () { return ctx.makeObj("com/google/common/collect/HashBiMap", { _entries: [] }); } }
+		});
+		ctx.regClass("com/google/common/collect/MapMaker", {
+			methods: {
+				"<init>": function () {},
+				weakKeys: function () { return this; }, weakValues: function () { return this; },
+				concurrencyLevel: function () { return this; }, initialCapacity: function () { return this; },
+				makeMap: function () { return ctx.makeObj("java/util/concurrent/ConcurrentHashMap", { _entries: [] }); }
+			}
+		});
+		ctx.regClass("com/google/common/base/Preconditions", {
+			staticMethods: {
+				checkNotNull: function (ref) { return ref; },
+				checkArgument: function () {}, checkState: function () {},
+				checkElementIndex: function (i) { return toInt(i); }, checkPositionIndex: function (i) { return toInt(i); }
+			}
+		});
+		ctx.regClass("org/apache/commons/lang3/Validate", {
+			staticMethods: {
+				notNull: function (obj) { return obj; },
+				notBlank: function (s) { return s; },
+				notEmpty: function (c) { return c; },
+				isTrue: function () {}, inclusiveBetween: function () {}, finite: function () {}
+			}
+		});
+		ctx.regClass("org/apache/commons/lang3/BooleanUtils", {
+			staticMethods: {
+				isTrue: function (b) { return b != null && toBool(b); },
+				isFalse: function (b) { return b != null && !toBool(b); },
+				isNotTrue: function (b) { return b == null || !toBool(b); },
+				isNotFalse: function (b) { return b == null || toBool(b); },
+				toBoolean: function (b) { return b != null && toBool(b); },
+				toBooleanDefaultIfNull: function (b, d) { return b == null ? toBool(d) : toBool(b); },
+				negate: function (b) { return b == null ? null : (toBool(b) ? (rt && rt._boolFalse) : (rt && rt._boolTrue)); }
+			}
+		});
+		ctx.regClass("com/mojang/datafixers/util/Pair", {
+			methods: {
+				"<init>": function (a, b) { this._first = a; this._second = b; },
+				"<init>(Ljava/lang/Object;Ljava/lang/Object;)V": function (a, b) { this._first = a; this._second = b; },
+				getFirst: function () { return this._first; }, "getFirst()Ljava/lang/Object;": function () { return this._first; },
+				getSecond: function () { return this._second; }, "getSecond()Ljava/lang/Object;": function () { return this._second; },
+				swap: function () { return ctx.makeObj("com/mojang/datafixers/util/Pair", { _first: this._second, _second: this._first }); },
+				mapFirst: function (fn) { return ctx.makeObj("com/mojang/datafixers/util/Pair", { _first: invokeJavaCallback(rt, fn, "apply", "(Ljava/lang/Object;)Ljava/lang/Object;", [this._first]), _second: this._second }); },
+				mapSecond: function (fn) { return ctx.makeObj("com/mojang/datafixers/util/Pair", { _first: this._first, _second: invokeJavaCallback(rt, fn, "apply", "(Ljava/lang/Object;)Ljava/lang/Object;", [this._second]) }); },
+				equals: function (o) { return !!(o && o.__cls === "com/mojang/datafixers/util/Pair" && javaEquals(rt, this._first, o._first) && javaEquals(rt, this._second, o._second)); },
+				"equals(Ljava/lang/Object;)Z": function (o) { return this.equals(o); },
+				hashCode: function () { return (Math.imul(javaHashCode(rt, this._first), 31) + javaHashCode(rt, this._second)) | 0; },
+				toString: function () { return "(" + javaToString(rt, this._first) + ", " + javaToString(rt, this._second) + ")"; }
+			},
+			staticMethods: {
+				of: function (a, b) { return ctx.makeObj("com/mojang/datafixers/util/Pair", { _first: a, _second: b }); },
+				"of(Ljava/lang/Object;Ljava/lang/Object;)Lcom/mojang/datafixers/util/Pair;": function (a, b) { return ctx.makeObj("com/mojang/datafixers/util/Pair", { _first: a, _second: b }); }
+			}
+		});
+		var optCls = ctx.nativeDefs["java/util/Optional"];
+		function makeOptVal(v) { return v == null ? (optCls && optCls.staticMethods.empty()) : (optCls && optCls.staticMethods.of(v)); }
+		ctx.regClass("com/mojang/datafixers/util/Either", {
+			methods: {
+				left: function () { return this._isLeft ? makeOptVal(this._val) : makeOptVal(null); },
+				right: function () { return !this._isLeft ? makeOptVal(this._val) : makeOptVal(null); },
+				map: function (lFn, rFn) { return invokeJavaCallback(rt, this._isLeft ? lFn : rFn, "apply", "(Ljava/lang/Object;)Ljava/lang/Object;", [this._val]); },
+				ifLeft: function (fn) { if (this._isLeft) { invokeJavaCallback(rt, fn, "accept", "(Ljava/lang/Object;)V", [this._val]); } return this; },
+				ifRight: function (fn) { if (!this._isLeft) { invokeJavaCallback(rt, fn, "accept", "(Ljava/lang/Object;)V", [this._val]); } return this; },
+				swap: function () { return ctx.makeObj("com/mojang/datafixers/util/Either", { _isLeft: !this._isLeft, _val: this._val }); }
+			},
+			staticMethods: {
+				left: function (v) { return ctx.makeObj("com/mojang/datafixers/util/Either", { _isLeft: true, _val: v }); },
+				right: function (v) { return ctx.makeObj("com/mojang/datafixers/util/Either", { _isLeft: false, _val: v }); }
+			}
+		});
+		ctx.regClass("java/text/NumberFormat", {
+			methods: {
+				format: function (n) { return String(toNum(n)); },
+				"format(D)Ljava/lang/String;": function (n) { return String(toNum(n)); },
+				"format(J)Ljava/lang/String;": function (n) { return String(n); },
+				setMaximumFractionDigits: function () {}, setMinimumFractionDigits: function () {}, setGroupingUsed: function () {}
+			},
+			staticMethods: {
+				getInstance: function () { return ctx.makeObj("java/text/NumberFormat", {}); },
+				getNumberInstance: function () { return ctx.makeObj("java/text/NumberFormat", {}); },
+				getIntegerInstance: function () { return ctx.makeObj("java/text/NumberFormat", {}); },
+				getPercentInstance: function () { return ctx.makeObj("java/text/NumberFormat", {}); }
+			}
+		});
+		ctx.regClass("java/awt/Color", {
+			methods: {
+				"<init>": function (a, b, c, d) {
+					if (arguments.length === 1) { this._rgb = (0xff000000 | toInt(a)) | 0; }
+					else if (arguments.length === 2) { this._rgb = toBool(b) ? toInt(a) : ((0xff000000 | toInt(a)) | 0); }
+					else {
+						var r = (toInt(a) & 255), g = (toInt(b) & 255), bl = (toInt(c) & 255), al = arguments.length >= 4 ? (toInt(d) & 255) : 255;
+						this._rgb = ((al << 24) | (r << 16) | (g << 8) | bl) | 0;
+					}
+				},
+				getRGB: function () { return this._rgb | 0; }, "getRGB()I": function () { return this._rgb | 0; },
+				getRed: function () { return (this._rgb >>> 16) & 255; }, "getRed()I": function () { return (this._rgb >>> 16) & 255; },
+				getGreen: function () { return (this._rgb >>> 8) & 255; }, "getGreen()I": function () { return (this._rgb >>> 8) & 255; },
+				getBlue: function () { return this._rgb & 255; }, "getBlue()I": function () { return this._rgb & 255; },
+				getAlpha: function () { return (this._rgb >>> 24) & 255; }, "getAlpha()I": function () { return (this._rgb >>> 24) & 255; }
+			},
+			staticMethods: {
+				decode: function (s) {
+					var str = toJsStr(s || "0").trim().replace(/^#/, "0x");
+					return ctx.makeObj("java/awt/Color", { _rgb: (0xff000000 | (parseInt(str, 0) | 0)) | 0 });
+				}
+			}
+		});
+
 		function makeLoggerMethods(prefixTag) {
 			function emit(level, self, msg, rest) {
 				var name = self._logName || "mod";
@@ -4915,14 +5514,9 @@
 		});
 	}
 
-	// =========================================================================
-	// 10. Fabric Loader, Fabric API Events, KeyBindingHelper & Brigadier Commands
-	// =========================================================================
-
 	function installFabricAndBrigadier(ctx) {
 		var rt = ctx.rt;
 
-		// ---- Fabric Entrypoint Interfaces & EnvType ----
 		ctx.regClass("net/fabricmc/api/ModInitializer", { isInterface: true });
 		ctx.regClass("net/fabricmc/api/ClientModInitializer", { isInterface: true });
 		ctx.regClass("net/fabricmc/api/DedicatedServerModInitializer", { isInterface: true });
@@ -4942,7 +5536,6 @@
 		ctx.setStaticField("net/fabricmc/api/EnvType", "CLIENT", envStatics.CLIENT);
 		ctx.setStaticField("net/fabricmc/api/EnvType", "SERVER", envStatics.SERVER);
 
-		// ---- FabricLoader, ModContainer, ModMetadata, Version ----
 		ctx.regClass("net/fabricmc/loader/api/Version", {
 			isInterface: true,
 			methods: {
@@ -5071,7 +5664,6 @@
 			}
 		});
 
-		// ---- Fabric Event & EventFactory ----
 		function createFabricEvent(onReg, invokerFactory) {
 			return ctx.makeObj("net/fabricmc/fabric/api/event/Event", {
 				_listeners: [],
@@ -5139,7 +5731,6 @@
 			}
 		});
 
-		// ---- ClientTickEvents (flat dense pre-resolved listener arrays + single hook dispatcher) ----
 		function ensureTickStartHook() {
 			if (ctx._unregTickStartHook) { return; }
 			ctx._unregTickStartHook = registerHookOn(ctx, "__fabric_tick__", "tickStart", function (ev) {
@@ -5220,15 +5811,18 @@
 				START_CLIENT_TICK: tickStartEv,
 				END_CLIENT_TICK: tickEndEv,
 				START_WORLD_TICK: worldTickStartEv,
-				END_WORLD_TICK: worldTickEndEv
+				END_WORLD_TICK: worldTickEndEv,
+				START_LEVEL_TICK: worldTickStartEv,
+				END_LEVEL_TICK: worldTickEndEv
 			}
 		});
 		ctx.regClass("net/fabricmc/fabric/api/client/event/lifecycle/v1/ClientTickEvents$StartTick", { isInterface: true });
 		ctx.regClass("net/fabricmc/fabric/api/client/event/lifecycle/v1/ClientTickEvents$EndTick", { isInterface: true });
 		ctx.regClass("net/fabricmc/fabric/api/client/event/lifecycle/v1/ClientTickEvents$StartWorldTick", { isInterface: true });
 		ctx.regClass("net/fabricmc/fabric/api/client/event/lifecycle/v1/ClientTickEvents$EndWorldTick", { isInterface: true });
+		ctx.regClass("net/fabricmc/fabric/api/client/event/lifecycle/v1/ClientTickEvents$StartLevelTick", { isInterface: true });
+		ctx.regClass("net/fabricmc/fabric/api/client/event/lifecycle/v1/ClientTickEvents$EndLevelTick", { isInterface: true });
 
-		// ---- HudRenderCallback & HudElementRegistry (26.x / 1.21.6+) ----
 		function ensureHudRenderHook() {
 			if (ctx._unregHudHook) { return; }
 			ctx._unregHudHook = registerHookOn(ctx, "__fabric_hud__", "hudRender", function (ev) {
@@ -5261,22 +5855,305 @@
 		ctx.regClass("net/fabricmc/fabric/api/client/rendering/v1/hud/HudElementRegistry", { staticMethods: hudElemRegStatics });
 		ctx.regClass("net/fabricmc/fabric/api/client/rendering/v1/hud/HudElement", { isInterface: true });
 
-		// ---- KeyBindingHelper ----
-		var kbhStatics = {};
-		addOverloads(kbhStatics, function (km) {
-			if (km && InputState.registeredMappings.indexOf(km) < 0) {
-				InputState.registeredMappings.push(km);
+		function registerModKeyMapping(km) {
+			if (km) {
+				if (!km._modId && rt && rt.currentModId) { km._modId = String(rt.currentModId); }
+				if (InputState.registeredMappings.indexOf(km) < 0) {
+					InputState.registeredMappings.push(km);
+				}
 			}
 			InputState.attachDomListeners();
 			return km;
-		}, ["registerKeyBinding", "registerKeyBinding(Lnet/minecraft/client/KeyMapping;)Lnet/minecraft/client/KeyMapping;"]);
-		addOverloads(kbhStatics, function (km) {
+		}
+		function getModBoundKey(km) {
 			return km && typeof km.getDefaultKey === "function" ? km.getDefaultKey()
 				: ctx.makeObj("com/mojang/blaze3d/platform/InputConstants$Key", { _type: "KEYSYM", _code: km ? (km._keyCode | 0) : -1 });
-		}, ["getBoundKeyOf", "getBoundKeyOf(Lnet/minecraft/client/KeyMapping;)Lcom/mojang/blaze3d/platform/InputConstants$Key;"]);
+		}
+		var kbhStatics = {};
+		addOverloads(kbhStatics, registerModKeyMapping, [
+			"registerKeyBinding", "registerKeyBinding(Lnet/minecraft/client/KeyMapping;)Lnet/minecraft/client/KeyMapping;",
+			"registerKeyMapping", "registerKeyMapping(Lnet/minecraft/client/KeyMapping;)Lnet/minecraft/client/KeyMapping;"
+		]);
+		addOverloads(kbhStatics, getModBoundKey, [
+			"getBoundKeyOf", "getBoundKeyOf(Lnet/minecraft/client/KeyMapping;)Lcom/mojang/blaze3d/platform/InputConstants$Key;"
+		]);
 		ctx.regClass("net/fabricmc/fabric/api/client/keybinding/v1/KeyBindingHelper", { staticMethods: kbhStatics });
+		ctx.regClass("net/fabricmc/fabric/api/client/keymapping/v1/KeyMappingHelper", { staticMethods: kbhStatics });
+		ctx.regClass("net/fabricmc/fabric/impl/client/keymapping/KeyMappingRegistryImpl", {
+			staticMethods: {
+				registerKeyMapping: registerModKeyMapping,
+				"registerKeyMapping(Lnet/minecraft/client/KeyMapping;)Lnet/minecraft/client/KeyMapping;": registerModKeyMapping,
+				process: function (arr) { return arr; }
+			}
+		});
+		ctx.regClass("net/fabricmc/fabric/impl/client/keybinding/KeyBindingRegistryImpl", {
+			staticMethods: {
+				registerKeyBinding: registerModKeyMapping,
+				"registerKeyBinding(Lnet/minecraft/client/KeyMapping;)Lnet/minecraft/client/KeyMapping;": registerModKeyMapping,
+				process: function (arr) { return arr; }
+			}
+		});
 
-		// ---- ClientPlayConnectionEvents ----
+		var noopFabricEv = createFabricEvent(function () {});
+		function drainClientStarted(targetCtx) {
+			if (!targetCtx || !targetCtx._clientStartedFns || targetCtx._clientStartedFns.length === 0) { return; }
+			var queue = targetCtx._clientStartedFns.slice();
+			targetCtx._clientStartedFns.length = 0;
+			var mc = getMinecraftInstance(targetCtx);
+			for (var i = 0; i < queue.length; i++) {
+				var fn = typeof queue[i] === "function" ? queue[i] : (queue[i] && queue[i].fn);
+				if (typeof fn === "function") {
+					try { fn(mc); } catch (e) { logHookErrorOnce(targetCtx, "clientStarted", "", e); }
+				}
+			}
+		}
+		ctx._drainClientStarted = function () { drainClientStarted(ctx); };
+		var clientStartedEv = createFabricEvent(function (l) {
+			if (l) {
+				var ownerId = (rt && rt.currentModId) || "__fabric_lifecycle__";
+				var inv = compileFastCallbackInvoker(rt, l, ["onClientStarted", "accept"], "(Lnet/minecraft/client/Minecraft;)V", 1);
+				ctx._clientStartedFns = ctx._clientStartedFns || [];
+				ctx._clientStartedFns.push({ modId: ownerId, fn: inv });
+				registerHookOn(ctx, ownerId, "tickStart", function () { drainClientStarted(ctx); });
+			}
+		});
+		var clientStoppingEv = createFabricEvent(function (l) {
+			if (l) {
+				var ownerId = (rt && rt.currentModId) || "__fabric_lifecycle__";
+				var inv = compileFastCallbackInvoker(rt, l, ["onClientStopping", "accept"], "(Lnet/minecraft/client/Minecraft;)V", 1);
+				registerHookOn(ctx, ownerId, "worldLeave", function () { inv(getMinecraftInstance(ctx)); });
+			}
+		});
+		var srvStartEv = createFabricEvent(function (l) {
+			if (l) {
+				var ownerId = (rt && rt.currentModId) || "__fabric_srv__";
+				var inv = compileFastCallbackInvoker(rt, l, ["onServerStarting", "onServerStarted", "accept"], "(Lnet/minecraft/server/MinecraftServer;)V", 1);
+				registerHookOn(ctx, ownerId, "serverStart", function () { inv(resolveTargetLiveObject(ctx, "net/minecraft/server/MinecraftServer")); });
+			}
+		});
+		var srvStopEv = createFabricEvent(function (l) {
+			if (l) {
+				var ownerId = (rt && rt.currentModId) || "__fabric_srv__";
+				var inv = compileFastCallbackInvoker(rt, l, ["onServerStopping", "onServerStopped", "accept"], "(Lnet/minecraft/server/MinecraftServer;)V", 1);
+				registerHookOn(ctx, ownerId, "worldLeave", function () { inv(resolveTargetLiveObject(ctx, "net/minecraft/server/MinecraftServer")); });
+			}
+		});
+		var srvTickStartEv = createFabricEvent(function (l) {
+			if (l) {
+				var ownerId = (rt && rt.currentModId) || "__fabric_srv_tick__";
+				var inv = compileFastCallbackInvoker(rt, l, ["onStartTick", "accept"], null, 1);
+				registerHookOn(ctx, ownerId, "tickStart", function () {
+					if (ctx.getGameState(false).inWorld) { inv(resolveTargetLiveObject(ctx, "net/minecraft/server/MinecraftServer")); }
+				});
+			}
+		});
+		var srvTickEndEv = createFabricEvent(function (l) {
+			if (l) {
+				var ownerId = (rt && rt.currentModId) || "__fabric_srv_tick__";
+				var inv = compileFastCallbackInvoker(rt, l, ["onEndTick", "accept"], null, 1);
+				registerHookOn(ctx, ownerId, "tickEnd", function () {
+					if (ctx.getGameState(false).inWorld) { inv(resolveTargetLiveObject(ctx, "net/minecraft/server/MinecraftServer")); }
+				});
+			}
+		});
+		var srvWorldTickStartEv = createFabricEvent(function (l) {
+			if (l) {
+				var ownerId = (rt && rt.currentModId) || "__fabric_srv_tick__";
+				var inv = compileFastCallbackInvoker(rt, l, ["onStartTick", "accept"], null, 1);
+				registerHookOn(ctx, ownerId, "tickStart", function () {
+					if (ctx.getGameState(false).inWorld) { inv(resolveTargetLiveObject(ctx, "net/minecraft/server/level/ServerLevel")); }
+				});
+			}
+		});
+		var srvWorldTickEndEv = createFabricEvent(function (l) {
+			if (l) {
+				var ownerId = (rt && rt.currentModId) || "__fabric_srv_tick__";
+				var inv = compileFastCallbackInvoker(rt, l, ["onEndTick", "accept"], null, 1);
+				registerHookOn(ctx, ownerId, "tickEnd", function () {
+					if (ctx.getGameState(false).inWorld) { inv(resolveTargetLiveObject(ctx, "net/minecraft/server/level/ServerLevel")); }
+				});
+			}
+		});
+		var itemTooltipEv = createFabricEvent(function (l) {
+			if (l) {
+				var ownerId = (rt && rt.currentModId) || "__fabric_tooltip__";
+				var inv = compileFastCallbackInvoker(rt, l, ["getTooltip", "accept"], null, 4);
+				registerHookOn(ctx, ownerId, "tooltipRender", function (ev) {
+					var stack = (ev && ev.itemStack) || ctx.emptyItemStack;
+					var lines = (ev && ev.list) || makeJavaList(ctx, []);
+					inv(stack, null, null, lines);
+				});
+			}
+		});
+		ctx.regClass("net/fabricmc/fabric/api/client/event/lifecycle/v1/ClientLifecycleEvents", {
+			statics: { CLIENT_STARTED: clientStartedEv, CLIENT_STOPPING: clientStoppingEv }
+		});
+		ctx.regClass("net/fabricmc/fabric/api/client/event/lifecycle/v1/ClientLifecycleEvents$ClientStarted", { isInterface: true });
+		ctx.regClass("net/fabricmc/fabric/api/client/event/lifecycle/v1/ClientLifecycleEvents$ClientStopping", { isInterface: true });
+		ctx.regClass("net/fabricmc/fabric/api/event/lifecycle/v1/ServerLifecycleEvents", {
+			statics: {
+				SERVER_STARTING: srvStartEv, SERVER_STARTED: srvStartEv, SERVER_STOPPING: srvStopEv,
+				SERVER_STOPPED: srvStopEv, SYNC_DATA_PACK_CONTENTS: noopFabricEv, START_DATA_PACK_RELOAD: noopFabricEv,
+				END_DATA_PACK_RELOAD: noopFabricEv, BEFORE_SAVE: noopFabricEv, AFTER_SAVE: noopFabricEv
+			}
+		});
+		ctx.regClass("net/fabricmc/fabric/api/event/lifecycle/v1/ServerTickEvents", {
+			statics: { START_SERVER_TICK: srvTickStartEv, END_SERVER_TICK: srvTickEndEv, START_WORLD_TICK: srvWorldTickStartEv, END_WORLD_TICK: srvWorldTickEndEv, START_LEVEL_TICK: srvWorldTickStartEv, END_LEVEL_TICK: srvWorldTickEndEv }
+		});
+		ctx.regClass("net/fabricmc/fabric/api/client/event/lifecycle/v1/ClientEntityEvents", {
+			statics: { ENTITY_LOAD: noopFabricEv, ENTITY_UNLOAD: noopFabricEv }
+		});
+		ctx.regClass("net/fabricmc/fabric/api/client/event/lifecycle/v1/ClientChunkEvents", {
+			statics: { CHUNK_LOAD: noopFabricEv, CHUNK_UNLOAD: noopFabricEv }
+		});
+		ctx.regClass("net/fabricmc/fabric/api/client/item/v1/ItemTooltipCallback", {
+			isInterface: true,
+			statics: { EVENT: itemTooltipEv }
+		});
+
+		function makePayloadRegistry() {
+			var regMap = {};
+			return ctx.makeObj("net/fabricmc/fabric/api/networking/v1/PayloadTypeRegistry", {
+				_map: regMap,
+				register: function (type, codec) {
+					var key = type && type.id ? javaToString(rt, type.id) : String(type);
+					var tac = ctx.makeObj("net/minecraft/network/protocol/common/custom/CustomPacketPayload$TypeAndCodec", { _type: type, _codec: codec, type: type, codec: codec });
+					regMap[key] = tac;
+					return tac;
+				},
+				registerLarge: function (type, codec) { return this.register(type, codec); }
+			});
+		}
+		var ptrPlayC2S = makePayloadRegistry();
+		var ptrPlayS2C = makePayloadRegistry();
+		var ptrCfgC2S = makePayloadRegistry();
+		var ptrCfgS2C = makePayloadRegistry();
+		ctx.regClass("net/fabricmc/fabric/api/networking/v1/PayloadTypeRegistry", {
+			isInterface: true,
+			methods: {
+				register: function (type, codec) { return this.register ? this.register(type, codec) : null; },
+				registerLarge: function (type, codec) { return this.register ? this.register(type, codec) : null; }
+			},
+			staticMethods: {
+				playC2S: function () { return ptrPlayC2S; },
+				"playC2S()Lnet/fabricmc/fabric/api/networking/v1/PayloadTypeRegistry;": function () { return ptrPlayC2S; },
+				serverboundPlay: function () { return ptrPlayC2S; },
+				"serverboundPlay()Lnet/fabricmc/fabric/api/networking/v1/PayloadTypeRegistry;": function () { return ptrPlayC2S; },
+				playS2C: function () { return ptrPlayS2C; },
+				"playS2C()Lnet/fabricmc/fabric/api/networking/v1/PayloadTypeRegistry;": function () { return ptrPlayS2C; },
+				clientboundPlay: function () { return ptrPlayS2C; },
+				"clientboundPlay()Lnet/fabricmc/fabric/api/networking/v1/PayloadTypeRegistry;": function () { return ptrPlayS2C; },
+				configurationC2S: function () { return ptrCfgC2S; },
+				"configurationC2S()Lnet/fabricmc/fabric/api/networking/v1/PayloadTypeRegistry;": function () { return ptrCfgC2S; },
+				serverboundConfiguration: function () { return ptrCfgC2S; },
+				"serverboundConfiguration()Lnet/fabricmc/fabric/api/networking/v1/PayloadTypeRegistry;": function () { return ptrCfgC2S; },
+				configurationS2C: function () { return ptrCfgS2C; },
+				"configurationS2C()Lnet/fabricmc/fabric/api/networking/v1/PayloadTypeRegistry;": function () { return ptrCfgS2C; },
+				clientboundConfiguration: function () { return ptrCfgS2C; },
+				"clientboundConfiguration()Lnet/fabricmc/fabric/api/networking/v1/PayloadTypeRegistry;": function () { return ptrCfgS2C; }
+			}
+		});
+		var preAttackEv = createFabricEvent(function (l) {
+			if (l) {
+				var ownerId = (rt && rt.currentModId) || "__fabric_attack__";
+				var inv = compileFastCallbackInvoker(rt, l, ["onClientPlayerPreAttack", "accept"], null, 3);
+				registerHookOn(ctx, ownerId, "clientLeftClick", function (ev) {
+					if (inv(getMinecraftInstance(ctx), getPlayerInstance(ctx), 0) && ev) { ev.cancelled = true; }
+				});
+			}
+		});
+		ctx.regClass("net/fabricmc/fabric/api/event/client/player/ClientPreAttackCallback", { isInterface: true, statics: { EVENT: preAttackEv } });
+		ctx.regClass("net/fabricmc/fabric/api/command/v2/CommandRegistrationCallback", { isInterface: true, statics: { EVENT: noopFabricEv } });
+		ctx.regClass("net/fabricmc/fabric/api/networking/v1/ServerPlayConnectionEvents", { statics: { INIT: noopFabricEv, JOIN: noopFabricEv, DISCONNECT: noopFabricEv } });
+		ctx.regClass("net/fabricmc/fabric/api/client/rendering/v1/ClientTooltipComponentCallback", { isInterface: true, statics: { EVENT: noopFabricEv } });
+		ctx.regClass("net/fabricmc/fabric/api/client/rendering/v1/level/LevelRenderEvents", {
+			statics: {
+				START_MAIN: noopFabricEv, END_MAIN: noopFabricEv, AFTER_ENTITIES: noopFabricEv, BEFORE_ENTITIES: noopFabricEv,
+				AFTER_TRANSLUCENT: noopFabricEv, BEFORE_DEBUG_RENDER: noopFabricEv, BEFORE_BLOCK_OUTLINE: noopFabricEv,
+				BLOCK_OUTLINE: noopFabricEv, END_EXTRACTION: noopFabricEv, START_EXTRACTION: noopFabricEv,
+				AFTER_BLOCK_OUTLINE_EXTRACTION: noopFabricEv, COLLECT_SUBMITS: noopFabricEv
+			}
+		});
+		ctx.regClass("net/fabricmc/fabric/api/client/rendering/v1/WorldRenderEvents", {
+			statics: {
+				START: noopFabricEv, AFTER_SETUP: noopFabricEv, BEFORE_ENTITIES: noopFabricEv, AFTER_ENTITIES: noopFabricEv,
+				BEFORE_BLOCK_OUTLINE: noopFabricEv, BLOCK_OUTLINE: noopFabricEv, BEFORE_DEBUG_RENDER: noopFabricEv,
+				AFTER_TRANSLUCENT: noopFabricEv, LAST: noopFabricEv, END: noopFabricEv
+			}
+		});
+		ctx.regClass("net/fabricmc/fabric/api/event/player/AttackBlockCallback", { isInterface: true, statics: { EVENT: noopFabricEv } });
+		ctx.regClass("net/fabricmc/fabric/api/event/player/AttackEntityCallback", { isInterface: true, statics: { EVENT: noopFabricEv } });
+		ctx.regClass("net/fabricmc/fabric/api/event/player/UseBlockCallback", { isInterface: true, statics: { EVENT: noopFabricEv } });
+		ctx.regClass("net/fabricmc/fabric/api/event/player/UseEntityCallback", { isInterface: true, statics: { EVENT: noopFabricEv } });
+		ctx.regClass("net/fabricmc/fabric/api/event/player/UseItemCallback", { isInterface: true, statics: { EVENT: noopFabricEv } });
+		ctx.regClass("net/fabricmc/fabric/api/event/player/PlayerBlockBreakEvents", { statics: { BEFORE: noopFabricEv, AFTER: noopFabricEv, CANCELED: noopFabricEv } });
+		ctx.regClass("net/fabricmc/fabric/api/entity/event/v1/ServerLivingEntityEvents", { statics: { ALLOW_DAMAGE: noopFabricEv, AFTER_DAMAGE: noopFabricEv, ALLOW_DEATH: noopFabricEv, AFTER_DEATH: noopFabricEv } });
+		ctx.regClass("net/fabricmc/fabric/api/entity/event/v1/ServerPlayerEvents", { statics: { AFTER_RESPAWN: noopFabricEv, COPY_FROM: noopFabricEv, JOIN: noopFabricEv, LEAVE: noopFabricEv } });
+		ctx.regClass("net/fabricmc/fabric/api/entity/event/v1/ServerEntityWorldChangeEvents", { statics: { AFTER_ENTITY_CHANGE_WORLD: noopFabricEv, AFTER_PLAYER_CHANGE_WORLD: noopFabricEv } });
+		ctx.regClass("net/fabricmc/fabric/api/entity/event/v1/ServerEntityLevelChangeEvents", { statics: { AFTER_ENTITY_CHANGE_LEVEL: noopFabricEv, AFTER_PLAYER_CHANGE_LEVEL: noopFabricEv } });
+		var commonTagsEv = createFabricEvent(function (l) {
+			if (l) {
+				var ownerId = (rt && rt.currentModId) || "__fabric_tags__";
+				var inv = compileFastCallbackInvoker(rt, l, ["onTagsLoaded", "accept"], null, 2);
+				registerHookOn(ctx, ownerId, "tagsUpdated", function () { inv(null, true); });
+			}
+		});
+		ctx.regClass("net/fabricmc/fabric/api/event/lifecycle/v1/CommonLifecycleEvents", { statics: { TAGS_LOADED: commonTagsEv } });
+		ctx.regClass("net/fabricmc/fabric/api/event/lifecycle/v1/ServerLevelEvents", { statics: { LOAD: noopFabricEv, UNLOAD: noopFabricEv } });
+		ctx.regClass("net/fabricmc/fabric/api/event/lifecycle/v1/ServerWorldEvents", { statics: { LOAD: noopFabricEv, UNLOAD: noopFabricEv } });
+		ctx.regClass("net/fabricmc/fabric/api/event/lifecycle/v1/ServerEntityEvents", { statics: { ENTITY_LOAD: noopFabricEv, ENTITY_UNLOAD: noopFabricEv, EQUIPMENT_CHANGE: noopFabricEv } });
+		ctx.regClass("net/fabricmc/fabric/api/event/lifecycle/v1/ServerChunkEvents", { statics: { CHUNK_LOAD: noopFabricEv, CHUNK_UNLOAD: noopFabricEv, CHUNK_GENERATE: noopFabricEv } });
+		ctx.regClass("net/fabricmc/fabric/api/client/screen/v1/ScreenKeyboardEvents", {
+			staticMethods: { allowKeyPress: function () { return noopFabricEv; }, beforeKeyPress: function () { return noopFabricEv; }, afterKeyPress: function () { return noopFabricEv; }, allowKeyRelease: function () { return noopFabricEv; }, beforeKeyRelease: function () { return noopFabricEv; }, afterKeyRelease: function () { return noopFabricEv; }, allowCharType: function () { return noopFabricEv; }, beforeCharType: function () { return noopFabricEv; }, afterCharType: function () { return noopFabricEv; } }
+		});
+		ctx.regClass("net/fabricmc/fabric/api/client/screen/v1/ScreenMouseEvents", {
+			staticMethods: { allowMouseClick: function () { return noopFabricEv; }, beforeMouseClick: function () { return noopFabricEv; }, afterMouseClick: function () { return noopFabricEv; }, allowMouseRelease: function () { return noopFabricEv; }, beforeMouseRelease: function () { return noopFabricEv; }, afterMouseRelease: function () { return noopFabricEv; }, allowMouseScroll: function () { return noopFabricEv; }, beforeMouseScroll: function () { return noopFabricEv; }, afterMouseScroll: function () { return noopFabricEv; } }
+		});
+		var netPlayStatics = {
+			registerGlobalReceiver: function () { return true; },
+			unregisterGlobalReceiver: function () { return null; },
+			registerReceiver: function () { return true; },
+			unregisterReceiver: function () { return null; },
+			canSend: function () { return false; },
+			send: function () {},
+			getGlobalReceivers: function () { return ctx.makeObj("java/util/HashSet", { _arr: [] }); },
+			getSendable: function () { return ctx.makeObj("java/util/HashSet", { _arr: [] }); }
+		};
+		ctx.regClass("net/fabricmc/fabric/api/client/networking/v1/ClientPlayNetworking", { staticMethods: netPlayStatics });
+		ctx.regClass("net/fabricmc/fabric/api/client/networking/v1/ClientPlayNetworking$PlayPayloadHandler", { isInterface: true });
+		ctx.regClass("net/fabricmc/fabric/api/networking/v1/ServerPlayNetworking", { staticMethods: netPlayStatics });
+		ctx.regClass("net/fabricmc/fabric/api/networking/v1/ServerPlayNetworking$PlayPayloadHandler", { isInterface: true });
+		ctx.regClass("net/fabricmc/fabric/api/client/networking/v1/ClientConfigurationNetworking", { staticMethods: netPlayStatics });
+		ctx.regClass("net/fabricmc/fabric/api/networking/v1/ServerConfigurationNetworking", { staticMethods: netPlayStatics });
+		ctx.regClass("net/fabricmc/fabric/api/client/networking/v1/ServerboundPlayChannelEvents", {
+			statics: { REGISTER: noopFabricEv, UNREGISTER: noopFabricEv }
+		});
+		ctx.regClass("net/fabricmc/fabric/api/networking/v1/ClientboundPlayChannelEvents", {
+			statics: { REGISTER: noopFabricEv, UNREGISTER: noopFabricEv }
+		});
+		ctx.regClass("net/fabricmc/fabric/api/networking/v1/S2CPlayChannelEvents", {
+			statics: { REGISTER: noopFabricEv, UNREGISTER: noopFabricEv }
+		});
+		ctx.regClass("net/fabricmc/fabric/api/networking/v1/C2SPlayChannelEvents", {
+			statics: { REGISTER: noopFabricEv, UNREGISTER: noopFabricEv }
+		});
+		ctx.regClass("net/fabricmc/fabric/api/resource/ResourceManagerHelper", {
+			isInterface: true,
+			methods: { registerReloadListener: function () {} },
+			staticMethods: {
+				get: function () { return ctx.makeObj("net/fabricmc/fabric/api/resource/ResourceManagerHelper", {}); },
+				registerBuiltinResourcePack: function () { return true; }
+			}
+		});
+		ctx.regClass("net/fabricmc/fabric/api/resource/v1/ResourceLoader", {
+			isInterface: true,
+			methods: { registerReloader: function () {}, addReloaderOrdering: function () {} },
+			staticMethods: {
+				get: function () { return ctx.makeObj("net/fabricmc/fabric/api/resource/v1/ResourceLoader", {}); },
+				registerBuiltinPack: function () { return true; }
+			}
+		});
+
 		var joinEv = createFabricEvent(function (l) {
 			var ownerId = (rt && rt.currentModId) || "__fabric_net__";
 			var inv = compileFastCallbackInvoker(rt, l, ["onPlayReady", "accept"], null, 3);
@@ -5299,7 +6176,6 @@
 		ctx.regClass("net/fabricmc/fabric/api/client/networking/v1/ClientPlayConnectionEvents$Join", { isInterface: true });
 		ctx.regClass("net/fabricmc/fabric/api/client/networking/v1/ClientPlayConnectionEvents$Disconnect", { isInterface: true });
 
-		// ---- ClientReceiveMessageEvents & ClientSendMessageEvents ----
 		var rcvGame = createFabricEvent(function (l) {
 			var ownerId = (rt && rt.currentModId) || "__fabric_msg__";
 			var inv = compileFastCallbackInvoker(rt, l, ["onReceiveGameMessage", "accept"], null, 2);
@@ -5384,7 +6260,6 @@
 			statics: { ALLOW_CHAT: sndAllowChat, CHAT: sndChat, ALLOW_COMMAND: sndAllowCmd, COMMAND: sndCmd }
 		});
 
-		// ---- ScreenEvents ----
 		var scrBefore = createFabricEvent(function (l) {
 			var ownerId = (rt && rt.currentModId) || "__fabric_scr__";
 			var inv = compileFastCallbackInvoker(rt, l, ["beforeInit", "accept"], null, 4);
@@ -5441,7 +6316,6 @@
 		});
 		ctx._noopScreenEvt = noopScreenEvt;
 
-		// ---- Brigadier Command Engine ----
 		ctx.regClass("com/mojang/brigadier/Command", { isInterface: true });
 		ctx.regClass("com/mojang/brigadier/arguments/ArgumentType", { isInterface: true });
 		ctx.regClass("com/mojang/brigadier/tree/CommandNode", {});
@@ -5693,7 +6567,6 @@
 		};
 		ctx.regClass("com/mojang/brigadier/CommandDispatcher", { methods: dispatcherMethods });
 
-		// ---- FabricClientCommandSource, ClientCommandManager, ClientCommandRegistrationCallback ----
 		ctx.regClass("net/fabricmc/fabric/api/client/command/v2/FabricClientCommandSource", {
 			isInterface: true,
 			methods: {
@@ -5727,6 +6600,7 @@
 				"argument(Ljava/lang/String;Lcom/mojang/brigadier/arguments/ArgumentType;)Lcom/mojang/brigadier/builder/RequiredArgumentBuilder;": function (n, t) { return ctx.nativeDefs["com/mojang/brigadier/builder/RequiredArgumentBuilder"].staticMethods.argument(n, t); }
 			}
 		});
+		ctx.regAlias("net/fabricmc/fabric/api/client/command/v2/ClientCommands", "net/fabricmc/fabric/api/client/command/v2/ClientCommandManager");
 
 		ctx.commandDispatcher = ctx.makeObj("com/mojang/brigadier/CommandDispatcher", { _roots: [] });
 		var cmdRegEv = createFabricEvent(function (callback) {
@@ -5773,10 +6647,6 @@
 			}
 		});
 	}
-
-	// =========================================================================
-	// 11. Minecraft 26.3 Client Bridge + Pixel-Aligned HUD Canvas + Aliases
-	// =========================================================================
 
 	var MC_COLOR_CODES = {
 		"0": "#000000", "1": "#0000aa", "2": "#00aa00", "3": "#00aaaa",
@@ -6387,7 +7257,6 @@
 	function installMinecraftBridge(ctx) {
 		var rt = ctx.rt;
 
-		// ---- ChatFormatting ----
 		var cfSpecs = [
 			["BLACK", "0", 0x000000, true], ["DARK_BLUE", "1", 0x0000aa, true],
 			["DARK_GREEN", "2", 0x00aa00, true], ["DARK_AQUA", "3", 0x00aaaa, true],
@@ -6440,7 +7309,6 @@
 		}
 		ctx.regAlias("net/minecraft/network/chat/ChatFormatting", "net/minecraft/ChatFormatting");
 
-		// ---- Style, Component & MutableComponent ----
 		var styleEmpty = null;
 		var styleMethods = {
 			withColor: function (c) {
@@ -6571,7 +7439,6 @@
 			staticMethods: compStatics
 		});
 
-		// ---- Identifier & ResourceLocation ----
 		function makeIdentifier(ns, path) {
 			var proto = ctx._idProto || (ctx._idProto = ctx.getProto("net/minecraft/resources/Identifier"));
 			var o = Object.create(proto);
@@ -6625,10 +7492,183 @@
 			"withDefaultNamespace(Ljava/lang/String;)Lnet/minecraft/resources/ResourceLocation;": function (p) { return makeIdentifier("minecraft", toJsStr(p)); },
 			tryBuild: function (ns, p) { return makeIdentifier(toJsStr(ns), toJsStr(p)); }
 		};
-		ctx.regClass("net/minecraft/resources/Identifier", { interfaces: ["java/lang/Comparable"], methods: idMethods, staticMethods: idStatics });
+		ctx.regClass("net/minecraft/resources/Identifier", {
+			interfaces: ["java/lang/Comparable"],
+			statics: { CODEC: { __cls: "com/mojang/serialization/Codec" } },
+			methods: idMethods,
+			staticMethods: idStatics
+		});
 		ctx.regAlias("net/minecraft/resources/ResourceLocation", "net/minecraft/resources/Identifier");
 
-		// ---- ResourceKey ----
+		var packTypeClient = ctx.makeObj("net/minecraft/server/packs/PackType", { _enumName: "CLIENT_RESOURCES", _ordinal: 0, _dir: "assets" });
+		var packTypeServer = ctx.makeObj("net/minecraft/server/packs/PackType", { _enumName: "SERVER_DATA", _ordinal: 1, _dir: "data" });
+		ctx.regClass("net/minecraft/server/packs/PackType", {
+			superName: "java/lang/Enum",
+			statics: { CLIENT_RESOURCES: packTypeClient, SERVER_DATA: packTypeServer },
+			methods: {
+				getDirectory: function () { return this._dir || "assets"; },
+				"getDirectory()Ljava/lang/String;": function () { return this._dir || "assets"; }
+			},
+			staticMethods: {
+				values: function () { return makeObjectArray(rt, "Lnet/minecraft/server/packs/PackType;", [packTypeClient, packTypeServer]); }
+			}
+		});
+		ctx.regClass("net/minecraft/util/StringRepresentable$EnumCodec", {
+			interfaces: ["com/mojang/serialization/Codec"],
+			methods: {
+				xmap: function () { return this; }, comapFlatMap: function () { return this; }, flatXmap: function () { return this; },
+				listOf: function () { return this; }, fieldOf: function () { return this; }, optionalFieldOf: function () { return this; },
+				byName: function (n, def) { return def !== undefined ? def : null; }
+			}
+		});
+		ctx.regClass("net/minecraft/util/StringRepresentable", {
+			isInterface: true,
+			staticMethods: {
+				fromEnum: function () { return ctx.makeObj("net/minecraft/util/StringRepresentable$EnumCodec", {}); },
+				fromEnumWithMapping: function () { return ctx.makeObj("net/minecraft/util/StringRepresentable$EnumCodec", {}); },
+				fromValues: function () { return ctx.makeObj("net/minecraft/util/StringRepresentable$EnumCodec", {}); }
+			}
+		});
+		ctx.regClass("net/minecraft/network/chat/TextColor", {
+			methods: {
+				getValue: function () { return this._val | 0; }, "getValue()I": function () { return this._val | 0; },
+				serialize: function () { return "#" + ((this._val | 0) & 0xffffff).toString(16).padStart(6, "0"); }
+			},
+			staticMethods: {
+				fromRgb: function (v) { return ctx.makeObj("net/minecraft/network/chat/TextColor", { _val: toInt(v) & 0xffffff }); },
+				fromLegacyFormat: function (cf) { return ctx.makeObj("net/minecraft/network/chat/TextColor", { _val: (cf && typeof cf._color === "number") ? cf._color : 0xffffff }); },
+				parseColor: function (s) {
+					var str = toJsStr(s || "#ffffff").replace(/^#/, "");
+					var n = parseInt(str, 16);
+					return ctx.makeObj("net/minecraft/network/chat/TextColor", { _val: isNaN(n) ? 0xffffff : (n & 0xffffff) });
+				}
+			}
+		});
+		var mobCatNames = ["MONSTER", "CREATURE", "AMBIENT", "AXOLOTLS", "UNDERGROUND_WATER_CREATURE", "WATER_CREATURE", "WATER_AMBIENT", "MISC"];
+		var mobCatStatics = {};
+		var mobCatList = [];
+		ctx.regClass("net/minecraft/world/entity/MobCategory", {
+			superName: "java/lang/Enum",
+			statics: mobCatStatics,
+			methods: { getName: function () { return (this._enumName || "misc").toLowerCase(); }, getMaxInstancesPerChunk: function () { return 70; }, isFriendly: function () { return this._enumName !== "MONSTER"; } },
+			staticMethods: { values: function () { return makeObjectArray(rt, "Lnet/minecraft/world/entity/MobCategory;", mobCatList); } }
+		});
+		for (var mci = 0; mci < mobCatNames.length; mci++) {
+			var mcObj = ctx.makeObj("net/minecraft/world/entity/MobCategory", { _enumName: mobCatNames[mci], _ordinal: mci });
+			mobCatStatics[mobCatNames[mci]] = mcObj;
+			ctx.setStaticField("net/minecraft/world/entity/MobCategory", mobCatNames[mci], mcObj);
+			mobCatList.push(mcObj);
+		}
+		var eqNames = ["MAINHAND", "OFFHAND", "FEET", "LEGS", "CHEST", "HEAD", "BODY", "SADDLE"];
+		var eqStatics = {};
+		var eqList = [];
+		ctx.regClass("net/minecraft/world/entity/EquipmentSlot", {
+			superName: "java/lang/Enum",
+			statics: eqStatics,
+			methods: { getName: function () { return (this._enumName || "mainhand").toLowerCase(); }, getIndex: function () { return this._ordinal | 0; } },
+			staticMethods: { values: function () { return makeObjectArray(rt, "Lnet/minecraft/world/entity/EquipmentSlot;", eqList); } }
+		});
+		for (var eqi = 0; eqi < eqNames.length; eqi++) {
+			var eqObj = ctx.makeObj("net/minecraft/world/entity/EquipmentSlot", { _enumName: eqNames[eqi], _ordinal: eqi });
+			eqStatics[eqNames[eqi]] = eqObj;
+			ctx.setStaticField("net/minecraft/world/entity/EquipmentSlot", eqNames[eqi], eqObj);
+			eqList.push(eqObj);
+		}
+		ctx.regClass("net/minecraft/world/phys/AABB", {
+			methods: {
+				"<init>": function (x1, y1, z1, x2, y2, z2) {
+					this.minX = toNum(x1); this.minY = toNum(y1); this.minZ = toNum(z1);
+					this.maxX = toNum(x2); this.maxY = toNum(y2); this.maxZ = toNum(z2);
+				},
+				inflate: function (dx, dy, dz) {
+					var a = toNum(dx), b = arguments.length >= 2 ? toNum(dy) : a, c = arguments.length >= 3 ? toNum(dz) : a;
+					return ctx.makeObj("net/minecraft/world/phys/AABB", { minX: this.minX - a, minY: this.minY - b, minZ: this.minZ - c, maxX: this.maxX + a, maxY: this.maxY + b, maxZ: this.maxZ + c });
+				},
+				getXsize: function () { return this.maxX - this.minX; },
+				getYsize: function () { return this.maxY - this.minY; },
+				getZsize: function () { return this.maxZ - this.minZ; }
+			}
+		});
+		ctx.regClass("net/minecraft/world/SimpleContainer", {
+			methods: {
+				"<init>": function (sz) { this._items = new Array(Math.max(0, toInt(sz))); },
+				getContainerSize: function () { return (this._items || []).length; },
+				getItem: function (i) { return (this._items && this._items[toInt(i)]) || ctx.emptyItemStack; },
+				setItem: function (i, st) { if (this._items) { this._items[toInt(i)] = st; } },
+				isEmpty: function () { return true; }
+			}
+		});
+		ctx.regClass("net/minecraft/client/gui/components/debug/DebugEntryCategory", {
+			methods: { "<init>": function (label, order) { this._label = label; this._order = toNum(order); } }
+		});
+		ctx.regClass("net/minecraft/client/gui/components/debug/DebugEntryNoop", { methods: { "<init>": function () {} } });
+		ctx.regClass("net/minecraft/client/gui/components/debug/DebugScreenEntries", {
+			staticMethods: { register: function (id) { return id; }, getEntry: function () { return null; } }
+		});
+		ctx.regClass("net/minecraft/network/chat/ComponentSerialization", {
+			statics: { CODEC: { __cls: "com/mojang/serialization/Codec" }, FLAT_CODEC: { __cls: "com/mojang/serialization/Codec" } }
+		});
+		ctx.regClass("net/minecraft/core/BlockPos$MutableBlockPos", {
+			superName: "net/minecraft/core/BlockPos",
+			methods: {
+				"<init>": function (x, y, z) { this._x = toInt(x); this._y = toInt(y); this._z = toInt(z); },
+				set: function (x, y, z) { this._x = toInt(x); this._y = toInt(y); this._z = toInt(z); return this; },
+				setX: function (x) { this._x = toInt(x); return this; },
+				setY: function (y) { this._y = toInt(y); return this; },
+				setZ: function (z) { this._z = toInt(z); return this; }
+			}
+		});
+		var dirSpecs = [["DOWN", 0, -1, 0], ["UP", 1, 1, 0], ["NORTH", 2, 0, -1], ["SOUTH", 3, 0, 1], ["WEST", 4, -1, 0], ["EAST", 5, 1, 0]];
+		var dirStatics = {};
+		var dirList = [];
+		ctx.regClass("net/minecraft/core/Direction", {
+			superName: "java/lang/Enum",
+			statics: dirStatics,
+			methods: { getName: function () { return (this._enumName || "north").toLowerCase(); }, get3DDataValue: function () { return this._ordinal | 0; } },
+			staticMethods: { values: function () { return makeObjectArray(rt, "Lnet/minecraft/core/Direction;", dirList); } }
+		});
+		for (var di = 0; di < dirSpecs.length; di++) {
+			var dObj = ctx.makeObj("net/minecraft/core/Direction", { _enumName: dirSpecs[di][0], _ordinal: dirSpecs[di][1] });
+			dirStatics[dirSpecs[di][0]] = dObj;
+			ctx.setStaticField("net/minecraft/core/Direction", dirSpecs[di][0], dObj);
+			dirList.push(dObj);
+		}
+		var langInst = ctx.makeObj("net/minecraft/locale/Language", {});
+		ctx.regClass("net/minecraft/locale/Language", {
+			methods: {
+				getOrDefault: function (k, def) { return arguments.length >= 2 && def !== undefined ? toJsStr(def) : toJsStr(k); },
+				has: function () { return false; },
+				isDefaultRightToLeft: function () { return false; }
+			},
+			staticMethods: { getInstance: function () { return langInst; } }
+		});
+		ctx.regClass("net/minecraft/client/resources/language/I18n", {
+			staticMethods: {
+				get: function (k) { return toJsStr(k); },
+				exists: function () { return false; }
+			}
+		});
+		ctx.regClass("com/google/common/cache/Cache", {
+			isInterface: true,
+			methods: {
+				getIfPresent: function (k) { var m = this._map || (this._map = ctx.makeObj("java/util/HashMap", { _entries: [] })); return ctx.nativeDefs["java/util/HashMap"].methods.get.call(m, k); },
+				put: function (k, v) { var m = this._map || (this._map = ctx.makeObj("java/util/HashMap", { _entries: [] })); ctx.nativeDefs["java/util/HashMap"].methods.put.call(m, k, v); },
+				invalidate: function (k) { if (this._map) { ctx.nativeDefs["java/util/HashMap"].methods.remove.call(this._map, k); } },
+				invalidateAll: function () { if (this._map) { ctx.nativeDefs["java/util/HashMap"].methods.clear.call(this._map); } },
+				asMap: function () { return this._map || (this._map = ctx.makeObj("java/util/HashMap", { _entries: [] })); },
+				size: function () { return makeLong(ctx, this._map ? ctx.nativeDefs["java/util/HashMap"].methods.size.call(this._map) : 0); }
+			}
+		});
+		ctx.regClass("com/google/common/cache/CacheBuilder", {
+			methods: {
+				maximumSize: function () { return this; }, expireAfterWrite: function () { return this; },
+				expireAfterAccess: function () { return this; }, weakKeys: function () { return this; },
+				weakValues: function () { return this; }, concurrencyLevel: function () { return this; },
+				build: function () { return ctx.makeObj("com/google/common/cache/Cache", { _map: ctx.makeObj("java/util/HashMap", { _entries: [] }) }); }
+			},
+			staticMethods: { newBuilder: function () { return ctx.makeObj("com/google/common/cache/CacheBuilder", {}); } }
+		});
+
 		ctx.regClass("net/minecraft/resources/ResourceKey", {
 			methods: {
 				identifier: function () { return this._id || parseIdentifier("minecraft:overworld"); },
@@ -6639,7 +7679,6 @@
 			}
 		});
 
-		// ---- Vec3i & BlockPos ----
 		function makeBlockPos(x, y, z) {
 			var proto = ctx._bpProto || (ctx._bpProto = ctx.getProto("net/minecraft/core/BlockPos"));
 			var o = Object.create(proto);
@@ -6715,7 +7754,6 @@
 		});
 		ctx.setStaticField("net/minecraft/core/BlockPos", "ZERO", makeBlockPos(0, 0, 0));
 
-		// ---- Vec3 ----
 		function makeVec3(x, y, z) {
 			var proto = ctx._vec3Proto || (ctx._vec3Proto = ctx.getProto("net/minecraft/world/phys/Vec3"));
 			var o = Object.create(proto);
@@ -6780,7 +7818,6 @@
 		ctx.setStaticField("net/minecraft/world/phys/Vec3", "ZERO", makeVec3(0, 0, 0));
 		ctx._vec3Scratch = makeVec3(0, 0, 0);
 
-		// ---- Mth ----
 		var mthStatics = {
 			clamp: function (v, lo, hi) { return Math.max(toNum(lo), Math.min(toNum(hi), toNum(v))); },
 			"clamp(III)I": function (v, lo, hi) { return Math.max(toInt(lo), Math.min(toInt(hi), toInt(v))) | 0; },
@@ -6828,7 +7865,6 @@
 			staticMethods: mthStatics
 		});
 
-		// ---- InputConstants & GLFW ----
 		var icTypeStatics = {};
 		ctx.regClass("com/mojang/blaze3d/platform/InputConstants$Type", {
 			superName: "java/lang/Enum",
@@ -6931,7 +7967,6 @@
 			}
 		});
 
-		// ---- KeyMapping ----
 		var kmMethods = {
 			"<init>": function (name, a, b, c) {
 				this._name = toJsStr(name);
@@ -6946,6 +7981,7 @@
 				}
 				this._down = false;
 				this._clickCount = 0;
+				this._modId = (rt && rt.currentModId) ? String(rt.currentModId) : "";
 				if (InputState.registeredMappings.indexOf(this) < 0) {
 					InputState.registeredMappings.push(this);
 				}
@@ -6984,13 +8020,20 @@
 			isUnbound: function () { return (this._keyCode | 0) < 0; },
 			same: function (other) { return !!(other && other._keyCode === this._keyCode && other._keyType === this._keyType); }
 		};
+		var kmCatStatics = {};
 		ctx.regClass("net/minecraft/client/KeyMapping$Category", {
+			statics: kmCatStatics,
 			methods: { "<init>": function (id) { this._id = id; }, toString: function () { return javaToString(rt, this._id); } },
 			staticMethods: { register: function (id) { return ctx.makeObj("net/minecraft/client/KeyMapping$Category", { _id: id }); } }
 		});
+		var kmCatNames = ["MOVEMENT", "MISC", "MULTIPLAYER", "GAMEPLAY", "INVENTORY", "CREATIVE", "SPECTATOR", "DEBUG"];
+		for (var kci = 0; kci < kmCatNames.length; kci++) {
+			var kco = ctx.makeObj("net/minecraft/client/KeyMapping$Category", { _id: makeIdentifier("minecraft", kmCatNames[kci].toLowerCase()) });
+			kmCatStatics[kmCatNames[kci]] = kco;
+			ctx.setStaticField("net/minecraft/client/KeyMapping$Category", kmCatNames[kci], kco);
+		}
 		ctx.regClass("net/minecraft/client/KeyMapping", { methods: kmMethods });
 
-		// ---- Window & DeltaTracker ----
 		ctx.regClass("com/mojang/blaze3d/platform/Window", {
 			methods: {
 				getGuiScaledWidth: function () { return computeWindowMetrics(ctx).guiWidth; },
@@ -7023,7 +8066,6 @@
 		});
 		ctx.regClass("net/minecraft/client/DeltaTracker$Timer", { superName: "net/minecraft/client/DeltaTracker" });
 
-		// ---- FoodData & ItemStack & Item ----
 		ctx.regClass("net/minecraft/world/food/FoodData", {
 			methods: {
 				getFoodLevel: function () { var p = ctx.getGameState(false).player; return p ? (p.food | 0) : 20; },
@@ -7068,7 +8110,6 @@
 		itemStackStatics.EMPTY = ctx.emptyItemStack;
 		ctx.setStaticField("net/minecraft/world/item/ItemStack", "EMPTY", ctx.emptyItemStack);
 
-		// ---- Entity -> LivingEntity -> Player -> AbstractClientPlayer -> LocalPlayer ----
 		function playerState() { var st = ctx.getGameState(false); return (st && st.player) || null; }
 		var entityMethods = {
 			getX: function () { var p = playerState(); return p ? toNum(p.x) : 0; }, "getX()D": function () { return entityMethods.getX.call(this); },
@@ -7211,7 +8252,6 @@
 		ctx.regClass("net/minecraft/client/player/AbstractClientPlayer", { superName: "net/minecraft/world/entity/player/Player" });
 		ctx.regClass("net/minecraft/client/player/LocalPlayer", { superName: "net/minecraft/client/player/AbstractClientPlayer" });
 
-		// ---- Level & ClientLevel ----
 		var levelMethods = {
 			getGameTime: function () { var w = ctx.getGameState(false).world; return makeLong(ctx, w ? w.gameTime : 0); },
 			"getGameTime()J": function () { return levelMethods.getGameTime.call(this); },
@@ -7244,7 +8284,6 @@
 		ctx.regClass("net/minecraft/world/level/Level", { fields: { isClientSide: 1 }, methods: levelMethods });
 		ctx.regClass("net/minecraft/client/multiplayer/ClientLevel", { superName: "net/minecraft/world/level/Level", fields: { isClientSide: 1 }, methods: levelMethods });
 
-		// ---- OptionInstance & Options ----
 		ctx.regClass("net/minecraft/client/OptionInstance", {
 			methods: {
 				get: function () { return typeof this._getter === "function" ? this._getter() : this._val; },
@@ -7338,7 +8377,6 @@
 		var optsSingle = getOptionsInstance(ctx);
 		Object.assign(optsSingle, optFields);
 
-		// ---- Font & PoseStack & GuiGraphics & GuiGraphicsExtractor ----
 		ctx.regClass("net/minecraft/client/gui/Font", {
 			fields: { lineHeight: 9 },
 			methods: {
@@ -7411,6 +8449,13 @@
 			"drawString(Lnet/minecraft/client/gui/Font;Lnet/minecraft/network/chat/Component;IIIZ)I": ggDrawStringImpl,
 			"drawString(Lnet/minecraft/client/gui/Font;Lnet/minecraft/util/FormattedCharSequence;III)I": function (f, s, x, y, c) { return ggDrawStringImpl.call(this, f, s, x, y, c, true); },
 			"drawString(Lnet/minecraft/client/gui/Font;Lnet/minecraft/util/FormattedCharSequence;IIIZ)I": ggDrawStringImpl,
+			text: ggDrawStringImpl,
+			"text(Lnet/minecraft/client/gui/Font;Ljava/lang/String;III)V": function (f, s, x, y, c) { ggDrawStringImpl.call(this, f, s, x, y, c, true); },
+			"text(Lnet/minecraft/client/gui/Font;Ljava/lang/String;IIIZ)V": function (f, s, x, y, c, sh) { ggDrawStringImpl.call(this, f, s, x, y, c, sh); },
+			"text(Lnet/minecraft/client/gui/Font;Lnet/minecraft/network/chat/Component;III)V": function (f, s, x, y, c) { ggDrawStringImpl.call(this, f, s, x, y, c, true); },
+			"text(Lnet/minecraft/client/gui/Font;Lnet/minecraft/network/chat/Component;IIIZ)V": function (f, s, x, y, c, sh) { ggDrawStringImpl.call(this, f, s, x, y, c, sh); },
+			"text(Lnet/minecraft/client/gui/Font;Lnet/minecraft/util/FormattedCharSequence;III)V": function (f, s, x, y, c) { ggDrawStringImpl.call(this, f, s, x, y, c, true); },
+			"text(Lnet/minecraft/client/gui/Font;Lnet/minecraft/util/FormattedCharSequence;IIIZ)V": function (f, s, x, y, c, sh) { ggDrawStringImpl.call(this, f, s, x, y, c, sh); },
 			drawCenteredString: function (font, text, centerX, y, color) {
 				var str = componentToText(text);
 				var w = measureMcWidth(str);
@@ -7418,6 +8463,10 @@
 			},
 			"drawCenteredString(Lnet/minecraft/client/gui/Font;Ljava/lang/String;III)V": function (f, s, cx, y, c) { ggMethods.drawCenteredString.call(this, f, s, cx, y, c); },
 			"drawCenteredString(Lnet/minecraft/client/gui/Font;Lnet/minecraft/network/chat/Component;III)V": function (f, s, cx, y, c) { ggMethods.drawCenteredString.call(this, f, s, cx, y, c); },
+			centeredText: function (font, text, centerX, y, color) { ggMethods.drawCenteredString.call(this, font, text, centerX, y, color); },
+			"centeredText(Lnet/minecraft/client/gui/Font;Ljava/lang/String;III)V": function (f, s, cx, y, c) { ggMethods.drawCenteredString.call(this, f, s, cx, y, c); },
+			"centeredText(Lnet/minecraft/client/gui/Font;Lnet/minecraft/network/chat/Component;III)V": function (f, s, cx, y, c) { ggMethods.drawCenteredString.call(this, f, s, cx, y, c); },
+			"centeredText(Lnet/minecraft/client/gui/Font;Lnet/minecraft/util/FormattedCharSequence;III)V": function (f, s, cx, y, c) { ggMethods.drawCenteredString.call(this, f, s, cx, y, c); },
 			fill: function (a, b, c, d, e, f) {
 				var x1, y1, x2, y2, col;
 				if (typeof a === "object" && a !== null) { x1 = toInt(b); y1 = toInt(c); x2 = toInt(d); y2 = toInt(e); col = toInt(f); }
@@ -7471,6 +8520,8 @@
 				c2d.fillRect(ix + iw - 1, iy + 1, 1, Math.max(0, ih - 2));
 			},
 			"renderOutline(IIIII)V": function (x, y, w, h, c) { ggMethods.renderOutline.call(this, x, y, w, h, c); },
+			outline: function (x, y, w, h, c) { ggMethods.renderOutline.call(this, x, y, w, h, c); },
+			"outline(IIIII)V": function (x, y, w, h, c) { ggMethods.renderOutline.call(this, x, y, w, h, c); },
 			hLine: function (x1, x2, y, col) { ggMethods.fill.call(this, x1, y, toInt(x2) + 1, toInt(y) + 1, col); },
 			vLine: function (x, y1, y2, col) { ggMethods.fill.call(this, x, y1, toInt(x) + 1, toInt(y2) + 1, col); },
 			guiWidth: function () { return this._guiWidth || computeWindowMetrics(ctx).guiWidth; },
@@ -7483,7 +8534,6 @@
 		ctx.regClass("net/minecraft/client/gui/GuiGraphics", { methods: ggMethods });
 		ctx.regAlias("net/minecraft/client/gui/GuiGraphicsExtractor", "net/minecraft/client/gui/GuiGraphics");
 
-		// ---- ChatComponent, Gui, Hud, Screens, GameRenderer, Camera, Keyboard/MouseHandler ----
 		ctx.regClass("net/minecraft/client/gui/components/ChatComponent", {
 			methods: {
 				addMessage: function (comp) {
@@ -7546,7 +8596,6 @@
 		ctx.regClass("net/minecraft/client/KeyboardHandler", {});
 		ctx.regClass("net/minecraft/client/MouseHandler", {});
 
-		// ---- 26.3 Input Records (KeyEvent, MouseButtonInfo, MouseButtonEvent) ----
 		ctx.regClass("net/minecraft/client/input/KeyEvent", {
 			methods: {
 				key: function () { return this.key | 0; }, "key()I": function () { return this.key | 0; },
@@ -7570,7 +8619,6 @@
 			}
 		});
 
-		// ---- Biome, Fluid, Block, BucketItem, LiquidBlock & World Accessor Targets ----
 		ctx.regClass("net/minecraft/world/level/biome/Biome$ClimateSettings", {
 			methods: {
 				hasPrecipitation: function () { return !!this.hasPrecipitation; },
@@ -7633,7 +8681,6 @@
 			}
 		});
 
-		// ---- Interaction, Inventory, Network, Recipes, Tags & Server Lifecycle Bridges ----
 		var handStatics = {};
 		ctx.regClass("net/minecraft/world/InteractionHand", { superName: "java/lang/Enum", statics: handStatics });
 		handStatics.MAIN_HAND = ctx.makeObj("net/minecraft/world/InteractionHand", { _enumName: "MAIN_HAND", _ordinal: 0 });
@@ -7789,7 +8836,6 @@
 		ctx.regClass("net/minecraft/world/level/chunk/storage/SerializableChunkData", {});
 		ctx.regClass("net/minecraft/world/level/chunk/ChunkAccess", {});
 
-		// ---- Minecraft ----
 		ctx.regClass("net/minecraft/client/Minecraft", {
 			fields: {
 				player: { get: function () { return getPlayerInstance(ctx); } },
@@ -7798,7 +8844,8 @@
 				screen: { get: function () { var s = ctx.getGameState(false); return (s && s.screen ? makeScreenObj(ctx, s.screen, s.screenTitle) : null) || ctx._cachedScreenObj || null; } },
 				gui: { get: function () { return getGuiInstance(ctx); } },
 				font: { get: function () { return getFontInstance(ctx); } },
-				window: { get: function () { return getWindowInstance(ctx); } }
+				window: { get: function () { return getWindowInstance(ctx); } },
+				gameDirectory: { get: function () { return ctx._gameDirFile || (ctx._gameDirFile = ctx.makeObj("java/io/File", { _path: "/" })); } }
 			},
 			methods: {
 				getFps: function () { return ctx.getGameState(false).fps | 0; },
@@ -7839,7 +8886,6 @@
 			}
 		});
 
-		// ---- Intermediary -> Mojmap Class Aliases ----
 		var classAliases = [
 			["net/minecraft/class_310", "net/minecraft/client/Minecraft"],
 			["net/minecraft/class_1041", "com/mojang/blaze3d/platform/Window"],
@@ -7888,7 +8934,6 @@
 			ctx.regAlias(classAliases[cai][0], classAliases[cai][1]);
 		}
 
-		// ---- Intermediary & Yarn -> Mojmap Member Aliases ----
 		var memberAliases = [
 			["net/minecraft/client/Minecraft", "method_1551", "getInstance"],
 			["net/minecraft/client/Minecraft", "field_1724", "player"],
@@ -7898,6 +8943,7 @@
 			["net/minecraft/client/Minecraft", "field_1755", "screen"],
 			["net/minecraft/client/Minecraft", "field_1705", "gui"],
 			["net/minecraft/client/Minecraft", "method_47599", "getFps"],
+			["net/minecraft/client/Minecraft", "field_1697", "gameDirectory"],
 			["net/minecraft/client/Minecraft", "method_22683", "getWindow"],
 			["net/minecraft/client/Minecraft", "method_1507", "setScreen"],
 			["net/minecraft/client/Minecraft", "method_1493", "isPaused"],
@@ -8078,10 +9124,6 @@
 		}
 	}
 
-	// =========================================================================
-	// 12. Mixin Callback Classes & Runtime Mixin Hook Weaver (attachMixins)
-	// =========================================================================
-
 	function installMixinClasses(ctx) {
 		var ciMethods = {
 			"<init>": function (id, cancellable) {
@@ -8137,6 +9179,28 @@
 				"call([Ljava/lang/Object;)Ljava/lang/Object;": function (a) { return this.call(a); }
 			}
 		});
+		var sugarRefSpecs = [
+			["com/llamalad7/mixinextras/sugar/ref/LocalRef", "Ljava/lang/Object;", null],
+			["com/llamalad7/mixinextras/sugar/ref/LocalIntRef", "I", 0],
+			["com/llamalad7/mixinextras/sugar/ref/LocalFloatRef", "F", 0],
+			["com/llamalad7/mixinextras/sugar/ref/LocalDoubleRef", "D", 0],
+			["com/llamalad7/mixinextras/sugar/ref/LocalBooleanRef", "Z", false],
+			["com/llamalad7/mixinextras/sugar/ref/LocalLongRef", "J", 0],
+			["com/llamalad7/mixinextras/sugar/ref/LocalShortRef", "S", 0],
+			["com/llamalad7/mixinextras/sugar/ref/LocalByteRef", "B", 0],
+			["com/llamalad7/mixinextras/sugar/ref/LocalCharRef", "C", 0]
+		];
+		for (var sri = 0; sri < sugarRefSpecs.length; sri++) {
+			(function (clsName, sig, defVal) {
+				var m = {
+					get: function () { return this._val !== undefined ? this._val : defVal; },
+					set: function (v) { this._val = v; }
+				};
+				m["get()" + sig] = m.get;
+				m["set(" + sig + ")V"] = m.set;
+				ctx.regClass(clsName, { isInterface: true, methods: m });
+			})(sugarRefSpecs[sri][0], sugarRefSpecs[sri][1], sugarRefSpecs[sri][2]);
+		}
 	}
 
 	function normalizeAnnoType(t) {
@@ -8257,86 +9321,120 @@
 	function resolveMixinHookName(canonicalTarget, methodName, atPos) {
 		var t = canonicalTarget;
 		var m = stripMethodSpec(methodName);
+		var isWild = m.length > 1 && m.charAt(m.length - 1) === "*";
+		var mBase = isWild ? m.slice(0, -1) : m;
 		var tail = atPos === "TAIL" || atPos === "RETURN";
-
-		// ---- Minecraft Client Core ----
-		if (t === "net/minecraft/client/Minecraft") {
-			if (m === "tick" || m === "method_1574") { return tail ? "tickEnd" : "tickStart"; }
-			if (m === "disconnect" || m === "clearClientLevel" || m === "method_18096") { return "worldLeave"; }
-			if (m === "startUseItem" || m === "method_1583") { return "clientRightClick"; }
-			if (m === "startAttack" || m === "method_1536") { return "clientLeftClick"; }
-			if (m === "setScreen" || m === "method_1507") { return "screenChange"; }
+		function matchM(name) {
+			return m === name || (isWild && name.indexOf(mBase) === 0);
 		}
-		// ---- Gui, Screens, Containers, Tooltips & Toasts ----
+
+		if (t === "net/minecraft/client/Minecraft") {
+			if (matchM("tick") || matchM("runTick") || matchM("method_1574")) { return tail ? "tickEnd" : "tickStart"; }
+			if (matchM("handleKeybinds")) { return "tickEnd"; }
+			if (matchM("disconnect") || matchM("clearClientLevel") || matchM("exitWorldAndClose") || matchM("stop") || matchM("close") || matchM("method_18096")) { return "worldLeave"; }
+			if (matchM("setLevel") || matchM("doWorldLoad")) { return "worldJoin"; }
+			if (matchM("startUseItem") || matchM("method_1583")) { return "clientRightClick"; }
+			if (matchM("startAttack") || matchM("method_1536")) { return "clientLeftClick"; }
+			if (matchM("setScreen") || matchM("method_1507")) { return "screenChange"; }
+		}
 		if (t === "net/minecraft/client/gui/Gui" || t === "net/minecraft/client/gui/Hud") {
-			if (m === "render" || m === "method_1753" || m === "renderHotbar" || m === "renderMainHud") { return "hudRender"; }
-			if (m === "setScreen") { return "screenChange"; }
+			if (matchM("render") || matchM("extractRenderState") || matchM("extractCameraOverlays") ||
+				matchM("extractFood") || matchM("extractHearts") || matchM("extractCrosshair") ||
+				matchM("extractEffects") || matchM("extractTextureOverlay") || matchM("extractHotbarAndDecorations") ||
+				matchM("method_1753") || matchM("renderHotbar") || matchM("renderMainHud")) { return "hudRender"; }
+			if (matchM("setScreen")) { return "screenChange"; }
+		}
+		if (t === "net/minecraft/client/gui/components/DebugScreenOverlay") {
+			if (matchM("extractRenderState") || matchM("render")) { return "debugHudRender"; }
+		}
+		if (t === "net/minecraft/client/gui/components/BossHealthOverlay" ||
+			t === "net/minecraft/client/gui/components/PlayerTabOverlay") {
+			if (matchM("extractRenderState") || matchM("render")) { return "hudRender"; }
 		}
 		if (t === "net/minecraft/client/gui/GuiGraphics" || t === "net/minecraft/client/gui/GuiGraphicsExtractor") {
-			if (m === "setTooltipForNextFrame" || m === "tooltip" || m === "renderTooltip" || m === "renderComponentTooltip") {
+			if (matchM("setTooltipForNextFrame") || matchM("setTooltipForNextFrameInternal") || matchM("tooltip") || matchM("renderTooltip") || matchM("renderComponentTooltip")) {
 				return "tooltipRender";
 			}
 		}
+		if (t === "net/minecraft/world/item/ItemStack") {
+			if (matchM("getTooltipLines") || matchM("addDetailsToTooltip") || matchM("addToTooltip")) { return "tooltipRender"; }
+		}
 		if (t === "net/minecraft/client/gui/screens/Screen" ||
 			t === "net/minecraft/client/gui/screens/TitleScreen" ||
-			t === "net/minecraft/client/gui/screens/PauseScreen") {
-			if (m === "init" || m === "rebuildWidgets" || m === "method_25426" || m === "method_41843") { return "screenInit"; }
-			if (m === "render" || m === "extractRenderState" || m === "method_25394") { return "hudRender"; }
-			if (m === "tick" || m === "method_25393") { return "tickEnd"; }
+			t === "net/minecraft/client/gui/screens/PauseScreen" ||
+			t === "net/minecraft/client/gui/screens/worldselection/CreateWorldScreen" ||
+			t === "net/minecraft/client/gui/screens/options/VideoSettingsScreen" ||
+			t === "net/minecraft/client/gui/screens/inventory/BookViewScreen") {
+			if (matchM("init") || matchM("rebuildWidgets") || matchM("createPauseMenu") || matchM("addOptions") || matchM("method_25426") || matchM("method_41843")) { return "screenInit"; }
+			if (matchM("render") || matchM("extractRenderState") || matchM("method_25394")) { return "hudRender"; }
+			if (matchM("tick") || matchM("method_25393")) { return "tickEnd"; }
 		}
-		if (t === "net/minecraft/client/gui/screens/inventory/AbstractContainerScreen") {
-			if (m === "extractContents" || m === "render" || m === "renderBg" || m === "renderLabels" || m === "method_25394") {
+		if (t === "net/minecraft/client/gui/screens/inventory/AbstractContainerScreen" ||
+			t === "net/minecraft/client/gui/screens/inventory/InventoryScreen" ||
+			t === "net/minecraft/client/gui/screens/inventory/CreativeModeInventoryScreen") {
+			if (matchM("extractContents") || matchM("extractRenderState") || matchM("render") || matchM("renderBg") || matchM("renderLabels") || matchM("method_25394")) {
 				return "containerRender";
 			}
-			if (m === "init" || m === "rebuildWidgets") { return "screenInit"; }
+			if (matchM("extractTooltip") || matchM("getTooltipFromContainerItem")) { return "tooltipRender"; }
+			if (matchM("onClose")) { return "containerClose"; }
+			if (matchM("init") || matchM("rebuildWidgets")) { return "screenInit"; }
 		}
 		if (t === "net/minecraft/client/gui/components/toasts/RecipeToast") {
-			if (m === "addOrUpdate" || m === "add") { return "recipeToast"; }
+			if (matchM("addOrUpdate") || matchM("add")) { return "recipeToast"; }
 		}
-		// ---- Renderer, Options & Camera ----
+		if (t === "net/minecraft/client/Camera") {
+			if (matchM("calculateFov") || matchM("calculateHudFov") || matchM("getFov")) { return "fovModifier"; }
+			if (matchM("tick")) { return "tickEnd"; }
+		}
 		if (t === "net/minecraft/client/renderer/GameRenderer") {
-			if (m === "getFov" || m === "calculateFov" || m === "method_3196") { return "fovModifier"; }
+			if (matchM("getFov") || matchM("calculateFov") || matchM("method_3196")) { return "fovModifier"; }
+		}
+		if (t === "net/minecraft/client/renderer/LightmapRenderStateExtractor" ||
+			t === "net/minecraft/client/renderer/state/LightmapRenderStateExtractor") {
+			if (matchM("extract") || matchM("updateLightTexture")) { return "gammaModifier"; }
 		}
 		if (t === "net/minecraft/client/Options" || t === "net/minecraft/client/OptionInstance" ||
 			t === "net/minecraft/client/renderer/LightTexture" || t === "net/minecraft/class_765") {
-			if (m === "gamma" || m === "getGamma" || m === "getValue" || m === "get" ||
-				m === "updateLightTexture" || m === "method_42473" || m === "method_41753" || m === "method_3313") {
+			if (matchM("save")) { return "optionsSave"; }
+			if (matchM("gamma") || matchM("getGamma") || matchM("getValue") || matchM("get") ||
+				matchM("updateLightTexture") || matchM("method_42473") || matchM("method_41753") || matchM("method_3313")) {
 				return "gammaModifier";
 			}
-			if (m === "fov" || m === "getFov" || m === "method_41808") { return "fovModifier"; }
+			if (matchM("fov") || matchM("getFov") || matchM("method_41808")) { return "fovModifier"; }
 		}
-		// ---- Input (Keyboard, Mouse, InputConstants) ----
 		if (t === "net/minecraft/client/KeyboardHandler") {
-			if (m === "keyPress" || m === "onKey" || m === "method_1466") { return "key"; }
+			if (matchM("keyPress") || matchM("onKey") || matchM("method_1466")) { return "key"; }
 		}
 		if (t === "net/minecraft/client/MouseHandler") {
-			if (m === "onButton" || m === "onPress" || m === "onMouseButton" || m === "method_1601") { return "mouse"; }
-			if (m === "onScroll" || m === "onMouseScroll" || m === "method_1598") { return "scroll"; }
+			if (matchM("onButton") || matchM("onPress") || matchM("onMouseButton") || matchM("method_1601")) { return "mouse"; }
+			if (matchM("onScroll") || matchM("onMouseScroll") || matchM("method_1598")) { return "scroll"; }
+			if (matchM("turnPlayer") || matchM("handleAccumulatedMovement")) { return "mouseTurn"; }
 		}
 		if (t === "com/mojang/blaze3d/platform/InputConstants") {
-			if (m === "isKeyDown" || m === "method_15987") { return "isKeyDown"; }
+			if (matchM("isKeyDown") || matchM("method_15987")) { return "isKeyDown"; }
 		}
 		if (t === "com/mojang/blaze3d/platform/InputConstants$Key") {
-			if (m === "getDisplayName" || m === "method_27445") { return "keyDisplayName"; }
+			if (matchM("getDisplayName") || matchM("method_27445")) { return "keyDisplayName"; }
 		}
-		// ---- Chat, Packets, ClientLevel, Recipes & Tags ----
 		if (t === "net/minecraft/client/gui/components/ChatComponent" ||
 			t === "net/minecraft/client/multiplayer/chat/ChatListener") {
-			if (m === "addMessage" || m === "addClientSystemMessage" || m === "method_1812" ||
-				m === "handlePlayerChatMessage" || m === "handleSystemMessage") { return "chatReceive"; }
+			if (matchM("addMessage") || matchM("addClientSystemMessage") || matchM("method_1812") ||
+				matchM("handlePlayerChatMessage") || matchM("handleSystemMessage") || matchM("showMessageToPlayer")) { return "chatReceive"; }
 		}
 		if (t === "net/minecraft/client/multiplayer/ClientPacketListener" || t === "net/minecraft/class_634" ||
 			t === "net/minecraft/client/gui/screens/ChatScreen") {
-			if (m === "sendChat" || m === "sendCommand" || m === "handleChatInput" ||
-				m === "method_45729" || m === "method_44096") { return "chatSend"; }
-			if (m === "handleLogin" || m === "method_11120") { return "worldJoin"; }
-			if (m === "handleRespawn" || m === "method_11117") { return "playerRespawn"; }
-			if (m === "handleUpdateRecipes" || m === "handleRecipeBookAdd" || m === "handleRecipeBookRemove") { return "recipesUpdated"; }
-			if (m === "handleUpdateTags") { return "tagsUpdated"; }
+			if (matchM("sendChat") || matchM("sendCommand") || matchM("handleChatInput") ||
+				matchM("method_45729") || matchM("method_44096")) { return "chatSend"; }
+			if (matchM("handlePlayerChat") || matchM("handleSystemChat") || matchM("handleDisguisedChat")) { return "chatReceive"; }
+			if (matchM("handleLogin") || matchM("method_11120")) { return "worldJoin"; }
+			if (matchM("handleRespawn") || matchM("method_11117")) { return "playerRespawn"; }
+			if (matchM("handleUpdateRecipes") || matchM("handleRecipeBookAdd") || matchM("handleRecipeBookRemove")) { return "recipesUpdated"; }
+			if (matchM("handleUpdateTags")) { return "tagsUpdated"; }
 		}
 		if (t === "net/minecraft/client/multiplayer/ClientLevel") {
-			if (m === "<init>") { return "worldJoin"; }
-			if (m === "addEntity") { return "entityJoin"; }
+			if (matchM("<init>")) { return "worldJoin"; }
+			if (matchM("addEntity")) { return "entityJoin"; }
+			if (matchM("tickEntities") || matchM("tickNonPassenger") || matchM("tickPassenger")) { return "tickEnd"; }
 		}
 		if (t === "net/minecraft/client/multiplayer/MultiPlayerGameMode") {
 			if (m === "interact" || m === "interactAt") { return "entityInteract"; }
@@ -8347,7 +9445,6 @@
 		if (t === "net/minecraft/tags/TagLoader") {
 			if (m === "loadPendingTags" || m === "build" || m === "tryBuildTag") { return "tagsBuild"; }
 		}
-		// ---- Entities & Players ----
 		if (t === "net/minecraft/world/entity/Entity") {
 			if (m === "setLevelCallback") { return "entityJoin"; }
 		}
@@ -8380,7 +9477,6 @@
 		if (t === "net/minecraft/world/entity/TamableAnimal" && m === "tame") { return "entityTame"; }
 		if (t === "net/minecraft/world/entity/animal/feline/Ocelot" && m === "mobInteract") { return "entityTame"; }
 		if (t === "net/minecraft/world/entity/ai/goal/RunAroundLikeCrazyGoal" && m === "tick") { return "entityTame"; }
-		// ---- Items, Blocks, Crafting, Smelting ----
 		if (t === "net/minecraft/world/item/Item" && m === "<init>") { return "itemConstruct"; }
 		if (t === "net/minecraft/world/item/BlockItem" && m === "place") { return "blockPlace"; }
 		if (t === "net/minecraft/world/item/BucketItem" && m === "use") { return "itemUse"; }
@@ -8388,7 +9484,6 @@
 		if (t === "net/minecraft/world/inventory/FurnaceResultSlot" && m === "checkTakeAchievements") { return "itemSmelt"; }
 		if (t === "net/minecraft/world/level/block/FarmlandBlock" && (m === "fallOn" || m === "turnToBaseBlock")) { return "farmlandTrample"; }
 		if (t === "net/minecraft/world/level/block/piston/PistonBaseBlock" && m === "triggerEvent") { return "pistonMove"; }
-		// ---- Server, World, Chunks, Spawners, Explosions & Commands ----
 		if (t === "net/minecraft/client/server/IntegratedServer" || t === "net/minecraft/server/dedicated/DedicatedServer") {
 			if (m === "initServer") { return "serverStart"; }
 		}
@@ -8435,6 +9530,13 @@
 			return ctx._serverLevelObj;
 		}
 		if (canonicalTarget === "net/minecraft/client/Options") { return getOptionsInstance(ctx); }
+		if (canonicalTarget === "net/minecraft/client/Camera") { return getCameraInstance(ctx); }
+		if (canonicalTarget === "net/minecraft/world/item/ItemStack") { return ctx.emptyItemStack; }
+		if (canonicalTarget === "net/minecraft/client/gui/components/DebugScreenOverlay" ||
+			canonicalTarget === "net/minecraft/client/gui/components/BossHealthOverlay" ||
+			canonicalTarget === "net/minecraft/client/gui/components/PlayerTabOverlay") {
+			return ctx.makeObj(canonicalTarget, { minecraft: getMinecraftInstance(ctx) });
+		}
 		if (canonicalTarget === "net/minecraft/client/gui/Gui" ||
 			canonicalTarget === "net/minecraft/client/gui/Hud") { return getGuiInstance(ctx); }
 		if (canonicalTarget === "net/minecraft/client/gui/GuiGraphics" ||
@@ -8523,9 +9625,12 @@
 			inst.__cls = mixinClassName;
 			inst.__class = mixinClassName;
 			inst.$class = mixinClassName;
-			// Run 0-arg mixin constructor so field initializers (e.g. ThreadLocal) are populated
+			// Run 0-arg mixin constructor only if defined on the mixin class (abstract mixins extending parameterized targets lack <init>()V)
 			if (rt && typeof rt.invokeSpecial === "function") {
-				try { rt.invokeSpecial(inst, mixinClassName, "<init>", "()V", []); } catch (eInit) {}
+				var mxDef = typeof rt._resolveClassNoInit === "function" ? rt._resolveClassNoInit(mixinClassName) : null;
+				if (!mxDef || !mxDef.methodDefs || mxDef.methodDefs["<init>()V"]) {
+					try { rt.invokeSpecial(inst, mixinClassName, "<init>", "()V", []); } catch (eInit) {}
+				}
 			}
 		}
 		// Wire common target live-object properties onto the mixin receiver
@@ -8696,7 +9801,10 @@
 		MP_PLAYER = 32, MP_LEVEL = 33, MP_FONT = 34, MP_LIST = 35, MP_MAP = 36,
 		MP_BLOCKPOS = 37, MP_DAMAGE = 38, MP_TOAST_MGR = 39, MP_SCR_W = 40, MP_SCR_H = 41,
 		MP_IS_KEY = 42, MP_PACKET_RECIPES = 43, MP_PACKET_TAGS = 44, MP_PACKET_LOGIN = 45,
-		MP_PACKET_RESPAWN = 46, MP_CONN = 47, MP_PACKET_RB_ADD = 48, MP_PACKET_RB_REM = 49;
+		MP_PACKET_RESPAWN = 46, MP_CONN = 47, MP_PACKET_RB_ADD = 48, MP_PACKET_RB_REM = 49,
+		MP_LOCAL_REF = 50, MP_LOCAL_INT_REF = 51, MP_LOCAL_FLOAT_REF = 52, MP_LOCAL_DOUBLE_REF = 53,
+		MP_LOCAL_BOOL_REF = 54, MP_LOCAL_LONG_REF = 55, MP_OPERATION = 56,
+		MP_TOOLTIP_X = 57, MP_TOOLTIP_Y = 58, MP_TURN_VAL = 59;
 
 	function compileMixinParamPlan(desc, hookName, kind) {
 		var params = parseJvmParamTypes(desc);
@@ -8771,6 +9879,20 @@
 				codes[i] = MP_PACKET_RESPAWN;
 			} else if (p === "Lnet/minecraft/client/multiplayer/ClientPacketListener;") {
 				codes[i] = MP_CONN;
+			} else if (p === "Lcom/llamalad7/mixinextras/sugar/ref/LocalRef;") {
+				codes[i] = MP_LOCAL_REF;
+			} else if (p === "Lcom/llamalad7/mixinextras/sugar/ref/LocalIntRef;" || p === "Lcom/llamalad7/mixinextras/sugar/ref/LocalShortRef;" || p === "Lcom/llamalad7/mixinextras/sugar/ref/LocalByteRef;" || p === "Lcom/llamalad7/mixinextras/sugar/ref/LocalCharRef;") {
+				codes[i] = MP_LOCAL_INT_REF;
+			} else if (p === "Lcom/llamalad7/mixinextras/sugar/ref/LocalFloatRef;") {
+				codes[i] = MP_LOCAL_FLOAT_REF;
+			} else if (p === "Lcom/llamalad7/mixinextras/sugar/ref/LocalDoubleRef;") {
+				codes[i] = MP_LOCAL_DOUBLE_REF;
+			} else if (p === "Lcom/llamalad7/mixinextras/sugar/ref/LocalBooleanRef;") {
+				codes[i] = MP_LOCAL_BOOL_REF;
+			} else if (p === "Lcom/llamalad7/mixinextras/sugar/ref/LocalLongRef;") {
+				codes[i] = MP_LOCAL_LONG_REF;
+			} else if (p === "Lcom/llamalad7/mixinextras/injector/wrapoperation/Operation;") {
+				codes[i] = MP_OPERATION;
 			} else if (hookName === "isKeyDown" && p === "I") {
 				codes[i] = MP_IS_KEY;
 			} else if (hookName === "screenInit" && p === "I") {
@@ -8794,8 +9916,13 @@
 					var ss = numSeen++;
 					codes[i] = ss === 0 ? MP_SCROLL_0 : (ss === 1 ? MP_SCROLL_1 : MP_ZERO);
 				}
-			} else if ((hookName === "hudRender" || hookName === "containerRender") && p === "F") {
+			} else if ((hookName === "hudRender" || hookName === "debugHudRender" || hookName === "containerRender") && p === "F") {
 				codes[i] = MP_HUD_DELTA;
+			} else if (hookName === "tooltipRender" && p === "I") {
+				var tts = numSeen++;
+				codes[i] = tts === 0 ? MP_TOOLTIP_X : (tts === 1 ? MP_TOOLTIP_Y : MP_ZERO);
+			} else if (hookName === "mouseTurn" && (p === "D" || p === "F")) {
+				codes[i] = MP_TURN_VAL;
 			} else if (hookName === "fovModifier" && (p === "F" || p === "D")) {
 				codes[i] = MP_FOV_NUM;
 			} else if (hookName === "fovModifier" && p === "Z") {
@@ -8810,7 +9937,9 @@
 				codes[i] = MP_NULL;
 			}
 		}
-		return { codes: codes, length: params.length, needsCi: needsCi, needsCir: needsCir, hookName: hookName };
+		var retIdx = desc ? desc.lastIndexOf(")") : -1;
+		var retDesc = retIdx >= 0 ? desc.slice(retIdx + 1) : "V";
+		return { codes: codes, length: params.length, needsCi: needsCi, needsCir: needsCir, hookName: hookName, retDesc: retDesc };
 	}
 
 	function fillMixinArgs(ctx, plan, outArr, offset, ev, ciObj) {
@@ -8892,6 +10021,33 @@
 					val = (ev && ev.packet) || ctx.makeObj("net/minecraft/network/protocol/game/ClientboundRespawnPacket", {}); break;
 				case MP_CONN:
 					val = resolveTargetLiveObject(ctx, "net/minecraft/client/multiplayer/ClientPacketListener"); break;
+				case MP_LOCAL_REF:
+					val = ctx.makeObj("com/llamalad7/mixinextras/sugar/ref/LocalRef", { _val: (ev && ev.value !== undefined) ? ev.value : null }); break;
+				case MP_LOCAL_INT_REF:
+					val = ctx.makeObj("com/llamalad7/mixinextras/sugar/ref/LocalIntRef", { _val: 0 }); break;
+				case MP_LOCAL_FLOAT_REF:
+					val = ctx.makeObj("com/llamalad7/mixinextras/sugar/ref/LocalFloatRef", { _val: 0 }); break;
+				case MP_LOCAL_DOUBLE_REF:
+					val = ctx.makeObj("com/llamalad7/mixinextras/sugar/ref/LocalDoubleRef", { _val: 0 }); break;
+				case MP_LOCAL_BOOL_REF:
+					val = ctx.makeObj("com/llamalad7/mixinextras/sugar/ref/LocalBooleanRef", { _val: false }); break;
+				case MP_LOCAL_LONG_REF:
+					val = ctx.makeObj("com/llamalad7/mixinextras/sugar/ref/LocalLongRef", { _val: makeLong(ctx, 0) }); break;
+				case MP_OPERATION:
+					val = ctx.makeObj("com/llamalad7/mixinextras/injector/wrapoperation/Operation", {
+						_orig: function () {
+							if (ev && ev.value !== undefined) { return ev.value; }
+							var rd = plan.retDesc;
+							var rt0 = ctx.rt;
+							if (rd === "I" || rd === "S" || rd === "B" || rd === "C") { return { __cls: "java/lang/Integer", _numValue: 0, value: 0 }; }
+							if (rd === "Z") { return (rt0 && rt0._boolFalse) || { __cls: "java/lang/Boolean", value: 0 }; }
+							if (rd === "F") { return { __cls: "java/lang/Float", _numValue: 0, value: 0 }; }
+							if (rd === "D") { return { __cls: "java/lang/Double", _numValue: 0, value: 0 }; }
+							if (rd === "J") { return { __cls: "java/lang/Long", _numValue: 0n, value: 0n }; }
+							return null;
+						}
+					});
+					break;
 				case MP_LONG1:
 					val = makeLong(ctx, 1); break;
 				case MP_LONG0:
@@ -8920,6 +10076,12 @@
 					val = (ev && ev.value !== undefined) ? toNum(ev.value) : (ctx.getGameState(false).fov || 70); break;
 				case MP_GAMMA_NUM:
 					val = (ev && ev.value !== undefined) ? toNum(ev.value) : (ctx.getGameState(false).gamma || 0.5); break;
+				case MP_TOOLTIP_X:
+					val = ev ? (ev.x | 0) : 0; break;
+				case MP_TOOLTIP_Y:
+					val = ev ? (ev.y | 0) : 0; break;
+				case MP_TURN_VAL:
+					val = (ev && ev.value !== undefined) ? toNum(ev.value) : 1.0; break;
 				case MP_ONE:
 					val = 1; break;
 				case MP_ZERO:
@@ -9048,13 +10210,81 @@
 			}
 
 			var methods = clsInfo.methods || [];
-			if (rt && typeof rt.loadClass === "function") {
+			var shadowClsObj = null;
+			if (rt && (typeof rt._resolveClassNoInit === "function" || typeof rt.loadClass === "function")) {
 				try {
-					var shadowClsObj = rt.loadClass(mixinName);
+					shadowClsObj = typeof rt._resolveClassNoInit === "function" ? rt._resolveClassNoInit(mixinName) : rt.loadClass(mixinName);
 					if (shadowClsObj && shadowClsObj.methods) {
 						var primaryTarget = targets[0];
-						if (primaryTarget && ctx.nativeDefs[primaryTarget] && (!shadowClsObj.superName || shadowClsObj.superName === "java/lang/Object")) {
+						if (primaryTarget && ctx.nativeDefs[primaryTarget] &&
+							(!shadowClsObj.superName || shadowClsObj.superName === "java/lang/Object" ||
+								(rt && typeof rt._isAssignableFrom === "function" && rt._isAssignableFrom(primaryTarget, shadowClsObj.superName)))) {
 							shadowClsObj.superName = primaryTarget;
+						}
+						// Propagate duck-interfaces & concrete non-injection mixin methods onto bridged target class
+						if (primaryTarget && ctx.nativeDefs[primaryTarget] && Array.isArray(clsInfo.interfaces) && clsInfo.interfaces.length > 0) {
+							var tgtDef = ctx.nativeDefs[primaryTarget];
+							var addedIfaces = [];
+							for (var dii = 0; dii < clsInfo.interfaces.length; dii++) {
+								var dif = clsInfo.interfaces[dii];
+								if (dif && tgtDef.interfaces.indexOf(dif) < 0) {
+									tgtDef.interfaces.push(dif);
+									addedIfaces.push(dif);
+								}
+							}
+							var duckPatch = {};
+							var hasDuckPatch = false;
+							for (var dmi = 0; dmi < methods.length; dmi++) {
+								var dm = methods[dmi];
+								if (!dm) { continue; }
+								var dmName = dm.name || "";
+								var dmDesc = dm.descriptor || dm.desc || "()V";
+								var dmAcc = dm.accessFlags || dm.access || 0;
+								if (dmName === "<init>" || dmName === "<clinit>" || (dmAcc & 0x0408) !== 0) { continue; }
+								if (findAnnotation(dm, [
+									"org/spongepowered/asm/mixin/Shadow",
+									"org/spongepowered/asm/mixin/gen/Accessor",
+									"org/spongepowered/asm/mixin/gen/Invoker",
+									"org/spongepowered/asm/mixin/injection/Inject",
+									"org/spongepowered/asm/mixin/injection/Redirect",
+									"org/spongepowered/asm/mixin/injection/ModifyVariable",
+									"org/spongepowered/asm/mixin/injection/ModifyArg",
+									"org/spongepowered/asm/mixin/injection/ModifyArgs",
+									"org/spongepowered/asm/mixin/Overwrite",
+									"com/llamalad7/mixinextras/injector/ModifyReturnValue",
+									"com/llamalad7/mixinextras/injector/ModifyExpressionValue",
+									"com/llamalad7/mixinextras/injector/wrapoperation/WrapOperation",
+									"com/llamalad7/mixinextras/injector/wrapmethod/WrapMethod",
+									"com/llamalad7/mixinextras/injector/v2/WrapWithCondition"
+								])) { continue; }
+								if (tgtDef.methods[dmName + dmDesc] || tgtDef.methods[dmName]) { continue; }
+								(function (mxClsRef, dKey) {
+									var compiledDuck = null;
+									var duckFn = function () {
+										if (!compiledDuck && rt && typeof rt._lookupMethodHierarchy === "function") {
+											var fnd = rt._lookupMethodHierarchy(mxClsRef, dKey.slice(0, dKey.indexOf("(")), dKey.slice(dKey.indexOf("(")), false);
+											if (fnd && typeof fnd.fn === "function") { compiledDuck = fnd.fn; }
+										}
+										if (!compiledDuck) { return null; }
+										if (compiledDuck.__isCompiled) {
+											var cArgs = new Array(arguments.length + 1);
+											cArgs[0] = this;
+											for (var ai = 0; ai < arguments.length; ai++) { cArgs[ai + 1] = arguments[ai]; }
+											return compiledDuck(rt, cArgs);
+										}
+										return compiledDuck.apply(this, arguments);
+									};
+									tgtDef.methods[dKey] = duckFn;
+									duckPatch[dKey] = duckFn;
+									hasDuckPatch = true;
+								})(shadowClsObj, dmName + dmDesc);
+							}
+							if ((addedIfaces.length > 0 || hasDuckPatch) && rt && typeof rt.registerNativeClass === "function") {
+								var patchSpec = {};
+								if (addedIfaces.length > 0) { patchSpec.interfaces = tgtDef.interfaces.slice(); }
+								if (hasDuckPatch) { patchSpec.methods = duckPatch; }
+								rt.registerNativeClass(primaryTarget, patchSpec);
+							}
 						}
 						if (primaryTarget === "net/minecraft/client/gui/screens/Screen" ||
 							primaryTarget === "net/minecraft/client/gui/screens/TitleScreen" ||
@@ -9095,7 +10325,7 @@
 				} catch (eSh) {}
 			}
 
-			var sharedMixinReceiver = null;
+			var mixinReceiverBox = { receiver: null };
 			for (var mi = 0; mi < methods.length; mi++) {
 				var meth = methods[mi];
 				if (!meth) { continue; }
@@ -9113,10 +10343,34 @@
 					if (memberName) { memberName = memberName.charAt(0).toLowerCase() + memberName.slice(1); }
 					var targetDef = ctx.nativeDefs[targetCls];
 					if (targetDef) {
-						(function (tCls, methName, methDesc, mem, isAcc) {
+						(function (tCls, tDef, methName, methDesc, mem, isAcc, methStatic, mxClsObj) {
 							var mappedMem = (rt && typeof rt.resolveMemberAlias === "function")
 								? rt.resolveMemberAlias(tCls, mem) : mem;
 							var fn = function (arg) {
+								if (methStatic) {
+									if (isAcc) {
+										if (methName.indexOf("set") === 0 && arguments.length >= 1) {
+											if (rt && typeof rt.putStatic === "function") {
+												try { rt.putStatic(tCls, mappedMem, "Ljava/lang/Object;", arg); return; } catch (e) {}
+											}
+											if (tDef.statics) { tDef.statics[mappedMem] = arg; }
+											return;
+										}
+										if (rt && typeof rt.getStatic === "function") {
+											try { return rt.getStatic(tCls, mappedMem, "Ljava/lang/Object;"); } catch (e) {}
+										}
+										return tDef.statics ? (tDef.statics[mappedMem] !== undefined ? tDef.statics[mappedMem] : tDef.statics[mem]) : null;
+									}
+									if (tDef.staticMethods) {
+										var smf = tDef.staticMethods[mappedMem + methDesc] || tDef.staticMethods[mappedMem] || tDef.staticMethods[mem];
+										if (typeof smf === "function") { return smf.apply(null, arguments); }
+									}
+									if (tDef.methods) {
+										var mf = tDef.methods[mappedMem + methDesc] || tDef.methods[mappedMem] || tDef.methods[mem];
+										if (typeof mf === "function") { return mf.apply(null, arguments); }
+									}
+									return null;
+								}
 								var live = (this && getClassNameOf(this) === tCls) ? this : (resolveTargetLiveObject(ctx, tCls) || this);
 								if (!live) { return null; }
 								if (isAcc) {
@@ -9134,18 +10388,26 @@
 								}
 								if (typeof live[mappedMem] === "function") { return live[mappedMem].apply(live, arguments); }
 								if (typeof live[mem] === "function") { return live[mem].apply(live, arguments); }
+								if (tDef.methods) {
+									var imf = tDef.methods[mappedMem + methDesc] || tDef.methods[mappedMem] || tDef.methods[mem];
+									if (typeof imf === "function") { return imf.apply(live, arguments); }
+								}
 								return null;
 							};
 							var wrappedFn = methDesc.slice(-2) === ")Z" ? wrapJvmBoolFn(fn) : fn;
 							targetDef.methods[methName] = wrappedFn;
 							targetDef.methods[methName + methDesc] = wrappedFn;
+							if (mxClsObj && mxClsObj.methods) {
+								mxClsObj.methods[methName + methDesc] = wrappedFn;
+								mxClsObj.methods[methName] = wrappedFn;
+							}
 							if (rt && typeof rt.registerNativeClass === "function") {
 								var mPatch = {};
 								mPatch[methName] = wrappedFn;
 								mPatch[methName + methDesc] = wrappedFn;
 								rt.registerNativeClass(tCls, { methods: mPatch });
 							}
-						})(targetCls, mName, mDesc, memberName || mName, !!accAnn);
+						})(targetCls, targetDef, mName, mDesc, memberName || mName, !!accAnn, isStatic, shadowClsObj);
 						attached.push({ mixin: mixinName, target: targetCls, method: mName, annotation: accAnn ? "@Accessor" : "@Invoker", hook: "accessor:" + (memberName || mName) });
 					} else {
 						unsupported.push({ mixin: mixinName, target: targetCls, method: mName, annotation: accAnn ? "@Accessor" : "@Invoker", reason: "Target class not bridged" });
@@ -9153,11 +10415,10 @@
 					continue;
 				}
 
-				// Check @Inject / @ModifyReturnValue / @ModifyVariable / @Redirect / @Overwrite
 				var injAnn = findAnnotation(meth, "org/spongepowered/asm/mixin/injection/Inject");
-				var mrvAnn = findAnnotation(meth, ["com/llamalad7/mixinextras/injector/ModifyReturnValue", "ModifyReturnValue"]);
-				var mvarAnn = findAnnotation(meth, "org/spongepowered/asm/mixin/injection/ModifyVariable");
-				var redAnn = findAnnotation(meth, "org/spongepowered/asm/mixin/injection/Redirect");
+				var mrvAnn = findAnnotation(meth, ["com/llamalad7/mixinextras/injector/ModifyReturnValue", "ModifyReturnValue", "com/llamalad7/mixinextras/injector/ModifyExpressionValue", "ModifyExpressionValue"]);
+				var mvarAnn = findAnnotation(meth, ["org/spongepowered/asm/mixin/injection/ModifyVariable", "org/spongepowered/asm/mixin/injection/ModifyArg", "org/spongepowered/asm/mixin/injection/ModifyArgs"]);
+				var redAnn = findAnnotation(meth, ["org/spongepowered/asm/mixin/injection/Redirect", "com/llamalad7/mixinextras/injector/wrapoperation/WrapOperation", "com/llamalad7/mixinextras/injector/wrapmethod/WrapMethod", "com/llamalad7/mixinextras/injector/v2/WrapWithCondition"]);
 				var ovwAnn = findAnnotation(meth, "org/spongepowered/asm/mixin/Overwrite");
 				var activeAnn = injAnn || mrvAnn || mvarAnn || redAnn || ovwAnn;
 				if (!activeAnn) { continue; }
@@ -9178,7 +10439,7 @@
 						if (!hookName) { continue; }
 						wiredAny = true;
 
-						(function (mxCls, cTarget, mxMethod, mxDesc, mxStatic, hkName, aKind, shList) {
+						(function (mxCls, cTarget, mxMethod, mxDesc, mxStatic, hkName, aKind, shList, rcvBox) {
 							// Pre-compile parameter plan, receiver, compiled JS fn, and reusable arg array ONCE at load time
 							var plan = compileMixinParamPlan(mxDesc, hkName, aKind);
 							var isRetMod = (aKind === "ModifyReturnValue" || aKind === "Overwrite" || aKind === "Redirect");
@@ -9192,10 +10453,10 @@
 								if (resolvedOnce) { return; }
 								resolvedOnce = true;
 								if (!mxStatic && !receiver) {
-									if (!sharedMixinReceiver) {
-										try { sharedMixinReceiver = createMixinReceiver(ctx, mxCls, cTarget, shList); } catch (e0) { sharedMixinReceiver = null; }
+									if (!rcvBox.receiver) {
+										try { rcvBox.receiver = createMixinReceiver(ctx, mxCls, cTarget, shList); } catch (e0) { rcvBox.receiver = null; }
 									}
-									receiver = sharedMixinReceiver;
+									receiver = rcvBox.receiver;
 								}
 								if (rt && typeof rt.loadClass === "function" && typeof rt._lookupMethodHierarchy === "function") {
 									try {
@@ -9213,16 +10474,16 @@
 								}
 							}
 
-							// Resolve eagerly at attach time so first tick/frame has zero lookup overhead
-							resolveHandlerOnce();
-
 							var compiledOffset = mxStatic ? 0 : 1;
 							var reusableCompiledArgs = new Array(compiledOffset + plan.length);
-							if (!mxStatic) { reusableCompiledArgs[0] = receiver; }
 							var reusablePlainArgs = new Array(plan.length);
 							var busy = false;
 
 							registerHookOn(ctx, modId, hkName, function (ev) {
+								if (!resolvedOnce) {
+									resolveHandlerOnce();
+									if (!mxStatic) { reusableCompiledArgs[0] = receiver; }
+								}
 								if (!mxStatic && !receiver) {
 									receiver = createMixinReceiver(ctx, mxCls, cTarget, shList);
 									reusableCompiledArgs[0] = receiver;
@@ -9289,7 +10550,7 @@
 									else if (acquiredKind === 2) { releaseCir(ctx); }
 								}
 							});
-						})(mixinName, canonTarget, mName, mDesc, isStatic, hookName, annKind, shadows);
+						})(mixinName, canonTarget, mName, mDesc, isStatic, hookName, annKind, shadows, mixinReceiverBox);
 
 						attached.push({
 							mixin: mixinName, target: canonTarget,
@@ -9325,10 +10586,6 @@
 		};
 	}
 
-	// =========================================================================
-	// 13. HUD Overlay Renderer (renderHudOverlay) & Live EaglerMods Event Pump
-	// =========================================================================
-
 	function renderHudOverlayImpl(renderCtx) {
 		var ctx = (renderCtx && renderCtx.rt && renderCtx.rt.__bridgeCtx) || activeBridgeCtx;
 		if (!ctx) { return; }
@@ -9336,10 +10593,11 @@
 		var hudFns = ctx._hudRenderFns;
 		var hasFabricHud = hudFns.length > 0;
 		var hasHookHud = hasRegisteredHooks(ctx, "hudRender");
+		var hasDebugHud = hasRegisteredHooks(ctx, "debugHudRender");
 		var hasContainerRender = !!(renderCtx && renderCtx.containerScreen && hasRegisteredHooks(ctx, "containerRender"));
 		var hasCustomCb = !!(renderCtx && typeof renderCtx.callback === "function");
 
-		if (!hasFabricHud && !hasHookHud && !hasContainerRender && !hasCustomCb) {
+		if (!hasFabricHud && !hasHookHud && !hasDebugHud && !hasContainerRender && !hasCustomCb) {
 			clearHudOverlayForCtx(ctx);
 			return;
 		}
@@ -9420,6 +10678,12 @@
 					for (var hi = 0, hn = hudFns.length; hi < hn; hi++) {
 						try { hudFns[hi](gg, dt); } catch (e1) { console.error("[jvm-bridge] HUD listener error:", e1); }
 					}
+				}
+				if (hasDebugHud && st && st.debugOverlay) {
+					var dev = ctx._hudEv;
+					dev.guiGraphics = gg; dev.deltaTracker = dt; dev.tickDelta = tickDelta;
+					dev.guiWidth = m.guiWidth; dev.guiHeight = m.guiHeight; dev.guiScale = m.guiScale; dev.state = st;
+					fireHooks(ctx, "debugHudRender", dev);
 				}
 				if (hasContainerRender) {
 					var cev = ctx._hudEv;
@@ -9636,10 +10900,6 @@
 		}
 	}
 
-	// =========================================================================
-	// 14. Public API (window.EaglerJvmBridge & module.exports)
-	// =========================================================================
-
 	var Bridge = {
 		version: "1.0.0",
 		fs: VFS,
@@ -9692,6 +10952,105 @@
 			activeBridgeCtx.yawLocal = null;
 			activeBridgeCtx.pitchLocal = null;
 			activeBridgeCtx.refreshStateCache(passedState || null, -1);
+			if (typeof activeBridgeCtx._drainClientStarted === "function") {
+				activeBridgeCtx._drainClientStarted();
+			}
+		},
+		drainClientStarted: function () {
+			if (activeBridgeCtx && typeof activeBridgeCtx._drainClientStarted === "function") {
+				activeBridgeCtx._drainClientStarted();
+			}
+		},
+		dispatchChatSend: function (msg) {
+			if (!activeBridgeCtx || !hasRegisteredHooks(activeBridgeCtx, "chatSend")) { return false; }
+			var ev = { message: String(msg == null ? "" : msg), cancelled: false };
+			fireHooks(activeBridgeCtx, "chatSend", ev);
+			return !!ev.cancelled;
+		},
+		dispatchChatReceive: function (msg) {
+			if (!activeBridgeCtx || !hasRegisteredHooks(activeBridgeCtx, "chatReceive")) { return false; }
+			var ev = { message: String(msg == null ? "" : msg), cancelled: false };
+			fireHooks(activeBridgeCtx, "chatReceive", ev);
+			return !!ev.cancelled;
+		},
+		dispatchMouseButton: function (button, action, modifiers) {
+			if (!activeBridgeCtx) { return false; }
+			var ctx0 = activeBridgeCtx;
+			var btn = button | 0;
+			var act = action | 0;
+			if (hasRegisteredHooks(ctx0, "mouse")) {
+				var ev = InputState._mouseEv;
+				ev.button = btn;
+				ev.action = act;
+				ev.modifiers = modifiers | 0;
+				ev.cancelled = false;
+				fireHooks(ctx0, "mouse", ev);
+				if (ev.cancelled) { return true; }
+			}
+			if (act === 1) {
+				var st = ctx0.getGameState(false);
+				if (st && st.inWorld && !st.screen) {
+					if (btn === 0 && hasRegisteredHooks(ctx0, "clientLeftClick")) {
+						var lEv = { button: 0, cancelled: false };
+						fireHooks(ctx0, "clientLeftClick", lEv);
+						if (lEv.cancelled) { return true; }
+					} else if (btn === 1 && hasRegisteredHooks(ctx0, "clientRightClick")) {
+						var rEv = { button: 1, cancelled: false };
+						fireHooks(ctx0, "clientRightClick", rEv);
+						if (rEv.cancelled) { return true; }
+					}
+				}
+			}
+			return false;
+		},
+		dispatchMouseScroll: function (dx, dy) {
+			if (!activeBridgeCtx || !hasRegisteredHooks(activeBridgeCtx, "scroll")) { return false; }
+			var ev = InputState._scrollEv;
+			ev.horizontal = toNum(dx);
+			ev.vertical = toNum(dy);
+			ev.xoffset = ev.horizontal;
+			ev.yoffset = ev.vertical;
+			ev.cancelled = false;
+			fireHooks(activeBridgeCtx, "scroll", ev);
+			return !!ev.cancelled;
+		},
+		dispatchMouseTurn: function (sensMod) {
+			if (!activeBridgeCtx || !hasRegisteredHooks(activeBridgeCtx, "mouseTurn")) { return sensMod; }
+			var ev = { value: toNum(sensMod), returnValue: undefined, cancelled: false };
+			fireHooks(activeBridgeCtx, "mouseTurn", ev);
+			if (ev.cancelled) { return 0; }
+			var out = ev.returnValue !== undefined ? toNum(ev.returnValue) : toNum(ev.value);
+			return isNaN(out) ? sensMod : out;
+		},
+		dispatchTooltip: function (itemId, count, linesArr, x, y) {
+			if (!activeBridgeCtx || !hasRegisteredHooks(activeBridgeCtx, "tooltipRender")) { return null; }
+			var ctx0 = activeBridgeCtx;
+			var idStr = String(itemId || "minecraft:air");
+			var itemObj = ctx0.makeObj("net/minecraft/world/item/Item", { _id: idStr, _name: idStr });
+			var stack = (!itemId || idStr === "minecraft:air" || (count | 0) <= 0)
+				? ctx0.emptyItemStack
+				: ctx0.makeObj("net/minecraft/world/item/ItemStack", { _id: idStr, _name: (linesArr && linesArr[0]) || idStr, _count: count | 0, _damage: 0, _maxDamage: 0, _item: itemObj });
+			var compLines = [];
+			if (linesArr && linesArr.length) {
+				for (var i = 0; i < linesArr.length; i++) {
+					compLines.push(makeComponentLiteral(ctx0, linesArr[i]));
+				}
+			}
+			var jList = makeJavaList(ctx0, compLines);
+			var origLen = compLines.length;
+			var ev = { itemStack: stack, list: jList, x: x | 0, y: y | 0, guiGraphics: getGuiGraphicsInstance(ctx0), cancelled: false };
+			fireHooks(ctx0, "tooltipRender", ev);
+			var arr = jList._items || jList._arr || compLines;
+			var out = [];
+			var changed = arr.length !== origLen;
+			for (var j = 0; j < arr.length; j++) {
+				var txt = componentToText(arr[j]);
+				if (!changed && (!linesArr || txt !== String(linesArr[j] == null ? "" : linesArr[j]))) {
+					changed = true;
+				}
+				out.push(txt);
+			}
+			return changed ? out : null;
 		},
 		invalidateStateCache: function () {
 			if (!activeBridgeCtx) { return; }

@@ -1,3 +1,5 @@
+// minecraft-web by chiikabu (https://github.com/chiikabu)
+
 package net.minecraft.client.web.shaderpack;
 
 import java.util.ArrayList;
@@ -10,31 +12,11 @@ import java.util.Set;
 import java.util.function.Predicate;
 
 /**
- * Keeps implicit-derivative operations ({@code texture()}, {@code dFdx}, {@code dFdy},
- * {@code fwidth}) out of branches and loops in a translated fragment shader.
- *
- * <p>ANGLE's Direct3D back end cannot branch around such an operation: an {@code if} or loop
- * that holds one is flattened, so its body runs for every pixel. Packs rely on those branches
- * (a bloom pass that takes 49 taps only inside its tile, a terrain shader that reaches one
- * block's special case through a tree of {@code if}s). Measured with Complementary Reimagined
- * r5.9.3 at 1646x872 on an RTX 2060 SUPER: 21.5 ms a frame as written, 10.6 ms after this
- * rewrite, same picture.
- *
- * <ul>
- *   <li>{@code texture(S, X)} in an if/loop, {@code S} single-level:
- *       {@code textureLod(S, X, 0.0)}, the same texel.</li>
- *   <li>{@code texture(S, X)} in an if/loop, {@code S} mipmapped:
- *       {@code textureGrad(S, X, gx, gy)} where {@code gx = dFdx(X')}, {@code gy = dFdy(X')} are
- *       declared right before the outermost if/loop. {@code X'} is {@code X} with the locals of
- *       that region replaced by their initialisers and loop counters by their start value, so
- *       it is the same mip level whenever the derivative of {@code X} does not depend on the
- *       loop counter or on later updates of a local (true for offsets, steps and swizzles).</li>
- *   <li>{@code dFdx(E)}, {@code dFdy(E)}, {@code fwidth(E)} in an if/loop: a value computed
- *       before it, with the same substitution, when the type of {@code E} is evident.</li>
- * </ul>
- *
- * <p>Text is only inserted on existing lines, so the line numbers a compile error reports do
- * not move. Pure Java (no TeaVM imports) so a desktop harness can run it over dumped shaders.
+ * Rewrites implicit-derivative ops ({@code texture}, {@code dFdx}, {@code dFdy}, {@code fwidth})
+ * inside branches and loops so ANGLE's D3D backend does not flatten them: single-level
+ * {@code texture} becomes {@code textureLod(..., 0.0)}, while mipmapped {@code texture} and
+ * derivatives hoist their gradients before the outermost control statement. Insertions stay on
+ * existing lines so compiler error line numbers do not shift.
  */
 public final class GlslDerivativeHoist {
 	public static final class Result {
@@ -92,13 +74,11 @@ public final class GlslDerivativeHoist {
 
 	private static final class Decl {
 		final String name;
-		final String type;
 		final int ia;
 		final int ib;
 
-		Decl(final String name, final String type, final int ia, final int ib) {
+		Decl(final String name, final int ia, final int ib) {
 			this.name = name;
-			this.type = type;
 			this.ia = ia;
 			this.ib = ib;
 		}
@@ -129,7 +109,6 @@ public final class GlslDerivativeHoist {
 	private final Map<String, String> samplers = new HashMap<>();
 	private final Map<String, String> globalTypes = new HashMap<>();
 	private final Set<String> userFunctions = new HashSet<>();
-	// state of the substitution in progress
 	private String fail;
 	private boolean approx;
 	private int callToken;
@@ -141,7 +120,6 @@ public final class GlslDerivativeHoist {
 		this.toks = tokenize(src);
 	}
 
-	/** {@code src} unchanged when there is nothing to do or the text is not understood. */
 	public static Result rewrite(final String src, final Predicate<String> singleLevel) {
 		Result res = new Result();
 		res.source = src;
@@ -237,7 +215,6 @@ public final class GlslDerivativeHoist {
 		return i >= 0 && i < this.toks.length && this.toks[i].t.equals(t);
 	}
 
-	/** Index of the token that closes {@code toks[open]}, or -1. */
 	private int match(final int open, final String a, final String b) {
 		int d = 0;
 		for (int i = open; i < this.toks.length; i++) {
@@ -347,7 +324,6 @@ public final class GlslDerivativeHoist {
 		return node;
 	}
 
-	/** The declarators of the tokens {@code a..b} read as one declaration statement. */
 	private List<Decl> declsOf(final int a, final int b) {
 		List<Decl> out = new ArrayList<>(1);
 		int i = a;
@@ -357,7 +333,6 @@ public final class GlslDerivativeHoist {
 		if (i > b || !TYPES.contains(this.toks[i].t)) {
 			return out;
 		}
-		String type = this.toks[i].t;
 		i++;
 		while (i <= b) {
 			if (!this.toks[i].id) {
@@ -387,7 +362,7 @@ public final class GlslDerivativeHoist {
 				ib = k - 1;
 				i = k;
 			}
-			out.add(new Decl(name, type, ia, ib));
+			out.add(new Decl(name, ia, ib));
 			if (this.is(i, ",")) {
 				i++;
 				continue;
@@ -442,7 +417,6 @@ public final class GlslDerivativeHoist {
 		return a > b ? "" : this.src.substring(this.toks[a].s, this.toks[b].e);
 	}
 
-	/** Tokens {@code a..b} with region locals replaced by their initialisers and loop counters by their start value. */
 	private String substitute(final int a, final int b, final int level) {
 		if (level > 10) {
 			this.fail = "too deep";
@@ -633,7 +607,6 @@ public final class GlslDerivativeHoist {
 					}
 				}
 				args.add(new int[] {st, close - 1});
-				// The outermost control statement whose body holds the call
 				Node leaf = leafAt(root, ti);
 				Node outer = null;
 				List<Node> path = new ArrayList<>();
@@ -708,7 +681,6 @@ public final class GlslDerivativeHoist {
 						"textureGrad(" + samplerName + ", " + this.text(expr[0], expr[1]) + ", " + nm + "x, " + nm + "y)"));
 					res.hoisted++;
 				} else {
-					// The type of the derivative: a trailing swizzle, or a plain variable of known type
 					Tok last = toks[expr[1]];
 					String ty = null;
 					if (expr[1] > expr[0] && toks[expr[1] - 1].t.equals(".") && isSwizzle(last.t)) {

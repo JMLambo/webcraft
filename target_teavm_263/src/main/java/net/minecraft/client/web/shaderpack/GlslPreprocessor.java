@@ -6,7 +6,6 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -14,26 +13,12 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * A C-style preprocessor for shader pack GLSL and properties files: {@code #include}, object- and
- * function-like {@code #define}, {@code #undef}, {@code #pragma once}, and
- * {@code #if/#ifdef/#ifndef/#elif/#else/#endif}.
- *
- * <p>In GLSL mode, the output is fully macro-expanded with comments removed and every directive
- * gone, so the line a GLSL ES compiler error points at holds the literal that caused it (the
- * error-driven fix-up in {@link GlslFixer} depends on that). {@code #version} and
- * {@code #extension} are recorded, not emitted. Block comments ({@code /* ... *\/}) from active
- * regions are preserved intact in {@link Result#blockComments} separately from line comments so
- * directives like {@code DRAWBUFFERS}, {@code RENDERTARGETS}, and commented {@code const} lines
- * are never polluted by {@code //} comments.
- *
- * <p>In {@code propertiesMode} (for {@code shaders.properties} and {@code block.properties}),
- * backslash continuations are NOT joined prior to {@code #if} filtering, comments are NOT stripped,
- * property keys/values are NOT macro-expanded, and only exact preprocessor directives are handled.
- *
- * <p>Pure Java (no TeaVM imports) so a desktop harness can run it over whole packs.
+ * Preprocesses shader pack GLSL and properties files. In GLSL mode directives and comments are
+ * stripped so compiler error line numbers point at expanded literals (required by {@link GlslFixer}),
+ * while block comments are kept separate in {@link Result#blockComments} for DRAWBUFFERS/RENDERTARGETS.
+ * In {@code propertiesMode}, backslash continuations and comments stay intact and lines are not expanded.
  */
 public final class GlslPreprocessor {
-	/** Loads a pack file by its absolute path under the shaders root ({@code /lib/a.glsl}); null if absent. */
 	public interface Loader {
 		String load(String absolutePath);
 	}
@@ -43,9 +28,8 @@ public final class GlslPreprocessor {
 		public int version = 110;
 		public String profile = "";
 		public final List<String> extensions = new ArrayList<>();
-		/** All comment bodies (both line and block) from active regions, in order. */
+		// includes both line and block comments from active regions
 		public final List<String> comments = new ArrayList<>();
-		/** Only {@code /* ... *\/} block comment bodies from active regions (multiline blocks intact). */
 		public final List<String> blockComments = new ArrayList<>();
 		public final List<String> errors = new ArrayList<>();
 		public final Set<String> includedFiles = new HashSet<>();
@@ -76,13 +60,13 @@ public final class GlslPreprocessor {
 
 	private final Loader loader;
 	private final Map<String, Macro> macros = new HashMap<>();
-	/** 2048-bit Bloom filter over all macro names added to {@link #macros} for zero-alloc line rejection. */
+	// 2048-bit bloom filter over defined macro names for fast line rejection
 	private final long[] macroBloom = new long[32];
 	private final Map<String, String> optionOverrides;
 	private final boolean propertiesMode;
 	private final Set<String> pragmaOnce = new HashSet<>();
 	private Map<String, List<SourceLine>> splitCache;
-	private int maxShadowResolution;
+	private int maxShadowResolution; // 0 = uncapped
 	private Result result;
 
 	private void putMacro(final String name, final Macro macro) {
@@ -97,31 +81,20 @@ public final class GlslPreprocessor {
 		this.macroBloom[b2 >>> 6] |= 1L << b2;
 	}
 
-	/** Optional cross-program {@link #splitLines} cache keyed by canonical include path. */
 	GlslPreprocessor withSplitCache(final Map<String, List<SourceLine>> cache) {
 		this.splitCache = cache;
 		return this;
 	}
 
-	/** Optional cap for {@code const int shadowMapResolution} on weak GPUs (0 = uncapped). */
 	GlslPreprocessor withMaxShadowResolution(final int cap) {
 		this.maxShadowResolution = cap;
 		return this;
 	}
 
-	/**
-	 * @param predefined macros defined before the first line (name -> body, "" for a bare define)
-	 * @param optionOverrides user option values: "true"/"false" for boolean defines, a value for value defines
-	 */
 	public GlslPreprocessor(final Loader loader, final Map<String, String> predefined, final Map<String, String> optionOverrides) {
 		this(loader, predefined, optionOverrides, false);
 	}
 
-	/**
-	 * @param propertiesMode true for {@code shaders.properties}/{@code block.properties}: keep backslash
-	 *     continuations and comments, only process exact {@code #if/#ifdef/#ifndef/#elif/#else/#endif/#define/#undef/#include},
-	 *     and do not macro-expand property lines.
-	 */
 	public GlslPreprocessor(final Loader loader, final Map<String, String> predefined, final Map<String, String> optionOverrides,
 		final boolean propertiesMode) {
 		this.loader = loader;
@@ -149,28 +122,22 @@ public final class GlslPreprocessor {
 		return this.result;
 	}
 
-	/** Whether a macro is defined after {@link #process} (e.g. to read a pack's own feature switches). */
 	public boolean isDefined(final String name) {
 		return this.macros.containsKey(name);
 	}
 
-	/** Expands macros in an arbitrary expression with the current definitions. */
 	public String expandText(final String text) {
 		return this.expand(text, Collections.emptySet(), 0);
 	}
 
-	/** Evaluates a {@code #if}-style expression with the current definitions. */
 	public boolean evaluate(final String expression) {
 		return this.evalCondition(expression) != 0.0;
 	}
-
-	// ---- files and lines ----
 
 	private static final class Frame {
 		final boolean parentActive;
 		boolean active;
 		boolean taken;
-		boolean elseSeen;
 
 		Frame(final boolean parentActive, final boolean active) {
 			this.parentActive = parentActive;
@@ -236,8 +203,7 @@ public final class GlslPreprocessor {
 				}
 			}
 			if (!trimmed.isEmpty()) {
-				// a function-like macro call whose arguments continue on the next lines
-				// (`clamp01(\n a * b\n)`): join until the parentheses balance
+				// Join multiline function-like macro calls until parentheses balance
 				int linesJoined = 0;
 				while (this.opensMacroCall(code) && index + 1 < lineCount && linesJoined < 64) {
 					SourceLine nextLine = lines.get(index + 1);
@@ -349,7 +315,6 @@ public final class GlslPreprocessor {
 		return out.toString().trim();
 	}
 
-	/** True if the line calls a function-like macro whose argument list is not closed on the line. */
 	private boolean opensMacroCall(final String code) {
 		int balance = 0;
 		int n = code.length();
@@ -394,12 +359,7 @@ public final class GlslPreprocessor {
 	private static final Pattern CONST_OPTION = Pattern.compile(
 		"\\bconst\\s+(int|float|bool)\\s+([A-Za-z_]\\w*)\\s*=\\s*([^;]+);");
 
-	/**
-	 * Const options ({@code const int shadowMapResolution = 2048; // [1024 2048]}) are not macros, so
-	 * a user value cannot reach them through {@link #define}: the value of the declaration is
-	 * replaced instead, as Iris rewrites the line. The const directives the runtime reads
-	 * (shadowMapResolution, sunPathRotation, ...) are collected from this output, so they see it too.
-	 */
+	// Const options aren't macros; rewrite declarations directly so runtime const directives see overrides.
 	private String overrideConst(final String line) {
 		Matcher m = CONST_OPTION.matcher(line);
 		StringBuilder out = null;
@@ -432,7 +392,7 @@ public final class GlslPreprocessor {
 		return out.append(line, last, line.length()).toString();
 	}
 
-	/** {@code //#define NAME} / {@code // # define NAME} lines are boolean options that are off; an override can turn one on. */
+	// //#define NAME lines are off-by-default boolean options that an override can enable.
 	private void commentedDefine(final String comment) {
 		String c = comment.trim();
 		if (!c.startsWith("#")) {
@@ -495,7 +455,6 @@ public final class GlslPreprocessor {
 				Frame f = stack.get(stack.size() - 1);
 				f.active = f.parentActive && !f.taken;
 				f.taken = true;
-				f.elseSeen = true;
 				return;
 			}
 			case "endif":
@@ -544,18 +503,14 @@ public final class GlslPreprocessor {
 			case "extension":
 				this.result.extensions.add(rest);
 				return;
-			case "pragma": {
-				String p = rest.trim();
-				if (p.equals("once") || p.startsWith("once ") || p.startsWith("once\t")) {
+			case "pragma":
+				if (rest.equals("once") || rest.startsWith("once ") || rest.startsWith("once\t")) {
 					this.pragmaOnce.add(path);
 				}
 				return;
-			}
 			case "error":
 				this.result.errors.add("#error " + rest + " (" + path + ")");
 				return;
-			default:
-				// #line and anything else: dropped
 		}
 	}
 
@@ -608,7 +563,6 @@ public final class GlslPreprocessor {
 		return null;
 	}
 
-	/** Absolute paths start at the shaders root; relative ones at the including file's folder. */
 	static String resolve(final String from, final String target) {
 		String normFrom = from.replace('\\', '/');
 		String normTarget = target.replace('\\', '/');
@@ -635,11 +589,6 @@ public final class GlslPreprocessor {
 		return "/" + String.join("/", parts);
 	}
 
-	/**
-	 * Splits GLSL source into logical lines (backslash continuations joined), separating line
-	 * comments ({@code //}) from block comments ({@code /* ... *\/}) and keeping multiline block
-	 * comments intact as single entries.
-	 */
 	private static List<SourceLine> splitLines(final String text) {
 		List<SourceLine> out = new ArrayList<>();
 		StringBuilder code = new StringBuilder();
@@ -656,17 +605,12 @@ public final class GlslPreprocessor {
 			if (c == '\n') {
 				if (inBlock) {
 					blockBuf.append('\n');
-					out.add(new SourceLine(code.toString(), lineComment.toString().trim(),
-						blocks.isEmpty() ? List.of() : new ArrayList<>(blocks)));
-					code.setLength(0);
-					lineComment.setLength(0);
-					blocks.clear();
-					continue;
-				}
-				int len = code.length();
-				if (len > 0 && code.charAt(len - 1) == '\\') {
-					code.setLength(len - 1);
-					continue;
+				} else {
+					int len = code.length();
+					if (len > 0 && code.charAt(len - 1) == '\\') {
+						code.setLength(len - 1);
+						continue;
+					}
 				}
 				out.add(new SourceLine(code.toString(), lineComment.toString().trim(),
 					blocks.isEmpty() ? List.of() : new ArrayList<>(blocks)));
@@ -724,7 +668,6 @@ public final class GlslPreprocessor {
 		return out;
 	}
 
-	/** Legacy package-private helper retained for compatibility: [code, all comments]. */
 	static List<String[]> splitCodeAndComments(final String text) {
 		List<SourceLine> lines = splitLines(text);
 		List<String[]> out = new ArrayList<>(lines.size());
@@ -746,8 +689,6 @@ public final class GlslPreprocessor {
 		}
 		return out;
 	}
-
-	// ---- macro expansion ----
 
 	static boolean isIdentStart(final char c) {
 		return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
@@ -773,7 +714,6 @@ public final class GlslPreprocessor {
 		return t.substring(0, identEnd(t, 0));
 	}
 
-	/** Tokens: identifiers, pp-numbers, runs of whitespace, single other characters. */
 	static List<String> tokenize(final String s) {
 		List<String> tokens = new ArrayList<>();
 		int n = s.length();
@@ -842,7 +782,6 @@ public final class GlslPreprocessor {
 		sb.setLength(len);
 	}
 
-	/** Zero-allocation check: returns false when no identifier in {@code s} is an active macro. */
 	private boolean mightContainMacro(final String s, final Set<String> disabled) {
 		long[] bloom = this.macroBloom;
 		int n = s.length();
@@ -902,8 +841,7 @@ public final class GlslPreprocessor {
 				String pasted = pasteTokens(m.body);
 				Set<String> innerDisabled = withName(disabled, t);
 				String exp = this.expand(pasted, innerDisabled, depth + 1);
-				// Rescan if the expanded object-like macro ends with a function-like macro name
-				// immediately followed by '(' in the outer token stream.
+				// Rescan if expansion ends with a function-like macro name followed by '(' in outer tokens
 				i = this.appendOrInvokeTrailingCall(out, exp, tokens, i, disabled, innerDisabled, depth + 1);
 				continue;
 			}
@@ -920,10 +858,6 @@ public final class GlslPreprocessor {
 		return out.toString();
 	}
 
-	/**
-	 * Parses a function-like macro argument list following token {@code nameIdx}.
-	 * Returns null if the next non-space token is not '(' or the parens do not close.
-	 */
 	private static List<String> parseMacroArgs(final List<String> tokens, final int nameIdx, final boolean zeroParams, final int[] closeOut) {
 		int j = nameIdx + 1;
 		while (j < tokens.size() && tokens.get(j).trim().isEmpty()) {
@@ -975,7 +909,6 @@ public final class GlslPreprocessor {
 				out.append(expanded);
 				return outerIdx;
 			}
-			// Check whether `expanded` ends with an identifier that names a function-like macro
 			int end = expanded.length();
 			while (end > 0 && (expanded.charAt(end - 1) == ' ' || expanded.charAt(end - 1) == '\t')) {
 				end--;
@@ -1017,7 +950,7 @@ public final class GlslPreprocessor {
 	}
 
 	private String substitute(final Macro m, final List<String> args, final Set<String> disabled, final int depth) {
-		Map<String, String> raw = new LinkedHashMap<>();
+		Map<String, String> raw = new HashMap<>();
 		for (int p = 0; p < m.params.size(); p++) {
 			raw.put(m.params.get(p), p < args.size() ? args.get(p).trim() : "");
 		}
@@ -1026,7 +959,6 @@ public final class GlslPreprocessor {
 		for (int i = 0; i < body.size(); i++) {
 			String t = body.get(i);
 			if (t.equals("##")) {
-				// paste: drop surrounding horizontal whitespace (spaces and tabs)
 				trimTrailingHorizontalSpace(out);
 				i++;
 				while (i < body.size() && body.get(i).trim().isEmpty()) {
@@ -1056,8 +988,6 @@ public final class GlslPreprocessor {
 		}
 		return "";
 	}
-
-	// ---- #if expressions ----
 
 	private String resolveDefined(final String expr) {
 		if (!expr.contains("defined")) {
@@ -1096,8 +1026,7 @@ public final class GlslPreprocessor {
 	}
 
 	private double evalCondition(final String expression) {
-		// Resolve defined X / defined(X) first (before expansion mutates macro names), expand,
-		// then resolve any defined(...) produced by macro expansion (e.g. #define HAS(x) defined(x)).
+		// Resolve defined(...) before expansion and again if expansion emitted defined(...) (e.g. #define HAS(x) defined(x)).
 		String pre = this.resolveDefined(expression);
 		String expanded = this.expand(pre, Collections.emptySet(), 0);
 		if (expanded.contains("defined")) {
@@ -1113,13 +1042,12 @@ public final class GlslPreprocessor {
 		}
 	}
 
-	/** Recursive-descent evaluator over doubles (packs compare float macros in #if; OptiFine allows it). */
+	// Evaluates #if over doubles because OptiFine packs compare float macros in #if.
 	private static final class ExprParser {
 		private final List<String> tokens = new ArrayList<>();
 		private int pos;
 
 		ExprParser(final List<String> raw) {
-			// merge two-character operators
 			for (int i = 0; i < raw.size(); i++) {
 				String t = raw.get(i);
 				if (t.trim().isEmpty()) {

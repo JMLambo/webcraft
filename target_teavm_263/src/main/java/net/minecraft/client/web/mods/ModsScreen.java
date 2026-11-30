@@ -288,23 +288,14 @@ public class ModsScreen extends Screen {
 
 	private void onRouteButtonClicked() {
 		ModrinthClient.RelayInfo ri = ModrinthClient.relayInfo();
-		if (ri.needsRelaySetup()) {
+		if (ri.needsRelaySetup() || ri.relayCount <= 0) {
 			this.minecraft.gui.setScreen(new RelaysScreen(this));
 			return;
 		}
-		String next = ModrinthClient.cycleRouteMode();
+		ModrinthClient.cycleRouteMode();
 		this.updateTabStyles();
 		if (this.activeTab == TAB_MODRINTH) {
-			if ("relay".equals(next) && ModrinthClient.relayInfo().needsRelaySetup()) {
-				this.browseHadNoRelayError = true;
-				this.browseStatus = "Relay mode selected with no relays - click 'Add Relay...' or switch back to Direct/Auto";
-				this.browseStatusColor = COLOR_AMBER;
-				if (this.modrinthList != null) {
-					this.modrinthList.rebuildFromState();
-				}
-			} else {
-				this.startModrinthSearch(false);
-			}
+			this.startModrinthSearch(false);
 		}
 	}
 
@@ -433,8 +424,6 @@ public class ModsScreen extends Screen {
 			}
 		}
 	}
-
-	// ---- Modrinth Browse Actions ----
 
 	private void onSearchInputChanged(final String value) {
 		String next = value == null ? "" : value;
@@ -676,8 +665,6 @@ public class ModsScreen extends Screen {
 			this.mrRefreshButton.active = !this.browseLoading && !this.mrInstalling;
 		}
 	}
-
-	// ---- Installed Mods Actions ----
 
 	private WebMods.@Nullable InstalledMod selectedMod() {
 		if (this.modList == null || this.modList.getSelected() == null) {
@@ -993,8 +980,6 @@ public class ModsScreen extends Screen {
 		return Math.max(1, bytes / 1024) + " KB";
 	}
 
-	// ---- Modrinth Results List ----
-
 	private final class ModrinthList extends ObjectSelectionList<ModrinthList.Entry> {
 		ModrinthList(final Minecraft minecraft, final int width, final int height, final int y) {
 			super(minecraft, width, height, y, 42);
@@ -1201,8 +1186,6 @@ public class ModsScreen extends Screen {
 			}
 		}
 	}
-
-	// ---- Installed Mods List ----
 
 	private final class ModList extends ObjectSelectionList<ModList.Entry> {
 		ModList(final Minecraft minecraft, final int width, final int height, final int y) {

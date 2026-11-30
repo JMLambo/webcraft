@@ -11,7 +11,14 @@
 	var MOVE_SLOP = 10;
 
 	var root, pad, playing = false, shown = false;
-	var canvas = function () { return document.getElementById("game_frame"); };
+	var cachedCanvas = null;
+	var canvas = function () {
+		if (cachedCanvas && cachedCanvas.isConnected) { return cachedCanvas; }
+		cachedCanvas = document.getElementById("game_frame");
+		return cachedCanvas;
+	};
+	var DIRS = ["forward", "back", "left", "right"];
+	var CHAT_SCREEN_RE = / screen=ChatScreen /;
 
 	var KEYS = {
 		forward: ["KeyW", "w"], left: ["KeyA", "a"], back: ["KeyS", "s"], right: ["KeyD", "d"],
@@ -41,7 +48,11 @@
 	var resetPad = function () {};
 	function releaseAll() {
 		resetPad();
-		Object.keys(down).forEach(function (name) { if (down[name] && name !== "sneak") { key(name, false); } });
+		var ks = Object.keys(down);
+		for (var i = 0; i < ks.length; i++) {
+			var name = ks[i];
+			if (down[name] && name !== "sneak") { key(name, false); }
+		}
 		if (breaking) { mouse(0, false); breaking = false; }
 		setDiagonals(false);
 	}
@@ -77,7 +88,9 @@
 
 	var ARROW = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3 14 11H2z"/></svg>';
 	var diagonals = [];
-	function setDiagonals(on) { diagonals.forEach(function (d) { d.hidden = !on; }); }
+	function setDiagonals(on) {
+		for (var i = 0; i < diagonals.length; i++) { diagonals[i].hidden = !on; }
+	}
 
 	function build() {
 		root = T.el("div", { id: "tc-touch", "aria-label": "Phone controls" });
@@ -98,9 +111,9 @@
 			b.tabIndex = -1;
 			return pad.appendChild(b);
 		});
-		var padFinger = null, active = -1;
+		var padFinger = null, active = -1, padRect = null;
 		function cellAt(e) {
-			var r = pad.getBoundingClientRect();
+			var r = padRect || (padRect = pad.getBoundingClientRect());
 			var col = Math.floor((e.clientX - r.left) / (r.width / 3));
 			var row = Math.floor((e.clientY - r.top) / (r.height / 3));
 			if (col < 0 || col > 2 || row < 0 || row > 2) { return -1; }
@@ -111,8 +124,11 @@
 		}
 		function select(i) {
 			if (i === active) { return; }
-			var want = i >= 0 ? cells[i][2] : [];
-			["forward", "back", "left", "right"].forEach(function (k) { key(k, want.indexOf(k) >= 0); });
+			var want = i >= 0 ? cells[i][2] : null;
+			for (var di = 0; di < 4; di++) {
+				var k = DIRS[di];
+				key(k, !!want && want.indexOf(k) >= 0);
+			}
 			if (active >= 0) { nodes[active].classList.remove("on"); }
 			if (i >= 0 && i !== 4) { nodes[i].classList.add("on"); }
 			active = i;
@@ -121,6 +137,7 @@
 		pad.addEventListener("pointerdown", function (e) {
 			e.preventDefault();
 			if (padFinger !== null) { return; }
+			padRect = pad.getBoundingClientRect();
 			var i = cellAt(e);
 			if (i === 4) {
 				key("sneak", !down.sneak);
@@ -140,12 +157,13 @@
 		var padUp = function (e) {
 			if (e.pointerId !== padFinger) { return; }
 			padFinger = null;
+			padRect = null;
 			select(-1);
 		};
 		pad.addEventListener("pointerup", padUp);
 		pad.addEventListener("pointercancel", padUp);
 		pad.addEventListener("lostpointercapture", padUp);
-		resetPad = function () { padFinger = null; select(-1); };
+		resetPad = function () { padFinger = null; padRect = null; select(-1); };
 		root.appendChild(pad);
 
 		var jump = btn("tc-jump", "Jump", '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2 14 9H10v5H6V9H2z"/></svg>');
@@ -177,10 +195,15 @@
 			document.dispatchEvent(new KeyboardEvent("keyup", { code: code, key: String(slot + 1), bubbles: true }));
 		});
 		root.appendChild(hotbar);
+		var lastW = -1, lastH = -1, lastUnit = -1;
 		T.layoutHotbar = function () {
+			padRect = null;
 			var c = canvas();
 			if (!c) { return; }
-			var unit = T.guiUnit(c.clientWidth, c.clientHeight);
+			var w = c.clientWidth, h = c.clientHeight;
+			var unit = T.guiUnit(w, h);
+			if (w === lastW && h === lastH && unit === lastUnit) { return; }
+			lastW = w; lastH = h; lastUnit = unit;
 			hotbar.style.width = (182 * unit) + "px";
 			hotbar.style.height = (22 * unit) + "px";
 			inv.style.left = "calc(50% + " + (91 * unit + 6) + "px)";
@@ -259,29 +282,44 @@
 		return true;
 	}
 
+	var onFirstTouch = null;
+
 	function show() {
 		if (shown) { return; }
 		shown = true;
+		if (onFirstTouch) {
+			document.removeEventListener("pointerdown", onFirstTouch, true);
+			onFirstTouch = null;
+		}
 		document.documentElement.classList.add("tc-touch-on");
 		if (!root) { build(); }
 		if (!followEngineMode()) {
 			var following = false;
-			T.on("status", function () { if (!following) { setPlaying(!!T.inWorld && T.screen === "-"); } });
+			var onFallbackStatus = function () { if (!following) { setPlaying(!!T.inWorld && T.screen === "-"); } };
+			if (T.on) { T.on("status", onFallbackStatus); }
 			var tries = 0, timer = setInterval(function () {
-				if (followEngineMode()) { following = true; clearInterval(timer); }
-				else if (++tries > 120) { clearInterval(timer); }
+				if (followEngineMode()) {
+					following = true;
+					clearInterval(timer);
+					if (T.off) { T.off("status", onFallbackStatus); }
+				} else if (++tries > 120) {
+					clearInterval(timer);
+				}
 			}, 500);
 		}
 	}
 
 	T.ready(function () {
 		if (forced) { show(); }
-		document.addEventListener("pointerdown", function (e) { if (e.pointerType === "touch") { show(); } }, true);
+		else {
+			onFirstTouch = function (e) { if (e.pointerType === "touch") { show(); } };
+			document.addEventListener("pointerdown", onFirstTouch, true);
+		}
 		window.addEventListener("blur", releaseAll);
 		document.addEventListener("visibilitychange", function () { if (document.hidden) { releaseAll(); } });
 		T.on && T.on("status", function (text) {
 			if (!shown) { return; }
-			if (/ screen=ChatScreen /.test(text)) { T.openKeyboard && T.openKeyboard(); }
+			if (CHAT_SCREEN_RE.test(text)) { T.openKeyboard && T.openKeyboard(); }
 			if (T.layoutHotbar) { T.layoutHotbar(); }
 		});
 	});

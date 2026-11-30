@@ -111,7 +111,9 @@ final class WebGpuTextureView extends BaseGpuTextureView {
 
 	JSObject attachmentHandle() {
 		if (attachmentHandle == null) {
-			attachmentHandle = WebGpuNatives.createView(tex.handle, baseMipLevel(), 1, "2d");
+			attachmentHandle = (mipLevels() == 1 && !tex.isCube())
+				? handle
+				: WebGpuNatives.createView(tex.handle, baseMipLevel(), 1, "2d");
 		}
 		return attachmentHandle;
 	}
@@ -120,6 +122,7 @@ final class WebGpuTextureView extends BaseGpuTextureView {
 	public void close() {
 		if (!closed) {
 			closed = true;
+			attachmentHandle = null;
 			if (boundInGroup) {
 				WebGpuIds.closeGeneration++;
 			}
@@ -138,6 +141,61 @@ final class WebGpuTextureView extends BaseGpuTextureView {
 
 final class WebGpuBuffer extends BaseGpuBuffer {
 	private static final Runnable NOOP = () -> {};
+	private static final int MAP_SCRATCH_MAX = 262_144;
+	private static long mapScratchPtr;
+	private static int mapScratchCap;
+	private static boolean mapScratchInUse;
+
+	static void releaseMapScratch() {
+		if (mapScratchPtr != 0L && !mapScratchInUse) {
+			org.lwjgl.system.MemoryUtil.nmemFree(mapScratchPtr);
+			mapScratchPtr = 0L;
+			mapScratchCap = 0;
+		}
+	}
+
+	private static long acquireMapScratch(int len) {
+		if (mapScratchPtr == 0L || mapScratchCap < len) {
+			if (mapScratchPtr != 0L) {
+				org.lwjgl.system.MemoryUtil.nmemFree(mapScratchPtr);
+			}
+			int cap = Math.max(4096, Math.min(MAP_SCRATCH_MAX, (len + 4095) & ~4095));
+			mapScratchPtr = org.lwjgl.system.MemoryUtil.nmemAlloc(cap);
+			mapScratchCap = cap;
+		}
+		mapScratchInUse = true;
+		return mapScratchPtr;
+	}
+
+	private static final class ScratchUnmap implements Runnable {
+		private final WebGpuBuffer buf;
+		private final int off;
+		private final int len;
+		private final long ptr;
+		private boolean done;
+
+		ScratchUnmap(WebGpuBuffer buf, int off, int len, long ptr) {
+			this.buf = buf;
+			this.off = off;
+			this.len = len;
+			this.ptr = ptr;
+		}
+
+		@Override
+		public void run() {
+			if (done) {
+				return;
+			}
+			done = true;
+			try {
+				if (!buf.closed && buf.handle != null) {
+					WebGpuDevice.uploadLinear(buf, off, ptr, len);
+				}
+			} finally {
+				mapScratchInUse = false;
+			}
+		}
+	}
 
 	@Nullable
 	final JSObject handle;
@@ -292,6 +350,14 @@ final class WebGpuBuffer extends BaseGpuBuffer {
 			});
 		}
 		if (org.lwjgl.system.MemoryUtil.LINEAR) {
+			if (!mapScratchInUse && len > 0 && len <= MAP_SCRATCH_MAX) {
+				long scratch = acquireMapScratch(len);
+				return new GpuBufferSlice.MappedView(
+					slice(offset, length),
+					org.lwjgl.system.MemoryUtil.memByteBuffer(scratch, len),
+					new ScratchUnmap(this, off, len, scratch)
+				);
+			}
 			long tmp = org.lwjgl.system.MemoryUtil.nmemAlloc(len);
 			return new GpuBufferSlice.MappedView(slice(offset, length), org.lwjgl.system.MemoryUtil.memByteBuffer(tmp, len), () -> {
 				if (!closed && handle != null) {

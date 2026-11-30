@@ -116,6 +116,18 @@ public final class WebMods {
 	private static boolean hasJvmHurtHooks;
 	private static boolean hasJvmDeathHooks;
 	private static boolean hasJvmRespawnHooks;
+	private static boolean hasDebugHudHooks;
+	private static boolean hasJvmMountHooks;
+	private static boolean hasJvmDismountHooks;
+	private static boolean hasJvmChatSendHooks;
+	private static boolean hasJvmChatReceiveHooks;
+	private static boolean hasJvmMouseHooks;
+	private static boolean hasJvmLeftClickHooks;
+	private static boolean hasJvmRightClickHooks;
+	private static boolean hasJvmScrollHooks;
+	private static boolean hasJvmMouseTurnHooks;
+	private static boolean hasJvmTooltipHooks;
+	private static boolean hasJvmOptionsSaveHooks;
 	private static boolean builderActive;
 
 	// Lifecycle tracking for JS/JVM event hooks
@@ -131,6 +143,7 @@ public final class WebMods {
 	private static String lastTrackedDim = "";
 	private static float lastTrackedHealth = -1.0F;
 	private static boolean lastTrackedDead;
+	private static boolean lastTrackedPassenger;
 
 	// Zero-allocation reference caches for syncLiveState string fields
 	private static boolean liveStateStringsInit;
@@ -197,8 +210,6 @@ public final class WebMods {
 			return this.extractedResourcePack != null || this.extractedDataPack != null;
 		}
 	}
-
-	// ---- Lifecycle & Installation ----
 
 	/**
 	 * Install the hidden mod file input, {@code window.EaglerMods} runtime API, offline JVM-to-JS
@@ -322,10 +333,23 @@ public final class WebMods {
 			hasJvmHurtHooks = false;
 			hasJvmDeathHooks = false;
 			hasJvmRespawnHooks = false;
+			hasDebugHudHooks = false;
+			hasJvmMountHooks = false;
+			hasJvmDismountHooks = false;
+			hasJvmChatSendHooks = false;
+			hasJvmChatReceiveHooks = false;
+			hasJvmMouseHooks = false;
+			hasJvmLeftClickHooks = false;
+			hasJvmRightClickHooks = false;
+			hasJvmScrollHooks = false;
+			hasJvmMouseTurnHooks = false;
+			hasJvmTooltipHooks = false;
+			hasJvmOptionsSaveHooks = false;
 		} else {
 			hasFovHooks = jsJvmHasHook("fovModifier", anyRunningJvm);
 			hasGammaHooks = jsJvmHasHook("gammaModifier", anyRunningJvm);
-			hasHudHooks = jsJvmHasHook("hudRender", anyRunningJvm);
+			hasDebugHudHooks = jsJvmHasHook("debugHudRender", anyRunningJvm);
+			hasHudHooks = jsJvmHasHook("hudRender", anyRunningJvm) || hasDebugHudHooks;
 			hasJvmTickStartHooks = jsJvmHasHook("tickStart", anyRunningJvm);
 			hasJvmPlayerTickHooks = jsJvmHasHook("playerTick", anyRunningJvm);
 			hasJvmTickEndHooks = jsJvmHasHook("tickEnd", anyRunningJvm);
@@ -343,8 +367,29 @@ public final class WebMods {
 			hasJvmHurtHooks = jsJvmHasHook("entityHurt", anyRunningJvm);
 			hasJvmDeathHooks = jsJvmHasHook("entityDeath", anyRunningJvm);
 			hasJvmRespawnHooks = jsJvmHasHook("playerRespawn", anyRunningJvm);
+			hasJvmMountHooks = jsJvmHasHook("entityMount", anyRunningJvm);
+			hasJvmDismountHooks = jsJvmHasHook("entityDismount", anyRunningJvm);
+			hasJvmChatSendHooks = jsJvmHasHook("chatSend", anyRunningJvm);
+			hasJvmChatReceiveHooks = jsJvmHasHook("chatReceive", anyRunningJvm);
+			hasJvmMouseHooks = jsJvmHasHook("mouse", anyRunningJvm);
+			hasJvmLeftClickHooks = jsJvmHasHook("clientLeftClick", anyRunningJvm);
+			hasJvmRightClickHooks = jsJvmHasHook("clientRightClick", anyRunningJvm);
+			hasJvmScrollHooks = jsJvmHasHook("scroll", anyRunningJvm);
+			hasJvmMouseTurnHooks = jsJvmHasHook("mouseTurn", anyRunningJvm);
+			hasJvmTooltipHooks = jsJvmHasHook("tooltipRender", anyRunningJvm);
+			hasJvmOptionsSaveHooks = jsJvmHasHook("optionsSave", anyRunningJvm);
 		}
 		hasTickHooks = hasJvmTickStartHooks || hasJvmPlayerTickHooks || hasJvmTickEndHooks;
+		boolean driveMouseBtn = hasJvmMouseHooks || hasJvmLeftClickHooks || hasJvmRightClickHooks;
+		net.minecraft.client.Minecraft.webClientTickHook = (hasJsTickListeners || hasTickHooks) ? WebMods::onClientTick : null;
+		net.minecraft.client.MouseHandler.webMouseButtonHook = driveMouseBtn ? WebMods::onMouseButton : null;
+		net.minecraft.client.MouseHandler.webMouseScrollHook = hasJvmScrollHooks ? WebMods::onMouseScroll : null;
+		net.minecraft.client.MouseHandler.webTurnSensitivityHook = hasJvmMouseTurnHooks ? WebMods::applyMouseTurnSensitivity : null;
+		net.minecraft.client.Options.webOptionsSaveHook = hasJvmOptionsSaveHooks ? WebMods::onOptionsSave : null;
+		ClientPacketListener.webChatSendHook = hasJvmChatSendHooks ? WebMods::onChatSend : null;
+		ClientPacketListener.webChatReceiveHook = hasJvmChatReceiveHooks ? WebMods::onChatReceive : null;
+		net.minecraft.client.gui.GuiGraphicsExtractor.webTooltipHook = hasJvmTooltipHooks ? WebMods::onTooltipRender : null;
+		jsSetDrivesMouse(driveMouseBtn || hasJvmScrollHooks);
 		jsSetLiveStateAutoSync(hasActiveJsMods || hasActiveJvmMods);
 	}
 
@@ -433,6 +478,7 @@ public final class WebMods {
 			lastLevelGameTime = Long.MIN_VALUE;
 			lastTrackedHealth = -1.0F;
 			lastTrackedDead = false;
+			lastTrackedPassenger = false;
 			if (inWorld) {
 				lastTrackedDim = cachedDimension;
 				if (hasJsWorldJoinListeners) {
@@ -498,6 +544,17 @@ public final class WebMods {
 					}
 				}
 				lastTrackedHealth = hp;
+			}
+			if (lp != null && (hasJvmMountHooks || hasJvmDismountHooks)) {
+				boolean riding = lp.isPassenger();
+				if (riding != lastTrackedPassenger) {
+					lastTrackedPassenger = riding;
+					if (riding && hasJvmMountHooks) {
+						jsDispatchJvmSimpleHook("entityMount", cachedDimension);
+					} else if (!riding && hasJvmDismountHooks) {
+						jsDispatchJvmSimpleHook("entityDismount", cachedDimension);
+					}
+				}
 			}
 		}
 
@@ -580,7 +637,94 @@ public final class WebMods {
 		}
 	}
 
-	// ---- Storage, Inspection & Ingestion ----
+	private static boolean onChatSend(final String message) {
+		if (!installed || !hasJvmChatSendHooks) {
+			return false;
+		}
+		return jsDispatchBridgeChatSend(message != null ? message : "");
+	}
+
+	private static boolean onChatReceive(final Component content) {
+		if (!installed || !hasJvmChatReceiveHooks) {
+			return false;
+		}
+		return jsDispatchBridgeChatReceive(content != null ? content.getString() : "");
+	}
+
+	private static boolean onMouseButton(final int sdlButton, final int action, final int modifiers) {
+		if (!installed || !(hasJvmMouseHooks || hasJvmLeftClickHooks || hasJvmRightClickHooks)) {
+			return false;
+		}
+		int glfwBtn = sdlButton == 1 ? 0 : (sdlButton == 3 ? 1 : (sdlButton == 2 ? 2 : sdlButton));
+		return jsDispatchBridgeMouseButton(glfwBtn, action, modifiers);
+	}
+
+	private static boolean onMouseScroll(final double dx, final double dy) {
+		if (!installed || !hasJvmScrollHooks) {
+			return false;
+		}
+		return jsDispatchBridgeMouseScroll(dx, dy);
+	}
+
+	private static double applyMouseTurnSensitivity(final double sensMod) {
+		if (!installed || !hasJvmMouseTurnHooks) {
+			return sensMod;
+		}
+		double out = jsDispatchBridgeMouseTurn(sensMod);
+		return Double.isFinite(out) ? out : sensMod;
+	}
+
+	private static void onOptionsSave() {
+		if (!installed || !hasJvmOptionsSaveHooks) {
+			return;
+		}
+		jsDispatchJvmSimpleHook("optionsSave", "");
+	}
+
+	private static void onTooltipRender(final ItemStack stack, final List<Component> lines, final int x, final int y) {
+		if (!installed || !hasJvmTooltipHooks || stack == null || lines == null) {
+			return;
+		}
+		String itemId = stack.isEmpty() ? "minecraft:air" : itemIdString(stack);
+		int origSize = lines.size();
+		String joined = null;
+		if (origSize > 0) {
+			StringBuilder sb = new StringBuilder(origSize * 24);
+			for (int i = 0; i < origSize; i++) {
+				if (i > 0) {
+					sb.append('\u001F');
+				}
+				Component c = lines.get(i);
+				sb.append(c != null ? c.getString() : "");
+			}
+			joined = sb.toString();
+		}
+		String updated = jsDispatchBridgeTooltip(itemId, stack.getCount(), joined, x, y);
+		if (updated == null) {
+			return;
+		}
+		String[] parts = updated.isEmpty() ? new String[0] : updated.split("\u001F", -1);
+		if (parts.length > origSize) {
+			boolean prefixSame = true;
+			for (int i = 0; i < origSize; i++) {
+				Component c = lines.get(i);
+				if (!parts[i].equals(c != null ? c.getString() : "")) {
+					prefixSame = false;
+					break;
+				}
+			}
+			if (prefixSame) {
+				for (int i = origSize; i < parts.length; i++) {
+					lines.add(Component.literal(parts[i]));
+				}
+				return;
+			}
+		}
+		lines.clear();
+		for (int i = 0; i < parts.length; i++) {
+			lines.add(Component.literal(parts[i]));
+		}
+	}
 
 	/** Quick check for {@code WebPacks} drag-and-drop routing. */
 	public static boolean looksLikeMod(final String filename, final byte[] bytes) {
@@ -973,8 +1117,6 @@ public final class WebMods {
 			&& name.toLowerCase(Locale.ROOT).endsWith(".zip");
 	}
 
-	// ---- Baked WASM Mod Profile Selector ----
-
 	/** Selected baked WASM profile from {@code localStorage["minecraft.modprofile.selected"]}, or "". */
 	public static String selectedProfile() {
 		String val = lsGet(LS_MOD_PROFILE);
@@ -1048,8 +1190,6 @@ public final class WebMods {
 		}
 		return sb.toString();
 	}
-
-	// ---- Zero-CLI Auto-Builder Status & Control ----
 
 	/** Human-readable live status of the local Fabric WASM auto-builder (or empty when idle). */
 	public static String buildStatus() {
@@ -1252,8 +1392,6 @@ public final class WebMods {
 		}
 	}
 
-	// ---- Internal storage & extraction ----
-
 	private static void loadPersistedState() {
 		disabledFiles.clear();
 		byte[] raw = WebSaves.readFile(STATE_FILE);
@@ -1356,9 +1494,29 @@ public final class WebMods {
 		}
 	}
 
+	private static int modActivationPriority(final InstalledMod mod) {
+		if (mod == null || mod.info == null) {
+			return 2;
+		}
+		String id = mod.info.id == null ? "" : mod.info.id.toLowerCase(Locale.ROOT);
+		if (id.equals("fabric-api") || id.equals("fabric") || id.startsWith("fabric-language-")) {
+			return 0;
+		}
+		if (id.startsWith("cloth-config") || id.equals("architectury") || id.startsWith("yet_another_config_lib")
+				|| id.equals("yacl") || id.equals("malilib") || id.equals("collective")
+				|| id.startsWith("owo") || id.equals("midnightlib") || id.equals("fzzy_config")
+				|| id.startsWith("cardinal-components") || id.equals("trinkets") || id.equals("cicada")
+				|| mod.info.nestedJarCount > 0) {
+			return 1;
+		}
+		return 2;
+	}
+
 	private static void activateEnabledMods(final boolean reloadResourcesIfChanged) {
 		boolean resourcePacksChanged = false;
-		for (InstalledMod mod : mods.values()) {
+		List<InstalledMod> ordered = new ArrayList<>(mods.values());
+		ordered.sort((a, b) -> Integer.compare(modActivationPriority(a), modActivationPriority(b)));
+		for (InstalledMod mod : ordered) {
 			if (!mod.enabled) {
 				continue;
 			}
@@ -1729,8 +1887,6 @@ public final class WebMods {
 		return s.length() > max ? s.substring(0, max) + "..." : s;
 	}
 
-	// ---- In-game actions exposed to window.EaglerMods ----
-
 	public static void toast(final String title, final String message) {
 		Minecraft mc = Minecraft.getInstance();
 		if (mc == null || mc.gui == null) {
@@ -1833,8 +1989,6 @@ public final class WebMods {
 		refreshJvmHookFlags();
 		notifyChanged();
 	}
-
-	// ---- JSON snapshots for window.EaglerMods ----
 
 	private static double safeDouble(final double v) {
 		return Double.isFinite(v) ? v : 0.0;
@@ -1999,6 +2153,10 @@ public final class WebMods {
 				flagsBitmask |= 4096;
 			}
 		}
+		if (mc != null && mc.gui != null && mc.gui.hud != null
+				&& mc.getDebugOverlay() != null && mc.getDebugOverlay().showDebugScreen()) {
+			flagsBitmask |= 8192;
+		}
 
 		// Only resolve and push string fields when the underlying Java reference actually changed
 		Object dimObj = inWorld ? lvl.dimension() : null;
@@ -2156,7 +2314,7 @@ public final class WebMods {
 		return sb.toString();
 	}
 
-	// ---- TeaVM JSO Bridges (strictly ES5, no statement-position IIFEs) ----
+	// TeaVM JSO Bridges (strictly ES5, no statement-position IIFEs)
 
 	@JSFunctor
 	private interface FileHandler extends JSObject {
@@ -2759,6 +2917,7 @@ public final class WebMods {
 		+ "s.tick = tick;"
 		+ "s.inWorld = inWorld;"
 		+ "s.paused = (flagsBitmask & 2) !== 0;"
+		+ "s.debugOverlay = (flagsBitmask & 8192) !== 0;"
 		+ "s.guiScale = guiScale;"
 		+ "s.guiWidth = guiW;"
 		+ "s.guiHeight = guiH;"
@@ -2849,7 +3008,7 @@ public final class WebMods {
 		+ "  var res = t.loadJar(filename, u8, { id: id || '', name: name || '', version: version || '', filename: filename });"
 		+ "  var ok = !!(res && res.ok);"
 		+ "  var cls = res && res.classesLoaded ? (res.classesLoaded | 0) : 0;"
-		+ "  var ep = res && res.entrypointsRun ? (res.entrypointsRun | 0) : 0;"
+		+ "  var ep = res && Array.isArray(res.entrypointsRun) ? res.entrypointsRun.length : (res && res.entrypointsRun ? (res.entrypointsRun | 0) : 0);"
 		+ "  var mx = res && res.mixinsAttached ? (res.mixinsAttached | 0) : 0;"
 		+ "  var mxU = res && res.mixinsUnsupported ? (res.mixinsUnsupported | 0) : 0;"
 		+ "  var sum = (res && typeof res.summary === 'string') ? res.summary.trim() : '';"
@@ -3007,6 +3166,55 @@ public final class WebMods {
 		+ "try { t.dispatchHook(hookName, { dimension: detail || '', detail: detail || '' }); }"
 		+ "catch (e) { console.warn('[webmods] JVM ' + hookName + ' warn:', e); }")
 	private static native void jsDispatchJvmSimpleHook(String hookName, String detail);
+
+	@JSBody(params = {"drives"}, script = "window.__mcWebModsDrivesMouse = !!drives;")
+	private static native void jsSetDrivesMouse(boolean drives);
+
+	@JSBody(params = {"msg"}, script = ""
+		+ "var b = window.EaglerJvmBridge;"
+		+ "if (!b || typeof b.dispatchChatSend !== 'function') { return false; }"
+		+ "try { return !!b.dispatchChatSend(msg); }"
+		+ "catch (e) { console.warn('[webmods] JVM chatSend warn:', e); return false; }")
+	private static native boolean jsDispatchBridgeChatSend(String msg);
+
+	@JSBody(params = {"msg"}, script = ""
+		+ "var b = window.EaglerJvmBridge;"
+		+ "if (!b || typeof b.dispatchChatReceive !== 'function') { return false; }"
+		+ "try { return !!b.dispatchChatReceive(msg); }"
+		+ "catch (e) { console.warn('[webmods] JVM chatReceive warn:', e); return false; }")
+	private static native boolean jsDispatchBridgeChatReceive(String msg);
+
+	@JSBody(params = {"button", "action", "modifiers"}, script = ""
+		+ "var b = window.EaglerJvmBridge;"
+		+ "if (!b || typeof b.dispatchMouseButton !== 'function') { return false; }"
+		+ "try { return !!b.dispatchMouseButton(button, action, modifiers); }"
+		+ "catch (e) { console.warn('[webmods] JVM mouse warn:', e); return false; }")
+	private static native boolean jsDispatchBridgeMouseButton(int button, int action, int modifiers);
+
+	@JSBody(params = {"dx", "dy"}, script = ""
+		+ "var b = window.EaglerJvmBridge;"
+		+ "if (!b || typeof b.dispatchMouseScroll !== 'function') { return false; }"
+		+ "try { return !!b.dispatchMouseScroll(dx, dy); }"
+		+ "catch (e) { console.warn('[webmods] JVM scroll warn:', e); return false; }")
+	private static native boolean jsDispatchBridgeMouseScroll(double dx, double dy);
+
+	@JSBody(params = {"sensMod"}, script = ""
+		+ "var b = window.EaglerJvmBridge;"
+		+ "if (!b || typeof b.dispatchMouseTurn !== 'function') { return sensMod; }"
+		+ "try { var out = b.dispatchMouseTurn(sensMod); return (typeof out === 'number' && isFinite(out)) ? out : sensMod; }"
+		+ "catch (e) { console.warn('[webmods] JVM mouseTurn warn:', e); return sensMod; }")
+	private static native double jsDispatchBridgeMouseTurn(double sensMod);
+
+	@JSBody(params = {"itemId", "count", "linesJoined", "x", "y"}, script = ""
+		+ "var b = window.EaglerJvmBridge;"
+		+ "if (!b || typeof b.dispatchTooltip !== 'function') { return null; }"
+		+ "var arr = (linesJoined !== null && linesJoined !== undefined) ? String(linesJoined).split('\\u001F') : [];"
+		+ "try {"
+		+ "  var out = b.dispatchTooltip(itemId, count, arr, x, y);"
+		+ "  if (!out || !Array.isArray(out)) { return null; }"
+		+ "  return out.join('\\u001F');"
+		+ "} catch (e) { console.warn('[webmods] JVM tooltipRender warn:', e); return null; }")
+	private static native String jsDispatchBridgeTooltip(String itemId, int count, String linesJoined, int x, int y);
 
 	@JSBody(params = {"screen", "prev", "title"}, script = ""
 		+ "var bridge = window.EaglerJvmBridge;"

@@ -96,12 +96,16 @@
 
 	function socketCheck(real, token) {
 		return new Promise(function (ok) {
-			var ws, settled = false;
+			var ws = null, settled = false;
 			var done = function (v) {
 				if (settled) { return; }
 				settled = true;
 				clearTimeout(timer);
-				try { ws.close(); } catch (e) {}
+				if (ws) {
+					ws.onopen = ws.onerror = ws.onclose = null;
+					try { ws.close(); } catch (e) {}
+					ws = null;
+				}
 				ok(v);
 			};
 			var timer = setTimeout(function () { done(false); }, PROBE_MS);

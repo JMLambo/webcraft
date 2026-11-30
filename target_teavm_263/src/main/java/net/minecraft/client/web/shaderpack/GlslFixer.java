@@ -13,14 +13,8 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Repairs translated shader source from the WebGL compiler's own error list.
- *
- * <p>Desktop GLSL converts int to float (and int to uint) implicitly in arithmetic, comparisons,
- * assignments and function arguments; GLSL ES 3.00 does not, and every pack leans on it.
- * Each line the compiler rejects is rewritten using scoped variable type declarations, per-function
- * integer parameter masks, array-vs-vector tracking, and texture dimension lookup.
- *
- * <p>Error lines are found from ANGLE's {@code ERROR: 0:<line>: ...} format.
+ * Repairs translated GLSL ES 3.00 source from ANGLE compiler errors ({@code ERROR: 0:<line>: ...}),
+ * primarily desktop GLSL implicit int-to-float/uint conversions that GLSL ES 3.00 rejects.
  */
 public final class GlslFixer {
 	private GlslFixer() {
@@ -34,13 +28,9 @@ public final class GlslFixer {
 	private static final Pattern SAMPLER_3D_DECL = Pattern.compile(
 		"\\b[iu]?sampler(?:3D|2DArray)(?:Shadow)?\\s+(\\w+)\\b");
 
-	/**
-	 * Per-function bitmask of parameter indices that MUST stay integer (bit {@code 1 << argIndex}).
-	 * Prevents e.g. {@code bitCount(n)} arg 0 from becoming float or {@code textureOffset(s, uv, off)}
-	 * arg 1 ({@code uv}) from being treated as int.
-	 */
+	// Per-function bitmask (1 << argIndex) of parameters that must stay integer.
 	private static final Map<String, Integer> INT_PARAM_MASKS = new HashMap<>();
-	/** Parameters that specifically require signed {@code int} (must NEVER be converted to {@code uint}). */
+	// Parameters that strictly require signed int (never uint).
 	private static final Map<String, Integer> STRICT_SIGNED_INT_MASKS = new HashMap<>();
 
 	static {
@@ -58,17 +48,17 @@ public final class GlslFixer {
 		INT_PARAM_MASKS.put("textureGatherOffset", 0b1100); // (sampler, P, offset [, comp])
 		INT_PARAM_MASKS.put("bitfieldExtract", 0b111);      // (value, offset, bits)
 		INT_PARAM_MASKS.put("bitfieldInsert", 0b1111);      // (base, insert, offset, bits)
-		INT_PARAM_MASKS.put("bitfieldReverse", 0b1);        // (value)
-		INT_PARAM_MASKS.put("findMSB", 0b1);                // (value)
-		INT_PARAM_MASKS.put("findLSB", 0b1);                // (value)
-		INT_PARAM_MASKS.put("bitCount", 0b1);               // (value)
-		INT_PARAM_MASKS.put("intBitsToFloat", 0b1);         // (value)
-		INT_PARAM_MASKS.put("uintBitsToFloat", 0b1);        // (value)
-		INT_PARAM_MASKS.put("unpackUnorm4x8", 0b1);         // (value)
-		INT_PARAM_MASKS.put("unpackSnorm4x8", 0b1);         // (value)
-		INT_PARAM_MASKS.put("unpackHalf2x16", 0b1);         // (value)
-		INT_PARAM_MASKS.put("unpackUnorm2x16", 0b1);        // (value)
-		INT_PARAM_MASKS.put("unpackSnorm2x16", 0b1);        // (value)
+		INT_PARAM_MASKS.put("bitfieldReverse", 0b1);
+		INT_PARAM_MASKS.put("findMSB", 0b1);
+		INT_PARAM_MASKS.put("findLSB", 0b1);
+		INT_PARAM_MASKS.put("bitCount", 0b1);
+		INT_PARAM_MASKS.put("intBitsToFloat", 0b1);
+		INT_PARAM_MASKS.put("uintBitsToFloat", 0b1);
+		INT_PARAM_MASKS.put("unpackUnorm4x8", 0b1);
+		INT_PARAM_MASKS.put("unpackSnorm4x8", 0b1);
+		INT_PARAM_MASKS.put("unpackHalf2x16", 0b1);
+		INT_PARAM_MASKS.put("unpackUnorm2x16", 0b1);
+		INT_PARAM_MASKS.put("unpackSnorm2x16", 0b1);
 		INT_PARAM_MASKS.put("ldexp", 0b10);                 // (x, exp)
 
 		STRICT_SIGNED_INT_MASKS.put("texelFetch", 0b110);
@@ -153,7 +143,7 @@ public final class GlslFixer {
 		}
 		boolean changed = false;
 		boolean strippedConst = false;
-		// Track handled (lineIdx + category) so multiple distinct errors on one line all get fixed
+		// Keyed by lineIdx:category so multiple distinct errors on one line are all fixed
 		Set<String> handled = new HashSet<>();
 		String renamed = null;
 
@@ -172,26 +162,20 @@ public final class GlslFixer {
 				continue;
 			}
 
-			// 1. Non-constant const initializer (scan backwards for multi-line const declarations!)
 			if (msg.contains("assigning non-constant to") || msg.contains("must be a constant expression")
 				|| msg.contains("constant expression required") || msg.contains("non-constant initializer")) {
 				if (handled.add(idx + ":const")) {
-					if (CONST_QUAL.matcher(lines[idx]).find()) {
-						lines[idx] = CONST_QUAL.matcher(lines[idx]).replaceFirst("");
-						changed = true;
-						strippedConst = true;
-					} else {
-						int limit = Math.max(0, idx - 40);
-						for (int k = idx - 1; k >= limit; k--) {
-							if (CONST_QUAL.matcher(lines[k]).find()) {
-								lines[k] = CONST_QUAL.matcher(lines[k]).replaceFirst("");
-								changed = true;
-								strippedConst = true;
-								break;
-							}
-							if (endsStatement(lines[k])) {
-								break;
-							}
+					int limit = Math.max(0, idx - 40);
+					for (int k = idx; k >= limit; k--) {
+						Matcher cm = CONST_QUAL.matcher(lines[k]);
+						if (cm.find()) {
+							lines[k] = cm.replaceFirst("");
+							changed = true;
+							strippedConst = true;
+							break;
+						}
+						if (k < idx && endsStatement(lines[k])) {
+							break;
 						}
 					}
 				}
@@ -199,7 +183,6 @@ public final class GlslFixer {
 
 			String fixed = lines[idx];
 
-			// 2. Call to user function with wrong literal types
 			Matcher callee = NO_OVERLOAD.matcher(msg);
 			if (callee.find() && functions.containsKey(callee.group(1)) && handled.add(idx + ":call:" + callee.group(1))) {
 				int span = Math.min(lines.length, idx + 40);
@@ -220,15 +203,15 @@ public final class GlslFixer {
 				}
 			}
 
-			// 3. Switch case label type mismatch (decimal, hex, named constants, uint<->int)
 			if (msg.contains("case label type does not match") && handled.add(idx + ":case")) {
 				String u = fixed;
-				if (CASE_UINT_LITERAL.matcher(u).find()) {
-					u = CASE_UINT_LITERAL.matcher(u).replaceAll("case $1:");
-				} else if (CASE_LITERAL.matcher(u).find()) {
-					u = CASE_LITERAL.matcher(u).replaceAll("case $1u:");
-				} else if (CASE_IDENT.matcher(u).find()) {
-					u = CASE_IDENT.matcher(u).replaceAll("case uint($1):");
+				Matcher cm;
+				if ((cm = CASE_UINT_LITERAL.matcher(u)).find()) {
+					u = cm.replaceAll("case $1:");
+				} else if ((cm = CASE_LITERAL.matcher(u)).find()) {
+					u = cm.replaceAll("case $1u:");
+				} else if ((cm = CASE_IDENT.matcher(u)).find()) {
+					u = cm.replaceAll("case uint($1):");
 				}
 				if (!u.equals(fixed)) {
 					lines[idx] = u;
@@ -237,7 +220,6 @@ public final class GlslFixer {
 				continue;
 			}
 
-			// 4. Signed int <-> unsigned uint mismatch (const or non-const, without touching l-values or texelFetch LOD)
 			if (isUintMismatchError(msg) && handled.add(idx + ":uint")) {
 				String u = fixed;
 				int eq = topLevelAssignIndex(u);
@@ -256,7 +238,6 @@ public final class GlslFixer {
 				continue;
 			}
 
-			// 5. General int -> float conversion error
 			if (isConversionError(msg) && handled.add(idx + ":conv")) {
 				int first = idx;
 				while (first > 0 && !endsStatement(lines[first - 1])) {
@@ -302,7 +283,6 @@ public final class GlslFixer {
 				}
 			}
 
-			// 6. Float array index -> wrap subscript in int()
 			if ((msg.contains("integer expression required") || (msg.contains("array index") && msg.contains("integer")))
 				&& handled.add(idx + ":idx")) {
 				fixed = intIndex(fixed);
@@ -370,7 +350,7 @@ public final class GlslFixer {
 		return out;
 	}
 
-	/** Built-ins with float-only overloads: inside them an int declaration's initializer is float again. */
+	// Built-ins with float-only overloads: inside them an int declaration's initializer is float again.
 	private static final Set<String> FLOAT_ONLY_CALLS = new HashSet<>(Arrays.asList(
 		"sqrt", "pow", "exp", "exp2", "log", "log2", "sin", "cos", "tan", "asin", "acos", "atan", "floor", "ceil", "fract",
 		"round", "mod", "mix", "smoothstep", "step", "length", "distance", "dot", "normalize", "float", "vec2", "vec3", "vec4",
@@ -381,23 +361,16 @@ public final class GlslFixer {
 	private static final Pattern INT_LITERAL = Pattern.compile("(?<![\\w.])(\\d+)(?![\\w.])");
 	private static final Pattern LENGTH_CALL = Pattern.compile("(\\w+(?:\\[[^\\]]*\\])?\\.length\\(\\))");
 
-	/** Integer comparisons against a % result keep integer literals ({@code i % 10 == 0}). */
+	// Integer comparisons against % keep integer literals (e.g. i % 10 == 0).
 	static String restoreModCompare(final String s) {
 		return MOD_COMPARE.matcher(s).replaceAll("$1$2");
 	}
 
-	/** Legacy helper retained for compatibility: uintify literals and .length(). */
 	static String uintify(final String s) {
 		String r = INT_LITERAL.matcher(s).replaceAll("$1u");
 		return LENGTH_CALL.matcher(r).replaceAll("uint($1)");
 	}
 
-	/**
-	 * Token-aware uint conversion: converts conflicting int literals, signed scalar int variables,
-	 * and {@code .length()} to uint while NEVER touching l-values, declaration names, {@code int}
-	 * initializers, or parameters of built-ins that strictly require signed {@code int} (such as
-	 * {@code texelFetch} coords/LOD, {@code textureSize} LOD, {@code bitfieldExtract} offset/bits).
-	 */
 	static String uintifyLine(final String line, final Map<String, DeclInfo> decls, final Map<String, List<String>> functions) {
 		String work = LENGTH_CALL.matcher(line).replaceAll("uint($1)");
 		List<String> tokens = GlslPreprocessor.tokenize(work);
@@ -504,7 +477,6 @@ public final class GlslFixer {
 		return false;
 	}
 
-	/** Any frame above the declaration's depth is a float-only call (or a cast). */
 	private static boolean floatOnlyAbove(final List<Frame> stack, final int depth) {
 		for (int k = Math.max(0, depth); k < stack.size(); k++) {
 			if (FLOAT_ONLY_CALLS.contains(stack.get(k).callee)) {
@@ -516,7 +488,7 @@ public final class GlslFixer {
 
 	private static final Pattern CONTROL_HEADER = Pattern.compile("^(?:if|for|while)\\s*\\(.*\\)$");
 
-	/** True when a line ends a statement or is a complete control-flow header (e.g. braceless `if (c)`). */
+	// Includes complete braceless control headers (e.g. if (c)) so multiline scanning stops before them.
 	private static boolean endsStatement(final String line) {
 		String t = line.trim();
 		if (t.isEmpty() || t.endsWith(";") || t.endsWith("{") || t.endsWith("}") || t.endsWith(":") || t.equals("else")) {
@@ -549,11 +521,6 @@ public final class GlslFixer {
 		"^(?:(?:const|highp|mediump|lowp)\\s+)*(?:int|uint|ivec[234]|uvec[234])\\b");
 	private static final Pattern RETURN_STMT = Pattern.compile("\\breturn\\s+([^;]+);");
 
-	/**
-	 * {@code vec2 size = textureSize(tex, 0);} and {@code return intExpr;}: the message names the
-	 * types, so wrap the right-hand side or returned expression in {@code vecN()}/{@code float()}.
-	 * Guards against {@code for (int i = 0; ...)} and integer declarations.
-	 */
 	static String wrapIntResult(final String statement, final String msg) {
 		Matcher m = INT_TO_FLOAT_ASSIGN.matcher(msg);
 		if (!m.find()) {
@@ -586,7 +553,6 @@ public final class GlslFixer {
 		if (eq >= 0 && end > eq) {
 			return statement.substring(0, eq + 1) + " " + wrapper + "(" + statement.substring(eq + 1, end).trim() + ")" + statement.substring(end);
 		}
-		// Support `return intExpr;`
 		Matcher rm = RETURN_STMT.matcher(statement);
 		if (rm.find()) {
 			return statement.substring(0, rm.start(1)) + wrapper + "(" + rm.group(1).trim() + ")" + statement.substring(rm.end(1));
@@ -602,7 +568,7 @@ public final class GlslFixer {
 		"(?:\\(float\\((\\w+)\\)\\)|\\bfloat\\((\\w+)\\))(\\s*(?:&(?!&)|\\|(?!\\|)|\\^|<<|>>|%)\\s*)(?:float\\((\\w+)\\)|(\\d+(?:\\.0)?|[A-Za-z_]\\w*)\\b(?!\\s*\\())");
 	private static final Pattern BIT_BEFORE_GROUP = Pattern.compile("((?:&|\\||\\^|<<|>>|%)\\s*)\\(\\s*(\\d+)\\.0\\s*\\)");
 
-	/** Undo literal conversions that ended up as operands of bit operators, e.g. {@code (0.0) & 1}. */
+	// Undo literal conversions that ended up as operands of bit operators, e.g. (0.0) & 1.
 	static String restoreBitOperands(String s) {
 		Matcher b = FLOAT_NAME_BIT.matcher(s);
 		StringBuilder bb = new StringBuilder();
@@ -629,21 +595,16 @@ public final class GlslFixer {
 
 	private static boolean isConversionError(final String msg) {
 		return msg.contains("wrong operand types") || msg.contains("no matching overloaded function")
-			|| msg.contains("cannot convert") || msg.contains("not matching type") || msg.contains("type mismatch")
+			|| msg.contains("cannot convert") || msg.contains("not matching type")
 			|| msg.contains("Expression types") || (msg.contains("arguments") && msg.contains("constructor"))
-			|| msg.contains("ternary") || msg.contains("dimension mismatch") || msg.contains("Mismatched")
-			|| msg.contains("mismatch");
+			|| msg.contains("ternary") || msg.contains("Mismatched") || msg.contains("mismatch");
 	}
 
 	private static final Pattern ANY_DECL = Pattern.compile(
 		"\\b(int|uint|ivec[234]|uvec[234]|float|vec[234]|mat[234]|bool|bvec[234])\\s*(\\[[^\\]]*\\]\\s*)?(\\w+)\\s*([^;(){}]*)");
 
-	/**
-	 * Every declaration as {@code {offset, comps (0 = not integer), scopeEnd, isUint (0/1), isArray (0/1)}}
-	 * plus its name, tracking brace scopes so local variables never leak across functions or blocks.
-	 */
+	// Records {offset, comps (0 = non-int), scopeEnd, isUint (0/1), isArray (0/1)} per declaration.
 	static void declarations(final String source, final List<int[]> pos, final List<String> names) {
-		// Precompute enclosing brace scope end for every character offset in O(n)
 		int n = source.length();
 		int[] matchingClose = new int[n];
 		Arrays.fill(matchingClose, -1);
@@ -694,10 +655,8 @@ public final class GlslFixer {
 		}
 	}
 
-	/** Finds the end offset of the enclosing brace/paren-header scope for a declaration at {@code offset}. */
 	private static int findScopeEnd(final String source, final int offset, final int[] matchingClose) {
 		int n = source.length();
-		// Check if inside a function parameter list `(...) {` or `for (...) {`
 		int parenDepth = 0;
 		for (int i = offset - 1; i >= 0; i--) {
 			char c = source.charAt(i);
@@ -727,7 +686,6 @@ public final class GlslFixer {
 				break;
 			}
 		}
-		// Otherwise find the innermost enclosing `{ ... }` block
 		int depth = 0;
 		for (int i = offset - 1; i >= 0; i--) {
 			char c = source.charAt(i);
@@ -740,10 +698,9 @@ public final class GlslFixer {
 				depth--;
 			}
 		}
-		return Integer.MAX_VALUE; // file / global scope
+		return Integer.MAX_VALUE;
 	}
 
-	/** Scoped integer declarations visible at {@code offset} (with component count, uint flag, array flag). */
 	private static Map<String, DeclInfo> declsAt(final List<int[]> pos, final List<String> names, final int offset) {
 		Map<String, DeclInfo> latest = new HashMap<>();
 		for (int i = 0; i < pos.size(); i++) {
@@ -759,7 +716,6 @@ public final class GlslFixer {
 		return latest;
 	}
 
-	/** Integer-typed names as of a source offset: nearest in-scope preceding declaration wins. */
 	static Map<String, Integer> intNamesAt(final List<int[]> pos, final List<String> names, final int offset) {
 		Map<String, Integer> out = new HashMap<>();
 		for (Map.Entry<String, DeclInfo> e : declsAt(pos, names, offset).entrySet()) {
@@ -768,7 +724,6 @@ public final class GlslFixer {
 		return out;
 	}
 
-	/** Names whose every declaration in the source has an integer type, with their component count. */
 	static Map<String, Integer> intTypedNames(final String source) {
 		Map<String, Integer> ints = new HashMap<>();
 		Set<String> other = new HashSet<>();
@@ -825,7 +780,6 @@ public final class GlslFixer {
 		return floatifyLine(line, wrapped, functions, new HashSet<>());
 	}
 
-	/** One open bracket on the line: a call (with the callee and argument index), a group or a subscript. */
 	private static final class Frame {
 		final String callee; // "" for a grouping parenthesis, "[" for a subscript
 		final boolean parentInt;
@@ -859,12 +813,6 @@ public final class GlslFixer {
 		return false;
 	}
 
-	/**
-	 * Converts integer literals to float literals and wraps integer-typed identifiers, outside
-	 * integer contexts (subscripts, per-function integer arguments, bit operations, int declaration
-	 * initializers). Preserves vector component counts for 3D/2DArray {@code textureSize} and for
-	 * subscripted integer vector arrays ({@code ivec2 arr[4]; arr[k]} -> {@code vec2}).
-	 */
 	private static String floatifyLine(final String line, final Map<String, DeclInfo> decls,
 		final Map<String, List<String>> functions, final Set<String> samplers3D) {
 		List<String> tokens = GlslPreprocessor.tokenize(line);
@@ -935,7 +883,7 @@ public final class GlslFixer {
 				boolean intCall = isIntType(t) || t.equals("textureSize");
 				if (intCall && nextSignificant(tokens, i + 1).equals("(") && !intContext && !topLevelIntDecl
 					&& !((prevSignificant.equals("=") || prevSignificant.equals("return")) && wholeStatementCall(tokens, i))
-					&& !bitwiseNeighbour(prevSignificant, tokens, i)
+					&& !bitwiseNeighbour(tokens, i)
 					&& !(top != null && prevSignificant.equals("(") && (top.callee.equals("float") || top.callee.startsWith("vec")))) {
 					int open = i + 1;
 					while (!tokens.get(open).equals("(")) {
@@ -971,7 +919,7 @@ public final class GlslFixer {
 				DeclInfo di = decls.get(t);
 				if (di != null && !intContext && !topLevelIntDecl && !isLvalue(tokens, i) && !nextSignificant(tokens, i + 1).equals("(")
 					&& !prevSignificant.equals(".")
-					&& !bitwiseNeighbour(prevSignificant, tokens, i)) {
+					&& !bitwiseNeighbour(tokens, i)) {
 					int end = i + 1;
 					StringBuilder expr = new StringBuilder(t);
 					int resultComps = di.comps;
@@ -1020,7 +968,7 @@ public final class GlslFixer {
 			}
 			if (Character.isDigit(c) && isIntLiteral(t) && !intContext && !topLevelIntDecl && !prevSignificant.equals(".")
 				&& !prevSignificant.equals("case")
-				&& !bitwiseNeighbour(prevSignificant, tokens, i)) {
+				&& !bitwiseNeighbour(tokens, i)) {
 				out.append(toFloatLiteral(t));
 				prevSignificant = t;
 				continue;
@@ -1034,10 +982,6 @@ public final class GlslFixer {
 		return out.toString();
 	}
 
-	/**
-	 * Tokens [from, to) hold only scalar int names, int literals and integer operators (including
-	 * shift {@code <<}/{@code >>}, but NEVER relational {@code <}/{@code >}), with at least one name.
-	 */
 	private static boolean integerGroup(final List<String> tokens, final int from, final int to, final Map<String, DeclInfo> decls) {
 		boolean name = false;
 		for (int k = from; k < to; k++) {
@@ -1068,10 +1012,6 @@ public final class GlslFixer {
 
 	private static final Pattern NO_OVERLOAD = Pattern.compile("'(\\w+)' : no matching overloaded function");
 
-	/**
-	 * In the first call to {@code name} in {@code text}: int literal arguments for uint parameters
-	 * get a {@code u}, for float parameters a {@code .0}. Null if nothing changed.
-	 */
 	static String literalArguments(final String text, final String name, final List<String> params) {
 		Matcher m = Pattern.compile("\\b" + name + "\\s*\\(").matcher(text);
 		if (!m.find()) {
@@ -1167,7 +1107,7 @@ public final class GlslFixer {
 		return t + ".0";
 	}
 
-	private static boolean bitwiseNeighbour(final String prev, final List<String> tokens, final int i) {
+	private static boolean bitwiseNeighbour(final List<String> tokens, final int i) {
 		return isBitOp(operatorBefore(tokens, i)) || isBitOp(operatorAfter(tokens, i));
 	}
 
@@ -1277,7 +1217,6 @@ public final class GlslFixer {
 		return -1;
 	}
 
-	/** {@code a[x]} with a float x: wrap subscripts in int(). */
 	private static String intIndex(final String line) {
 		StringBuilder out = new StringBuilder();
 		int i = 0;

@@ -17,6 +17,7 @@ import com.mojang.renderpearl.backend.api.BackendRenderPipeline;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -34,6 +35,7 @@ final class WebGpuPipeline implements BackendRenderPipeline {
 	final BackendRenderPipeline.CreateInfo info;
 	final int id = WebGpuIds.next();
 	final PrimitiveTopology topology;
+	private final boolean strip;
 	final String[] uniformNames;
 	final int[] uniformBindings;
 	final int[] tex2dUniformIndices;
@@ -67,6 +69,8 @@ final class WebGpuPipeline implements BackendRenderPipeline {
 		final int[] uniformIndex;
 		final int dynamicCount;
 		final Long2ObjectOpenHashMap<WebGpuRenderPass.BindGroup> groups = new Long2ObjectOpenHashMap<>();
+		int prunedGen = WebGpuIds.closeGeneration;
+
 		void clearGroups() {
 			for (WebGpuRenderPass.BindGroup g : groups.values()) {
 				WebGpuNatives.dropLater(g.id);
@@ -74,6 +78,26 @@ final class WebGpuPipeline implements BackendRenderPipeline {
 			groups.clear();
 			lastGroup = null;
 			lastPartsLen = 0;
+			prunedGen = WebGpuIds.closeGeneration;
+		}
+
+		void pruneDeadGroups() {
+			prunedGen = WebGpuIds.closeGeneration;
+			if (lastGroup != null && !lastGroup.alive()) {
+				lastGroup = null;
+				lastPartsLen = 0;
+			}
+			if (groups.isEmpty()) {
+				return;
+			}
+			Iterator<WebGpuRenderPass.BindGroup> it = groups.values().iterator();
+			while (it.hasNext()) {
+				WebGpuRenderPass.BindGroup g = it.next();
+				if (!g.alive()) {
+					WebGpuNatives.dropLater(g.id);
+					it.remove();
+				}
+			}
 		}
 
 		int[] lastParts;
@@ -99,6 +123,7 @@ final class WebGpuPipeline implements BackendRenderPipeline {
 		this.device = device;
 		this.info = info;
 		this.topology = info.primitiveTopology();
+		this.strip = topology == PrimitiveTopology.TRIANGLE_STRIP || topology == PrimitiveTopology.DEBUG_LINE_STRIP;
 		this.vert = vert;
 		this.frag = frag;
 		this.label = label;
@@ -222,11 +247,14 @@ final class WebGpuPipeline implements BackendRenderPipeline {
 			}
 			variants.clear();
 			lastVariant = null;
+			lastDepthFormat = null;
+			lastFormats = null;
+			lastStrip = null;
 		}
 	}
 
 	boolean isStrip() {
-		return topology == PrimitiveTopology.TRIANGLE_STRIP || topology == PrimitiveTopology.DEBUG_LINE_STRIP;
+		return strip;
 	}
 
 	private int uniformIndexFor(int binding, int kind) {
@@ -246,16 +274,23 @@ final class WebGpuPipeline implements BackendRenderPipeline {
 	private Variant lastVariant;
 
 	Variant variant(String depthFormat, String[] colorFormats, long depthTextureMask, IndexType stripIndex) {
-		if (lastVariant != null && depthFormat == lastDepthFormat && depthTextureMask == lastMask
-				&& (!isStrip() || stripIndex == lastStrip) && sameFormats(colorFormats, lastFormats)) {
-			return lastVariant;
+		Variant v;
+		if (lastVariant != null
+				&& (depthFormat == lastDepthFormat || (depthFormat != null && depthFormat.equals(lastDepthFormat)))
+				&& depthTextureMask == lastMask
+				&& (!strip || stripIndex == lastStrip) && sameFormats(colorFormats, lastFormats)) {
+			v = lastVariant;
+		} else {
+			v = variantSlow(depthFormat, colorFormats, depthTextureMask, stripIndex);
+			lastDepthFormat = depthFormat;
+			lastFormats = colorFormats.clone();
+			lastMask = depthTextureMask;
+			lastStrip = stripIndex;
+			lastVariant = v;
 		}
-		Variant v = variantSlow(depthFormat, colorFormats, depthTextureMask, stripIndex);
-		lastDepthFormat = depthFormat;
-		lastFormats = colorFormats.clone();
-		lastMask = depthTextureMask;
-		lastStrip = stripIndex;
-		lastVariant = v;
+		if (v.prunedGen != WebGpuIds.closeGeneration) {
+			v.pruneDeadGroups();
+		}
 		return v;
 	}
 

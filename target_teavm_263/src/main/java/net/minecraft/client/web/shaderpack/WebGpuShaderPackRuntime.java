@@ -29,30 +29,7 @@ import org.teavm.jso.JSBody;
 import org.teavm.jso.JSFunctor;
 import org.teavm.jso.JSObject;
 
-/**
- * Native WebGPU runtime for OptiFine/Iris shader packs ({@code prepare*}, {@code shadow*},
- * {@code gbuffers_*}, {@code deferred*}, {@code composite*}, {@code final}).
- *
- * <p>Architecture:
- * <ul>
- *   <li>Phase 0/1 async build: streams GLSL ES 3.00 passes into {@code window.__mcwgsl} Web Workers
- *       (Naga GLSL-&gt;WGSL, skipped completely on IndexedDB WGSL cache hit), with up to 2
- *       {@link GlslFixer} retries per stage, then immediately issues Dawn {@code createShaderModule},
- *       {@code createBindGroupLayout}, and {@code createPipelineAsync} in parallel (zero warmup draws).
- *       Releases worker memory once build finishes.</li>
- *   <li>Single per-frame dynamic ring UBO ({@code 512 KB}) backed by a linear WASM CPU
- *       mirror, packing active uniforms via {@link ShaderUniforms#packSlotToLinear} with per-pass
- *       slice reuse, frame-base {@code memCopy} fast-path for per-draw updates, and a single
- *       coalesced {@code queue.writeBuffer} flush per frame.</li>
- *   <li>Zero-overhead world interception via {@link WebGpuPackBridge.WorldHook}: matches WebGPU
- *       {@code ChunkSectionsToRender.DrawIndirect} ({@code BLOCK} slot 0 + {@code CHUNK_DATA_INSTANCED}
- *       slot 1) so terrain draws keep {@code GPURenderBundle} + {@code multiDrawIndexedIndirect},
- *       and dynamically caches entity/sky/particle/weather pipeline variants with a shared 64-byte
- *       {@code stepMode: "instance"} constant VBO for missing attributes.</li>
- * </ul>
- */
 public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuPackBridge.WorldHook {
-	// WebGPU usage bitmasks (matching WebGpuNatives)
 	private static final int BUF_COPY_DST = 8;
 	private static final int BUF_VERTEX = 32;
 	private static final int BUF_UNIFORM = 64;
@@ -62,23 +39,17 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 	private static final int TEX_BINDING = 4;
 	private static final int TEX_RENDER = 16;
 
-	private static final int VIS_VERTEX = 1;
-	private static final int VIS_FRAGMENT = 2;
 	private static final int VIS_BOTH = 3;
 
-	// Single per-frame dynamic uniform ring (512 KB; queue.writeBuffer orders strictly before queue.submit)
 	private static final int RING_BYTES = 512 * 1024;
 	private static final int CONST_VB_BYTES = 64;
 
-	// Async Naga build retry & timeout guards
 	private static final int MAX_FIXER_RETRIES = 2;
 	private static final long WGSL_INIT_TIMEOUT_MS = 30_000L;
 
-	// Cached WGSL serialization sentinel stored inside ShaderPackRuntime.CachedPassSource.vertex
 	private static final String WGSL_CACHE_PREFIX = "/*MCWGSL3*/";
 	private static final String WGSL_CACHE_VERT_SEP = "\n/*MCWGSL3_VERT*/\n";
 
-	// Sampler semantic kinds
 	private static final int K_COLOR = 0;
 	private static final int K_DEPTH = 1;
 	private static final int K_NOISE = 2;
@@ -86,40 +57,34 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 	private static final int K_WHITE = 4;
 	private static final int K_BLACK = 5;
 	private static final int K_CUSTOM = 6;
-	private static final int K_NONE = 7;
 	private static final int K_ATLAS = 10;
 	private static final int K_LIGHTMAP = 11;
 	private static final int K_FLAT_NORMAL = 12;
 	private static final int K_SHADOW_COLOR = 13;
 	private static final int K_OVERLAY = 14;
 
-	// Sampler WGSL type categories (from Naga reflection "kind")
 	private static final int SK_FLOAT = 0;
 	private static final int SK_SHADOW = 1;
 	private static final int SK_SINT = 2;
 	private static final int SK_UINT = 3;
 
-	// Uniform block categories (from Naga reflection "blocks")
 	private static final int BLK_PACK_UBO = 0;
 	private static final int BLK_GLOBALS = 1;
 	private static final int BLK_DYNAMIC_TRANSFORMS = 2;
 	private static final int BLK_CHUNK_SECTION = 3;
 	private static final int BLK_UNKNOWN = 4;
 
-	// Pending async build job states
 	private static final int JOB_QUEUED = 0;
 	private static final int JOB_TRANSLATING = 1;
 	private static final int JOB_COMPILING = 2;
 	private static final int JOB_DONE = 3;
 	private static final int JOB_FAILED = 4;
 
-	// Phase 0 window.__mcwgsl worker states
 	private static final int WGSL_IDLE = 0;
 	private static final int WGSL_LOADING = 1;
 	private static final int WGSL_READY = 2;
 	private static final int WGSL_FAILED = 3;
 
-	// Pre-allocated empty / scratch arrays (zero per-draw allocations)
 	private static final int[] EMPTY_INTS = new int[0];
 	private static final String[] EMPTY_STRINGS = new String[0];
 	private static final float[] WHITE_CLEAR = {1.0F, 1.0F, 1.0F, 1.0F};
@@ -133,7 +98,6 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 		"gbuffers_skybasic", "gbuffers_skytextured", "gbuffers_hand", "gbuffers_hand_water"
 	));
 
-	// Regex patterns for GLSL pre-Naga transforms & error normalization
 	private static final Pattern MAIN_DECL = Pattern.compile("\\bvoid\\s+main\\s*\\(\\s*(void\\s*)?\\)");
 	private static final Pattern CHUNK_SECTION_UBO = Pattern.compile(
 		"layout\\s*\\(\\s*std140\\s*\\)\\s*uniform\\s+iris_ChunkSection\\s*\\{[^}]*\\}\\s*;");
@@ -152,8 +116,6 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 	 * Default {@code false} because the Naga GLSL-&gt;WGSL adapter ({@code adapt.rs}) already emits it.
 	 */
 	public static boolean adjustVertexClipSpace = false;
-
-	// ---- inline WGSL helper modules (zero Naga dependency) ----
 
 	private static final String FULLSCREEN_HELPER_VERT_WGSL = ""
 		+ "struct VsOut {\n"
@@ -196,8 +158,6 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 		+ "  if (u.directScene > 0.5 && c.a == 0.0) { discard; }\n"
 		+ "  return c;\n"
 		+ "}\n";
-
-	// ---- @JSBody bridge to Lane 1 (window.__mcwgsl) ----
 
 	@JSFunctor
 	private interface WgslReadyCallback extends JSObject {
@@ -263,8 +223,6 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 		+ "  }"
 		+ "} catch (e) {}")
 	private static native void wgslReleaseWorkers();
-
-	// ---- format table ----
 
 	private static final class WgpuFormat {
 		final String glName;
@@ -411,8 +369,6 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 		}
 	}
 
-	// ---- render targets & reflection metadata ----
-
 	private static final class Target {
 		final int index;
 		WgpuFormat format;
@@ -444,6 +400,7 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 		final int kind;
 		final int byteSize;
 		ShaderUniforms.Slot slot;
+		ShaderUniforms.Slot shadowSlot;
 		boolean perDraw;
 
 		UniformField(final String name, final int offset, final int kind) {
@@ -462,6 +419,7 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 		final String viewDim; // "2d", "3d", "cube", "2d-array"
 		int semanticKind;   // K_COLOR, K_DEPTH, ...
 		int semanticIndex;  // colortex idx, depth idx, custom tex view handle, etc.
+		int customSamplerHandle;
 		boolean unfilterable;
 
 		SamplerSlot(final String name, final int texBinding, final int sampBinding, final int wgslKind, final String viewDim) {
@@ -560,13 +518,11 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 		PackExpression enabledExpr;
 		final Map<Integer, Boolean> flips = new HashMap<>();
 
-		// Blend directives
 		boolean hasCustomBlend;
 		boolean blendOff;
-		String[] globalBlend; // {srcRgb, dstRgb, srcAlpha, dstAlpha}
+		String[] globalBlend;
 		Map<Integer, String[]> perBufferBlend;
 
-		// Sources & translated WGSL + reflection metadata
 		String vsGlsl;
 		String fsGlsl;
 		String vertWgsl;
@@ -576,11 +532,15 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 		int fragModHandle;
 		int bglHandle;
 
-		// UBO layout & uniform reflection
 		int uboSize;
 		int alignedUboSize;
 		UniformField[] fields = new UniformField[0];
+		UniformField[] activeFields = new UniformField[0];
 		UniformField[] perDrawFields = new UniformField[0];
+		int[] fieldVersions;
+		ByteBuffer uboCacheBuf;
+		long uboCacheAddr;
+		boolean uboCacheShadow;
 		ShaderUniforms slotsResolvedFor;
 		int lastPackedFrame = -1;
 		boolean lastPackedShadow;
@@ -590,30 +550,28 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 		boolean frameBaseShadow;
 		int frameBaseOffset = -1;
 
-		// Bindings & vertex/fragment IO
 		BlockSlot[] blocks = new BlockSlot[0];
-		BlockSlot[] dynamicBlocks = new BlockSlot[0]; // sorted by ascending binding (max 2)
+		BlockSlot[] dynamicBlocks = new BlockSlot[0];
 		SamplerSlot[] samplers = new SamplerSlot[0];
 		AttrSlot[] attributes = new AttrSlot[0];
 		OutputSlot[] outputs = new OutputSlot[0];
 
-		// Precompiled pipelines (post pass, terrain, water, shadow, depth-only, after-prepass)
 		int primaryPipeHandle;
 		int primaryConstVbSlot = -1;
-		int afterPrepassPipeHandle; // opaque terrain variant with compare="equal", write=false
+		int afterPrepassPipeHandle;
 		WgpuPass depthOnly;
 
-		// Dynamically compiled world pipeline variants keyed by (layoutKey|targetsKey|depthKey|blendCullKey)
 		final Map<String, PipelineVariant> variants = new HashMap<>();
 
-		// BindGroup cache (rebuilt on resizeGen change)
 		final List<CachedBindGroup> bgCache = new ArrayList<>(8);
+		CachedBindGroup lastBg;
 		int bgGen = -1;
+		int bgCloseGen = -1;
 	}
 
 	private static final class WorldProgramGroup {
-		final PackPrograms.Program source;
-		final String fragment;
+		PackPrograms.Program source;
+		String fragment;
 		final boolean terrainLayout;
 		final boolean isShadow;
 		final boolean marksScene;
@@ -716,7 +674,6 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 	private static final VanillaRoute VANILLA_PASSTHROUGH = new VanillaRoute(
 		null, false, false, false, false, ShaderUniforms.STAGE_NONE, 0.0F, true, "", false, false, false);
 
-	// ---- device capabilities ----
 	private final ShaderPack.Directives directives;
 	private final boolean hasFloat32Filterable;
 	private final boolean hasFloat32Blendable;
@@ -727,11 +684,9 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 	private final int minUniformAlign;
 	private final int maxColorAttachmentBytesPerSample;
 
-	// ---- public state ----
 	public final List<String> log = new ArrayList<>();
 	public boolean customShadowResolution;
 
-	// ---- targets & textures ----
 	private final Target[] targets = new Target[ShaderPack.MAX_COLOR_TARGETS];
 	private int depth0Tex;
 	private int depth0View;
@@ -859,10 +814,13 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 	private boolean hasPreparePasses;
 	private boolean hasDeferredPasses;
 	private boolean[] fullScreenWritten;
-	private final Set<Integer> translucentReadWrite = new HashSet<>();
+	private int translucentReadWriteMask;
 	private final boolean[] flipped = new boolean[ShaderPack.MAX_COLOR_TARGETS];
-	private final Set<Integer> staleMips = new HashSet<>();
+	private int staleColorMainMask;
+	private int staleColorAltMask;
+	private int staleShadowColorMask;
 	private int worldWrittenTargetsMask;
+	private int hookStateVersion;
 
 	// Per-frame world interception state
 	private boolean worldFrame;
@@ -923,13 +881,11 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 		this.hasFloat32Blendable = WebGpuPackBridge.hasFeature("float32-blendable");
 		this.hasRg11b10Renderable = WebGpuPackBridge.hasFeature("rg11b10ufloat-renderable");
 		this.hasTier1 = WebGpuPackBridge.hasFeature("texture-formats-tier1");
-		this.maxColorAttachments = Math.min(8, Math.max(4, (int) WebGpuPackBridge.limit("maxColorAttachments", 8)));
-		this.maxTextureDim = Math.max(2048, (int) WebGpuPackBridge.limit("maxTextureDimension2D", 8192));
-		this.minUniformAlign = Math.max(256, (int) WebGpuPackBridge.limit("minUniformBufferOffsetAlignment", 256));
-		this.maxColorAttachmentBytesPerSample = Math.max(32, (int) WebGpuPackBridge.limit("maxColorAttachmentBytesPerSample", 32));
+		this.maxColorAttachments = Math.min(8, Math.max(4, WebGpuPackBridge.limit("maxColorAttachments", 8)));
+		this.maxTextureDim = Math.max(2048, WebGpuPackBridge.limit("maxTextureDimension2D", 8192));
+		this.minUniformAlign = Math.max(256, WebGpuPackBridge.limit("minUniformBufferOffsetAlignment", 256));
+		this.maxColorAttachmentBytesPerSample = Math.max(32, WebGpuPackBridge.limit("maxColorAttachmentBytesPerSample", 32));
 	}
-
-	// ---- ShaderPackBackend metadata & cache accessors ----
 
 	@Override
 	public List<String> log() {
@@ -1015,8 +971,6 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 		// WebGL2-only hook; WebGPU intercepts via WebGpuPackBridge.WorldHook.overridePipelineHandle
 	}
 
-	// ---- shared GPU resource initialization ----
-
 	private boolean initSharedResources(final PackPrograms programs, final Map<String, byte[]> customTextureImages,
 		final Map<String, Integer> customTextureFlags) {
 		if (!WebGpuPackBridge.isLive()) {
@@ -1026,7 +980,6 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 		this.buildPrograms = programs;
 		this.instancedTerrain = programs.webgpuInstancedTerrain;
 
-		// Single dynamic uniform ring + linear WASM CPU mirror
 		this.ringCpuBuf = MemoryUtil.memAlloc(RING_BYTES);
 		this.ringCpuAddr = MemoryUtil.memAddress(this.ringCpuBuf);
 		MemoryUtil.memSet(this.ringCpuAddr, 0, RING_BYTES);
@@ -1064,7 +1017,6 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 			MemoryUtil.memFree(cvb);
 		}
 
-		// Samplers: (linear, repeat, compareLessEqual, mipLinear)
 		this.samplerLinear = WebGpuPackBridge.createSampler(true, false, false, false);
 		this.samplerNearest = WebGpuPackBridge.createSampler(false, false, false, false);
 		this.samplerRepeat = WebGpuPackBridge.createSampler(true, true, false, false);
@@ -1075,7 +1027,6 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 		this.samplerShadowNearest = WebGpuPackBridge.createSampler(false, false, true, false);
 		this.samplerAtlas = WebGpuPackBridge.createSampler(false, false, false, true);
 
-		// Static 1x1 fallback textures
 		int[] white = createSolidRgbaTexture((byte) 255, (byte) 255, (byte) 255, (byte) 255, "sp-white");
 		this.whiteTex = white[0];
 		this.whiteView = white[1];
@@ -1091,17 +1042,15 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 		this.dummyUintTex = WebGpuPackBridge.createTexture(1, 1, 1, 1, "rgba8uint", TEX_BINDING | TEX_COPY_DST, "2d", "sp-dummy-uint");
 		this.dummyUintView = WebGpuPackBridge.createTextureView(this.dummyUintTex, "2d", "all", 0, 1);
 
-		// 1x1 far-depth placeholder (depth32float cleared to 1.0 so unbound shadow reads unshadowed)
+		// 1x1 far-depth placeholder cleared to 1.0 so unbound shadow reads unshadowed
 		this.farDepthTex = WebGpuPackBridge.createTexture(1, 1, 1, 1, "depth32float", TEX_BINDING | TEX_RENDER | TEX_COPY_DST, "2d", "sp-far-depth");
 		this.farDepthView = WebGpuPackBridge.createTextureView(this.farDepthTex, "2d", "depth-only", 0, 1);
 		this.clearDepthTarget(this.farDepthView, 1.0F);
 		this.shadowTex = this.farDepthTex;
 		this.shadowView = this.farDepthView;
 
-		// Noise texture & custom PNG textures
 		this.initNoiseAndCustomTextures(customTextureImages, customTextureFlags);
 
-		// block.properties id lookup texture (256 x rows rgba8unorm)
 		float[] ids = ShaderBlockIds.table;
 		int rows = Math.max(1, (ids.length + 255) / 256);
 		byte[] idBytes = new byte[256 * rows * 4];
@@ -1116,7 +1065,6 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 		this.blockIdTex = blockId[0];
 		this.blockIdView = blockId[1];
 
-		// Scene target & inline WGSL helper pipelines (copyPass & prepScene)
 		this.sceneTarget = programs.sceneTarget;
 		Target st = this.target(this.sceneTarget);
 		this.target(0);
@@ -1265,8 +1213,6 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 		}
 		return new int[] {tex, view};
 	}
-
-	// ---- Phase 0 & Phase 1 async build pipeline ----
 
 	@Override
 	public boolean buildBeginStreaming(final PackPrograms programs, final Map<String, byte[]> customTextureImages,
@@ -1799,7 +1745,6 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 		pass.uboSize = meta.has("uboSize") && meta.get("uboSize").isJsonPrimitive() ? Math.max(0, meta.get("uboSize").getAsInt()) : 0;
 		pass.alignedUboSize = pass.uboSize > 0 ? alignUp(Math.max(16, pass.uboSize), this.minUniformAlign) : 0;
 
-		// Parse uniform fields
 		if (meta.has("uniforms") && meta.get("uniforms").isJsonArray()) {
 			JsonArray arr = meta.getAsJsonArray("uniforms");
 			List<UniformField> list = new ArrayList<>(arr.size());
@@ -1816,7 +1761,6 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 			pass.fields = list.toArray(new UniformField[0]);
 		}
 
-		// Parse UBO blocks
 		List<BlockSlot> blockList = new ArrayList<>(4);
 		boolean hasPackBlock = false;
 		if (meta.has("blocks") && meta.get("blocks").isJsonArray()) {
@@ -1836,7 +1780,6 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 			}
 		}
 		if (!hasPackBlock && pass.uboSize > 0) {
-			// Default pack UBO binding 0 if translator omitted it from blocks[]
 			blockList.add(0, new BlockSlot("iris_PackUniforms", 0, BLK_PACK_UBO));
 		}
 		blockList.sort((a, b) -> Integer.compare(a.binding, b.binding));
@@ -1866,7 +1809,7 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 		pass.blocks = blockList.toArray(new BlockSlot[0]);
 		pass.dynamicBlocks = dynBlocks.toArray(new BlockSlot[0]);
 
-		// Parse samplers (honoring Naga's hasSampler:false when texelFetch-only compacts out sampler binding)
+		// Honor Naga's hasSampler:false when texelFetch-only compacts out sampler binding
 		String stage = stageOf(pass.name);
 		if (meta.has("samplers") && meta.get("samplers").isJsonArray()) {
 			JsonArray arr = meta.getAsJsonArray("samplers");
@@ -1890,7 +1833,6 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 			pass.samplers = sList.toArray(new SamplerSlot[0]);
 		}
 
-		// Parse vertex attributes
 		if (meta.has("attributes") && meta.get("attributes").isJsonArray()) {
 			JsonArray arr = meta.getAsJsonArray("attributes");
 			List<AttrSlot> aList = new ArrayList<>(arr.size());
@@ -1906,7 +1848,6 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 			pass.attributes = aList.toArray(new AttrSlot[0]);
 		}
 
-		// Parse fragment outputs
 		if (meta.has("outputs") && meta.get("outputs").isJsonArray()) {
 			JsonArray arr = meta.getAsJsonArray("outputs");
 			List<OutputSlot> oList = new ArrayList<>(arr.size());
@@ -1922,7 +1863,6 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 			pass.outputs = oList.toArray(new OutputSlot[0]);
 		}
 
-		// Create WGSL shader modules + BindGroupLayout immediately
 		pass.vertModHandle = WebGpuPackBridge.createShaderModule(vertWgsl, pass.name + ".vert");
 		pass.fragModHandle = WebGpuPackBridge.createShaderModule(fragWgsl, pass.name + ".frag");
 		String bglJson = buildBindGroupLayoutJson(pass);
@@ -1934,12 +1874,10 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 		}
 
 		if (!job.precompilePrimary) {
-			// Entity / sky / particle world groups compile pipeline variants dynamically per vanilla vertex layout
 			job.state = JOB_DONE;
 			return;
 		}
 
-		// Precompile primary pipeline(s) asynchronously in Dawn
 		job.state = JOB_COMPILING;
 		boolean needAfterPrepass = job.isWorld && job.terrainLayout && !job.isShadow && !job.isDepthOnly
 			&& !pass.name.equals("gbuffers_water") && ShaderPackRuntime.depthPrepass
@@ -2008,19 +1946,34 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 		this.wgslState = WGSL_IDLE;
 		this.pendingTranslateQueue.clear();
 
-		// Wire world & shadow groups
 		for (int i = 0, n = this.buildWorldGroups.size(); i < n; i++) {
 			WorldProgramGroup g = this.buildWorldGroups.get(i);
 			if (g.pendingMain != null && g.pendingMain.state == JOB_DONE) {
 				g.pass = g.pendingMain.pass;
+				g.pass.vsGlsl = null;
+				g.pass.fsGlsl = null;
 				if (g.pendingDepthOnly != null && g.pendingDepthOnly.state == JOB_DONE) {
 					g.pass.depthOnly = g.pendingDepthOnly.pass;
+					g.pass.depthOnly.vsGlsl = null;
+					g.pass.depthOnly.fsGlsl = null;
 					this.log.add("world program " + g.pass.name + ": WebGPU depth pre-pass ready");
+				} else if (g.pendingDepthOnly != null) {
+					this.destroyPass(g.pendingDepthOnly.pass);
+				}
+			} else {
+				if (g.pendingMain != null) {
+					this.destroyPass(g.pendingMain.pass);
+				}
+				if (g.pendingDepthOnly != null) {
+					this.destroyPass(g.pendingDepthOnly.pass);
 				}
 			}
 			g.pendingMain = null;
 			g.pendingDepthOnly = null;
+			g.source = null;
+			g.fragment = null;
 		}
+		this.worldGroupsByProgram.clear();
 
 		WorldProgramGroup terrainGroup = this.worldGroupsByName.get("gbuffers_terrain");
 		this.terrainPass = terrainGroup != null ? terrainGroup.pass : null;
@@ -2039,12 +1992,17 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 		this.shadowCutoutPass = this.shadowPass != null && shadowCutoutGroup != null && shadowCutoutGroup.pass != null
 			? shadowCutoutGroup.pass : this.shadowPass;
 
-		// Collect finished fullscreen passes in exact Iris postOrderIndex order
 		List<WgpuPass> postList = new ArrayList<>();
 		for (int i = 0, n = this.allJobs.size(); i < n; i++) {
 			PendingJob j = this.allJobs.get(i);
-			if (!j.isWorld && j.state == JOB_DONE && j.pass.primaryPipeHandle != 0) {
-				postList.add(j.pass);
+			if (!j.isWorld) {
+				if (j.state == JOB_DONE && j.pass.primaryPipeHandle != 0) {
+					j.pass.vsGlsl = null;
+					j.pass.fsGlsl = null;
+					postList.add(j.pass);
+				} else {
+					this.destroyPass(j.pass);
+				}
 			}
 		}
 		postList.sort((a, b) -> Integer.compare(a.postOrderIndex, b.postOrderIndex));
@@ -2060,6 +2018,10 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 		}
 		this.allJobs.clear();
 		this.jobsById.clear();
+		this.buildSteps.clear();
+		this.buildNext = 0;
+		this.cachedPassSources = null;
+		this.customFlagsByView.clear();
 
 		// Allocate shadow map & shadowcolor textures if shadow pass succeeded
 		if (this.shadowPass != null) {
@@ -2135,6 +2097,24 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 		return ok;
 	}
 
+	private void ensureShadowColorTarget(final int idx) {
+		if (idx < 0 || idx >= ShaderPack.MAX_SHADOW_COLOR_TARGETS || this.shadowColorTex[idx] != 0) {
+			return;
+		}
+		boolean wantMip = this.directives.shadowColorMipmap[idx];
+		WgpuFormat fmt = this.resolveFormat(this.directives.shadowColorFormats[idx], wantMip);
+		int mips = (wantMip && fmt.filterable) ? 32 - Integer.numberOfLeadingZeros(this.shadowRes) : 1;
+		int usage = TEX_BINDING | TEX_RENDER | TEX_COPY_SRC | TEX_COPY_DST;
+		int tex = WebGpuPackBridge.createTexture(this.shadowRes, this.shadowRes, 1, mips, fmt.wgpu, usage, "2d", "sp-shadowcolor" + idx);
+		int view = WebGpuPackBridge.createTextureView(tex, "2d", "all", 0, mips);
+		int baseView = mips > 1 ? WebGpuPackBridge.createTextureView(tex, "2d", "all", 0, 1) : view;
+		this.shadowColorTex[idx] = tex;
+		this.shadowColorView[idx] = view;
+		this.shadowColorBaseView[idx] = baseView;
+		this.shadowColorFmts[idx] = fmt;
+		this.shadowColorMips[idx] = mips;
+	}
+
 	private void setupShadowTargets() {
 		int res = (int) this.directives.constFloat("shadowMapResolution", 2048.0F);
 		if (!this.customShadowResolution && ShaderPackRuntime.isWeakGpu() && res > 1024) {
@@ -2155,21 +2135,7 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 			for (int i = 0; i < count; i++) {
 				int idx = sdb[i];
 				if (idx >= 0 && idx < ShaderPack.MAX_SHADOW_COLOR_TARGETS) {
-					if (this.shadowColorTex[idx] == 0) {
-						boolean wantMip = this.directives.shadowColorMipmap[idx];
-						WgpuFormat fmt = this.resolveFormat(this.directives.shadowColorFormats[idx], wantMip);
-						int mips = (wantMip && fmt.filterable)
-							? 32 - Integer.numberOfLeadingZeros(this.shadowRes) : 1;
-						int tex = WebGpuPackBridge.createTexture(this.shadowRes, this.shadowRes, 1, mips, fmt.wgpu,
-							TEX_BINDING | TEX_RENDER | TEX_COPY_SRC | TEX_COPY_DST, "2d", "sp-shadowcolor" + idx);
-						int view = WebGpuPackBridge.createTextureView(tex, "2d", "all", 0, mips);
-						int baseView = mips > 1 ? WebGpuPackBridge.createTextureView(tex, "2d", "all", 0, 1) : view;
-						this.shadowColorTex[idx] = tex;
-						this.shadowColorView[idx] = view;
-						this.shadowColorBaseView[idx] = baseView;
-						this.shadowColorFmts[idx] = fmt;
-						this.shadowColorMips[idx] = mips;
-					}
+					this.ensureShadowColorTarget(idx);
 					active[i] = idx;
 					any = true;
 				} else {
@@ -2180,27 +2146,12 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 		} else {
 			this.shadowDrawBuffers = EMPTY_INTS;
 		}
-		// Ensure shadow_solid / shadow_cutout compiled shadow colors also have allocated textures
 		for (WgpuPass spExtra : new WgpuPass[] {this.shadowSolidPass, this.shadowCutoutPass}) {
 			if (spExtra == null || spExtra == this.shadowPass || spExtra.compiledShadowDrawBuffers == null) {
 				continue;
 			}
 			for (int idx : spExtra.compiledShadowDrawBuffers) {
-				if (idx >= 0 && idx < ShaderPack.MAX_SHADOW_COLOR_TARGETS && this.shadowColorTex[idx] == 0) {
-					boolean wantMip = this.directives.shadowColorMipmap[idx];
-					WgpuFormat fmt = this.resolveFormat(this.directives.shadowColorFormats[idx], wantMip);
-					int mips = (wantMip && fmt.filterable)
-						? 32 - Integer.numberOfLeadingZeros(this.shadowRes) : 1;
-					int tex = WebGpuPackBridge.createTexture(this.shadowRes, this.shadowRes, 1, mips, fmt.wgpu,
-						TEX_BINDING | TEX_RENDER | TEX_COPY_SRC | TEX_COPY_DST, "2d", "sp-shadowcolor" + idx);
-					int view = WebGpuPackBridge.createTextureView(tex, "2d", "all", 0, mips);
-					int baseView = mips > 1 ? WebGpuPackBridge.createTextureView(tex, "2d", "all", 0, 1) : view;
-					this.shadowColorTex[idx] = tex;
-					this.shadowColorView[idx] = view;
-					this.shadowColorBaseView[idx] = baseView;
-					this.shadowColorFmts[idx] = fmt;
-					this.shadowColorMips[idx] = mips;
-				}
+				this.ensureShadowColorTarget(idx);
 			}
 		}
 	}
@@ -2215,8 +2166,8 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 				continue;
 			}
 			for (int idx : p.drawBuffers) {
-				if (idx >= 0 && idx == s.semanticIndex) {
-					this.translucentReadWrite.add(idx);
+				if (idx >= 0 && idx < ShaderPack.MAX_COLOR_TARGETS && idx == s.semanticIndex) {
+					this.translucentReadWriteMask |= 1 << idx;
 				}
 			}
 		}
@@ -2228,7 +2179,8 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 		for (int i = 0, n = this.passes.size(); i < n; i++) {
 			collectPassUniformNames(this.passes.get(i), names);
 		}
-		for (WorldProgramGroup g : this.worldGroupsByProgram.values()) {
+		for (int i = 0, n = this.buildWorldGroups.size(); i < n; i++) {
+			WorldProgramGroup g = this.buildWorldGroups.get(i);
 			if (g.pass != null) {
 				collectPassUniformNames(g.pass, names);
 				collectPassUniformNames(g.pass.depthOnly, names);
@@ -2248,8 +2200,6 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 			out.addAll(p.enabledExpr.referencedVars());
 		}
 	}
-
-	// ---- target allocation & resize ----
 
 	private Target target(final int index) {
 		Target t = this.targets[index];
@@ -2273,7 +2223,7 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 	}
 
 	private boolean needsAlt(final int index) {
-		return this.fullScreenWritten == null || this.fullScreenWritten[index] || this.translucentReadWrite.contains(index);
+		return this.fullScreenWritten == null || this.fullScreenWritten[index] || (this.translucentReadWriteMask & (1 << index)) != 0;
 	}
 
 	private void ensureSize(final int w, final int h) {
@@ -2283,7 +2233,9 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 		this.width = w;
 		this.height = h;
 		this.resizeGen++;
-		this.staleMips.clear();
+		this.hookStateVersion++;
+		this.staleColorMainMask = 0;
+		this.staleColorAltMask = 0;
 		this.invalidateAllBindGroups();
 
 		// Recreate depthtex0 & depthtex1 as r32float
@@ -2496,7 +2448,7 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 			if (t.mipmap) {
 				this.worldWrittenTargetsMask |= 1 << i;
 				if (t.blendedWrite && t.altTex != t.mainTex) {
-					this.staleMips.add(t.altTex);
+					this.staleColorAltMask |= 1 << i;
 				}
 			}
 		}
@@ -2534,8 +2486,6 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 				? WebGpuPackBridge.createTextureView(mainDepthTex, "2d", "depth-only", 0, 1) : 0;
 		}
 	}
-
-	// ---- dynamic ring UBO ----
 
 	private void beginFrameRing() {
 		this.frameSeq++;
@@ -2575,27 +2525,48 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 			return 0;
 		}
 		if (pass.slotsResolvedFor != uniforms) {
+			List<UniformField> active = new ArrayList<>(pass.fields.length);
 			List<UniformField> perDraw = new ArrayList<>(4);
 			for (int i = 0; i < pass.fields.length; i++) {
 				UniformField f = pass.fields[i];
 				f.slot = uniforms.slotOf(f.name);
-				f.perDraw = f.slot != null && uniforms.isPerDrawSlot(f.slot);
-				if (f.perDraw) {
-					perDraw.add(f);
+				f.shadowSlot = uniforms.slotOf(f.name, true);
+				if (f.slot != null && f.offset >= 0 && f.offset + f.byteSize <= pass.uboSize) {
+					active.add(f);
+					f.perDraw = uniforms.isPerDrawSlot(f.slot);
+					if (f.perDraw) {
+						perDraw.add(f);
+					}
+				} else {
+					f.perDraw = false;
 				}
 			}
+			pass.activeFields = active.toArray(new UniformField[0]);
 			pass.perDrawFields = perDraw.toArray(new UniformField[0]);
+			if (pass.uboCacheBuf == null) {
+				pass.uboCacheBuf = MemoryUtil.memAlloc(pass.uboSize);
+				pass.uboCacheAddr = MemoryUtil.memAddress(pass.uboCacheBuf);
+				MemoryUtil.memSet(pass.uboCacheAddr, 0, pass.uboSize);
+			}
+			if (pass.fieldVersions == null || pass.fieldVersions.length != pass.activeFields.length) {
+				pass.fieldVersions = new int[pass.activeFields.length];
+			}
+			Arrays.fill(pass.fieldVersions, -1);
+			pass.uboCacheShadow = false;
 			pass.slotsResolvedFor = uniforms;
 			pass.lastPackedFrame = -1;
 			pass.frameBaseFrame = -1;
 			pass.frameBaseOffset = -1;
 		}
 
-		// Hash current per-draw slot versions so identical draws in the same frame reuse the packed UBO slice
+		UniformField[] pdFields = pass.perDrawFields;
+		int pdLen = pdFields.length;
 		int pdHash = 17;
-		for (int i = 0; i < pass.perDrawFields.length; i++) {
-			ShaderUniforms.Slot s = pass.perDrawFields[i].slot;
-			pdHash = pdHash * 31 + (s != null ? s.version : 0);
+		if (pdLen > 0) {
+			for (int i = 0; i < pdLen; i++) {
+				ShaderUniforms.Slot s = pdFields[i].slot;
+				pdHash = pdHash * 31 + (s != null ? s.version : 0);
+			}
 		}
 		if (pass.lastPackedFrame == this.frameSeq && pass.lastPackedShadow == shadowRemap
 			&& pass.lastPerDrawHash == pdHash && pass.lastPackedOffset >= 0) {
@@ -2609,20 +2580,35 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 			&& pass.frameBaseOffset + pass.uboSize <= RING_BYTES
 			&& sliceOff + pass.uboSize <= RING_BYTES) {
 			MemoryUtil.memCopy(this.ringCpuAddr + pass.frameBaseOffset, baseAddr, pass.uboSize);
-			for (int i = 0; i < pass.perDrawFields.length; i++) {
-				UniformField f = pass.perDrawFields[i];
-				if (f.slot != null && f.offset >= 0 && f.offset + f.byteSize <= pass.uboSize) {
-					uniforms.packSlotToLinear(f.slot, baseAddr + f.offset, f.kind, shadowRemap);
+			for (int i = 0; i < pdLen; i++) {
+				UniformField f = pdFields[i];
+				ShaderUniforms.Slot s = shadowRemap ? f.shadowSlot : f.slot;
+				if (s != null && s.value != null) {
+					ShaderUniforms.packValueToLinear(s.value, baseAddr + f.offset, f.kind);
 				}
 			}
 		} else {
-			MemoryUtil.memSet(baseAddr, 0, pass.uboSize);
-			for (int i = 0; i < pass.fields.length; i++) {
-				UniformField f = pass.fields[i];
-				if (f.slot != null && f.offset >= 0 && f.offset + f.byteSize <= pass.uboSize) {
-					uniforms.packSlotToLinear(f.slot, baseAddr + f.offset, f.kind, shadowRemap);
+			long cacheAddr = pass.uboCacheAddr;
+			int[] versions = pass.fieldVersions;
+			if (pass.uboCacheShadow != shadowRemap) {
+				Arrays.fill(versions, -1);
+				pass.uboCacheShadow = shadowRemap;
+			}
+			UniformField[] fields = pass.activeFields;
+			for (int i = 0, fn = fields.length; i < fn; i++) {
+				UniformField f = fields[i];
+				ShaderUniforms.Slot s = shadowRemap ? f.shadowSlot : f.slot;
+				if (s != null) {
+					int ver = s.version;
+					if (versions[i] != ver) {
+						versions[i] = ver;
+						if (s.value != null) {
+							ShaderUniforms.packValueToLinear(s.value, cacheAddr + f.offset, f.kind);
+						}
+					}
 				}
 			}
+			MemoryUtil.memCopy(cacheAddr, baseAddr, pass.uboSize);
 			if (!this.ringOverflowed && sliceOff + pass.uboSize <= RING_BYTES) {
 				pass.frameBaseFrame = this.frameSeq;
 				pass.frameBaseShadow = shadowRemap;
@@ -2635,8 +2621,6 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 		pass.lastPackedOffset = sliceOff;
 		return sliceOff;
 	}
-
-	// ---- frame lifecycle (beginWorld -> shadow -> prepass -> opaque -> beforeTranslucent -> translucent -> afterLevel) ----
 
 	@Override
 	public void beginWorld(final GpuTexture mainColor, final GpuTexture mainDepth, final int w, final int h, final ShaderUniforms uniforms) {
@@ -2653,6 +2637,7 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 		this.shadowMode = false;
 		this.shadowClearPending = false;
 		this.worldWrittenTargetsMask = 0;
+		this.hookStateVersion++;
 		this.resetActivePassTracking();
 
 		if (!this.ready || this.terrainPass == null || this.broken) {
@@ -2735,6 +2720,7 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 
 		this.shadowMode = true;
 		this.shadowClearPending = true;
+		this.hookStateVersion++;
 		return true;
 	}
 
@@ -2752,11 +2738,11 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 		this.shadowClearPending = false;
 		this.shadowValid = true;
 		this.shadowAge = 0;
+		this.hookStateVersion++;
 
 		for (int i = 0; i < this.shadowColorTex.length; i++) {
-			int stex = this.shadowColorTex[i];
-			if (stex != 0 && this.shadowColorMips[i] > 1) {
-				this.staleMips.add(stex);
+			if (this.shadowColorTex[i] != 0 && this.shadowColorMips[i] > 1) {
+				this.staleShadowColorMask |= 1 << i;
 			}
 		}
 		if (this.worldUniforms != null) {
@@ -2768,6 +2754,7 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 	public boolean beginDepthPrepass() {
 		this.prepassMode = false;
 		this.prepassDone = false;
+		this.hookStateVersion++;
 		if (!ShaderPackRuntime.depthPrepass || !this.worldFrame || this.broken || this.shadowMode
 			|| this.midDeferred || ShaderPackRuntime.debugPasses >= 0) {
 			return false;
@@ -2796,6 +2783,7 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 			this.resetActivePassTracking();
 			this.prepassMode = false;
 			this.prepassDone = true;
+			this.hookStateVersion++;
 		}
 	}
 
@@ -2803,6 +2791,7 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 	public void endOpaqueTerrain() {
 		this.prepassMode = false;
 		this.prepassDone = false;
+		this.hookStateVersion++;
 	}
 
 	@Override
@@ -2845,7 +2834,11 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 			}
 
 			// Copy targets that translucent passes both read and write to avoid WebGPU read+write hazards
-			for (int idx : this.translucentReadWrite) {
+			int rwMask = this.translucentReadWriteMask;
+			for (int idx = 0; rwMask != 0 && idx < ShaderPack.MAX_COLOR_TARGETS; idx++, rwMask >>>= 1) {
+				if ((rwMask & 1) == 0) {
+					continue;
+				}
 				Target t = this.targets[idx];
 				if (t == null || t.mainTex == 0 || t.altTex == t.mainTex) {
 					continue;
@@ -2854,11 +2847,10 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 				int src = side ? t.altTex : t.mainTex;
 				int dst = side ? t.mainTex : t.altTex;
 				WebGpuPackBridge.copyTexture(src, dst, t.width, t.height);
-				if (t.mipmap) {
-					this.staleMips.add(dst);
-				}
+				this.markColorMipStale(t, dst);
 			}
 			this.midDeferred = true;
+			this.hookStateVersion++;
 			return true;
 		} catch (RuntimeException e) {
 			this.fail("WebGPU beforeTranslucent failed: " + e);
@@ -2872,6 +2864,7 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 		this.shadowMode = false;
 		this.prepassMode = false;
 		this.prepassDone = false;
+		this.hookStateVersion++;
 		this.resetActivePassTracking();
 	}
 
@@ -2998,6 +2991,11 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 				t.altTex = tmpTex;
 				t.altView = tmpView;
 				t.altBaseView = tmpBase;
+				int bit = 1 << i;
+				if (((this.staleColorMainMask & bit) != 0) != ((this.staleColorAltMask & bit) != 0)) {
+					this.staleColorMainMask ^= bit;
+					this.staleColorAltMask ^= bit;
+				}
 			}
 		}
 
@@ -3028,9 +3026,7 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 		int dstView = this.flipped[t0.index] ? t0.altBaseView : t0.mainBaseView;
 		int dstTex = this.flipped[t0.index] ? t0.altTex : t0.mainTex;
 		WebGpuPackBridge.fullscreenDrawSingle(this.prepScenePipe, bg, sliceOff, dstView, false, 0, w, h);
-		if (t0.mipmap && dstTex != 0) {
-			this.staleMips.add(dstTex);
-		}
+		this.markColorMipStale(t0, dstTex);
 	}
 
 	private void runFullscreenPass(final WgpuPass p, final ShaderUniforms uniforms, final int w, final int h) {
@@ -3067,7 +3063,6 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 			return;
 		}
 
-		// Generate lazy mipmaps for any stale mipmapped texture sampled by this pass
 		this.flushSampledMipmaps(p);
 		int dynOff = p.uboSize > 0 ? this.packPassUniforms(p, uniforms, false) : -1;
 		int bg = this.getOrCreatePassBindGroup(p, null, null, null, null, null, this.scratchTexHandles, len);
@@ -3085,9 +3080,7 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 			if (force == null || force) {
 				this.flipped[idx] = !this.flipped[idx];
 			}
-			if (this.targets[idx].mipmap && writtenTex != 0) {
-				this.staleMips.add(writtenTex);
-			}
+			this.markColorMipStale(this.targets[idx], writtenTex);
 		}
 	}
 
@@ -3102,6 +3095,40 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 		WebGpuPackBridge.fullscreenDrawSingle(p.primaryPipeHandle, bg, dynOff, this.worldMainColorView, false, 0, w, h);
 	}
 
+	private void markColorMipStale(final Target t, final int tex) {
+		if (t == null || !t.mipmap || tex == 0) {
+			return;
+		}
+		int bit = 1 << t.index;
+		if (tex == t.mainTex) {
+			this.staleColorMainMask |= bit;
+		} else if (tex == t.altTex) {
+			this.staleColorAltMask |= bit;
+		}
+	}
+
+	private boolean consumeColorMipStale(final Target t, final int tex) {
+		if (t == null || tex == 0) {
+			return false;
+		}
+		int bit = 1 << t.index;
+		if (tex == t.mainTex) {
+			if ((this.staleColorMainMask & bit) == 0) {
+				return false;
+			}
+			this.staleColorMainMask &= ~bit;
+			return true;
+		}
+		if (tex == t.altTex) {
+			if ((this.staleColorAltMask & bit) == 0) {
+				return false;
+			}
+			this.staleColorAltMask &= ~bit;
+			return true;
+		}
+		return false;
+	}
+
 	private void flushWorldWrittenMips() {
 		int mask = this.worldWrittenTargetsMask;
 		if (mask == 0) {
@@ -3114,16 +3141,13 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 			}
 			Target t = this.targets[i];
 			if (t != null && t.mipmap) {
-				int tex = this.flipped[i] ? t.altTex : t.mainTex;
-				if (tex != 0) {
-					this.staleMips.add(tex);
-				}
+				this.markColorMipStale(t, this.flipped[i] ? t.altTex : t.mainTex);
 			}
 		}
 	}
 
 	private void flushSampledMipmaps(final WgpuPass p) {
-		if (this.staleMips.isEmpty() || p.samplers == null) {
+		if ((this.staleColorMainMask | this.staleColorAltMask | this.staleShadowColorMask) == 0 || p.samplers == null) {
 			return;
 		}
 		for (int i = 0; i < p.samplers.length; i++) {
@@ -3133,7 +3157,7 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 				Target t = (idx >= 0 && idx < this.targets.length) ? this.targets[idx] : null;
 				if (t != null && t.mipmap && (p.mipmapMask & (1 << idx)) != 0) {
 					int tex = this.readableColorTex(t);
-					if (tex != 0 && this.staleMips.remove(tex)) {
+					if (this.consumeColorMipStale(t, tex)) {
 						WebGpuPackBridge.endActivePhysicalPass();
 						this.resetActivePassTracking();
 						WebGpuPackBridge.generateMipmaps(tex, t.format.wgpu, t.width, t.height, t.mipLevels);
@@ -3142,7 +3166,8 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 			} else if (s.semanticKind == K_SHADOW_COLOR && !this.shadowMode) {
 				int sIdx = s.semanticIndex;
 				if (sIdx >= 0 && sIdx < this.shadowColorTex.length && this.shadowColorTex[sIdx] != 0
-					&& this.shadowColorMips[sIdx] > 1 && this.staleMips.remove(this.shadowColorTex[sIdx])) {
+					&& this.shadowColorMips[sIdx] > 1 && (this.staleShadowColorMask & (1 << sIdx)) != 0) {
+					this.staleShadowColorMask &= ~(1 << sIdx);
 					WebGpuPackBridge.endActivePhysicalPass();
 					this.resetActivePassTracking();
 					WebGpuPackBridge.generateMipmaps(this.shadowColorTex[sIdx], this.shadowColorFmts[sIdx].wgpu,
@@ -3152,11 +3177,14 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 		}
 	}
 
-	// ---- WebGpuPackBridge.WorldHook implementation (world draw interception) ----
-
 	@Override
 	public boolean isActive() {
 		return this.ready && this.worldFrame && !this.broken && this.terrainPass != null;
+	}
+
+	@Override
+	public int stateVersion() {
+		return this.hookStateVersion;
 	}
 
 	@Override
@@ -3459,6 +3487,7 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 		this.activePassW = -1;
 		this.activePassH = -1;
 		this.activePassIsPack = false;
+		this.hookStateVersion++;
 	}
 
 	private boolean matchesPrimaryTerrainConfig(final VanillaRoute route, final String[] colorFmts,
@@ -3516,18 +3545,18 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 					return;
 				}
 				pv.pipeHandle = pipe != 0 ? pipe : -1;
+				this.hookStateVersion++;
 			},
 			err -> {
 				if (this.closed) {
 					return;
 				}
 				pv.pipeHandle = -1;
+				this.hookStateVersion++;
 				this.log.add(label + ": WebGPU variant error: " + firstLines(err, 2));
 			});
 		return pv;
 	}
-
-	// ---- vanilla pipeline classification ----
 
 	private VanillaRoute routeForVanillaPipeline(final Object vanillaBackendPipeline) {
 		VanillaRoute cached = this.vanillaRouteCache.get(vanillaBackendPipeline);
@@ -3650,8 +3679,6 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 		return null;
 	}
 
-	// ---- BindGroupLayout & BindGroup construction + caching ----
-
 	private String buildBindGroupLayoutJson(final WgpuPass pass) {
 		StringBuilder sb = new StringBuilder(512);
 		sb.append('[');
@@ -3711,14 +3738,16 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 	private int getOrCreatePassBindGroup(final WgpuPass pass, final int[] vanillaTexHandles,
 		final int[] vanillaSampHandles, final int[] vanillaUboHandles, final int[] vanillaUboOffsets,
 		final int[] vanillaUboSizes, final int[] attachedColorTexHandles, final int attachedColorCount) {
-		if (pass.bgGen != this.resizeGen) {
+		int closeGen = pass.isWorldPass ? WebGpuPackBridge.closeGeneration() : 0;
+		if (pass.bgGen != this.resizeGen || (pass.isWorldPass && pass.bgCloseGen != closeGen)) {
 			this.clearBgList(pass.bgCache);
+			pass.lastBg = null;
 			pass.bgGen = this.resizeGen;
+			pass.bgCloseGen = closeGen;
 		}
 		int[] key = this.scratchBgKey;
 		int kn = 0;
 
-		// Key layout: per block -> (bufHandle, staticOffset, size); per sampler -> (viewHandle, sampHandle)
 		for (int i = 0; i < pass.blocks.length; i++) {
 			BlockSlot bs = pass.blocks[i];
 			int buf;
@@ -3748,15 +3777,20 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 		for (int i = 0; i < pass.samplers.length; i++) {
 			SamplerSlot s = pass.samplers[i];
 			int view = this.resolveSamplerView(s, vanillaTexHandles, attachedColorTexHandles, attachedColorCount);
-			int samp = s.sampBinding >= 0 ? this.resolveSamplerHandle(pass, s, view, vanillaSampHandles) : 0;
+			int samp = s.sampBinding >= 0 ? this.resolveSamplerHandle(pass, s, vanillaSampHandles) : 0;
 			key[kn++] = view;
 			key[kn++] = samp;
 		}
 
+		CachedBindGroup last = pass.lastBg;
+		if (last != null && last.matches(key, kn)) {
+			return last.bgHandle;
+		}
 		List<CachedBindGroup> cache = pass.bgCache;
 		for (int i = 0, n = cache.size(); i < n; i++) {
 			CachedBindGroup e = cache.get(i);
-			if (e.matches(key, kn)) {
+			if (e != last && e.matches(key, kn)) {
+				pass.lastBg = e;
 				return e.bgHandle;
 			}
 		}
@@ -3797,9 +3831,14 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 		int bgHandle = WebGpuPackBridge.createBindGroup(pass.bglHandle, sb.toString());
 		if (cache.size() >= 64) {
 			CachedBindGroup evicted = cache.remove(0);
+			if (pass.lastBg == evicted) {
+				pass.lastBg = null;
+			}
 			destroySafe(evicted.bgHandle);
 		}
-		cache.add(new CachedBindGroup(bgHandle, Arrays.copyOf(key, kn)));
+		CachedBindGroup created = new CachedBindGroup(bgHandle, Arrays.copyOf(key, kn));
+		cache.add(created);
+		pass.lastBg = created;
 		return bgHandle;
 	}
 
@@ -3941,8 +3980,17 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 		}
 	}
 
-	private int resolveSamplerHandle(final WgpuPass pass, final SamplerSlot s, final int viewHandle,
-		final int[] vanillaSampHandles) {
+	private int samplerForCustomView(final int viewHandle) {
+		int flags = this.customFlagsByView.getOrDefault(viewHandle, ShaderPackRuntime.CUSTOM_FLAG_BLUR);
+		boolean blur = (flags & ShaderPackRuntime.CUSTOM_FLAG_BLUR) != 0;
+		boolean clamp = (flags & ShaderPackRuntime.CUSTOM_FLAG_CLAMP) != 0;
+		if (blur) {
+			return clamp ? this.samplerLinear : this.samplerRepeat;
+		}
+		return clamp ? this.samplerNearest : this.samplerRepeatNearest;
+	}
+
+	private int resolveSamplerHandle(final WgpuPass pass, final SamplerSlot s, final int[] vanillaSampHandles) {
 		if (s.wgslKind == SK_SHADOW) {
 			int sIdx = s.semanticIndex == 1 ? 1 : 0;
 			return this.directives.shadowTexNearest[sIdx] ? this.samplerShadowNearest : this.samplerShadowLinear;
@@ -3987,15 +4035,8 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 				return mip ? this.samplerMip : this.samplerLinear;
 			}
 			case K_NOISE:
-			case K_CUSTOM: {
-				int flags = this.customFlagsByView.getOrDefault(viewHandle, ShaderPackRuntime.CUSTOM_FLAG_BLUR);
-				boolean blur = (flags & ShaderPackRuntime.CUSTOM_FLAG_BLUR) != 0;
-				boolean clamp = (flags & ShaderPackRuntime.CUSTOM_FLAG_CLAMP) != 0;
-				if (blur) {
-					return clamp ? this.samplerLinear : this.samplerRepeat;
-				}
-				return clamp ? this.samplerNearest : this.samplerRepeatNearest;
-			}
+			case K_CUSTOM:
+				return s.customSamplerHandle != 0 ? s.customSamplerHandle : this.samplerRepeat;
 			case K_DEPTH:
 			case K_SHADOW:
 				return this.samplerNearest;
@@ -4006,7 +4047,7 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 
 	private int readableColorTex(final Target t) {
 		boolean side = this.flipped[t.index];
-		if (this.worldFrame && this.midDeferred && this.translucentReadWrite.contains(t.index)) {
+		if (this.worldFrame && this.midDeferred && (this.translucentReadWriteMask & (1 << t.index)) != 0) {
 			return side ? t.mainTex : t.altTex;
 		}
 		return side ? t.altTex : t.mainTex;
@@ -4014,7 +4055,7 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 
 	private int readableColorView(final Target t) {
 		boolean side = this.flipped[t.index];
-		if (this.worldFrame && this.midDeferred && this.translucentReadWrite.contains(t.index)) {
+		if (this.worldFrame && this.midDeferred && (this.translucentReadWriteMask & (1 << t.index)) != 0) {
 			return side ? t.mainView : t.altView;
 		}
 		return side ? t.altView : t.mainView;
@@ -4047,6 +4088,7 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 		if ("iris_BlockIdTable".equals(name)) {
 			slot.semanticKind = K_CUSTOM;
 			slot.semanticIndex = this.blockIdView;
+			slot.customSamplerHandle = this.samplerNearest;
 			slot.unfilterable = true;
 			return;
 		}
@@ -4059,6 +4101,7 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 		if (customView != null) {
 			slot.semanticKind = K_CUSTOM;
 			slot.semanticIndex = customView;
+			slot.customSamplerHandle = this.samplerForCustomView(customView);
 			return;
 		}
 		int color = ShaderPack.colorTargetIndex(name);
@@ -4103,6 +4146,7 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 				return;
 			case "noisetex":
 				slot.semanticKind = K_NOISE;
+				slot.customSamplerHandle = this.samplerForCustomView(this.noiseView != 0 ? this.noiseView : this.whiteView);
 				return;
 			case "shadow":
 			case "shadowtex0":
@@ -4127,8 +4171,6 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 				return;
 		}
 	}
-
-	// ---- pipeline descriptor builders ----
 
 	private String buildPrimaryPipelineDesc(final WgpuPass pass, final boolean afterDepthPrepass, final int[] constSlotOut) {
 		String label = afterDepthPrepass ? (pass.name + "#eq") : pass.name;
@@ -4551,8 +4593,6 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 		}
 	}
 
-	// ---- pre-Naga GLSL transforms (matching ShaderPackRuntime Iris semantics) ----
-
 	private String prepareTerrainVertexGlsl(String vs) {
 		if (vs == null) {
 			return "";
@@ -4792,8 +4832,6 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 			+ "void main() { iris_markMain(); iris_SceneMarker = vec4(0.0); }\n";
 	}
 
-	// ---- blend directive parsing ----
-
 	private static void parseBlendDirectives(final WgpuPass pass, final String globalBlend, final Map<Integer, String> bufferBlends) {
 		if (globalBlend != null && !globalBlend.trim().isEmpty()) {
 			String g = globalBlend.trim();
@@ -4888,8 +4926,6 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 		return f;
 	}
 
-	// ---- debugging & memory telemetry ----
-
 	@Override
 	public String describe(final String passName, final ShaderUniforms uniforms) {
 		if (passName == null) {
@@ -4899,7 +4935,8 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 		String suffix = hash < 0 ? "" : passName.substring(hash + 1);
 		String baseName = hash < 0 ? passName : passName.substring(0, hash);
 		List<WgpuPass> all = new ArrayList<>(this.passes);
-		for (WorldProgramGroup g : this.worldGroupsByProgram.values()) {
+		for (int i = 0, n = this.buildWorldGroups.size(); i < n; i++) {
+			WorldProgramGroup g = this.buildWorldGroups.get(i);
 			if (g.pass != null) {
 				WgpuPass p = "depth".equals(suffix) ? g.pass.depthOnly : g.pass;
 				if (p != null) {
@@ -4958,8 +4995,6 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 		return total;
 	}
 
-	// ---- clean teardown ----
-
 	@Override
 	public void close() {
 		if (this.closed) {
@@ -4969,6 +5004,7 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 		this.ready = false;
 		this.worldFrame = false;
 		this.shadowMode = false;
+		this.hookStateVersion++;
 		WebGpuPackBridge.setWorldHook(null);
 
 		if (this.wgslWorkersUsed) {
@@ -4977,16 +5013,23 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 		}
 		this.wgslState = WGSL_IDLE;
 		this.pendingTranslateQueue.clear();
+		for (int i = 0, n = this.allJobs.size(); i < n; i++) {
+			this.destroyPass(this.allJobs.get(i).pass);
+		}
 		this.allJobs.clear();
 		this.jobsById.clear();
+		this.buildSteps.clear();
+		this.buildNext = 0;
+		this.buildPrograms = null;
+		this.worldUniforms = null;
 
-		// Destroy all compiled passes (modules, BGLs, bind groups, pipelines)
 		for (int i = 0, n = this.passes.size(); i < n; i++) {
 			this.destroyPass(this.passes.get(i));
 		}
 		this.passes.clear();
 
-		for (WorldProgramGroup g : this.worldGroupsByProgram.values()) {
+		for (int i = 0, n = this.buildWorldGroups.size(); i < n; i++) {
+			WorldProgramGroup g = this.buildWorldGroups.get(i);
 			if (g.pass != null) {
 				this.destroyPass(g.pass.depthOnly);
 				this.destroyPass(g.pass);
@@ -5000,12 +5043,20 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 				this.destroyPass(g.pendingDepthOnly.pass);
 				g.pendingDepthOnly = null;
 			}
+			g.source = null;
+			g.fragment = null;
 		}
 		this.worldGroupsByProgram.clear();
 		this.worldGroupsByName.clear();
 		this.buildWorldGroups.clear();
+		this.terrainPass = null;
+		this.terrainSolidPass = null;
+		this.terrainCutoutPass = null;
+		this.waterPass = null;
+		this.shadowPass = null;
+		this.shadowSolidPass = null;
+		this.shadowCutoutPass = null;
 
-		// Inline helper passes
 		this.clearBgList(this.copyBgCache);
 		this.clearBgList(this.prepSceneBgCache);
 		destroySafe(this.copyPipe);
@@ -5023,7 +5074,6 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 		this.prepSceneFragMod = 0;
 		this.helperVertMod = 0;
 
-		// Render targets & depth targets
 		for (int i = 0; i < ShaderPack.MAX_COLOR_TARGETS; i++) {
 			Target t = this.targets[i];
 			if (t != null) {
@@ -5062,7 +5112,7 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 			this.shadowColorTex[i] = 0;
 		}
 
-		// Wrapper views of vanilla main targets (do NOT destroy mainColorTex / mainDepthTex!)
+		// Wrapper views of vanilla main targets (do NOT destroy mainColorTex / mainDepthTex)
 		destroySafe(this.worldMainColorView);
 		destroySafe(this.worldMainDepthView);
 		this.worldMainColorView = 0;
@@ -5070,7 +5120,6 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 		this.worldMainColorTex = 0;
 		this.worldMainDepthTex = 0;
 
-		// Static & custom textures
 		int[] staticHandles = {
 			this.whiteView, this.whiteTex, this.blackView, this.blackTex,
 			this.flatNormalView, this.flatNormalTex, this.dummySintView, this.dummySintTex,
@@ -5098,7 +5147,6 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 		this.customViewBySampler.clear();
 		this.customFlagsByView.clear();
 
-		// Samplers
 		int[] samplers = {
 			this.samplerLinear, this.samplerNearest, this.samplerRepeat, this.samplerRepeatNearest,
 			this.samplerMip, this.samplerNearestMip, this.samplerShadowLinear, this.samplerShadowNearest, this.samplerAtlas
@@ -5109,7 +5157,6 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 		this.samplerLinear = this.samplerNearest = this.samplerRepeat = this.samplerRepeatNearest = 0;
 		this.samplerMip = this.samplerNearestMip = this.samplerShadowLinear = this.samplerShadowNearest = this.samplerAtlas = 0;
 
-		// Ring UBO, constant VBO, dummy UBO, linear WASM CPU mirror
 		destroySafe(this.ringBufHandle);
 		this.ringBufHandle = 0;
 		destroySafe(this.constVbHandle);
@@ -5124,7 +5171,10 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 		}
 
 		this.vanillaRouteCache.clear();
-		this.staleMips.clear();
+		this.staleColorMainMask = 0;
+		this.staleColorAltMask = 0;
+		this.staleShadowColorMask = 0;
+		this.translucentReadWriteMask = 0;
 		this.cachedPassSources = null;
 	}
 
@@ -5133,6 +5183,14 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 			return;
 		}
 		this.clearBgList(p.bgCache);
+		p.lastBg = null;
+		p.bgGen = -1;
+		p.bgCloseGen = -1;
+		if (p.uboCacheBuf != null) {
+			MemoryUtil.memFree(p.uboCacheBuf);
+			p.uboCacheBuf = null;
+			p.uboCacheAddr = 0L;
+		}
 		destroySafe(p.primaryPipeHandle);
 		destroySafe(p.afterPrepassPipeHandle);
 		for (PipelineVariant pv : p.variants.values()) {
@@ -5149,6 +5207,11 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 		p.bglHandle = 0;
 		p.vertModHandle = 0;
 		p.fragModHandle = 0;
+		p.vsGlsl = null;
+		p.fsGlsl = null;
+		p.vertWgsl = null;
+		p.fragWgsl = null;
+		p.metaJson = null;
 	}
 
 	private void invalidateAllBindGroups() {
@@ -5157,15 +5220,22 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 		for (int i = 0, n = this.passes.size(); i < n; i++) {
 			WgpuPass p = this.passes.get(i);
 			this.clearBgList(p.bgCache);
+			p.lastBg = null;
 			p.bgGen = -1;
+			p.bgCloseGen = -1;
 		}
-		for (WorldProgramGroup g : this.worldGroupsByProgram.values()) {
+		for (int i = 0, n = this.buildWorldGroups.size(); i < n; i++) {
+			WorldProgramGroup g = this.buildWorldGroups.get(i);
 			if (g.pass != null) {
 				this.clearBgList(g.pass.bgCache);
+				g.pass.lastBg = null;
 				g.pass.bgGen = -1;
+				g.pass.bgCloseGen = -1;
 				if (g.pass.depthOnly != null) {
 					this.clearBgList(g.pass.depthOnly.bgCache);
+					g.pass.depthOnly.lastBg = null;
 					g.pass.depthOnly.bgGen = -1;
+					g.pass.depthOnly.bgCloseGen = -1;
 				}
 			}
 		}
@@ -5187,11 +5257,10 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 	private void fail(final String why) {
 		this.worldFrame = false;
 		this.broken = true;
+		this.hookStateVersion++;
 		this.log.add(why);
 		System.out.println("[shaderpack-wgpu] " + why);
 	}
-
-	// ---- static utility helpers ----
 
 	private static int alignUp(final int value, final int alignment) {
 		int a = Math.max(4, alignment);

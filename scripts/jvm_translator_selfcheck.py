@@ -58,11 +58,6 @@ REGEX_PRECEDING_KEYWORDS = frozenset({
 })
 CONTROL_PAREN_KEYWORDS = frozenset({"if", "while", "for", "with"})
 
-
-# ---------------------------------------------------------------------------
-# 1. JS lexical / delimiter / HTML-safety validator
-# ---------------------------------------------------------------------------
-
 def check_js_syntax_and_safety(source: str, filename: str) -> dict:
     """Scan JS source for HTML-inline hazards and balanced strings/comments/delimiters."""
     issues = []
@@ -329,11 +324,6 @@ def check_js_syntax_and_safety(source: str, filename: str) -> dict:
         "issues": issues,
     }
 
-
-# ---------------------------------------------------------------------------
-# 2. Pure-Python Java 21 (major 65) binary .class assembler & Fabric JAR builder
-# ---------------------------------------------------------------------------
-
 class CodeBuilder:
     """Minimal JVMS bytecode assembler with label patching and exception table."""
 
@@ -451,7 +441,6 @@ class CodeBuilder:
         out.extend(struct.pack(">H", 0))
         return bytes(out)
 
-
 class JvmClassBuilder:
     """Emit a spec-compliant Java 21 (major 65) binary .class file."""
 
@@ -460,6 +449,8 @@ class JvmClassBuilder:
     ACC_STATIC = 0x0008
     ACC_FINAL = 0x0010
     ACC_SUPER = 0x0020
+    ACC_INTERFACE = 0x0200
+    ACC_ABSTRACT = 0x0400
     ACC_SYNTHETIC = 0x1000
 
     REF_invokeVirtual = 5
@@ -654,7 +645,6 @@ class JvmClassBuilder:
 
         return bytes(out)
 
-
 def verify_classfile_binary(data: bytes, expected_name: str) -> dict:
     """Independent JVMS binary classfile parser validating structural integrity."""
     pos = 0
@@ -754,7 +744,6 @@ def verify_classfile_binary(data: bytes, expected_name: str) -> dict:
         "class_attrs": cls_attrs,
         "bytes": len(data),
     }
-
 
 def build_synthetic_fabric_jar() -> tuple:
     """Build a real synthetic Java 21 Fabric mod JAR exercising every JVM + Fabric feature."""
@@ -1140,6 +1129,185 @@ def build_synthetic_fabric_jar() -> tuple:
     )
     classes[f"{inj_cls}.class"] = im.to_bytes()
 
+    # 5. Duck interface + @Mixin(FoodData) with concrete duck method
+    duck_iface = "com/example/selfcheck/FoodDuck"
+    di = JvmClassBuilder(duck_iface, access_flags=JvmClassBuilder.ACC_PUBLIC | JvmClassBuilder.ACC_INTERFACE | JvmClassBuilder.ACC_ABSTRACT)
+    di.add_method(di.ACC_PUBLIC | di.ACC_ABSTRACT, "getDuckTag", "()I", None)
+    classes[f"{duck_iface}.class"] = di.to_bytes()
+
+    duck_mixin = "com/example/selfcheck/mixin/FoodDuckMixin"
+    dm = JvmClassBuilder(duck_mixin, interfaces=[duck_iface])
+    dm.add_class_annotation(
+        "Lorg/spongepowered/asm/mixin/Mixin;",
+        [("value", ("[", [("c", "Lnet/minecraft/world/food/FoodData;")]))],
+    )
+    dm.add_default_init()
+    dm_c = CodeBuilder(dm)
+    dm_c.emit(0x10, 77)  # bipush 77
+    dm_c.emit(0xAC)      # ireturn
+    dm.add_method(dm.ACC_PUBLIC, "getDuckTag", "()I", dm_c, max_stack=2, max_locals=1)
+    classes[f"{duck_mixin}.class"] = dm.to_bytes()
+
+    # 6. Boolean @Accessor on KeyMapping (wrapJvmBoolFn regression) + static @Invoker on DebugScreenEntries
+    acc_mixin = "com/example/selfcheck/mixin/KeyBoolAccessorMixin"
+    am = JvmClassBuilder(acc_mixin, access_flags=JvmClassBuilder.ACC_PUBLIC | JvmClassBuilder.ACC_INTERFACE | JvmClassBuilder.ACC_ABSTRACT)
+    am.add_class_annotation(
+        "Lorg/spongepowered/asm/mixin/Mixin;",
+        [("value", ("[", [("c", "Lnet/minecraft/client/KeyMapping;")]))],
+    )
+    am.add_method(
+        am.ACC_PUBLIC | am.ACC_ABSTRACT,
+        "getSelfCheckDown",
+        "()Z",
+        None,
+        annotations=[("Lorg/spongepowered/asm/mixin/gen/Accessor;", [("value", ("s", "_down"))])],
+    )
+    classes[f"{acc_mixin}.class"] = am.to_bytes()
+
+    inv_mixin = "com/example/selfcheck/mixin/DebugEntriesInvokerMixin"
+    ivm = JvmClassBuilder(inv_mixin, access_flags=JvmClassBuilder.ACC_PUBLIC | JvmClassBuilder.ACC_INTERFACE | JvmClassBuilder.ACC_ABSTRACT)
+    ivm.add_class_annotation(
+        "Lorg/spongepowered/asm/mixin/Mixin;",
+        [("value", ("[", [("c", "Lnet/minecraft/client/gui/components/debug/DebugScreenEntries;")]))],
+    )
+    ivm_c = CodeBuilder(ivm)
+    ivm_c.new_obj("java/lang/AssertionError")
+    ivm_c.emit(0x59)
+    ivm_c.invokespecial("java/lang/AssertionError", "<init>", "()V")
+    ivm_c.emit(0xBF)
+    ivm.add_method(
+        ivm.ACC_PUBLIC | ivm.ACC_STATIC,
+        "invokeRegister",
+        "(Lnet/minecraft/resources/Identifier;Lnet/minecraft/client/gui/components/debug/DebugScreenEntry;)Lnet/minecraft/resources/Identifier;",
+        ivm_c,
+        max_stack=4,
+        max_locals=2,
+        annotations=[("Lorg/spongepowered/asm/mixin/gen/Invoker;", [("value", ("s", "register"))])],
+    )
+    classes[f"{inv_mixin}.class"] = ivm.to_bytes()
+
+    # 7. @Mixin(LightmapRenderStateExtractor) @ModifyReturnValue(method="extract") -> gammaModifier (+1.0f)
+    lm_mixin = "com/example/selfcheck/mixin/Lightmap263Mixin"
+    lmm = JvmClassBuilder(lm_mixin)
+    lmm.add_class_annotation(
+        "Lorg/spongepowered/asm/mixin/Mixin;",
+        [("value", ("[", [("c", "Lnet/minecraft/client/renderer/state/LightmapRenderStateExtractor;")]))],
+    )
+    lmm.add_default_init()
+    lm_c = CodeBuilder(lmm)
+    lm_c.emit(0x23)  # fload_1 (original)
+    lm_c.ldc(lmm.cp_float(1.0))
+    lm_c.emit(0x62)  # fadd
+    lm_c.emit(0xAE)  # freturn
+    lmm.add_method(
+        lmm.ACC_PUBLIC, "boostGamma", "(F)F", lm_c, max_stack=4, max_locals=3,
+        annotations=[(
+            "Lcom/llamalad7/mixinextras/injector/ModifyReturnValue;",
+            [
+                ("method", ("[", [("s", "extract")])),
+                ("at", ("[", [("@", ("Lorg/spongepowered/asm/mixin/injection/At;", [("value", ("s", "RETURN"))]))])),
+            ],
+        )],
+    )
+    classes[f"{lm_mixin}.class"] = lmm.to_bytes()
+
+    # 8. @Mixin(DebugScreenOverlay) @Inject(method="extractRenderState") -> debugHudRender + GuiGraphicsExtractor.text
+    dbg_mixin = "com/example/selfcheck/mixin/DebugHud263Mixin"
+    dbm = JvmClassBuilder(dbg_mixin)
+    dbm.add_class_annotation(
+        "Lorg/spongepowered/asm/mixin/Mixin;",
+        [("value", ("[", [("c", "Lnet/minecraft/client/gui/components/DebugScreenOverlay;")]))],
+    )
+    dbm.add_field(dbm.ACC_PUBLIC | dbm.ACC_STATIC, "debugHits", "I")
+    dbm.add_default_init()
+    dbg_c = CodeBuilder(dbm)
+    dbg_c.getstatic(dbg_mixin, "debugHits", "I")
+    dbg_c.emit(0x04, 0x60)
+    dbg_c.putstatic(dbg_mixin, "debugHits", "I")
+    dbg_c.emit(0x2B)
+    dbg_c.branch(0xC6, "dbg_done")
+    dbg_c.emit(0x2B)
+    dbg_c.emit(0x01)
+    dbg_c.ldc(dbm.cp_string("F3-26.3"))
+    dbg_c.emit(0x10, 4)
+    dbg_c.emit(0x10, 18)
+    dbg_c.ldc(dbm.cp_int(0xFFFFFF))
+    dbg_c.invokevirtual(
+        "net/minecraft/client/gui/GuiGraphicsExtractor",
+        "text",
+        "(Lnet/minecraft/client/gui/Font;Ljava/lang/String;III)V",
+    )
+    dbg_c.label("dbg_done")
+    dbg_c.emit(0xB1)
+    dbm.add_method(
+        dbm.ACC_PUBLIC,
+        "onExtractDebug",
+        "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;Lorg/spongepowered/asm/mixin/injection/callback/CallbackInfo;)V",
+        dbg_c, max_stack=8, max_locals=4,
+        annotations=[(
+            "Lorg/spongepowered/asm/mixin/injection/Inject;",
+            [
+                ("method", ("[", [("s", "extractRenderState")])),
+                ("at", ("[", [("@", ("Lorg/spongepowered/asm/mixin/injection/At;", [("value", ("s", "TAIL"))]))])),
+            ],
+        )],
+    )
+    classes[f"{dbg_mixin}.class"] = dbm.to_bytes()
+
+    # 9. @Mixin(Minecraft) @Inject(method="disconnect*") -> worldLeave (wildcard target)
+    disc_mixin = "com/example/selfcheck/mixin/DisconnectWildcardMixin"
+    dcm = JvmClassBuilder(disc_mixin)
+    dcm.add_class_annotation(
+        "Lorg/spongepowered/asm/mixin/Mixin;",
+        [("value", ("[", [("c", "Lnet/minecraft/client/Minecraft;")]))],
+    )
+    dcm.add_field(dcm.ACC_PUBLIC | dcm.ACC_STATIC, "disconnectHits", "I")
+    dcm.add_default_init()
+    dc_c = CodeBuilder(dcm)
+    dc_c.getstatic(disc_mixin, "disconnectHits", "I")
+    dc_c.emit(0x04, 0x60)
+    dc_c.putstatic(disc_mixin, "disconnectHits", "I")
+    dc_c.emit(0xB1)
+    dcm.add_method(
+        dcm.ACC_PUBLIC, "onDisconnect", "(Lorg/spongepowered/asm/mixin/injection/callback/CallbackInfo;)V",
+        dc_c, max_stack=4, max_locals=3,
+        annotations=[(
+            "Lorg/spongepowered/asm/mixin/injection/Inject;",
+            [
+                ("method", ("[", [("s", "disconnect*")])),
+                ("at", ("[", [("@", ("Lorg/spongepowered/asm/mixin/injection/At;", [("value", ("s", "HEAD"))]))])),
+            ],
+        )],
+    )
+    classes[f"{disc_mixin}.class"] = dcm.to_bytes()
+
+    # 10. @Mixin(Options) @Inject(method="save") -> optionsSave
+    opt_mixin = "com/example/selfcheck/mixin/OptionsSaveMixin"
+    om = JvmClassBuilder(opt_mixin)
+    om.add_class_annotation(
+        "Lorg/spongepowered/asm/mixin/Mixin;",
+        [("value", ("[", [("c", "Lnet/minecraft/client/Options;")]))],
+    )
+    om.add_field(om.ACC_PUBLIC | om.ACC_STATIC, "saveHits", "I")
+    om.add_default_init()
+    om_c = CodeBuilder(om)
+    om_c.getstatic(opt_mixin, "saveHits", "I")
+    om_c.emit(0x04, 0x60)
+    om_c.putstatic(opt_mixin, "saveHits", "I")
+    om_c.emit(0xB1)
+    om.add_method(
+        om.ACC_PUBLIC, "onSaveOptions", "(Lorg/spongepowered/asm/mixin/injection/callback/CallbackInfo;)V",
+        om_c, max_stack=4, max_locals=3,
+        annotations=[(
+            "Lorg/spongepowered/asm/mixin/injection/Inject;",
+            [
+                ("method", ("[", [("s", "save")])),
+                ("at", ("[", [("@", ("Lorg/spongepowered/asm/mixin/injection/At;", [("value", ("s", "TAIL"))]))])),
+            ],
+        )],
+    )
+    classes[f"{opt_mixin}.class"] = om.to_bytes()
+
     parsed = []
     for path, raw in classes.items():
         parsed.append(verify_classfile_binary(raw, path[:-6]))
@@ -1160,7 +1328,17 @@ def build_synthetic_fabric_jar() -> tuple:
         "required": True,
         "package": "com.example.selfcheck.mixin",
         "compatibilityLevel": "JAVA_21",
-        "client": ["FovModifierMixin", "MinecraftTickInjectMixin"],
+        "client": [
+            "FovModifierMixin",
+            "MinecraftTickInjectMixin",
+            "FoodDuckMixin",
+            "KeyBoolAccessorMixin",
+            "DebugEntriesInvokerMixin",
+            "Lightmap263Mixin",
+            "DebugHud263Mixin",
+            "DisconnectWildcardMixin",
+            "OptionsSaveMixin",
+        ],
         "injectors": {"defaultRequire": 1},
     }
 
@@ -1168,14 +1346,10 @@ def build_synthetic_fabric_jar() -> tuple:
     with zipfile.ZipFile(jar_buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         zf.writestr("fabric.mod.json", json.dumps(fabric_mod_json, indent=2))
         zf.writestr("selfcheck.mixins.json", json.dumps(mixins_json, indent=2))
+        zf.writestr("assets/selfcheck_mod/lang/en_us.json", '{"selfcheck.title":"SelfCheck"}')
         for path, raw in classes.items():
             zf.writestr(path, raw)
     return jar_buf.getvalue(), parsed
-
-
-# ---------------------------------------------------------------------------
-# 3. Wiring, packaging, CSS/Java checks & make_offline dry-run
-# ---------------------------------------------------------------------------
 
 def check_wiring_and_packaging() -> list:
     report = []
@@ -1218,7 +1392,7 @@ def check_wiring_and_packaging() -> list:
     }
     for ref in re.findall(r'(?:src|href)="([^":?#]+)"', idx_text):
         assert ref in staged_names, f"index.html references '{ref}' which stage_site.py does not stage"
-    for needle in ('id="credit"', "__minecraftInstallWebStore"):
+    for needle in ('id="boot"', "__minecraftInstallWebStore"):
         assert needle in idx_text, f"stage_site.py needle missing from index.html: {needle}"
     report.append("stage_site.py PAGE_FILES + all index.html src/href references verified")
 
@@ -1238,7 +1412,6 @@ def check_wiring_and_packaging() -> list:
     )
 
     return report
-
 
 def check_css_and_java_mod_sources() -> list:
     report = []
@@ -1260,6 +1433,16 @@ def check_css_and_java_mod_sources() -> list:
     if "Camera.webFovModifier" in wm_src:
         cam_patch = (REPO / "patches" / "port263" / "net" / "minecraft" / "client" / "Camera.json").read_text(encoding="utf-8")
         assert "webFovModifier" in cam_patch, "WebMods.java references Camera.webFovModifier without Camera.json patch"
+    for patch_rel, hooks in (
+        ("net/minecraft/client/Minecraft.json", ("webClientTickHook",)),
+        ("net/minecraft/client/MouseHandler.json", ("webMouseButtonHook", "webMouseScrollHook", "webTurnSensitivityHook")),
+        ("net/minecraft/client/Options.json", ("webOptionsSaveHook",)),
+        ("net/minecraft/client/multiplayer/ClientPacketListener.json", ("webChatSendHook", "webChatReceiveHook")),
+        ("net/minecraft/client/gui/GuiGraphicsExtractor.json", ("webTooltipHook",)),
+    ):
+        p_txt = (REPO / "patches" / "port263" / patch_rel).read_text(encoding="utf-8")
+        for hk in hooks:
+            assert hk in wm_src and hk in p_txt, f"Missing {hk} in WebMods.java or patches/port263/{patch_rel}"
     assert "WebLifecycleMsg.safePackName" not in wm_src, "WebMods.java must not call package-private WebLifecycleMsg.safePackName"
     assert not re.search(r"</script", wm_src, re.I), "WebMods.java contains forbidden '</script'"
     assert "<!--" not in wm_src, "WebMods.java contains forbidden '<!--'"
@@ -1314,7 +1497,6 @@ def check_css_and_java_mod_sources() -> list:
         f"Java mod sources verified (ModJarInspector, WebMods with {len(jsbody_blocks)} ES5 @JSBody blocks, ModsScreen)"
     )
     return report
-
 
 def check_js_files_and_offline_dry_run(skip_sync_check: bool = False) -> list:
     report = []
@@ -1409,13 +1591,8 @@ def check_js_files_and_offline_dry_run(skip_sync_check: bool = False) -> list:
     report.append("make_offline.py dry-run passed across all 4 formats (html/b122, xhtml/xml/svg/xutf + packed scripts + expat XML check)")
     return report
 
-
-# ---------------------------------------------------------------------------
-# 4. Native Linux JS engine discovery & live end-to-end execution
-# ---------------------------------------------------------------------------
-
 def is_native_linux_binary(path: str) -> bool:
-    """Strictly reject Windows /mnt/* paths and .exe binaries (WSL interop hangs)."""
+    """Strictly reject Windows /mnt/* paths and .exe binaries on Linux/WSL."""
     if not path:
         return False
     low = path.lower()
@@ -1433,9 +1610,8 @@ def is_native_linux_binary(path: str) -> bool:
     except OSError:
         return False
 
-
 def find_native_js_engine():
-    """Return (kind, path) for an available native Linux JS runtime, or None."""
+    """Return (kind, path) for an available native JS runtime on the current OS, or None."""
     candidates = [
         ("node", "node"),
         ("node", "nodejs"),
@@ -1446,6 +1622,12 @@ def find_native_js_engine():
         ("gjs", "gjs"),
         ("jsc", "jsc"),
     ]
+    if sys.platform == "win32":
+        for kind, name in candidates:
+            found = shutil.which(name)
+            if found and os.path.isfile(found):
+                return (kind, found)
+        return None
     linux_path = os.pathsep.join(
         p for p in os.environ.get("PATH", "").split(os.pathsep)
         if p and not p.startswith("/mnt/")
@@ -1458,7 +1640,6 @@ def find_native_js_engine():
         if is_native_linux_binary(extra):
             return ("qjs", extra)
     return None
-
 
 def build_live_js_harness(translator_path: Path, bridge_path: Path, jar_bytes: bytes, engine_kind: str) -> str:
     """Build a self-contained JS test harness runnable under qjs, node, bun, deno, d8, etc."""
@@ -1658,7 +1839,7 @@ def build_live_js_harness(translator_path: Path, bridge_path: Path, jar_bytes: b
 
   var report = T.loadJar("selfcheck_mod.jar", jarBytes);
   check("deflate_jar_load",
-    !!(report && report.ok && report.classesLoaded === 4 && report.entrypointsRun.length === 1 && report.errors.length === 0),
+    !!(report && report.ok && report.classesLoaded === 12 && report.entrypointsRun.length === 1 && report.errors.length === 0),
     "classes=" + (report && report.classesLoaded) + " eps=" + JSON.stringify(report && report.entrypointsRun) + " errs=" + JSON.stringify(report && report.errors));
 
   var rt = T.getSharedRuntime();
@@ -1762,9 +1943,205 @@ def build_live_js_harness(translator_path: Path, bridge_path: Path, jar_bytes: b
     injHits >= 1,
     "injectHits=" + injHits);
 
-  // Check unloadMod
+  // Regression: Object.clone() preserves JS arrays (Enum.values() / switch(enum))
+  var srcArr = ["A", "B", "C"];
+  srcArr.__cls = "[Ljava/lang/String;";
+  srcArr.__elemType = "java/lang/String";
+  var clonedArr = rt.invokeVirtual(srcArr, "clone", "()Ljava/lang/Object;", []);
+  check("array_clone_preserves_length_and_cls",
+    Array.isArray(clonedArr) && clonedArr.length === 3 && clonedArr[1] === "B" && clonedArr.__cls === "[Ljava/lang/String;" && clonedArr !== srcArr,
+    "len=" + (clonedArr && clonedArr.length) + " cls=" + (clonedArr && clonedArr.__cls));
+
+  // Regression: List.toArray(T[]) preserves runtime component type
+  var lst = rt.newInstance("java/util/ArrayList");
+  rt.invokeVirtual(lst, "add", "(Ljava/lang/Object;)Z", ["x"]);
+  rt.invokeVirtual(lst, "add", "(Ljava/lang/Object;)Z", ["y"]);
+  var tmplArr = rt._newObjectArray("java/lang/String", 0);
+  var outArr = rt.invokeInterface(lst, "java/util/List", "toArray", "([Ljava/lang/Object;)[Ljava/lang/Object;", [tmplArr]);
+  check("list_toArray_preserves_component_type",
+    Array.isArray(outArr) && outArr.length === 2 && outArr.__cls === "[Ljava/lang/String;" && outArr[0] === "x",
+    "cls=" + (outArr && outArr.__cls) + " len=" + (outArr && outArr.length));
+
+  // Regression: java.util.regex.Pattern / Matcher / asPredicate + ConcurrentHashMap.newKeySet + PriorityQueue + Stream.iterator
+  var pat = rt.invokeStatic("java/util/regex/Pattern", "compile", "(Ljava/lang/String;)Ljava/util/regex/Pattern;", ["^[a-z]+_[0-9]+$"]);
+  var pred = rt.invokeVirtual(pat, "asPredicate", "()Ljava/util/function/Predicate;", []);
+  var pMatch = rt.invokeInterface(pred, "java/util/function/Predicate", "test", "(Ljava/lang/Object;)Z", ["abc_42"]);
+  var pMiss = rt.invokeInterface(pred, "java/util/function/Predicate", "test", "(Ljava/lang/Object;)Z", ["NOPE"]);
+  check("regex_pattern_asPredicate", !!pMatch && !pMiss, "match=" + pMatch + " miss=" + pMiss);
+
+  var keySet = rt.invokeStatic("java/util/concurrent/ConcurrentHashMap", "newKeySet", "()Ljava/util/concurrent/ConcurrentHashMap$KeySetView;", []);
+  rt.invokeInterface(keySet, "java/util/Set", "add", "(Ljava/lang/Object;)Z", ["k1"]);
+  var pq = rt.newInstance("java/util/PriorityQueue");
+  rt.invokeVirtual(pq, "add", "(Ljava/lang/Object;)Z", [3]);
+  rt.invokeVirtual(pq, "add", "(Ljava/lang/Object;)Z", [1]);
+  var pqPoll = rt.invokeVirtual(pq, "poll", "()Ljava/lang/Object;", []);
+  var stObj = rt.invokeInterface(lst, "java/util/List", "stream", "()Ljava/util/stream/Stream;", []);
+  var stIter = rt.invokeInterface(stObj, "java/util/stream/Stream", "iterator", "()Ljava/util/Iterator;", []);
+  var stFirst = rt.invokeInterface(stIter, "java/util/Iterator", "next", "()Ljava/lang/Object;", []);
+  check("stdlib_keyset_pq_stream_iterator",
+    rt.invokeInterface(keySet, "java/util/Set", "contains", "(Ljava/lang/Object;)Z", ["k1"]) && pqPoll === 1 && stFirst === "x",
+    "pqPoll=" + pqPoll + " stFirst=" + stFirst);
+
+  // Regression: Guava Sets + DFU Pair + Codec/RecordBuilder + PackType + Minecraft.gameDirectory + BooleanUtils
+  var gSet = rt.invokeStatic("com/google/common/collect/Sets", "newHashSet", "(Ljava/lang/Iterable;)Ljava/util/HashSet;", [lst]);
+  var pair = rt.invokeStatic("com/mojang/datafixers/util/Pair", "of", "(Ljava/lang/Object;Ljava/lang/Object;)Lcom/mojang/datafixers/util/Pair;", ["left", "right"]);
+  var idCodec = rt.getStatic("net/minecraft/resources/Identifier", "CODEC", "Lcom/mojang/serialization/Codec;");
+  var jsonOps = rt.getStatic("com/mojang/serialization/JsonOps", "INSTANCE", "Lcom/mojang/serialization/JsonOps;");
+  var rb = rt.invokeInterface(jsonOps, "com/mojang/serialization/DynamicOps", "mapBuilder", "()Lcom/mojang/serialization/RecordBuilder;", []);
+  var built = rt.invokeInterface(rb, "com/mojang/serialization/RecordBuilder", "build", "(Ljava/lang/Object;)Lcom/mojang/serialization/DataResult;", [null]);
+  var builtOpt = rt.invokeInterface(built, "com/mojang/serialization/DataResult", "result", "()Ljava/util/Optional;", []);
+  var mcInst = rt.invokeStatic("net/minecraft/client/Minecraft", "getInstance", "()Lnet/minecraft/client/Minecraft;", []);
+  var mcDir = rt.getField(mcInst, "net/minecraft/client/Minecraft", "gameDirectory", "Ljava/io/File;");
+  var packRes = rt.getStatic("net/minecraft/server/packs/PackType", "CLIENT_RESOURCES", "Lnet/minecraft/server/packs/PackType;");
+  var boolNullFalse = rt.invokeStatic("org/apache/commons/lang3/BooleanUtils", "isTrue", "(Ljava/lang/Boolean;)Z", [null]);
+  check("guava_dfu_mc263_stdlib",
+    rt.invokeInterface(gSet, "java/util/Set", "size", "()I", []) === 2 &&
+    rt.invokeVirtual(pair, "getFirst", "()Ljava/lang/Object;", []) === "left" &&
+    !!idCodec && !!rt.invokeVirtual(builtOpt, "isPresent", "()Z", []) &&
+    !!mcDir && !!packRes && !boolNullFalse,
+    "ok");
+
+  // Regression: 26.3 Fabric API (KeyMappingHelper, ClientCommands, PayloadTypeRegistry, auto-synthesized Event fields)
+  var ptrS2C = rt.invokeStatic("net/fabricmc/fabric/api/networking/v1/PayloadTypeRegistry", "clientboundPlay", "()Lnet/fabricmc/fabric/api/networking/v1/PayloadTypeRegistry;", []);
+  var commonTagsEv = rt.getStatic("net/fabricmc/fabric/api/event/lifecycle/v1/CommonLifecycleEvents", "TAGS_LOADED", "Lnet/fabricmc/fabric/api/event/Event;");
+  var synthEv = rt.getStatic("net/fabricmc/fabric/api/event/player/BlockEvents", "USE_ITEM_ON", "Lnet/fabricmc/fabric/api/event/Event;");
+  check("fabric_263_api_and_synth_events",
+    !!ptrS2C && !!commonTagsEv && !!synthEv,
+    "ptr=" + !!ptrS2C + " tags=" + !!commonTagsEv + " synth=" + !!synthEv);
+
+  // Regression: Boolean @Accessor (wrapJvmBoolFn), static @Invoker, and @Mixin duck-interface concrete method forwarding
+  var downVal = rt.invokeInterface(zk, "com/example/selfcheck/mixin/KeyBoolAccessorMixin", "getSelfCheckDown", "()Z", []);
+  var testId = rt.invokeStatic("net/minecraft/resources/Identifier", "fromNamespaceAndPath", "(Ljava/lang/String;Ljava/lang/String;)Lnet/minecraft/resources/Identifier;", ["selfcheck", "debug_line"]);
+  var invRes = rt.invokeStatic("com/example/selfcheck/mixin/DebugEntriesInvokerMixin", "invokeRegister",
+    "(Lnet/minecraft/resources/Identifier;Lnet/minecraft/client/gui/components/debug/DebugScreenEntry;)Lnet/minecraft/resources/Identifier;", [testId, null]);
+  var playerObj = rt.getField(mcInst, "net/minecraft/client/Minecraft", "player", "Lnet/minecraft/client/player/LocalPlayer;");
+  var foodObj = rt.invokeVirtual(playerObj, "getFoodData", "()Lnet/minecraft/world/food/FoodData;", []);
+  var duckCastOk = rt.isInstanceOf(foodObj, "com/example/selfcheck/FoodDuck");
+  var duckTag = rt.invokeInterface(foodObj, "com/example/selfcheck/FoodDuck", "getDuckTag", "()I", []);
+  check("mixin_bool_accessor_static_invoker_duck_iface",
+    downVal === 1 && invRes === testId && !!duckCastOk && duckTag === 77,
+    "down=" + downVal + " invOk=" + (invRes === testId) + " duck=" + duckCastOk + " tag=" + duckTag);
+
+  // Regression: MC 26.3 LightmapRenderStateExtractor.extract -> gammaModifier (+1.0f) & Camera.calculateFov target
+  var gammaCtx = {{ value: 0.5, returnValue: undefined, cancelled: false }};
+  T.dispatchHook("gammaModifier", gammaCtx);
+  var gammaOut = typeof gammaCtx.returnValue === "number" ? gammaCtx.returnValue : gammaCtx.value;
+  var camRes = B.attachMixins(rt, {{ id: "__cam263_test__", hooks: [], mixinsAttached: 0, mixinsUnsupported: 0 }}, [
+    {{ package: "com.example.cam263", client: ["CamFovMixin"] }}
+  ], new Map([["com/example/cam263/CamFovMixin", {{
+    thisClass: "com/example/cam263/CamFovMixin",
+    annotations: [{{ type: "Lorg/spongepowered/asm/mixin/Mixin;", values: {{ value: ["Lnet/minecraft/client/Camera;"] }} }}],
+    methods: [{{
+      name: "onCalcFov", desc: "(F)F", accessFlags: 1,
+      annotations: [{{ type: "Lcom/llamalad7/mixinextras/injector/ModifyReturnValue;", values: {{ method: ["calculateFov"] }} }}]
+    }}]
+  }}]]));
+  rt.unregisterMod("__cam263_test__");
+  check("mc263_gamma_and_camera_calculateFov",
+    Math.abs(gammaOut - 1.5) < 0.01 && camRes && camRes.mixinsAttached === 1 && camRes.mixinsUnsupported === 0,
+    "gamma=" + gammaOut + " cam263=" + JSON.stringify(camRes));
+
+  // Regression: DebugScreenOverlay.extractRenderState -> debugHudRender (gated by state.debugOverlay) + GuiGraphicsExtractor.text/centeredText/outline
+  var dbgCls = "com/example/selfcheck/mixin/DebugHud263Mixin";
+  var dbgHitsOff = rt.getStatic(dbgCls, "debugHits") | 0;
+  mockState.debugOverlay = true;
+  mockState.frameSeq++;
+  B.renderHudOverlay({{ rt: rt, state: mockState, tickDelta: 0.5, guiWidth: 427, guiHeight: 240, guiScale: 2, inWorld: true }});
+  var dbgHitsOn = rt.getStatic(dbgCls, "debugHits") | 0;
+  var dbgTextDrawn = drawnTexts.some(function (d) {{ return d.text === "F3-26.3"; }});
+  mockState.debugOverlay = false;
+  var ggLive = rt.__bridgeCtx ? rt.__bridgeCtx.guiGraphicsSingleton : null;
+  if (ggLive) {{
+    rt.invokeVirtual(ggLive, "centeredText", "(Lnet/minecraft/client/gui/Font;Ljava/lang/String;III)V", [null, "CENTER-26.3", 100, 20, 0xFFFFFF]);
+    rt.invokeVirtual(ggLive, "outline", "(IIIII)V", [0, 0, 20, 10, 0xFFFFFFFF]);
+  }}
+  check("mc263_debug_hud_gating_and_guigraphicsextractor",
+    dbgHitsOff === 0 && dbgHitsOn >= 1 && dbgTextDrawn && !!ggLive,
+    "off=" + dbgHitsOff + " on=" + dbgHitsOn + " text=" + dbgTextDrawn);
+
+  // Regression: Minecraft.disconnect* wildcard -> worldLeave & Options.save -> optionsSave
+  T.dispatchHook("worldLeave", {{}});
+  T.dispatchHook("optionsSave", {{}});
+  var discHits = rt.getStatic("com/example/selfcheck/mixin/DisconnectWildcardMixin", "disconnectHits") | 0;
+  var saveHits = rt.getStatic("com/example/selfcheck/mixin/OptionsSaveMixin", "saveHits") | 0;
+  check("mc263_wildcard_disconnect_and_options_save",
+    discHits === 1 && saveHits === 1,
+    "disconnectHits=" + discHits + " saveHits=" + saveHits);
+
+  // Regression: ClientLifecycleEvents.CLIENT_STARTED drain + Bridge.dispatchChatSend/Receive/MouseButton/MouseScroll/MouseTurn/Tooltip
+  var startedCount = 0;
+  var clEv = rt.getStatic("net/fabricmc/fabric/api/client/event/lifecycle/v1/ClientLifecycleEvents", "CLIENT_STARTED", "Lnet/fabricmc/fabric/api/event/Event;");
+  rt.invokeInterface(clEv, "net/fabricmc/fabric/api/event/Event", "register", "(Ljava/lang/Object;)V", [function () {{ startedCount++; }}]);
+  B.drainClientStarted();
+  B.drainClientStarted();
+  var allowChatEv = rt.getStatic("net/fabricmc/fabric/api/client/message/v1/ClientSendMessageEvents", "ALLOW_CHAT", "Lnet/fabricmc/fabric/api/event/Event;");
+  rt.invokeInterface(allowChatEv, "net/fabricmc/fabric/api/event/Event", "register", "(Ljava/lang/Object;)V", [function (msg) {{ return String(msg) !== "blocked"; }}]);
+  var allowRcvEv = rt.getStatic("net/fabricmc/fabric/api/client/message/v1/ClientReceiveMessageEvents", "ALLOW_GAME", "Lnet/fabricmc/fabric/api/event/Event;");
+  rt.invokeInterface(allowRcvEv, "net/fabricmc/fabric/api/event/Event", "register", "(Ljava/lang/Object;)V", [function (comp) {{ return String(comp && comp._text != null ? comp._text : comp) !== "spam"; }}]);
+  var preAtkEv = rt.getStatic("net/fabricmc/fabric/api/event/client/player/ClientPreAttackCallback", "EVENT", "Lnet/fabricmc/fabric/api/event/Event;");
+  rt.invokeInterface(preAtkEv, "net/fabricmc/fabric/api/event/Event", "register", "(Ljava/lang/Object;)V", [function () {{ return true; }}]);
+  var tipEv = rt.getStatic("net/fabricmc/fabric/api/client/item/v1/ItemTooltipCallback", "EVENT", "Lnet/fabricmc/fabric/api/event/Event;");
+  rt.invokeInterface(tipEv, "net/fabricmc/fabric/api/event/Event", "register", "(Ljava/lang/Object;)V", [function (stack, ctx, type, list) {{
+    var lit = rt.invokeStatic("net/minecraft/network/chat/Component", "literal", "(Ljava/lang/String;)Lnet/minecraft/network/chat/MutableComponent;", ["Extra 26.3 line"]);
+    rt.invokeInterface(list, "java/util/List", "add", "(Ljava/lang/Object;)Z", [lit]);
+  }}]);
+  rt.registerHook("__disp_test__", "scroll", function (ev) {{ if (ev) ev.cancelled = true; }});
+  rt.registerHook("__disp_test__", "mouseTurn", function (ev) {{ if (ev) ev.returnValue = ev.value * 0.25; }});
+  var chatBlocked = B.dispatchChatSend("blocked") === true && B.dispatchChatSend("ok") === false;
+  var rcvBlocked = B.dispatchChatReceive("spam") === true && B.dispatchChatReceive("hi") === false;
+  var leftCancel = B.dispatchMouseButton(0, 1, 0) === true;
+  var scrollCancel = B.dispatchMouseScroll(0, 1) === true;
+  var turnScaled = Math.abs(B.dispatchMouseTurn(1.0) - 0.25) < 0.001;
+  var tipOut = B.dispatchTooltip("minecraft:diamond_sword", 1, ["Diamond Sword"], 10, 20);
+  var tipOk = Array.isArray(tipOut) && tipOut.length === 2 && tipOut[0] === "Diamond Sword" && tipOut[1] === "Extra 26.3 line";
+  rt.unregisterMod("__disp_test__");
+  check("mc263_client_started_and_bridge_dispatchers",
+    startedCount === 1 && chatBlocked && rcvBlocked && leftCancel && scrollCancel && turnScaled && tipOk,
+    "started=" + startedCount + " chat=" + chatBlocked + " rcv=" + rcvBlocked + " left=" + leftCancel + " scroll=" + scrollCancel + " turn=" + turnScaled + " tip=" + JSON.stringify(tipOut));
+
+  // Check unloadMod & full memory/state cleanup (classes, resources, hooks, keybindings)
+  var hadResBefore = !!rt._openResourceStream("assets/selfcheck_mod/lang/en_us.json");
+  var hadClsBefore = rt.definedClasses.has(modCls);
   var unloaded = T.unloadMod("selfcheck_mod") === true && T.listTranslatedMods().length === 0;
-  check("mod_unload", unloaded, "remaining=" + T.listTranslatedMods().length);
+  var resGone = !rt._openResourceStream("assets/selfcheck_mod/lang/en_us.json");
+  var cleanupOk = hadResBefore && hadClsBefore &&
+    resGone &&
+    !rt.definedClasses.has(modCls) &&
+    !rt.mods.has("selfcheck_mod") &&
+    !T.hasHook("fovModifier");
+  check("mod_unload_and_cleanup", unloaded && cleanupOk,
+    "remaining=" + T.listTranslatedMods().length + " resGone=" + resGone + " clsGone=" + !rt.definedClasses.has(modCls));
+
+  // Regression: lenient fabric.mod.json parsing (comments, trailing commas, raw newline in string)
+  var lenientJson = '{{\\n  // comment\\n  "schemaVersion": 1,\\n  "id": "lenient_test",\\n  "version": "1.0",\\n  "description": "line1\\nline2",\\n}}';
+  var lenientEnc = new TextEncoder().encode(lenientJson);
+  // Build minimal STORED ZIP containing fabric.mod.json
+  function makeStoredZip(nameStr, dataU8) {{
+    var nameU8 = new TextEncoder().encode(nameStr);
+    var lfh = new Uint8Array(30 + nameU8.length + dataU8.length);
+    var dv = new DataView(lfh.buffer);
+    dv.setUint32(0, 0x04034b50, true); dv.setUint16(4, 20, true);
+    dv.setUint32(18, dataU8.length, true); dv.setUint32(22, dataU8.length, true);
+    dv.setUint16(26, nameU8.length, true);
+    lfh.set(nameU8, 30); lfh.set(dataU8, 30 + nameU8.length);
+    var cdh = new Uint8Array(46 + nameU8.length);
+    var cdv = new DataView(cdh.buffer);
+    cdv.setUint32(0, 0x02014b50, true); cdv.setUint16(4, 20, true); cdv.setUint16(6, 20, true);
+    cdv.setUint32(20, dataU8.length, true); cdv.setUint32(24, dataU8.length, true);
+    cdv.setUint16(28, nameU8.length, true);
+    cdh.set(nameU8, 46);
+    var eocd = new Uint8Array(22);
+    var edv = new DataView(eocd.buffer);
+    edv.setUint32(0, 0x06054b50, true); edv.setUint16(8, 1, true); edv.setUint16(10, 1, true);
+    edv.setUint32(12, cdh.length, true); edv.setUint32(16, lfh.length, true);
+    var full = new Uint8Array(lfh.length + cdh.length + eocd.length);
+    full.set(lfh, 0); full.set(cdh, lfh.length); full.set(eocd, lfh.length + cdh.length);
+    return full;
+  }}
+  var lenientRep = T.loadJar("lenient.jar", makeStoredZip("fabric.mod.json", lenientEnc));
+  var lenientOk = !!(lenientRep && lenientRep.ok && lenientRep.id === "lenient_test" && (!lenientRep.errors || lenientRep.errors.length === 0));
+  T.unloadMod("lenient_test");
+  check("lenient_fabric_mod_json", lenientOk, "id=" + (lenientRep && lenientRep.id) + " errs=" + JSON.stringify(lenientRep && lenientRep.errors));
 
   var summary = {{ engine: {json.dumps(engine_kind)}, passed: passed.length, failed: failed.length, failures: failed }};
   if (failed.length === 0) {{
@@ -1778,11 +2155,9 @@ def build_live_js_harness(translator_path: Path, bridge_path: Path, jar_bytes: b
 }})();
 """
 
-
 def _i32(v: int) -> int:
     v &= 0xFFFFFFFF
     return v - 0x100000000 if v >= 0x80000000 else v
-
 
 def _expected_bench_hot_loop(n: int) -> int:
     acc = 1
@@ -1793,7 +2168,6 @@ def _expected_bench_hot_loop(n: int) -> int:
         s = (acc & 0xFFFFFFFF) >> 3
         acc = _i32(x + s)
     return acc
-
 
 def build_live_js_bench_harness(translator_path: Path, bridge_path: Path, jar_bytes: bytes, engine_kind: str) -> str:
     """Build Section 5: Live QuickJS Performance Benchmark running on the compiled Java 21 Fabric .jar."""
@@ -2150,7 +2524,6 @@ def build_live_js_bench_harness(translator_path: Path, bridge_path: Path, jar_by
 }})();
 """
 
-
 def run_live_js_benchmarks(jar_bytes: bytes) -> tuple:
     engine = find_native_js_engine()
     if engine is None:
@@ -2175,7 +2548,6 @@ def run_live_js_benchmarks(jar_bytes: bytes) -> tuple:
         except OSError:
             pass
 
-
 def run_live_js_tests(jar_bytes: bytes) -> tuple:
     engine = find_native_js_engine()
     if engine is None:
@@ -2199,7 +2571,6 @@ def run_live_js_tests(jar_bytes: bytes) -> tuple:
             os.unlink(harness_path)
         except OSError:
             pass
-
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -2278,7 +2649,6 @@ def main():
 
     print("JVM_TRANSLATOR_SELFCHECK_PASS")
     return 0
-
 
 if __name__ == "__main__":
     sys.exit(main())

@@ -14,17 +14,10 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/**
- * An OptiFine/Iris shader pack read from a zip: the files under its {@code shaders/} folder,
- * {@code shaders.properties}, the dimension folders and the program lookup.
- *
- * <p>Pure Java so the desktop harness can load real packs.
- */
 public final class ShaderPack {
 	public final String name;
-	/** Files under the shaders root, keyed by absolute path ("/composite.fsh"). */
 	private final Map<String, byte[]> files;
-	/** Case-insensitive fallback map (lowercased path -> canonical path) for Windows-authored packs. */
+	// Case-insensitive fallback map for Windows-authored packs.
 	private final Map<String, String> lowerPaths;
 	private final Map<String, String> textCache = new HashMap<>();
 
@@ -51,10 +44,6 @@ public final class ShaderPack {
 		return n;
 	}
 
-	/**
-	 * Null if the archive has no {@code shaders/} folder. The folder may sit at the top of the zip
-	 * or one folder down (a zip of the pack's own folder), like resource packs.
-	 */
 	public static ShaderPack fromZipEntries(final String name, final Map<String, byte[]> entries) {
 		String prefix = findRoot(entries.keySet());
 		if (prefix == null) {
@@ -73,7 +62,7 @@ public final class ShaderPack {
 		return new ShaderPack(name, files);
 	}
 
-	/** The entry prefix ending in "shaders/" that holds programs, or null. */
+	// Finds shaders/ at archive root or one folder deep.
 	public static String findRoot(final Iterable<String> names) {
 		String best = null;
 		for (String raw : names) {
@@ -141,12 +130,6 @@ public final class ShaderPack {
 		return this.files.keySet();
 	}
 
-	// ---- dimensions ----
-
-	/**
-	 * Folder holding the programs for a dimension ("" = the root): {@code dimension.properties}
-	 * first ({@code dimension.<folder> = <ids>}, {@code *} matches any), then the OptiFine names.
-	 */
 	public String dimensionFolder(final String dimensionId) {
 		String props = this.text("/dimension.properties");
 		if (props != null) {
@@ -189,7 +172,6 @@ public final class ShaderPack {
 		return false;
 	}
 
-	/** Absolute path of a program stage in a dimension folder, falling back to the root; null if absent. */
 	public String programFile(final String folder, final String program, final String extension) {
 		if (!folder.isEmpty()) {
 			String p = "/" + folder + "/" + program + extension;
@@ -197,13 +179,12 @@ public final class ShaderPack {
 			if (found != null) {
 				return found;
 			}
-			// a dimension folder that has programs of its own is complete; do not mix in the root's
+			// Dimension folders with their own programs are self-contained; do not fall back to root.
 			return null;
 		}
 		return this.canonicalPath("/" + program + extension);
 	}
 
-	/** Program names present in a folder, for listing (composite, composite1, final, ...). */
 	public List<String> programNames(final String folder) {
 		String prefix = (folder.isEmpty() ? "/" : "/" + folder + "/").toLowerCase(Locale.ROOT);
 		List<String> names = new ArrayList<>();
@@ -216,9 +197,6 @@ public final class ShaderPack {
 		return names;
 	}
 
-	// ---- properties ----
-
-	/** Ordered key/value pairs; later duplicates replace earlier ones but keep the first position. */
 	public static final class Properties {
 		final LinkedHashMap<String, String> map = new LinkedHashMap<>();
 
@@ -244,11 +222,6 @@ public final class ShaderPack {
 		}
 	}
 
-	/**
-	 * Java-properties-style parsing of already preprocessed text: handles odd-backslash line
-	 * continuations (stripping leading whitespace on continuation lines), flushes any trailing
-	 * logical line, and splits on the first unescaped {@code =} or {@code :}.
-	 */
 	public static Properties parseProperties(final String text) {
 		Properties p = new Properties();
 		if (text == null || text.isEmpty()) {
@@ -339,15 +312,11 @@ public final class ShaderPack {
 		return out.toString();
 	}
 
-	// ---- render target directives ----
-
 	public static final int MAX_COLOR_TARGETS = 16;
 	public static final int MAX_SHADOW_COLOR_TARGETS = 8;
 
-	/** Legacy names of colortex0..7. */
 	public static final String[] LEGACY_NAMES = {"gcolor", "gdepth", "gnormal", "composite", "gaux1", "gaux2", "gaux3", "gaux4"};
 
-	/** Index of a buffer name (colortex5, gaux2, ...) or -1. */
 	public static int colorTargetIndex(final String name) {
 		if (name == null) {
 			return -1;
@@ -368,7 +337,6 @@ public final class ShaderPack {
 		return -1;
 	}
 
-	/** Index of a shadowcolor name (shadowcolor0..7, shadowColor0..7, shadowcolor) or -1. */
 	public static int shadowColorTargetIndex(final String name) {
 		if (name == null) {
 			return -1;
@@ -388,7 +356,6 @@ public final class ShaderPack {
 		return -1;
 	}
 
-	/** Relative or fixed buffer size override from {@code size.buffer.<buf>}. */
 	public static final class BufferSize {
 		public final boolean relative;
 		public final float width;
@@ -401,7 +368,6 @@ public final class ShaderPack {
 		}
 	}
 
-	/** Pack-wide settings collected from the {@code const} lines of every program and {@code shaders.properties}. */
 	public static final class Directives {
 		public final String[] formats = new String[MAX_COLOR_TARGETS];
 		public final Boolean[] clear = new Boolean[MAX_COLOR_TARGETS];
@@ -424,7 +390,7 @@ public final class ShaderPack {
 		public Boolean particlesBeforeDeferred;
 		public Boolean separateHardwareSamplers;
 		public final Map<String, String> consts = new HashMap<>();
-		/** Directive keys set from active GLSL code (cannot be overwritten by block comments). */
+		// Active GLSL consts cannot be overwritten by block comments.
 		final Set<String> fromActiveCode = new HashSet<>();
 
 		public float constFloat(final String name, final float fallback) {
@@ -454,10 +420,7 @@ public final class ShaderPack {
 	private static final Pattern CONST_LINE = Pattern.compile(
 		"\\bconst\\s+(int|float|bool|vec4|vec3|vec2)\\s+(\\w+)\\s*=\\s*([^;]+);");
 
-	/**
-	 * Reads {@code const} directives from active code and {@code /* ... *\/} block comments (never
-	 * {@code //} line comments). Active code declarations always take precedence over commented ones.
-	 */
+	// Active code consts take precedence over /* ... */ block comments; // line comments are ignored.
 	public static void collectDirectives(final GlslPreprocessor.Result result, final Directives d) {
 		for (String comment : result.blockComments) {
 			if (comment.contains("const")) {
@@ -470,10 +433,6 @@ public final class ShaderPack {
 		}
 	}
 
-	/**
-	 * Per-program colortex mipmap bitmask (bit {@code 1 << idx}) from active {@code const} lines and
-	 * block comments in one stage, honoring active code declarations over block comments.
-	 */
 	public static int programMipmapMask(final GlslPreprocessor.Result result) {
 		int commentMask = 0;
 		for (String comment : result.blockComments) {
@@ -651,7 +610,6 @@ public final class ShaderPack {
 		try {
 			return (float) GlslPreprocessor.parseNumber(t);
 		} catch (RuntimeException ignored) {
-			// fall through to expression evaluator
 		}
 		try {
 			PackExpression parsed = PackExpression.parse(t);
@@ -676,7 +634,6 @@ public final class ShaderPack {
 				return r[0];
 			}
 		} catch (RuntimeException ignored) {
-			// not an arithmetic expression
 		}
 		return fallback;
 	}
@@ -690,7 +647,6 @@ public final class ShaderPack {
 		int open = trimmed.indexOf('(');
 		int close = trimmed.lastIndexOf(')');
 		if (open >= 0 && close > open) {
-			// evaluate as vec4(...) expression first so nested calls/math work
 			try {
 				PackExpression parsed = PackExpression.parse(trimmed);
 				PackExpression.Context ctx = new PackExpression.Context();
@@ -709,7 +665,6 @@ public final class ShaderPack {
 					return out;
 				}
 			} catch (RuntimeException ignored) {
-				// fallback to component split
 			}
 			List<String> parts = GlslTranslator.splitTopLevel(trimmed.substring(open + 1, close), ',');
 			for (int i = 0; i < 4; i++) {
@@ -718,7 +673,7 @@ public final class ShaderPack {
 			}
 			return out;
 		}
-		// space- or comma-separated numbers (used in shaders.properties colortexN.clearColor = r g b a)
+		// shaders.properties allows space- or comma-separated r g b [a]
 		String[] parts = trimmed.contains(",") ? trimmed.split(",") : trimmed.split("\\s+");
 		for (int i = 0; i < 4 && i < parts.length; i++) {
 			out[i] = evalConstFloat(parts[i].trim(), consts, 0.0F);
@@ -729,12 +684,7 @@ public final class ShaderPack {
 		return out;
 	}
 
-	/**
-	 * Draw buffer list from a fragment program's {@code /* ... *\/} block comments:
-	 * {@code RENDERTARGETS: 0,1,2} wins over {@code DRAWBUFFERS:012} (one character per buffer,
-	 * digits 0-9, A-F, or {@code N} for {@code -1} / {@code GL_NONE}). Within each directive type,
-	 * the last active block comment wins. Null if neither is present.
-	 */
+	// RENDERTARGETS wins over DRAWBUFFERS; within each, the last block comment wins ('N' = -1 / GL_NONE).
 	public static int[] drawBuffers(final GlslPreprocessor.Result result) {
 		int[] lastRenderTargets = null;
 		int[] lastDrawBuffers = null;

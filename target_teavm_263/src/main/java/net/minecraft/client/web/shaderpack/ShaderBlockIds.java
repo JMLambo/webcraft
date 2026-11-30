@@ -14,23 +14,17 @@ import net.minecraft.tags.TagKey;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.Property;
+import net.minecraft.world.level.material.FluidState;
 
 /**
- * Block ids and render layer overrides from a pack's {@code block.properties} ({@code mc_Entity.x})
- * and face normals ({@code gl_Normal}) for terrain, which 26.3's 28-byte BLOCK vertex format has
- * no room for.
- *
- * <p>While a pack's world program is active, the section mesher (SectionCompiler twin) sets
- * {@link #current} per block and the BufferBuilder twin ORs it, plus the face direction, into the
- * spare high byte of each lightmap coordinate (vanilla's are 0..240):
+ * Block ids ({@code mc_Entity.x}), render layer overrides, and face normals ({@code gl_Normal})
+ * packed into the spare high bytes of terrain lightmap coordinates (vanilla uses 0..240):
  * <pre>
  *   UV2.x bits 8..10  face + 1: 1 down, 2 up, 3 north, 4 south, 5 west, 6 east, 0 unknown (untagged)
  *   UV2.x bits 11..15 table index, low 5 bits
  *   UV2.y bits 8..15  table index, high 8 bits      (index 0 = no id, mc_Entity.x = -1)
  * </pre>
- * The world program's vertex shader decodes them (GlslTranslator) and reads the pack's id from
- * {@link #table} (a texture). Sections are rebuilt when this switches on or off, since vanilla's
- * terrain shader must never see the extra bits.
+ * Decoded in terrain vertex shaders via {@link #table}; sections rebuild when {@link #active} toggles.
  */
 public final class ShaderBlockIds {
 	public static final int LAYER_DEFAULT = 0;
@@ -39,17 +33,11 @@ public final class ShaderBlockIds {
 	public static final int LAYER_CUTOUT_MIPPED = 3;
 	public static final int LAYER_TRANSLUCENT = 4;
 
-	/** Tags are written into new section meshes. */
 	public static volatile boolean active;
-	/** True inside SectionCompiler.compile while {@link #active}. */
 	public static boolean compiling;
-	/** Light bits of the block being meshed (its table index). */
 	public static int current;
-	/** Table index per block state id (Block.getId); 0 = not listed. */
 	private static int[] byState = new int[0];
-	/** Optional render layer override per block state id (LAYER_DEFAULT..LAYER_TRANSLUCENT). */
 	private static byte[] layerByState = new byte[0];
-	/** Pack id per table index (index 0 unused). */
 	public static float[] table = new float[] {-1.0F};
 	public static int mapped;
 	public static int layerOverrides;
@@ -63,13 +51,11 @@ public final class ShaderBlockIds {
 		return (idx & 31) << 11 | (idx >> 5 & 255) << 24;
 	}
 
-	/** Render layer override from {@code layer.<solid|cutout|cutout_mipped|translucent>}, or {@link #LAYER_DEFAULT}. */
 	public static int layerFor(final BlockState state) {
 		int id = Block.getId(state);
 		return id >= 0 && id < layerByState.length ? layerByState[id] : LAYER_DEFAULT;
 	}
 
-	/** Face direction bits from a quad normal (dominant axis). */
 	public static int normalBits(final float nx, final float ny, final float nz) {
 		float ax = Math.abs(nx);
 		float ay = Math.abs(ny);
@@ -87,15 +73,6 @@ public final class ShaderBlockIds {
 		return face + 1 << 8;
 	}
 
-	/**
-	 * Builds the state table and render layer overrides from {@code block.properties} entries
-	 * ({@code block.<id> = <entries>} including negative IDs, and
-	 * {@code layer.<solid|cutout|cutout_mipped|translucent> = <entries>}).
-	 *
-	 * <p>Supports {@code [namespace:]name[:property=v1,v2...]} and block tags
-	 * ({@code #minecraft:leaves}, {@code %minecraft:leaves}, {@code #leaves}, with optional
-	 * property filters). The first matching entry wins.
-	 */
 	public static void build(final Map<String, String> properties, final List<String> log) {
 		Map<String, List<String[]>> byName = new HashMap<>();
 		Map<String, List<String[]>> layersByName = new HashMap<>();
@@ -252,15 +229,14 @@ public final class ShaderBlockIds {
 
 	private static void addRule(final Map<String, List<String[]>> target, final String blockName,
 		final String payload, final String[] parts, final int first) {
-		String[] rule = new String[parts.length - first + 2];
+		String[] rule = new String[parts.length - first + 1];
 		rule[0] = payload;
-		rule[1] = blockName;
-		System.arraycopy(parts, first, rule, 2, parts.length - first);
+		System.arraycopy(parts, first, rule, 1, parts.length - first);
 		target.computeIfAbsent(blockName, k -> new ArrayList<>()).add(rule);
 	}
 
 	private static boolean matches(final BlockState state, final String[] rule) {
-		for (int i = 2; i < rule.length; i++) {
+		for (int i = 1; i < rule.length; i++) {
 			int eq = rule[i].indexOf('=');
 			if (eq <= 0) {
 				continue;
@@ -300,12 +276,7 @@ public final class ShaderBlockIds {
 		return p.getName(state.getValue(p));
 	}
 
-	/**
-	 * The tag tables as the mesh worker reads them (a kind-4 blob, little-endian ints): 4, on,
-	 * state count, 0, then {@link #bitsFor} of every block state by id, then the same for each
-	 * state's fluid (fluid quads are tagged with the fluid's own block, as SectionCompiler does).
-	 * With {@code on} false it is the 16-byte header that turns tagging off.
-	 */
+	// Mesh-worker kind-4 little-endian int blob: [4, on, n, 0, blockBits[0..n), fluidBits[0..n)].
 	public static byte[] workerBlob(final boolean on) {
 		int n = on ? Block.BLOCK_STATE_REGISTRY.size() : 0;
 		int[] ints = new int[4 + n * 2];
@@ -319,7 +290,7 @@ public final class ShaderBlockIds {
 					continue;
 				}
 				ints[4 + id] = bitsFor(state);
-				net.minecraft.world.level.material.FluidState fluid = state.getFluidState();
+				FluidState fluid = state.getFluidState();
 				if (!fluid.isEmpty()) {
 					ints[4 + n + id] = bitsFor(fluid.createLegacyBlock());
 				}

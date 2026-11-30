@@ -26,44 +26,7 @@ public final class JsWebSocketTransport implements WebSocketChannel.Transport {
 			}
 			return JsWispTransport.connect(host.trim(), port, initializer);
 		}
-		WebSocketChannel channel = new WebSocketChannel(InetSocketAddress.createUnresolved(host, port));
-		String uri = WebSocketChannel.uriFor(host, port, pageIsSecure());
-		if (initializer != null) {
-			channel.pipeline().addLast(initializer);
-		}
-
-		WebSocket socket;
-		try {
-			socket = new WebSocket(uri, "socket-v1");
-		} catch (Throwable e) {
-			channel.onError("cannot open " + uri + ": " + e);
-			return channel.connectPromise();
-		}
-
-		socket.setBinaryType("arraybuffer");
-		channel.attach(new JsWebSocketTransport(socket));
-
-		final int connectTimeout = Window.setTimeout(
-			() -> channel.onError("timed out connecting to " + uri), CONNECT_TIMEOUT_MS);
-
-		socket.onOpen(event -> {
-			Window.clearTimeout(connectTimeout);
-			channel.onOpen();
-		});
-		socket.onMessage(event -> {
-			if (isArrayBuffer(event.getData())) {
-				channel.onBinaryFrame(new Int8Array(event.getDataAsArray()).copyToJavaArray());
-			}
-		});
-		socket.onClose(event -> {
-			Window.clearTimeout(connectTimeout);
-			channel.onClosed("websocket closed (" + event.getCode() + ")");
-		});
-		socket.onError(event -> {
-			Window.clearTimeout(connectTimeout);
-			channel.onError("websocket error connecting to " + uri);
-		});
-		return channel.connectPromise();
+		return EaglerWsSession.connect(host, port, initializer);
 	}
 
 	@Override

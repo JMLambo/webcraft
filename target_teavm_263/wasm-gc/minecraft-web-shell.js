@@ -94,15 +94,16 @@
 	var params = new URLSearchParams(location.search);
 	T.base = new URL(".", location.href).href;
 
+	var CLEAN_HOST = "[A-Za-z0-9](?:[A-Za-z0-9-]{0,62}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,62}[A-Za-z0-9])?)*";
+	var CLEAN_PORT = "(?::\\d{1,5})?";
+	var CLEAN_PLAIN = new RegExp("^" + CLEAN_HOST + CLEAN_PORT + "$");
+	var CLEAN_WS = new RegExp("^wss?://" + CLEAN_HOST + CLEAN_PORT + "(?:/[A-Za-z0-9._~%/-]*)?$");
+
 	T.cleanServer = function (value) {
 		if (typeof value !== "string") { return null; }
 		value = value.trim();
 		if (!value || value.length > 200) { return null; }
-		var host = "[A-Za-z0-9](?:[A-Za-z0-9-]{0,62}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,62}[A-Za-z0-9])?)*";
-		var port = "(?::\\d{1,5})?";
-		var plain = new RegExp("^" + host + port + "$");
-		var ws = new RegExp("^wss?://" + host + port + "(?:/[A-Za-z0-9._~%/-]*)?$");
-		return plain.test(value) || ws.test(value) ? value : null;
+		return CLEAN_PLAIN.test(value) || CLEAN_WS.test(value) ? value : null;
 	};
 
 	T.serverLink = function (server) {
@@ -239,6 +240,7 @@
 	function hideSplash() {
 		clearTimeout(splashTimer);
 		booting = false;
+		window.removeEventListener("resize", layoutBoot);
 		var bootEl = document.getElementById("boot");
 		if (!bootEl || bootEl.classList.contains("gone")) { return; }
 		bootEl.classList.add("gone");
@@ -265,12 +267,14 @@
 		recoveryNotice = text;
 		clearTimeout(splashTimer);
 		booting = true;
+		window.addEventListener("resize", layoutBoot);
 		if (shownPct >= 100) {
 			shownPct = 5;
 			var fillEl = document.getElementById("fill");
 			if (fillEl) { fillEl.style.width = "5%"; }
 		}
 		ready(function () {
+			layoutBoot();
 			var bootEl = document.getElementById("boot");
 			if (bootEl) {
 				bootEl.classList.remove("gone");
@@ -284,13 +288,36 @@
 		});
 	};
 
-	var listeners = {};
-	T.on = function (name, fn) { (listeners[name] = listeners[name] || []).push(fn); };
+	var listeners = Object.create(null);
+	T.on = function (name, fn) {
+		if (typeof fn !== "function") { return; }
+		var list = listeners[name];
+		if (!list) { listeners[name] = [fn]; }
+		else if (list.indexOf(fn) < 0) { list.push(fn); }
+	};
+	T.off = function (name, fn) {
+		var list = listeners[name];
+		if (!list) { return; }
+		var idx = list.indexOf(fn);
+		if (idx >= 0) { list.splice(idx, 1); }
+	};
 	T.emit = function (name, data) {
-		(listeners[name] || []).forEach(function (fn) { try { fn(data); } catch (e) { console.error(e); } });
+		var list = listeners[name];
+		if (!list || !list.length) { return; }
+		if (list.length === 1) {
+			try { list[0](data); } catch (e) { console.error(e); }
+			return;
+		}
+		var snap = list.slice();
+		for (var i = 0; i < snap.length; i++) {
+			try { snap[i](data); } catch (e) { console.error(e); }
+		}
 	};
 
 	var LOADING_SCREENS = /screen=(GenericMessageScreen|ConnectScreen|LevelLoadingScreen|ReceivingLevelScreen|ProgressScreen)|overlay=LoadingOverlay/;
+	var TITLE_RE = / screen=TitleScreen overlay=- /;
+	var IN_WORLD_RE = / level=true player=true/;
+	var SCREEN_RE = / screen=(\S+)/;
 	var loading = true;
 	T.quickPlaySupported = false;
 
@@ -306,10 +333,10 @@
 
 	function onLogLine(text) {
 		if (text.indexOf("[26.3-web] frame ") >= 0 && text.indexOf(" screen=") >= 0) {
-			if (!T.titleSeen && / screen=TitleScreen overlay=- /.test(text)) { T.titleSeen = true; T.mark("title"); }
+			if (!T.titleSeen && TITLE_RE.test(text)) { T.titleSeen = true; T.mark("title"); }
 			loading = LOADING_SCREENS.test(text);
-			T.inWorld = / level=true player=true/.test(text);
-			var screen = / screen=(\S+)/.exec(text);
+			T.inWorld = IN_WORLD_RE.test(text);
+			var screen = SCREEN_RE.exec(text);
 			T.screen = screen ? screen[1] : "-";
 			T.menuOpen = T.screen !== "-";
 			T.emit("status", text);
@@ -339,7 +366,11 @@
 	var nativeCancel = window.cancelAnimationFrame.bind(window);
 	var boostDeadline = performance.now() + 240000;
 	window.requestAnimationFrame = function (callback) {
-		if (!loading || document.hidden || performance.now() > boostDeadline) {
+		if (performance.now() > boostDeadline) {
+			window.requestAnimationFrame = nativeRaf;
+			return nativeRaf(callback);
+		}
+		if (!loading || document.hidden) {
 			return nativeRaf(callback);
 		}
 		var fired = false, timer = 0;
@@ -363,8 +394,9 @@
 		var Wrapped = function (url, protocols) {
 			var socket = protocols === undefined ? new NativeWebSocket(url) : new NativeWebSocket(url, protocols);
 			try {
-				var direct = [].concat(protocols || []).indexOf("socket-v1") >= 0;
-				var clean = direct && T.cleanServer(String(url));
+				var urlStr = String(url);
+				var isRelay = /\/socket\/?(?:\?|$)/i.test(urlStr);
+				var clean = !isRelay && T.cleanServer(urlStr);
 				if (clean) {
 					T.currentServer = clean;
 					T.emit("server", clean);
@@ -389,9 +421,17 @@
 			(actions || []).forEach(function (a) {
 				row.appendChild(el("button", { class: "tc-btn tc-small", text: a.label, onclick: function () { a.run(); close(); } }));
 			});
-			function close() { toast.classList.add("out"); setTimeout(function () { toast.remove(); }, 300); }
+			var closed = false;
+			var autoTimer = 0;
+			function close() {
+				if (closed) { return; }
+				closed = true;
+				clearTimeout(autoTimer);
+				toast.classList.add("out");
+				setTimeout(function () { toast.remove(); }, 300);
+			}
 			stack.appendChild(toast);
-			setTimeout(close, ms || 6000);
+			autoTimer = setTimeout(close, ms || 6000);
 		});
 	};
 
