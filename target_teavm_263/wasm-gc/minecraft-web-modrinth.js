@@ -679,28 +679,22 @@
 		return scored.map(function (x) { return x.relay; });
 	}
 
-	function unmaskRelay(url) {
-		var net = getNetApi();
-		try { return (net && typeof net.u === "function") ? String(net.u(url)) : url; }
-		catch (e) { return url; }
-	}
-
 	function buildCarrierSocketUrl(relayUrl) {
-		var real = unmaskRelay(relayUrl);
-		var token = lsGet(KEY_TOKEN);
+		var net = getNetApi();
+		var token = (net && typeof net.k === "function") ? String(net.k(relayUrl) || "") : lsGet(KEY_TOKEN);
 		var transport = lsGet(KEY_TRANSPORT);
 		var q = [];
 		if (token) { q.push("token=" + encodeURIComponent(token)); }
 		if (transport === "webrtc" || transport === "websocket") { q.push("transport=" + transport); }
-		return real + (q.length ? "?" + q.join("&") : "");
+		return relayUrl + (q.length ? "?" + q.join("&") : "");
 	}
 
 	// Open a WebRTC DataChannel (falling back to WebSocket socket-v1) matching WebRelayRpc
 	function createWispCarrier(relayEntry, overrideSocketUrl) {
-		var realUrl = overrideSocketUrl || buildCarrierSocketUrl(relayEntry.url);
+		var targetUrl = overrideSocketUrl || buildCarrierSocketUrl(relayEntry.url);
 		var transport = "auto";
 		try {
-			var sp = new URL(realUrl).searchParams.get("transport");
+			var sp = new URL(targetUrl).searchParams.get("transport");
 			if (sp === "webrtc" || sp === "websocket") { transport = sp; }
 		} catch (e) {}
 
@@ -890,24 +884,38 @@
 			try { if (carrier.pc) { carrier.pc.close(); } } catch (e) {}
 			carrier.pc = null;
 			if (carrier.fallbackTimer) { clearTimeout(carrier.fallbackTimer); carrier.fallbackTimer = 0; }
-			var ws;
-			try {
-				ws = new WebSocket(realUrl, "socket-v1");
-			} catch (e) {
-				failAll("WebSocket open failed: " + e);
+			function openWs() {
+				if (carrier.closed || carrier.readyState === 1 || carrier.kind !== "websocket") { return; }
+				var ws;
+				try {
+					var netApi = getNetApi();
+					ws = (!overrideSocketUrl && netApi && typeof netApi.w === "function")
+						? netApi.w(targetUrl, "socket-v1")
+						: new WebSocket(targetUrl, "socket-v1");
+				} catch (e) {
+					failAll("WebSocket open failed: " + e);
+					return;
+				}
+				carrier.link = ws;
+				ws.binaryType = "arraybuffer";
+				var connectTimeout = setTimeout(function () {
+					if (carrier.readyState === 0) { failAll("relay WebSocket connect timeout"); }
+				}, 6000);
+				ws.onopen = function () { clearTimeout(connectTimeout); onOpen("websocket"); };
+				ws.onmessage = function (ev) {
+					if (typeof ev.data !== "string") { onBinaryMessage(ev.data); }
+				};
+				ws.onerror = function () { clearTimeout(connectTimeout); failAll("relay WebSocket error"); };
+				ws.onclose = function () { clearTimeout(connectTimeout); failAll("relay WebSocket closed"); };
+			}
+			var net = getNetApi();
+			if (net && typeof net.f === "function" && typeof net.v === "function" && net.f(relayEntry.url)) {
+				net.v(relayEntry.url).then(openWs, function (err) {
+					failAll("relay pin verification failed: " + (err && err.message ? err.message : err));
+				});
 				return;
 			}
-			carrier.link = ws;
-			ws.binaryType = "arraybuffer";
-			var connectTimeout = setTimeout(function () {
-				if (carrier.readyState === 0) { failAll("relay WebSocket connect timeout"); }
-			}, 6000);
-			ws.onopen = function () { clearTimeout(connectTimeout); onOpen("websocket"); };
-			ws.onmessage = function (ev) {
-				if (typeof ev.data !== "string") { onBinaryMessage(ev.data); }
-			};
-			ws.onerror = function () { clearTimeout(connectTimeout); failAll("relay WebSocket error"); };
-			ws.onclose = function () { clearTimeout(connectTimeout); failAll("relay WebSocket closed"); };
+			openWs();
 		}
 
 		function fallbackToWs() {
@@ -956,6 +964,7 @@
 					carrier.partText = isText;
 					var piece = b.subarray(1);
 					carrier.partBytes += piece.length;
+					if (carrier.partBytes > 2097152) { throw new Error("RTC frame too large"); }
 					carrier.parts.push(piece);
 					if (!(b[0] & 2)) { return; }
 					var all = concatBytes(carrier.parts);
@@ -983,23 +992,38 @@
 				.then(gatherIce)
 				.then(function () {
 					if (carrier.closed || carrier.readyState === 1 || carrier.kind !== "webrtc") { return null; }
-					var ep = new URL(realUrl);
-					ep.protocol = ep.protocol === "wss:" ? "https:" : "http:";
-					ep.pathname = "/rtc/offer";
-					ep.hash = "";
-					return fetch(ep.toString(), {
-						method: "POST",
-						headers: { "content-type": "application/json", "x-socket-protocol": "socket-v1" },
-						body: JSON.stringify(pc.localDescription)
-					}).then(function (r) {
-						if (!r.ok) { throw new Error("RTC signaling HTTP " + r.status); }
-						return r.json();
-					}).then(function (ans) {
+					var ep = new URL(targetUrl);
+					var tok = ep.searchParams.get("token") || "";
+					var net = getNetApi();
+					var sp;
+					if (net && typeof net.r === "function") {
+						sp = net.r(overrideSocketUrl || relayEntry.url, pc.localDescription, tok);
+					} else {
+						ep.protocol = ep.protocol === "wss:" ? "https:" : "http:";
+						ep.pathname = "/rtc/offer";
+						ep.hash = "";
+						var hdrs = { "content-type": "application/json", "x-socket-protocol": "socket-v1" };
+						if (tok) { hdrs["x-relay-key"] = tok; ep.searchParams.delete("token"); }
+						sp = fetch(ep.toString(), {
+							method: "POST",
+							headers: hdrs,
+							credentials: "omit",
+							referrerPolicy: "no-referrer",
+							body: JSON.stringify(pc.localDescription)
+						}).then(function (r) {
+							if (!r.ok) { throw new Error("RTC signaling HTTP " + r.status); }
+							return r.json();
+						});
+					}
+					return sp.then(function (ans) {
 						if (!ans || ans.type !== "answer" || typeof ans.sdp !== "string") { throw new Error("bad answer"); }
 						return pc.setRemoteDescription(ans);
 					});
 				})
-				.catch(function () { fallbackToWs(); });
+				.catch(function (err) {
+					if (err && err.pinMismatch) { failAll("relay pin mismatch"); }
+					else { fallbackToWs(); }
+				});
 		} catch (e) {
 			fallbackToWs();
 		}

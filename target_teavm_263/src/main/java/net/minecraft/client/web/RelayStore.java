@@ -16,6 +16,9 @@ public final class RelayStore {
 	public static final String STATUS_FAIL = "fail";
 	public static final String STATUS_CHECKING = "checking";
 
+	public record ParsedInput(String url, String token, String pin) {
+	}
+
 	private static final String PLACEHOLDER_HOST = "relay-";
 	private static final String PLACEHOLDER_DOMAIN = ".invalid";
 
@@ -144,18 +147,19 @@ public final class RelayStore {
 
 	public static String normalize(final String url) {
 		String s = url == null ? "" : url.trim();
+		String lower = s.toLowerCase(java.util.Locale.ROOT);
 		String socketScheme;
 		String rest;
-		if (s.startsWith("http://")) {
+		if (lower.startsWith("http://")) {
 			socketScheme = "ws://";
 			rest = s.substring(7);
-		} else if (s.startsWith("https://")) {
+		} else if (lower.startsWith("https://")) {
 			socketScheme = "wss://";
 			rest = s.substring(8);
-		} else if (s.startsWith("ws://")) {
+		} else if (lower.startsWith("ws://")) {
 			socketScheme = "ws://";
 			rest = s.substring(5);
-		} else if (s.startsWith("wss://")) {
+		} else if (lower.startsWith("wss://")) {
 			socketScheme = "wss://";
 			rest = s.substring(6);
 		} else {
@@ -172,6 +176,106 @@ public final class RelayStore {
 			return "";
 		}
 		return socketScheme + authority.toLowerCase(java.util.Locale.ROOT) + "/socket/";
+	}
+
+	public static String normalizePin(final String raw) {
+		if (raw == null) {
+			return "";
+		}
+		String s = raw.trim().toLowerCase(java.util.Locale.ROOT);
+		if (s.startsWith("pin=")) {
+			s = s.substring(4).trim();
+		}
+		if (s.length() != 71 || !s.startsWith("sha256:")) {
+			return "";
+		}
+		for (int i = 7; i < s.length(); i++) {
+			char c = s.charAt(i);
+			if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
+				return "";
+			}
+		}
+		return s;
+	}
+
+	public static ParsedInput parseInput(final String raw) {
+		String s = raw == null ? "" : raw.trim();
+		if (s.isEmpty()) {
+			return null;
+		}
+		String pin = "";
+		int hash = s.indexOf('#');
+		if (hash >= 0) {
+			String frag = s.substring(hash + 1).trim();
+			s = s.substring(0, hash).trim();
+			if (!frag.isEmpty()) {
+				pin = normalizePin(frag);
+				if (pin.isEmpty()) {
+					return null;
+				}
+			}
+		}
+		String token = "";
+		int queryAt = s.indexOf('?');
+		if (queryAt >= 0) {
+			String query = s.substring(queryAt + 1);
+			s = s.substring(0, queryAt).trim();
+			for (String pair : query.split("&")) {
+				if (pair.isEmpty()) {
+					continue;
+				}
+				int eq = pair.indexOf('=');
+				String k = eq < 0 ? pair : pair.substring(0, eq);
+				String v = eq < 0 ? "" : pair.substring(eq + 1);
+				if ("token".equalsIgnoreCase(k)) {
+					String decoded = percentDecode(v);
+					if (decoded == null) {
+						return null;
+					}
+					token = decoded;
+				} else if ("pin".equalsIgnoreCase(k)) {
+					String decoded = percentDecode(v);
+					String normPin = normalizePin(decoded);
+					if (normPin.isEmpty()) {
+						return null;
+					}
+					pin = normPin;
+				}
+			}
+		}
+		String clean = normalize(s);
+		if (clean.isEmpty()) {
+			return null;
+		}
+		return new ParsedInput(clean, token, pin);
+	}
+
+	private static String percentDecode(final String value) {
+		if (value == null || value.indexOf('%') < 0) {
+			return value;
+		}
+		byte[] out = new byte[value.length()];
+		int len = 0;
+		for (int i = 0; i < value.length(); i++) {
+			char c = value.charAt(i);
+			if (c == '%') {
+				if (i + 2 >= value.length()) {
+					return null;
+				}
+				int hi = Character.digit(value.charAt(i + 1), 16);
+				int lo = Character.digit(value.charAt(i + 2), 16);
+				if (hi < 0 || lo < 0) {
+					return null;
+				}
+				out[len++] = (byte)((hi << 4) | lo);
+				i += 2;
+			} else if (c <= 0x7f) {
+				out[len++] = (byte)c;
+			} else {
+				return null;
+			}
+		}
+		return new String(out, 0, len, java.nio.charset.StandardCharsets.UTF_8);
 	}
 
 	public static String httpBase(final String relay) {

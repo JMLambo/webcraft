@@ -79,7 +79,7 @@ public class RelaysScreen extends Screen {
 
 		int addY = this.height - 52;
 		this.urlEdit = new EditBox(this.font, left, addY, 252, 20, Component.literal("Relay address"));
-		this.urlEdit.setMaxLength(256);
+		this.urlEdit.setMaxLength(384);
 		this.urlEdit.setHint(Component.literal("Add a relay: wss://host").withColor(GREY));
 		this.addRenderableWidget(this.urlEdit);
 		this.addRenderableWidget(Button.builder(Component.literal("Add"), button -> this.addTyped()).bounds(left + 256, addY, 54, 20).build());
@@ -91,11 +91,17 @@ public class RelaysScreen extends Screen {
 	}
 
 	private void addTyped() {
-		String typed = this.urlEdit.getValue();
-		if (RelayStore.normalize(typed).isEmpty()) {
+		RelayStore.ParsedInput parsed = RelayStore.parseInput(this.urlEdit.getValue());
+		if (parsed == null) {
 			return;
 		}
-		WebRelays.addCustom(typed);
+		if (!parsed.token().isEmpty()) {
+			WebRelays.setToken(parsed.url(), parsed.token());
+		}
+		if (!parsed.pin().isEmpty()) {
+			WebRelays.setPin(parsed.url(), parsed.pin());
+		}
+		WebRelays.addCustom(parsed.url());
 		this.urlEdit.setValue("");
 		WebRelays.probeAll();
 		this.rebuildWidgets();

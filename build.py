@@ -499,6 +499,10 @@ def step_site(inputs):
         cmd += ["--wgsl-translator-wasm", wgsl_wasm]
     if getattr(inputs, "force", False):
         cmd += ["--no-cache"]
+    if getattr(inputs, "relays", None):
+        cmd += ["--relays", inputs.relays]
+    if getattr(inputs, "no_relays", False):
+        cmd += ["--no-relays"]
     run(cmd)
     if saved_warm and old_baked_sha:
         new_baked_sha = _site_baked_sha256(out)
@@ -541,6 +545,10 @@ def main():
     parser.add_argument("--brotli-quality", type=int, default=9, choices=range(12), metavar="0-11",
                         help="site: Brotli quality of the .br files (default 9; 11 makes the engine "
                              "download about 14%% smaller and takes about 4 more minutes)")
+    parser.add_argument("--relays", default=None,
+                        help="site: bake obfuscated built-in relays from this file into staged site/")
+    parser.add_argument("--no-relays", action="store_true",
+                        help="site: do not auto-load relays.local.txt")
     args = parser.parse_args()
     inputs = Inputs(args)
     inputs.link_memory_mb = args.link_memory_mb
@@ -550,6 +558,8 @@ def main():
     inputs.brotli_quality = args.brotli_quality
     inputs.naga = find_naga(args.naga)
     inputs.force = args.force
+    inputs.relays = args.relays
+    inputs.no_relays = args.no_relays
     for name in (ALL_STEPS if args.step == "all" else [args.step]):
         print("== " + name, flush=True)
         STEPS[name](inputs)

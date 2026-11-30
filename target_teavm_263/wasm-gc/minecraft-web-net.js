@@ -8,25 +8,94 @@
 	var T = [];
 	// @@RELAYS-END
 
-	var CUSTOM_KEY = "minecraft_web:relays.custom";
-	var LEGACY_KEY = "minecraft_web:relays";
 	var TOKEN_KEY = "minecraft_web:relay.token";
+	var TOKENS_KEY = "minecraft_web:relay.tokens";
+	var PINS_KEY = "minecraft_web:relay.pins";
 	var PROBE_MS = 7000;
-	var PLACEHOLDER = /^(wss?):\/\/relay-(\d{1,3})\.invalid(?=[\/?#:]|$)/i;
+	var PLACEHOLDER = /^(https?|wss?):\/\/relay-(\d{1,3})\.invalid(?=[\/?#:]|$)/i;
+	var PIN_RE = /^sha256:[0-9a-f]{64}$/;
+	var ENC_VERSION = 1;
 
 	function bytes(b64) {
 		var s = atob(b64), out = new Uint8Array(s.length);
 		for (var i = 0; i < s.length; i++) { out[i] = s.charCodeAt(i); }
 		return out;
 	}
-	var key = K ? bytes(K) : new Uint8Array(1);
 
-	function base(i) {
-		var d = bytes(T[i]), out = "";
-		for (var j = 0; j < d.length; j++) {
-			out += String.fromCharCode(d[j] ^ key[(j + i * 7) % key.length] ^ ((j * 29 + 11) & 255));
+	function rotl(x, n) {
+		return ((x << n) | (x >>> (32 - n))) >>> 0;
+	}
+
+	function u32(b, o) {
+		return ((b[o] | (b[o + 1] << 8) | (b[o + 2] << 16) | (b[o + 3] << 24)) >>> 0);
+	}
+
+	var key = K ? bytes(K) : new Uint8Array(1);
+	var keyWords = key.length >= 16 ? [u32(key, 0), u32(key, 4), u32(key, 8), u32(key, 12)] : [0, 0, 0, 0];
+
+	function normalizePin(pin) {
+		var s = String(pin || "").trim().toLowerCase();
+		return PIN_RE.test(s) ? s : "";
+	}
+
+	function unpackEntry(i) {
+		if (i < 0 || i >= T.length) { return null; }
+		var raw = bytes(T[i]);
+		if (raw.length < 6) { return null; }
+		var nonce = u32(raw, 0);
+		var len = raw.length - 4;
+		var plain = new Uint8Array(len);
+		var k0 = keyWords[0], k1 = keyWords[1], k2 = keyWords[2], k3 = keyWords[3];
+		var pos = 0, c = 0;
+		while (pos < len) {
+			var a = (k0 + nonce) >>> 0;
+			var b = (k1 ^ ((c + 0x9e3779b9) >>> 0)) >>> 0;
+			var d = (k2 + (((i + 1) ^ 0x85ebca6b) >>> 0)) >>> 0;
+			var e = (k3 ^ ((nonce + c + 0xc2b2ae35) >>> 0)) >>> 0;
+			for (var r = 0; r < 8; r++) {
+				a = (a + b) >>> 0; e = rotl(e ^ a, 16);
+				d = (d + e) >>> 0; b = rotl(b ^ d, 12);
+				a = (a + b) >>> 0; e = rotl(e ^ a, 8);
+				d = (d + e) >>> 0; b = rotl(b ^ d, 7);
+				var tmp = a; a = b; b = d; d = e; e = tmp;
+			}
+			a = (a + k0) >>> 0;
+			b = (b + k1) >>> 0;
+			d = (d + k2) >>> 0;
+			e = (e + k3) >>> 0;
+			var ws = [a, b, d, e];
+			for (var wi = 0; wi < 4 && pos < len; wi++) {
+				var w = ws[wi];
+				for (var bi = 0; bi < 4 && pos < len; bi++) {
+					plain[pos] = raw[4 + pos] ^ ((w >>> (bi * 8)) & 255);
+					pos++;
+				}
+			}
+			c = (c + 1) >>> 0;
 		}
-		return out;
+		var plen = plain[0] | (plain[1] << 8);
+		if (2 + plen > plain.length) { return null; }
+		var slice = plain.subarray(2, 2 + plen);
+		var text;
+		if (typeof TextDecoder === "function") {
+			text = new TextDecoder().decode(slice);
+		} else {
+			text = "";
+			for (var j = 0; j < slice.length; j++) { text += String.fromCharCode(slice[j]); }
+		}
+		var parts = text.split("\0");
+		return {
+			base: parts[0] || "",
+			pin: normalizePin(parts[1] || ""),
+			token: parts[2] || ""
+		};
+	}
+
+	function builtinIndex(url) {
+		var m = PLACEHOLDER.exec(String(url || ""));
+		if (!m) { return 0; }
+		var n = +m[2];
+		return (n >= 1 && n <= T.length) ? n : 0;
 	}
 
 	function unmask(url) {
@@ -35,7 +104,13 @@
 		if (!m) { return url; }
 		var n = +m[2];
 		if (n < 1 || n > T.length) { return url; }
-		return base(n - 1) + url.slice(m[0].length);
+		var entry = unpackEntry(n - 1);
+		if (!entry || !entry.base) { return url; }
+		var realBase = entry.base;
+		if (/^https?$/i.test(m[1])) {
+			realBase = realBase.replace(/^ws/i, "http");
+		}
+		return realBase + url.slice(m[0].length);
 	}
 
 	function authority(url) {
@@ -48,7 +123,8 @@
 		var host = authority(url);
 		if (!host) { return url; }
 		for (var i = 0; i < T.length; i++) {
-			if (authority(base(i)) === host) {
+			var entry = unpackEntry(i);
+			if (entry && authority(entry.base) === host) {
 				return url.replace(/^[a-z]+:\/\/[^\/?#]+/i, "wss://relay-" + (i + 1) + ".invalid");
 			}
 		}
@@ -63,10 +139,519 @@
 		return scheme + "://" + m[2].toLowerCase() + "/socket/";
 	}
 
+	function relayKey(url) {
+		var clean = String(url || "").trim().replace(/[?#].*$/, "");
+		var m = /^(https?|wss?):\/\/([^\/?#@]+)/i.exec(clean);
+		if (!m) { return ""; }
+		return normalize(alias(m[1] + "://" + m[2]));
+	}
+
+	function storage(k) {
+		try { return window.localStorage.getItem(k) || ""; } catch (e) { return ""; }
+	}
+
+	function readMap(k) {
+		var out = Object.create(null);
+		var raw = storage(k);
+		if (!raw) { return out; }
+		try {
+			var parsed = JSON.parse(raw);
+			if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+				var ks = Object.keys(parsed);
+				for (var i = 0; i < ks.length; i++) {
+					var rk = relayKey(ks[i]);
+					if (rk && typeof parsed[ks[i]] === "string" && parsed[ks[i]]) {
+						out[rk] = parsed[ks[i]];
+					}
+				}
+			}
+		} catch (e) {}
+		return out;
+	}
+
+	function writeMap(k, map) {
+		try {
+			if (Object.keys(map).length) {
+				window.localStorage.setItem(k, JSON.stringify(map));
+			} else {
+				window.localStorage.removeItem(k);
+			}
+		} catch (e) {}
+	}
+
+	function secretTokenFor(url, fallbackToken) {
+		var rk = relayKey(url);
+		if (rk) {
+			var n = builtinIndex(rk);
+			if (n > 0) {
+				var entry = unpackEntry(n - 1);
+				if (entry && entry.token) { return entry.token; }
+			}
+			var map = readMap(TOKENS_KEY);
+			if (map[rk]) { return map[rk]; }
+		}
+		if (fallbackToken !== undefined && fallbackToken !== null && fallbackToken !== "") {
+			return String(fallbackToken);
+		}
+		return storage(TOKEN_KEY);
+	}
+
+	function publicTokenFor(url) {
+		var rk = relayKey(url);
+		if (!rk || builtinIndex(rk) > 0) { return ""; }
+		var map = readMap(TOKENS_KEY);
+		return map[rk] || "";
+	}
+
+	function setToken(url, token) {
+		var rk = relayKey(url);
+		if (!rk) { return; }
+		var map = readMap(TOKENS_KEY);
+		var v = String(token || "").trim();
+		if (v) { map[rk] = v; } else { delete map[rk]; }
+		writeMap(TOKENS_KEY, map);
+	}
+
+	function secretPinFor(url) {
+		var rk = relayKey(url);
+		if (!rk) { return ""; }
+		var n = builtinIndex(rk);
+		if (n > 0) {
+			var entry = unpackEntry(n - 1);
+			if (entry && entry.pin) { return entry.pin; }
+		}
+		var map = readMap(PINS_KEY);
+		return normalizePin(map[rk] || "");
+	}
+
+	function publicPinFor(url) {
+		var rk = relayKey(url);
+		if (!rk) { return ""; }
+		var n = builtinIndex(rk);
+		if (n > 0) {
+			var entry = unpackEntry(n - 1);
+			if (entry && entry.pin) { return "1"; }
+		}
+		var map = readMap(PINS_KEY);
+		return normalizePin(map[rk] || "");
+	}
+
+	var verifiedNodes = Object.create(null);
+
+	function setPin(url, pin) {
+		var rk = relayKey(url);
+		if (!rk) { return; }
+		var map = readMap(PINS_KEY);
+		var clean = normalizePin(pin);
+		if (clean) { map[rk] = clean; } else { delete map[rk]; }
+		writeMap(PINS_KEY, map);
+		verifiedNodes = Object.create(null);
+	}
+
+	function httpOrigin(real) {
+		var clean = String(real).replace(/^ws/i, "http").replace(/[?#].*$/, "");
+		var m = /^(https?:\/\/[^\/]+)/i.exec(clean);
+		return m ? m[1] : clean.replace(/\/socket\/?$/, "");
+	}
+
+	function urlPath(url) {
+		var clean = String(url || "").replace(/[?#].*$/, "");
+		var m = /^[a-z]+:\/\/[^\/]+(\/.*)$/i.exec(clean);
+		return m ? m[1] : "/";
+	}
+
+	function buildSocketUrl(url) {
+		var raw = String(url || "");
+		var qAt = raw.indexOf("?");
+		var baseUrl = qAt >= 0 ? raw.slice(0, qAt) : raw;
+		var query = qAt >= 0 ? raw.slice(qAt + 1) : "";
+		var explicitTok = "";
+		var transport = "";
+		if (query) {
+			var parts = query.split("&");
+			for (var i = 0; i < parts.length; i++) {
+				var p = parts[i];
+				if (!p) { continue; }
+				var eq = p.indexOf("=");
+				var k = eq >= 0 ? p.slice(0, eq) : p;
+				var v = eq >= 0 ? p.slice(eq + 1) : "";
+				if (k === "token") {
+					try { explicitTok = decodeURIComponent(v); } catch (e) { explicitTok = v; }
+				} else if (k === "transport") {
+					transport = v;
+				}
+			}
+		}
+		var real = unmask(baseUrl);
+		var tok = secretTokenFor(baseUrl, explicitTok);
+		var outQ = [];
+		if (tok) { outQ.push("token=" + encodeURIComponent(tok)); }
+		if (transport === "webrtc" || transport === "websocket") { outQ.push("transport=" + transport); }
+		return real + (outQ.length ? "?" + outQ.join("&") : "");
+	}
+
+	function openSocket(url, protocol) {
+		var target = buildSocketUrl(url);
+		return protocol === undefined ? new WebSocket(target) : new WebSocket(target, protocol);
+	}
+
+	function hasSubtle() {
+		return typeof crypto !== "undefined" && crypto && crypto.subtle
+			&& typeof crypto.getRandomValues === "function"
+			&& typeof TextEncoder === "function" && typeof TextDecoder === "function";
+	}
+
+	var enc = null;
+	var dec = null;
+	var encConstants = null;
+	function getEnc() {
+		if (!encConstants) {
+			enc = new TextEncoder();
+			dec = new TextDecoder();
+			encConstants = {
+				reqKeyInfo: enc.encode("vex-enc-v1/req-key"),
+				resKeyInfo: enc.encode("vex-enc-v1/res-key"),
+				reqAadPrefix: enc.encode("vex-enc-v1/req"),
+				resAadPrefix: enc.encode("vex-enc-v1/res")
+			};
+		}
+		return encConstants;
+	}
+
+	function concatBytes(parts) {
+		var len = 0, i;
+		for (i = 0; i < parts.length; i++) { len += parts[i].byteLength; }
+		var out = new Uint8Array(len), off = 0;
+		for (i = 0; i < parts.length; i++) {
+			out.set(parts[i], off);
+			off += parts[i].byteLength;
+		}
+		return out;
+	}
+
+	function toBase64Url(u8) {
+		var bin = "";
+		for (var i = 0; i < u8.length; i += 0x8000) {
+			var sub = u8.subarray(i, Math.min(i + 0x8000, u8.length));
+			bin += String.fromCharCode.apply(null, sub);
+		}
+		return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+	}
+
+	function fromBase64Url(str) {
+		var b64 = String(str).replace(/-/g, "+").replace(/_/g, "/");
+		while (b64.length % 4 !== 0) { b64 += "="; }
+		var bin = atob(b64), out = new Uint8Array(bin.length);
+		for (var i = 0; i < bin.length; i++) { out[i] = bin.charCodeAt(i); }
+		return out;
+	}
+
+	function toHex(u8) {
+		var out = "";
+		for (var i = 0; i < u8.length; i++) {
+			var h = u8[i].toString(16);
+			out += h.length < 2 ? "0" + h : h;
+		}
+		return out;
+	}
+
+	function pinError(msg) {
+		var err = new Error(msg);
+		err.pinMismatch = true;
+		return err;
+	}
+
+	function loadNodeKey(real, expectedPin, signal) {
+		if (!hasSubtle() || typeof fetch !== "function") {
+			return Promise.reject(pinError("WebCrypto unavailable for pinned relay"));
+		}
+		var origin = httpOrigin(real);
+		var cacheKey = origin + "|" + expectedPin;
+		if (verifiedNodes[cacheKey]) {
+			return Promise.resolve(verifiedNodes[cacheKey]);
+		}
+		return fetch(origin + "/identity", { cache: "no-store", credentials: "omit", referrerPolicy: "no-referrer", signal: signal })
+			.then(function (r) {
+				if (!r.ok) { throw pinError("GET /identity failed HTTP " + r.status); }
+				return r.json();
+			})
+			.then(function (id) {
+				if (!id || id.version !== ENC_VERSION || typeof id.publicKey !== "string") {
+					throw pinError("Unsupported node identity format");
+				}
+				var pubBytes = fromBase64Url(id.publicKey);
+				if (pubBytes.length !== 65 || pubBytes[0] !== 0x04) {
+					throw pinError("Invalid P-256 node public key");
+				}
+				return crypto.subtle.digest("SHA-256", pubBytes).then(function (dig) {
+					var fp = "sha256:" + toHex(new Uint8Array(dig));
+					if (id.fingerprint && id.fingerprint !== fp) {
+						throw pinError("Node identity fingerprint mismatch");
+					}
+					if (expectedPin && fp !== expectedPin) {
+						throw pinError("Pinned node key mismatch");
+					}
+					return crypto.subtle.importKey(
+						"raw",
+						pubBytes,
+						{ name: "ECDH", namedCurve: "P-256" },
+						false,
+						[]
+					).then(function (serverKey) {
+						var node = { origin: origin, publicKeyBytes: pubBytes, serverKey: serverKey, fingerprint: fp, cacheKey: cacheKey };
+						verifiedNodes[cacheKey] = node;
+						return node;
+					});
+				});
+			});
+	}
+
+	function sealedRequest(node, path, opts) {
+		opts = opts || {};
+		var method = opts.method || "GET";
+		var headers = opts.headers || {};
+		var body = opts.body === undefined ? null : opts.body;
+		var signal = opts.signal;
+		var c = getEnc();
+		var salt = crypto.getRandomValues(new Uint8Array(16));
+		var iv = crypto.getRandomValues(new Uint8Array(12));
+		var epk, reqKey, resKey, reqAad, resAad;
+		return crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"])
+			.then(function (eph) {
+				return Promise.all([
+					crypto.subtle.exportKey("raw", eph.publicKey),
+					crypto.subtle.deriveBits({ name: "ECDH", public: node.serverKey }, eph.privateKey, 256)
+				]);
+			})
+			.then(function (pair) {
+				epk = new Uint8Array(pair[0]);
+				return crypto.subtle.importKey("raw", pair[1], "HKDF", false, ["deriveKey"]);
+			})
+			.then(function (ikm) {
+				return Promise.all([
+					crypto.subtle.deriveKey(
+						{ name: "HKDF", hash: "SHA-256", salt: salt, info: concatBytes([c.reqKeyInfo, epk, node.publicKeyBytes]) },
+						ikm, { name: "AES-GCM", length: 256 }, false, ["encrypt"]
+					),
+					crypto.subtle.deriveKey(
+						{ name: "HKDF", hash: "SHA-256", salt: salt, info: concatBytes([c.resKeyInfo, epk, node.publicKeyBytes]) },
+						ikm, { name: "AES-GCM", length: 256 }, false, ["decrypt"]
+					)
+				]);
+			})
+			.then(function (keys) {
+				reqKey = keys[0];
+				resKey = keys[1];
+				reqAad = concatBytes([c.reqAadPrefix, epk, node.publicKeyBytes, salt]);
+				resAad = concatBytes([c.resAadPrefix, epk, node.publicKeyBytes, salt]);
+				var plainReq = enc.encode(JSON.stringify({ method: method, path: path, headers: headers, body: body }));
+				return crypto.subtle.encrypt({ name: "AES-GCM", iv: iv, additionalData: reqAad }, reqKey, plainReq);
+			})
+			.then(function (ctBuf) {
+				var envelope = JSON.stringify({
+					v: ENC_VERSION,
+					epk: toBase64Url(epk),
+					salt: toBase64Url(salt),
+					iv: toBase64Url(iv),
+					ct: toBase64Url(new Uint8Array(ctBuf))
+				});
+				return fetch(node.origin + "/encrypted", {
+					method: "POST",
+					headers: { "content-type": "application/json" },
+					credentials: "omit",
+					referrerPolicy: "no-referrer",
+					body: envelope,
+					signal: signal
+				});
+			})
+			.then(function (outerRes) {
+				if (!outerRes.ok) {
+					if (outerRes.status === 400) { delete verifiedNodes[node.cacheKey]; }
+					throw pinError("Encrypted transport HTTP " + outerRes.status);
+				}
+				return outerRes.arrayBuffer();
+			})
+			.then(function (buf) {
+				var wire = new Uint8Array(buf);
+				if (wire.length < 29 || wire[0] !== ENC_VERSION) {
+					throw pinError("Invalid encrypted response framing");
+				}
+				var resIv = wire.subarray(1, 13);
+				var resCt = wire.subarray(13);
+				return crypto.subtle.decrypt({ name: "AES-GCM", iv: resIv, additionalData: resAad }, resKey, resCt);
+			})
+			.then(function (plainBuf) {
+				var plain = new Uint8Array(plainBuf);
+				if (plain.length < 4) { throw pinError("Truncated decrypted response"); }
+				var dv = new DataView(plain.buffer, plain.byteOffset, plain.byteLength);
+				var resStatus = dv.getUint16(0, false);
+				var ctypeLen = dv.getUint16(2, false);
+				if (plain.length < 4 + ctypeLen) { throw pinError("Truncated decrypted content-type"); }
+				return {
+					ok: resStatus >= 200 && resStatus < 300,
+					status: resStatus,
+					contentType: dec.decode(plain.subarray(4, 4 + ctypeLen)),
+					bytes: plain.subarray(4 + ctypeLen)
+				};
+			});
+	}
+
+	function verifyRelay(url, signal) {
+		var pin = secretPinFor(url);
+		if (!pin) { return Promise.resolve({ ok: true, pinned: false }); }
+		var real = unmask(url);
+		return loadNodeKey(real, pin, signal).then(function (node) {
+			return sealedRequest(node, "/health", { method: "GET", headers: {}, body: null, signal: signal });
+		}).then(function (res) {
+			if (!res.ok) { throw pinError("Pinned health check HTTP " + res.status); }
+			var text = dec.decode(res.bytes);
+			var parsed = text ? JSON.parse(text) : null;
+			if (!parsed || parsed.ok !== true) { throw pinError("Pinned node health failed"); }
+			if (parsed.fingerprint && parsed.fingerprint !== pin) { throw pinError("Pinned node fingerprint mismatch"); }
+			return { ok: true, pinned: true, health: parsed };
+		});
+	}
+
+	function encryptedFetch(url, path, opts) {
+		var real = unmask(url);
+		var pin = secretPinFor(url);
+		opts = opts || {};
+		var tok = opts.token !== undefined ? opts.token : secretTokenFor(url);
+		var hdrs = {};
+		if (opts.headers) {
+			var ks = Object.keys(opts.headers);
+			for (var i = 0; i < ks.length; i++) { hdrs[ks[i]] = opts.headers[ks[i]]; }
+		}
+		if (tok) {
+			var hasKey = false;
+			var hks = Object.keys(hdrs);
+			for (var j = 0; j < hks.length; j++) {
+				if (hks[j].toLowerCase() === "x-relay-key") { hasKey = true; break; }
+			}
+			if (!hasKey) { hdrs["x-relay-key"] = tok; }
+		}
+		return loadNodeKey(real, pin, opts.signal).then(function (node) {
+			return sealedRequest(node, path, {
+				method: opts.method || "GET",
+				headers: hdrs,
+				body: opts.body === undefined ? null : opts.body,
+				signal: opts.signal
+			});
+		});
+	}
+
+	function rtcSignal(url, offer, token) {
+		var real = unmask(url);
+		var pin = secretPinFor(url);
+		var tok = secretTokenFor(url, token);
+		var hdrs = { "x-socket-protocol": "socket-v1" };
+		if (tok) { hdrs["x-relay-key"] = tok; }
+		if (pin) {
+			return loadNodeKey(real, pin).then(function (node) {
+				return sealedRequest(node, "/rtc/offer", { method: "POST", headers: hdrs, body: offer });
+			}).then(function (res) {
+				if (!res.ok) { throw new Error("signaling HTTP " + res.status); }
+				var text = dec.decode(res.bytes);
+				var ans = text ? JSON.parse(text) : null;
+				if (!ans || ans.type !== "answer" || typeof ans.sdp !== "string") {
+					throw new Error("invalid answer");
+				}
+				return ans;
+			});
+		}
+		hdrs["content-type"] = "application/json";
+		return fetch(httpOrigin(real) + "/rtc/offer", {
+			method: "POST",
+			headers: hdrs,
+			credentials: "omit",
+			referrerPolicy: "no-referrer",
+			body: JSON.stringify(offer)
+		}).then(function (r) {
+			if (!r.ok) { throw new Error("signaling HTTP " + r.status); }
+			return r.json();
+		}).then(function (ans) {
+			if (!ans || ans.type !== "answer" || typeof ans.sdp !== "string") {
+				throw new Error("invalid answer");
+			}
+			return ans;
+		});
+	}
+
+	function fetchBinary(url, body, maxSize, signal, onProgress) {
+		var real = unmask(url);
+		var pin = secretPinFor(url);
+		var tok = secretTokenFor(url);
+		var path = urlPath(url);
+		var hdrs = { "content-type": "application/json" };
+		if (tok) { hdrs["x-relay-key"] = tok; }
+		function streamDirect() {
+			return fetch(httpOrigin(real) + path, {
+				method: "POST",
+				headers: hdrs,
+				credentials: "omit",
+				referrerPolicy: "no-referrer",
+				body: body,
+				signal: signal
+			}).then(function (response) {
+				if (response.status !== 200 || !response.body) { return [response.status, null]; }
+				var reader = response.body.getReader(), parts = [], length = 0;
+				function read() {
+					return reader.read().then(function (part) {
+						if (part.done) {
+							var out = new Int8Array(length), offset = 0;
+							for (var i = 0; i < parts.length; i++) { out.set(parts[i], offset); offset += parts[i].length; }
+							return [200, out];
+						}
+						length += part.value.length;
+						if (length > maxSize) {
+							try { reader.cancel(); } catch (e) {}
+							return [413, null];
+						}
+						if (part.value.length) {
+							parts.push(part.value);
+							if (onProgress) { onProgress(); }
+						}
+						return read();
+					});
+				}
+				return read();
+			});
+		}
+		if (pin) {
+			var parsedBody = null;
+			try { parsedBody = body ? JSON.parse(body) : {}; } catch (e) { parsedBody = {}; }
+			return loadNodeKey(real, pin, signal).then(function (node) {
+				return sealedRequest(node, path, { method: "POST", headers: hdrs, body: parsedBody, signal: signal });
+			}).then(function (res) {
+				if (res.status === 200) {
+					if (res.bytes.length > maxSize) { return [413, null]; }
+					return [200, new Int8Array(res.bytes.buffer, res.bytes.byteOffset, res.bytes.byteLength)];
+				}
+				if (res.status === 413) {
+					try {
+						var errObj = JSON.parse(dec.decode(res.bytes));
+						if (errObj && errObj.error === "pack_too_large") {
+							return streamDirect();
+						}
+					} catch (e) {}
+				}
+				return [res.status, null];
+			});
+		}
+		return streamDirect();
+	}
+
 	var status = Object.create(null);
 	var methods = Object.create(null);
 	var generation = Object.create(null);
 	var ping = Object.create(null);
+
+	function markFail(url) {
+		var rk = relayKey(url);
+		if (!rk) { return; }
+		status[rk] = "fail";
+		ping[rk] = -1;
+	}
 
 	function withTimeout(promise, ms) {
 		return new Promise(function (ok) {
@@ -75,22 +660,39 @@
 		});
 	}
 
-	function healthCheck(real) {
+	function healthCheck(real, pin) {
 		if (typeof fetch !== "function") { return Promise.resolve(null); }
-		var http = real.replace(/^ws/i, "http").replace(/\/socket\/.*$/, "");
 		var ctl = typeof AbortController === "function" ? new AbortController() : null;
-		var get = function () {
-			return fetch(http + "/health", { cache: "no-store", credentials: "omit", signal: ctl ? ctl.signal : undefined })
-				.then(function (r) { return r.ok ? r.json() : null; });
-		};
-		var p = get().then(function (first) {
-			if (!first) { return null; }
-			var t0 = performance.now();
-			return get().then(function (second) {
-				first.ms = Math.max(1, Math.round(performance.now() - t0));
-				return second || first;
-			}, function () { return first; }).then(function (v) { v.ms = first.ms; return v; });
-		});
+		var sig = ctl ? ctl.signal : undefined;
+		var p;
+		if (pin) {
+			p = loadNodeKey(real, pin, sig).then(function (node) {
+				var t0 = performance.now();
+				return sealedRequest(node, "/health", { method: "GET", headers: {}, body: null, signal: sig })
+					.then(function (res) {
+						if (!res.ok) { return null; }
+						var text = dec.decode(res.bytes);
+						var v = text ? JSON.parse(text) : null;
+						if (!v || v.ok !== true || (v.fingerprint && v.fingerprint !== pin)) { return null; }
+						v.ms = Math.max(1, Math.round(performance.now() - t0));
+						return v;
+					});
+			});
+		} else {
+			var http = httpOrigin(real);
+			var get = function () {
+				return fetch(http + "/health", { cache: "no-store", credentials: "omit", referrerPolicy: "no-referrer", signal: sig })
+					.then(function (r) { return r.ok ? r.json() : null; });
+			};
+			p = get().then(function (first) {
+				if (!first) { return null; }
+				var t0 = performance.now();
+				return get().then(function (second) {
+					first.ms = Math.max(1, Math.round(performance.now() - t0));
+					return second || first;
+				}, function () { return first; }).then(function (v) { v.ms = first.ms; return v; });
+			});
+		}
 		return withTimeout(p, PROBE_MS).then(function (v) { if (!v && ctl) { try { ctl.abort(); } catch (e) {} } return v; });
 	}
 
@@ -129,9 +731,10 @@
 		methods[url] = "";
 		ping[url] = -1;
 		var real = unmask(url);
-		Promise.all([healthCheck(real), socketCheck(real, token)]).then(function (r) {
+		var pin = secretPinFor(url);
+		var tok = secretTokenFor(url, token);
+		var finish = function (health, viaSocket) {
 			if (generation[url] !== g) { return; }
-			var health = r[0], viaSocket = r[1] === true;
 			var viaRtc = !!(health && health.ok && health.webrtc && typeof RTCPeerConnection === "function");
 			var got = [];
 			if (viaRtc) { got.push("1"); }
@@ -139,21 +742,22 @@
 			methods[url] = got.join("+");
 			ping[url] = health && health.ms > 0 ? health.ms : -1;
 			status[url] = viaRtc || viaSocket ? "ok" : "fail";
+		};
+		healthCheck(real, pin).then(function (health) {
+			if (generation[url] !== g) { return; }
+			if (pin && (!health || !health.ok)) {
+				status[url] = "fail";
+				return;
+			}
+			var viaRtc = !!(health && health.ok && health.webrtc && typeof RTCPeerConnection === "function");
+			if (viaRtc) {
+				finish(health, false);
+				return;
+			}
+			socketCheck(real, tok).then(function (viaSocket) {
+				finish(health, viaSocket === true);
+			});
 		});
-	}
-
-	function storage(k) {
-		try { return window.localStorage.getItem(k) || ""; } catch (e) { return ""; }
-	}
-
-	function knownRelays() {
-		var out = [];
-		for (var i = 1; i <= T.length; i++) { out.push("wss://relay-" + i + ".invalid/socket/"); }
-		(storage(CUSTOM_KEY) + "\n" + storage(LEGACY_KEY)).split("\n").forEach(function (line) {
-			var url = normalize(alias(line));
-			if (url && out.indexOf(url) < 0) { out.push(url); }
-		});
-		return out;
 	}
 
 	var api = {
@@ -164,12 +768,20 @@
 		p: function (list, token) {
 			String(list || "").split("\n").forEach(function (u) { if (u) { probe(u, token || ""); } });
 		},
-		u: unmask,
-		a: alias
+		x: markFail,
+		a: alias,
+		k: publicTokenFor,
+		sk: setToken,
+		f: publicPinFor,
+		sf: setPin,
+		v: verifyRelay,
+		e: encryptedFetch,
+		r: rtcSignal,
+		w: openSocket,
+		b: fetchBinary,
+		h: buildSocketUrl
 	};
 	try {
 		Object.defineProperty(globalThis, Symbol.for("net.minecraft.client.n"), { value: Object.freeze(api) });
 	} catch (e) {}
-
-	api.p(knownRelays().join("\n"), storage(TOKEN_KEY));
 })();
