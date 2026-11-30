@@ -44,8 +44,33 @@ public final class WebRelays {
 	public static void removeCustom(final String url) {
 		String clean = RelayStore.normalize(url);
 		lsSet(RelayStore.KEY_CUSTOM, RelayStore.encode(RelayStore.removeCustom(customs(), clean)));
+		setToken(clean, "");
+		setPin(clean, "");
 		if (clean.equals(selected())) {
 			select(RelayStore.AUTO);
+		}
+	}
+
+	public static String token(final String relay) {
+		String t = tokenJs(RelayStore.normalize(relay));
+		return t.isEmpty() ? lsGet(WebRelayAuth.KEY_RELAY_TOKEN) : t;
+	}
+
+	public static void setToken(final String relay, final String token) {
+		String clean = RelayStore.normalize(alias(relay));
+		if (!clean.isEmpty()) {
+			setTokenJs(clean, token == null ? "" : token);
+		}
+	}
+
+	public static String pin(final String relay) {
+		return pinJs(RelayStore.normalize(relay));
+	}
+
+	public static void setPin(final String relay, final String pin) {
+		String clean = RelayStore.normalize(alias(relay));
+		if (!clean.isEmpty()) {
+			setPinJs(clean, pin == null ? "" : pin);
 		}
 	}
 
@@ -120,6 +145,18 @@ public final class WebRelays {
 
 	@JSBody(params = { "u" }, script = NET + "try{return n?String(n.a(u)):u;}catch(e){return u;}")
 	private static native String aliasJs(String u);
+
+	@JSBody(params = { "u" }, script = NET + "try{return n&&n.k?String(n.k(u)||''):'';}catch(e){return '';}")
+	private static native String tokenJs(String u);
+
+	@JSBody(params = { "u", "tok" }, script = NET + "try{if(n&&n.sk)n.sk(u,tok);}catch(e){}")
+	private static native void setTokenJs(String u, String tok);
+
+	@JSBody(params = { "u" }, script = NET + "try{return n&&n.f?String(n.f(u)||''):'';}catch(e){return '';}")
+	private static native String pinJs(String u);
+
+	@JSBody(params = { "u", "fp" }, script = NET + "try{if(n&&n.sf)n.sf(u,fp);}catch(e){}")
+	private static native void setPinJs(String u, String fp);
 
 	@JSBody(params = { "k" }, script = "try { return window.localStorage.getItem(k) || ''; } catch (e) { return ''; }")
 	private static native String lsGet(String k);

@@ -81,11 +81,12 @@ public final class WebRelayAuth {
 	}
 
 	public static String relaySocketUrl() {
-		return socketUrl(relayUrl(), storageGet(KEY_RELAY_TOKEN), storageGet(RelayTransport.KEY));
+		String relay = relayUrl();
+		return socketUrl(relay, WebRelays.token(relay), storageGet(RelayTransport.KEY));
 	}
 
 	static String relaySocketUrl(final String relay) {
-		return socketUrl(relay, storageGet(KEY_RELAY_TOKEN), storageGet(RelayTransport.KEY));
+		return socketUrl(relay, WebRelays.token(relay), storageGet(RelayTransport.KEY));
 	}
 
 	public static UUID linkedUuid() {
@@ -176,6 +177,9 @@ public final class WebRelayAuth {
 			}
 			inFlight = false;
 			if (status == 200 && "pending".equals(field(body, "status"))) {
+				if ("true".equals(field(body, "slowDown"))) {
+					pollIntervalMs += 5000;
+				}
 				nextPollMs = now() + pollIntervalMs;
 				return;
 			}
