@@ -363,8 +363,9 @@
 		var Wrapped = function (url, protocols) {
 			var socket = protocols === undefined ? new NativeWebSocket(url) : new NativeWebSocket(url, protocols);
 			try {
-				var direct = [].concat(protocols || []).indexOf("socket-v1") >= 0;
-				var clean = direct && T.cleanServer(String(url));
+				var urlStr = String(url);
+				var isRelay = /\/socket\/?(?:\?|$)/i.test(urlStr);
+				var clean = !isRelay && T.cleanServer(urlStr);
 				if (clean) {
 					T.currentServer = clean;
 					T.emit("server", clean);

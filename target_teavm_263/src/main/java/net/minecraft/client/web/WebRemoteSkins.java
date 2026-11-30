@@ -21,6 +21,9 @@ import net.minecraft.world.entity.player.PlayerModelType;
 import net.minecraft.world.entity.player.PlayerSkin;
 import org.jspecify.annotations.Nullable;
 import org.teavm.jso.JSBody;
+import org.teavm.jso.JSFunctor;
+import org.teavm.jso.JSObject;
+import org.teavm.jso.typedarrays.Int8Array;
 
 public final class WebRemoteSkins {
 	private WebRemoteSkins() {
@@ -78,11 +81,6 @@ public final class WebRemoteSkins {
 
 	private static void fetch(final GameProfile profile, final String packed, final String key) {
 		UUID id = profile.id();
-		String relay = WebRelayAuth.relayUrl();
-		if (relay == null || relay.isEmpty()) {
-			RESOLVED.put(key, NONE);
-			return;
-		}
 		String hint = packed.isEmpty() ? "" : decodeTextures(packed);
 		String url = "";
 		String model = "";
@@ -96,15 +94,67 @@ public final class WebRemoteSkins {
 			RESOLVED.put(key, NONE);
 			return;
 		}
+		final String knownModel = model;
+		String relay = WebRelayAuth.relayUrl();
+		if (relay == null || relay.isEmpty()) {
+			fetchDirect(id, key, knownModel);
+			return;
+		}
 		StringBuilder body = new StringBuilder("{\"uuid\":\"");
 		body.append(undash(id)).append('"');
 		if (!url.isEmpty()) {
 			body.append(",\"url\":\"").append(escape(url)).append('"');
 		}
 		body.append('}');
-		final String knownModel = model;
-		WebRelayRpc.post("/auth/skin-uuid", body.toString(), (status, text) -> apply(id, key, status, text, knownModel));
+		WebRelayRpc.post("/auth/skin-uuid", body.toString(), (status, text) -> {
+			if (status == 0) {
+				fetchDirect(id, key, knownModel);
+				return;
+			}
+			apply(id, key, status, text, knownModel);
+		});
 	}
+
+	private static void fetchDirect(final UUID id, final String key, final String knownModel) {
+		String rawId = undash(id);
+		fetchDirectPngJs("https://mc-heads.net/skin/" + rawId, "https://minotar.net/skin/" + rawId, (ok, pngBytes) -> {
+			try {
+				if (!ok || pngBytes == null || pngBytes.getLength() == 0) {
+					RESOLVED.put(key, NONE);
+					INFLIGHT.remove(key);
+					return;
+				}
+				PlayerModelType model = PlayerModelType.byLegacyServicesName(knownModel.isEmpty() ? "classic" : knownModel);
+				NativeImage image = NativeImage.read(pngBytes.copyToJavaArray());
+				image = SkinTextureDownloader.processLegacySkin(image, "direct skin " + id);
+				Identifier tex = Identifier.fromNamespaceAndPath("minecraft_web", "skins/remote/" + rawId + "-" + Integer.toHexString(key.hashCode()));
+				Minecraft.getInstance().getTextureManager().register(tex, new DynamicTexture(() -> "minecraft_web remote skin", image));
+				RESOLVED.put(key, new PlayerSkin(new ClientAsset.ResourceTexture(tex, tex), null, null, model, false));
+				INFLIGHT.remove(key);
+				System.out.println("[26.3-web] direct remote skin applied for " + id + " (" + image.getWidth() + "x" + image.getHeight() + ")");
+			} catch (Throwable e) {
+				System.out.println("[26.3-web] direct remote skin failed for " + id + ": " + e);
+				RESOLVED.put(key, NONE);
+				INFLIGHT.remove(key);
+			}
+		});
+	}
+
+	@JSFunctor
+	private interface DirectSkinCallback extends JSObject {
+		void done(boolean ok, Int8Array pngBytes);
+	}
+
+	@JSBody(params = { "primaryUrl", "fallbackUrl", "cb" }, script = ""
+		+ "var load = function(u) {"
+		+ "  return fetch(u, { mode: 'cors', credentials: 'omit' }).then(function(r) {"
+		+ "    if (!r.ok) { throw new Error('HTTP ' + r.status); }"
+		+ "    return r.arrayBuffer();"
+		+ "  }).then(function(ab) { return new Int8Array(ab); });"
+		+ "};"
+		+ "load(primaryUrl).catch(function() { return load(fallbackUrl); })"
+		+ ".then(function(b) { cb(true, b); }, function() { cb(false, null); });")
+	private static native void fetchDirectPngJs(String primaryUrl, String fallbackUrl, DirectSkinCallback cb);
 
 	private static void apply(final UUID id, final String key, final int status, final String text, final String knownModel) {
 		try {

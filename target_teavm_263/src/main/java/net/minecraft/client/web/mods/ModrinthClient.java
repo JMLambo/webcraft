@@ -125,7 +125,7 @@ public final class ModrinthClient {
 				return "Net: Direct";
 			}
 			if ("relay".equals(this.routeMode)) {
-				return this.relayCount <= 0 ? "Add Relay..." : ("Net: " + badgeText());
+				return this.relayCount <= 0 ? "Net: Direct" : ("Net: " + badgeText());
 			}
 			return "direct".equals(this.transport) || this.relayCount <= 0
 				? "Net: Direct"
@@ -604,6 +604,41 @@ public final class ModrinthClient {
 		});
 	}
 
+	@Nullable
+	public static String findInstalledShaderFile(final ProjectHit hit) {
+		if (hit == null || !"shader".equals(hit.projectType)) {
+			return null;
+		}
+		ensureInstalledMapLoaded();
+		List<String> stored = ShaderPacks.list();
+		if (stored.isEmpty()) {
+			return null;
+		}
+		if (hit.id != null && !hit.id.isEmpty()) {
+			String mapped = INSTALLED_PROJECT_FILES.get(hit.id);
+			if (mapped != null && !mapped.isEmpty()) {
+				String mappedFlat = normalizeToken(mapped);
+				for (String s : stored) {
+					if (s.equalsIgnoreCase(mapped) || normalizeToken(s).equals(mappedFlat)
+							|| (!mapped.toLowerCase(Locale.ROOT).endsWith(".zip") && s.equalsIgnoreCase(mapped + ".zip"))) {
+						return s;
+					}
+				}
+			}
+		}
+		String slugLow = hit.slug == null ? "" : hit.slug.toLowerCase(Locale.ROOT);
+		String slugFlat = normalizeToken(slugLow);
+		String slugBase = stripShaderSuffix(slugFlat);
+		for (String s : stored) {
+			String sl = normalizeToken(s);
+			if ((!slugFlat.isEmpty() && sl.contains(slugFlat))
+					|| (slugBase.length() >= 3 && sl.contains(slugBase))) {
+				return s;
+			}
+		}
+		return null;
+	}
+
 	public static boolean isInstalled(final ProjectHit hit) {
 		if (hit == null) {
 			return false;
@@ -671,7 +706,7 @@ public final class ModrinthClient {
 			final Consumer<SearchResult> onSuccess,
 			final Consumer<String> onError) {
 		if (!jsAvailable()) {
-			onError.accept("Modrinth relay wrapper script not loaded");
+			onError.accept("Modrinth client script not loaded");
 			return;
 		}
 		jsSearch(
@@ -702,7 +737,7 @@ public final class ModrinthClient {
 			final Consumer<ProjectDetail> onSuccess,
 			final Consumer<String> onError) {
 		if (!jsAvailable()) {
-			onError.accept("Modrinth relay wrapper script not loaded");
+			onError.accept("Modrinth client script not loaded");
 			return;
 		}
 		jsGetProject(idOrSlug, (ok, payload) -> {
@@ -724,7 +759,7 @@ public final class ModrinthClient {
 			final Consumer<List<ProjectVersion>> onSuccess,
 			final Consumer<String> onError) {
 		if (!jsAvailable()) {
-			onError.accept("Modrinth relay wrapper script not loaded");
+			onError.accept("Modrinth client script not loaded");
 			return;
 		}
 		jsGetVersions(idOrSlug, loader == null ? "" : loader, (ok, payload) -> {
@@ -892,7 +927,7 @@ public final class ModrinthClient {
 			final InstallProgressListener onProgress,
 			final BiConsumer<Boolean, String> onDone) {
 		if (!jsAvailable()) {
-			onDone.accept(false, "Modrinth relay wrapper script not loaded");
+			onDone.accept(false, "Modrinth client script not loaded");
 			return;
 		}
 		String title = (projectTitle == null || projectTitle.isEmpty()) ? projectSlug : projectTitle;

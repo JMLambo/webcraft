@@ -635,6 +635,16 @@ def build(args, out, work):
         else:
             notes.append("no pipelines.json and no WebGPU shaders (%s); WebGL2, the default, needs neither" % why)
         files[BAKE_ASSET] = baked
+        extra_assets_dir = REPO / "target_teavm_263" / "src" / "main" / "resources" / "assets"
+        extra_count = 0
+        if extra_assets_dir.is_dir():
+            for p in sorted(extra_assets_dir.rglob("*")):
+                if p.is_file():
+                    rel = "assets/" + p.relative_to(extra_assets_dir).as_posix()
+                    files[rel] = p.read_bytes()
+                    extra_count += 1
+        if extra_count:
+            print("extra:     %d bundled web resource asset(s)" % extra_count)
         lazy_assets, lazy_blobs = ({}, {}) if args.inline_unifont else extract_lazy_assets(files, LAZY_UNIFONT_ASSETS)
         json_min_count, json_min_saved = minify_json_assets(files)
         assets, assets_index = bundle(files.items())

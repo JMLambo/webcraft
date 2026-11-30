@@ -288,23 +288,14 @@ public class ModsScreen extends Screen {
 
 	private void onRouteButtonClicked() {
 		ModrinthClient.RelayInfo ri = ModrinthClient.relayInfo();
-		if (ri.needsRelaySetup()) {
+		if (ri.needsRelaySetup() || ri.relayCount <= 0) {
 			this.minecraft.gui.setScreen(new RelaysScreen(this));
 			return;
 		}
-		String next = ModrinthClient.cycleRouteMode();
+		ModrinthClient.cycleRouteMode();
 		this.updateTabStyles();
 		if (this.activeTab == TAB_MODRINTH) {
-			if ("relay".equals(next) && ModrinthClient.relayInfo().needsRelaySetup()) {
-				this.browseHadNoRelayError = true;
-				this.browseStatus = "Relay mode selected with no relays - click 'Add Relay...' or switch back to Direct/Auto";
-				this.browseStatusColor = COLOR_AMBER;
-				if (this.modrinthList != null) {
-					this.modrinthList.rebuildFromState();
-				}
-			} else {
-				this.startModrinthSearch(false);
-			}
+			this.startModrinthSearch(false);
 		}
 	}
 

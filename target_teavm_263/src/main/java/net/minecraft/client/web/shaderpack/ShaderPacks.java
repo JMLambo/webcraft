@@ -283,6 +283,7 @@ public final class ShaderPacks {
 		new File(optionsFile(name)).delete();
 		optionsCache.remove(name);
 		evictRamCache(name);
+		net.minecraft.client.web.mods.ModrinthClient.forgetInstalled("", name);
 	}
 
 	// ---- per-pack options ----

@@ -2274,7 +2274,7 @@
         {
           "path": "target_teavm_263/src/main/java/net/minecraft/server/packs/DownloadQueue.java",
           "edits": "twins/net/minecraft/server/packs/DownloadQueue.json",
-          "sha256": "f0816062f58fd2d524d239545a5bc7490567a3b98378ff5407bf392de73a7c15"
+          "sha256": "c68dfdf090001072bba5dc07ffc54b14e2f1ab151b55c3c813a2f222103df3a5"
         }
       ]
     },

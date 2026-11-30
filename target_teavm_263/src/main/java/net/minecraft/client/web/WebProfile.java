@@ -32,6 +32,39 @@ public final class WebProfile {
 
 	private static final int DEFAULT_SKIN = 6;
 
+	private record ConsoleSkinEntry(String id, String displayName, boolean defaultSlim) {}
+
+	private static final ConsoleSkinEntry[] CONSOLE_SKINS = {
+		new ConsoleSkinEntry("tennis_steve", "Tennis Steve", false),
+		new ConsoleSkinEntry("tuxedo_steve", "Tuxedo Steve", false),
+		new ConsoleSkinEntry("athlete_steve", "Athlete Steve", false),
+		new ConsoleSkinEntry("scottish_steve", "Scottish Steve", false),
+		new ConsoleSkinEntry("prisoner_steve", "Prisoner Steve", false),
+		new ConsoleSkinEntry("cyclist_steve", "Cyclist Steve", false),
+		new ConsoleSkinEntry("boxer_steve", "Boxer Steve", false),
+		new ConsoleSkinEntry("developer_steve", "Developer Steve", false),
+		new ConsoleSkinEntry("tennis_alex", "Tennis Alex", true),
+		new ConsoleSkinEntry("tuxedo_alex", "Tuxedo Alex", true),
+		new ConsoleSkinEntry("athlete_alex", "Athlete Alex", true),
+		new ConsoleSkinEntry("swedish_alex", "Swedish Alex", true),
+		new ConsoleSkinEntry("prisoner_alex", "Prisoner Alex", true),
+		new ConsoleSkinEntry("cyclist_alex", "Cyclist Alex", true),
+		new ConsoleSkinEntry("boxer_alex", "Boxer Alex", true),
+		new ConsoleSkinEntry("developer_alex", "Developer Alex", true)
+	};
+
+	private static final PlayerSkin[] CONSOLE_WIDE = buildConsoleSkins(PlayerModelType.WIDE);
+	private static final PlayerSkin[] CONSOLE_SLIM = buildConsoleSkins(PlayerModelType.SLIM);
+
+	private static PlayerSkin[] buildConsoleSkins(final PlayerModelType model) {
+		PlayerSkin[] out = new PlayerSkin[CONSOLE_SKINS.length];
+		for (int i = 0; i < CONSOLE_SKINS.length; i++) {
+			Identifier tex = Identifier.withDefaultNamespace("entity/player/console/" + CONSOLE_SKINS[i].id());
+			out[i] = new PlayerSkin(new ClientAsset.ResourceTexture(tex), null, null, model, true);
+		}
+		return out;
+	}
+
 	private static String username = "Player";
 	private static int skinIndex = DEFAULT_SKIN;
 	private static boolean slim;
@@ -61,7 +94,7 @@ public final class WebProfile {
 		String mode = get(KEY_MODE, "");
 		microsoftMode = "1".equals(mode) || (mode.isEmpty() && WebRelayAuth.hasStoredAccount());
 		System.out.println("[26.3-web] profile: username=" + username
-			+ ", skin=" + (customPng != null ? "custom" : "builtin#" + skinIndex)
+			+ ", skin=" + (customPng != null ? "custom" : skinDisplayName(skinIndex))
 			+ ", model=" + (slim ? "slim" : "wide")
 			+ ", mode=" + (microsoftMode ? "microsoft" : "offline"));
 	}
@@ -115,6 +148,45 @@ public final class WebProfile {
 		return customPng != null;
 	}
 
+	public static int defaultSkinCount() {
+		return DefaultPlayerSkin.CHARACTERS.length;
+	}
+
+	public static int consoleSkinCount() {
+		return CONSOLE_SKINS.length;
+	}
+
+	public static int skinCount() {
+		return DefaultPlayerSkin.CHARACTERS.length + CONSOLE_SKINS.length;
+	}
+
+	public static boolean isConsoleSkin(final int index) {
+		return index >= DefaultPlayerSkin.CHARACTERS.length && index < skinCount();
+	}
+
+	public static boolean consoleDefaultSlim(final int index) {
+		int consoleIdx = index - DefaultPlayerSkin.CHARACTERS.length;
+		return consoleIdx >= 0 && consoleIdx < CONSOLE_SKINS.length && CONSOLE_SKINS[consoleIdx].defaultSlim();
+	}
+
+	public static String skinDisplayName(final int index) {
+		int i = Math.floorMod(index, skinCount());
+		if (i < DefaultPlayerSkin.CHARACTERS.length) {
+			String raw = DefaultPlayerSkin.CHARACTERS[i];
+			return raw.isEmpty() ? raw : Character.toUpperCase(raw.charAt(0)) + raw.substring(1);
+		}
+		return CONSOLE_SKINS[i - DefaultPlayerSkin.CHARACTERS.length].displayName();
+	}
+
+	public static PlayerSkin skinFor(final int index, final boolean slimArms) {
+		int i = Math.floorMod(index, skinCount());
+		if (i < DefaultPlayerSkin.CHARACTERS.length) {
+			return DefaultPlayerSkin.builtin((slimArms ? 0 : DefaultPlayerSkin.CHARACTERS.length) + i);
+		}
+		int consoleIdx = i - DefaultPlayerSkin.CHARACTERS.length;
+		return slimArms ? CONSOLE_SLIM[consoleIdx] : CONSOLE_WIDE[consoleIdx];
+	}
+
 	public static PlayerSkin skin() {
 		if (customPng != null) {
 			String key = (slim ? "slim:" : "wide:") + customPng;
@@ -126,7 +198,7 @@ public final class WebProfile {
 				return customSkin;
 			}
 		}
-		return DefaultPlayerSkin.builtin((slim ? 0 : DefaultPlayerSkin.CHARACTERS.length) + skinIndex);
+		return skinFor(skinIndex, slim);
 	}
 
 	public static void applySkin() {
@@ -135,7 +207,7 @@ public final class WebProfile {
 
 	public static void save(final String name, final int skin, final boolean slimArms) {
 		username = sanitize(name);
-		skinIndex = Math.floorMod(skin, DefaultPlayerSkin.CHARACTERS.length);
+		skinIndex = Math.floorMod(skin, skinCount());
 		slim = slimArms;
 		set(KEY_NAME, username);
 		set(KEY_SKIN, Integer.toString(skinIndex));
@@ -215,7 +287,7 @@ public final class WebProfile {
 	private static int parseIndex(final String raw, final int fallback) {
 		try {
 			int i = Integer.parseInt(raw);
-			return i >= 0 && i < DefaultPlayerSkin.CHARACTERS.length ? i : fallback;
+			return i >= 0 && i < skinCount() ? i : fallback;
 		} catch (NumberFormatException e) {
 			return fallback;
 		}

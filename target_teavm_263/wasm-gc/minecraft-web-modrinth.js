@@ -611,12 +611,15 @@
 
 	function getRouteMode() {
 		var r = lsGet(KEY_ROUTE);
-		if (r === "direct" || r === "relay" || r === "auto") { return r; }
+		if (r === "direct" || r === "auto") { return r; }
+		if (r === "relay") {
+			return orderedRelays().length > 0 ? "relay" : "auto";
+		}
 		return "auto";
 	}
 
 	function setRouteMode(mode) {
-		var m = (mode === "direct" || mode === "relay") ? mode : "auto";
+		var m = (mode === "direct" || (mode === "relay" && orderedRelays().length > 0)) ? mode : "auto";
 		lsSet(KEY_ROUTE, m);
 		relayCooldownUntil = 0;
 		return m;
@@ -624,6 +627,9 @@
 
 	function cycleRouteMode() {
 		var cur = getRouteMode();
+		if (orderedRelays().length === 0) {
+			return setRouteMode("auto");
+		}
 		return setRouteMode(cur === "auto" ? "direct" : (cur === "direct" ? "relay" : "auto"));
 	}
 
@@ -2317,6 +2323,20 @@
 		});
 	}
 
+	function hasReachableRelay() {
+		var list = orderedRelays();
+		if (!list.length) { return false; }
+		var net = getNetApi();
+		var now = Date.now();
+		for (var i = 0; i < list.length; i++) {
+			var u = list[i].url;
+			if (deadRelays[u] && deadRelays[u] > now) { continue; }
+			var st = net && typeof net.s === "function" ? String(net.s(u) || "") : "";
+			if (st !== "fail") { return true; }
+		}
+		return false;
+	}
+
 	function relayHttpGet(urlStr, opts, redirectsLeft) {
 		if (!isAllowedUrl(urlStr)) {
 			return Promise.reject(new Error("Blocked non-Modrinth host: " + urlStr));
@@ -2326,13 +2346,16 @@
 			return directHttpGet(urlStr, opts);
 		}
 		if (mode === "relay") {
-			return relayOnlyHttpGet(urlStr, opts, redirectsLeft);
+			return relayOnlyHttpGet(urlStr, opts, redirectsLeft).catch(function (relayErr) {
+				if (overrideTestRelayUrl) { throw relayErr; }
+				return directHttpGet(urlStr, opts).catch(function () { throw relayErr; });
+			});
 		}
-		// Auto mode: use Relay when configured & healthy, otherwise seamlessly use Direct HTTPS!
-		var hasRelays = orderedRelays().length > 0;
+		// Auto mode: use Relay only when configured & reachable, otherwise immediately use Direct HTTPS (user's normal IP).
+		var hasRelays = hasReachableRelay();
 		if (!hasRelays || (relayCooldownUntil > Date.now())) {
 			return directHttpGet(urlStr, opts).catch(function (directErr) {
-				if (hasRelays) {
+				if (orderedRelays().length > 0) {
 					relayCooldownUntil = 0;
 					return relayOnlyHttpGet(urlStr, opts, redirectsLeft);
 				}

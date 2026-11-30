@@ -2,43 +2,58 @@
 
 package net.minecraft.client.web;
 
-import net.minecraft.client.gui.ActiveTextCollector;
+import com.mojang.blaze3d.platform.InputConstants;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.Supplier;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
-import net.minecraft.client.gui.components.AbstractButton;
+import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
+import net.minecraft.client.gui.components.ObjectSelectionList;
 import net.minecraft.client.gui.components.PlayerFaceExtractor;
-import net.minecraft.client.gui.narration.NarrationElementOutput;
 import net.minecraft.client.gui.screens.Screen;
-import net.minecraft.client.input.InputWithModifiers;
 import net.minecraft.client.input.KeyEvent;
-import net.minecraft.client.resources.DefaultPlayerSkin;
+import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.entity.player.PlayerSkin;
+import org.jspecify.annotations.Nullable;
 
 public class ProfileScreen extends Screen {
 	private static final Component TITLE = Component.literal("Profile");
 	private static final Component USERNAME_LABEL = Component.literal("Username");
-	private static final Component SKIN_LABEL = Component.literal("Skin");
 	private static final Component UPLOAD = Component.literal("Upload Skin...");
 	private static final Component LINK = Component.literal("Link Microsoft Account");
 	private static final Component TAB_OFFLINE = Component.literal("Offline");
 	private static final Component TAB_MICROSOFT = Component.literal("Microsoft");
-	private static final int GREY = -6250336;
-	private static final int RED = -43691;
-	private static final int TILE = 24;
-	private static final int FACE = 16;
-	private static final int TAB_Y = 32;
-	private static final int BODY_Y = 60;
+
+	private static final int WHITE = -1;
+	private static final int GREY = 0xFFA0A0A0;
+	private static final int LIGHT_GREY = 0xFFD0D0D0;
+	private static final int GOLD = 0xFFFFFF55;
+	private static final int SKY = 0xFF7AD7F0;
+	private static final int RED = 0xFFFF5555;
+
+	private static final int TAB_Y = 24;
+	private static final int BODY_Y = 50;
+	private static final int TILE = 26;
+	private static final int FACE = 18;
+	private static final int TILE_GAP = 4;
+	private static final int ROW_H = 30;
 
 	private final Screen lastScreen;
-	private EditBox nameEdit;
-	private Button modelButton;
+	private @Nullable EditBox nameEdit;
+	private @Nullable Button modelButton;
+	private @Nullable Button removeUploadButton;
+	private @Nullable SkinGridList skinGrid;
 	private int skinIndex = WebProfile.skinIndex();
 	private boolean slim = WebProfile.slim();
 	private boolean custom = WebProfile.hasCustomSkin();
 	private boolean microsoftTab = WebProfile.microsoftMode();
+	private @Nullable String hoveredSkinName;
+	private @Nullable PlayerSkin hoveredSkinPreview;
 
 	public ProfileScreen(final Screen lastScreen) {
 		super(TITLE);
@@ -48,6 +63,10 @@ public class ProfileScreen extends Screen {
 	@Override
 	protected void init() {
 		this.nameEdit = null;
+		this.modelButton = null;
+		this.removeUploadButton = null;
+		this.skinGrid = null;
+
 		this.addRenderableWidget(
 			Button.builder(TAB_OFFLINE, button -> this.selectTab(false))
 				.bounds(this.width / 2 - 100, TAB_Y, 98, 20).build()
@@ -65,7 +84,7 @@ public class ProfileScreen extends Screen {
 
 		this.addRenderableWidget(
 			Button.builder(CommonComponents.GUI_DONE, button -> this.onClose())
-				.bounds(this.width / 2 - 100, this.height - 28, 200, 20).build()
+				.bounds(this.width / 2 - 100, this.height - 26, 200, 20).build()
 		);
 
 		WebRelayAuth.setListener(this::rebuild);
@@ -79,7 +98,7 @@ public class ProfileScreen extends Screen {
 		if (this.microsoftTab == microsoft) {
 			return;
 		}
-		if (!microsoft && this.nameEdit != null) {
+		if (!this.microsoftTab && this.nameEdit != null) {
 			WebProfile.save(this.nameEdit.getValue(), this.skinIndex, this.slim);
 		}
 		this.microsoftTab = microsoft;
@@ -88,7 +107,11 @@ public class ProfileScreen extends Screen {
 	}
 
 	private void addOfflineBody() {
-		this.nameEdit = new EditBox(this.font, this.width / 2 - 100, BODY_Y + 12, 200, 20, USERNAME_LABEL);
+		int rowW = Math.min(260, Math.max(180, this.width - 24));
+		int labelW = this.font.width(USERNAME_LABEL) + 8;
+		int editW = Math.max(110, rowW - labelW);
+		int editX = this.width / 2 - rowW / 2 + labelW;
+		this.nameEdit = new EditBox(this.font, editX, BODY_Y, editW, 18, USERNAME_LABEL);
 		this.nameEdit.setMaxLength(WebProfile.MAX_NAME);
 		this.nameEdit.setValue(WebProfile.username());
 		this.nameEdit.setResponder(value -> {
@@ -97,48 +120,39 @@ public class ProfileScreen extends Screen {
 				this.nameEdit.setValue(clean);
 			}
 		});
-		this.addWidget(this.nameEdit);
+		this.addRenderableWidget(this.nameEdit);
 
-		int count = DefaultPlayerSkin.CHARACTERS.length + (this.custom ? 1 : 0);
-		int rowWidth = count * (TILE + 2) - 2;
-		int tilesY = BODY_Y + 52;
-		for (int i = 0; i < count; i++) {
-			final int index = i;
-			final boolean isCustom = i == DefaultPlayerSkin.CHARACTERS.length;
-			this.addRenderableWidget(
-				new SkinTile(
-					this.width / 2 - rowWidth / 2 + i * (TILE + 2),
-					tilesY,
-					isCustom ? Component.literal("uploaded skin") : Component.literal(DefaultPlayerSkin.CHARACTERS[index]),
-					() -> isCustom ? WebProfile.skin() : DefaultPlayerSkin.builtin((this.slim ? 0 : DefaultPlayerSkin.CHARACTERS.length) + index),
-					() -> isCustom ? this.custom : !this.custom && this.skinIndex == index,
-					() -> {
-						this.custom = isCustom;
-						if (!isCustom) {
-							this.skinIndex = index;
-						}
-					}
-				)
-			);
-		}
+		int listTop = BODY_Y + 36;
+		int actionRowY = this.height - 50;
+		int listH = Math.max(48, actionRowY - 6 - listTop);
+		this.skinGrid = new SkinGridList(this.minecraft, this.width, listH, listTop);
+		this.addRenderableWidget(this.skinGrid);
+
+		int availW = Math.min(286, Math.max(204, this.width - 16));
+		int gap = 4;
+		int removeW = 54;
+		int uploadW = 84;
+		int modelW = Math.max(96, availW - removeW - uploadW - gap * 2);
+		int startX = this.width / 2 - (modelW + uploadW + removeW + gap * 2) / 2;
 
 		this.modelButton = this.addRenderableWidget(
 			Button.builder(this.modelLabel(), button -> {
 				this.slim = !this.slim;
 				this.modelButton.setMessage(this.modelLabel());
-			}).bounds(this.width / 2 - 100, tilesY + 36, 200, 20).build()
+			}).bounds(startX, actionRowY, modelW, 20).build()
 		);
 		this.addRenderableWidget(
 			Button.builder(UPLOAD, button -> WebProfile.chooseSkinFile())
-				.bounds(this.width / 2 - 100, tilesY + 60, 98, 20).build()
+				.bounds(startX + modelW + gap, actionRowY, uploadW, 20).build()
 		);
-		this.addRenderableWidget(
-			Button.builder(Component.literal("Remove Upload"), button -> {
+		this.removeUploadButton = this.addRenderableWidget(
+			Button.builder(Component.literal("Remove"), button -> {
 				WebProfile.clearCustomSkin();
 				this.custom = false;
 				this.rebuild();
-			}).bounds(this.width / 2 + 2, tilesY + 60, 98, 20).build()
-		).active = this.custom;
+			}).bounds(startX + modelW + gap + uploadW + gap, actionRowY, removeW, 20).build()
+		);
+		this.removeUploadButton.active = this.custom || WebProfile.hasCustomSkin();
 	}
 
 	private void addAccountButtons() {
@@ -183,6 +197,44 @@ public class ProfileScreen extends Screen {
 		return Component.literal(this.slim ? "Model: Slim (Alex)" : "Model: Classic (Steve)");
 	}
 
+	private PlayerSkin activeSelectedSkin() {
+		if (this.custom && WebProfile.hasCustomSkin()) {
+			return WebProfile.skin();
+		}
+		return WebProfile.skinFor(this.skinIndex, this.slim);
+	}
+
+	private String activeSelectedLabel() {
+		if (this.custom && WebProfile.hasCustomSkin()) {
+			return "Uploaded Skin";
+		}
+		return skinSubtitle(this.skinIndex);
+	}
+
+	private static String skinSubtitle(final int index) {
+		String name = WebProfile.skinDisplayName(index);
+		return WebProfile.isConsoleSkin(index) ? name + " (Console Edition)" : name + " (Default)";
+	}
+
+	private void selectSkinItem(final SkinItem item) {
+		if (item.isCustom) {
+			this.custom = true;
+		} else {
+			this.custom = false;
+			this.skinIndex = item.skinIndex;
+			if (WebProfile.isConsoleSkin(item.skinIndex)) {
+				this.slim = WebProfile.consoleDefaultSlim(item.skinIndex);
+				if (this.modelButton != null) {
+					this.modelButton.setMessage(this.modelLabel());
+				}
+			}
+		}
+		if (this.removeUploadButton != null) {
+			this.removeUploadButton.active = this.custom || WebProfile.hasCustomSkin();
+		}
+		AbstractWidget.playButtonClickSound(this.minecraft.getSoundManager());
+	}
+
 	private void rebuild() {
 		String name = this.nameEdit != null ? this.nameEdit.getValue() : WebProfile.username();
 		this.rebuildWidgets();
@@ -220,7 +272,7 @@ public class ProfileScreen extends Screen {
 	public void onClose() {
 		if (this.nameEdit != null) {
 			WebProfile.save(this.nameEdit.getValue(), this.skinIndex, this.slim);
-			if (this.custom != WebProfile.hasCustomSkin()) {
+			if (!this.custom && WebProfile.hasCustomSkin()) {
 				WebProfile.clearCustomSkin();
 			}
 		}
@@ -252,63 +304,222 @@ public class ProfileScreen extends Screen {
 
 	@Override
 	public void extractRenderState(final GuiGraphicsExtractor graphics, final int mouseX, final int mouseY, final float a) {
+		this.hoveredSkinName = null;
+		this.hoveredSkinPreview = null;
 		super.extractRenderState(graphics, mouseX, mouseY, a);
-		graphics.centeredText(this.font, this.title, this.width / 2, 12, -1);
+		graphics.centeredText(this.font, this.title, this.width / 2, 10, WHITE);
 		if (this.microsoftTab) {
 			graphics.text(this.font, Component.literal("Account"), this.width / 2 - 100 + 1, BODY_Y, GREY);
 			graphics.centeredText(this.font, this.accountStatus(), this.width / 2, this.height - 44, this.statusColor());
 		} else {
-			graphics.text(this.font, USERNAME_LABEL, this.width / 2 - 100 + 1, BODY_Y, GREY);
-			graphics.text(this.font, SKIN_LABEL, this.width / 2 - 100 + 1, BODY_Y + 40, GREY);
-			if (this.nameEdit != null) {
-				this.nameEdit.extractRenderState(graphics, mouseX, mouseY, a);
+			int rowW = Math.min(260, Math.max(180, this.width - 24));
+			int leftX = this.width / 2 - rowW / 2;
+			graphics.text(this.font, USERNAME_LABEL, leftX, BODY_Y + 5, GREY);
+
+			String displayLabel = this.hoveredSkinName != null ? this.hoveredSkinName : this.activeSelectedLabel();
+			PlayerSkin previewSkin = this.hoveredSkinPreview != null ? this.hoveredSkinPreview : this.activeSelectedSkin();
+			int labelColor = this.hoveredSkinName != null ? SKY : LIGHT_GREY;
+
+			String prefix = "Skin: ";
+			int totalW = 14 + this.font.width(prefix) + this.font.width(displayLabel);
+			int sx = Math.max(8, (this.width - totalW) / 2);
+			int sy = BODY_Y + 23;
+			if (previewSkin != null) {
+				PlayerFaceExtractor.extractRenderState(graphics, previewSkin, sx, sy - 1, 10);
 			}
+			graphics.text(this.font, prefix, sx + 14, sy, GREY);
+			graphics.text(this.font, displayLabel, sx + 14 + this.font.width(prefix), sy, labelColor);
 		}
 	}
 
-	private static class SkinTile extends AbstractButton {
-		private final java.util.function.Supplier<PlayerSkin> skin;
-		private final java.util.function.BooleanSupplier selected;
-		private final Runnable onSelect;
+	private record SkinItem(boolean isCustom, int skinIndex, String label, Supplier<PlayerSkin> skinSupplier) {
+		boolean isSelected(final ProfileScreen screen) {
+			return this.isCustom ? screen.custom : !screen.custom && screen.skinIndex == this.skinIndex;
+		}
+	}
 
-		SkinTile(
-			final int x,
-			final int y,
-			final Component name,
-			final java.util.function.Supplier<PlayerSkin> skin,
-			final java.util.function.BooleanSupplier selected,
-			final Runnable onSelect
-		) {
-			super(x, y, TILE, TILE, name);
-			this.skin = skin;
-			this.selected = selected;
-			this.onSelect = onSelect;
+	private final class SkinGridList extends ObjectSelectionList<SkinGridList.RowEntry> {
+		SkinGridList(final Minecraft minecraft, final int width, final int height, final int y) {
+			super(minecraft, width, height, y, ROW_H);
+			this.populate();
 		}
 
 		@Override
-		public void onPress(final InputWithModifiers input) {
-			this.onSelect.run();
+		public int getRowWidth() {
+			return Math.min(Math.max(200, ProfileScreen.this.width - 36), 316);
 		}
 
 		@Override
-		protected void extractContents(final GuiGraphicsExtractor graphics, final int mouseX, final int mouseY, final float a) {
-			this.active = !this.selected.getAsBoolean();
-			this.extractDefaultSprite(graphics);
-			PlayerSkin current = this.skin.get();
-			if (current != null) {
-				PlayerFaceExtractor.extractRenderState(
-					graphics, current, this.getX() + (TILE - FACE) / 2, this.getY() + (TILE - FACE) / 2, FACE
-				);
+		public void setSelected(final @Nullable RowEntry selected) {
+			// Individual tiles highlight selection; keep full-row selection box disabled.
+			super.setSelected(null);
+		}
+
+		private int columnsFor(final int cap) {
+			int usable = Math.max(TILE, this.getRowWidth() - 12);
+			int cols = Math.max(4, (usable + TILE_GAP) / (TILE + TILE_GAP));
+			return Math.min(cols, cap);
+		}
+
+		private void addChunkedRows(final List<SkinItem> items, final int maxCols) {
+			int cols = this.columnsFor(maxCols);
+			for (int i = 0; i < items.size(); i += cols) {
+				int end = Math.min(items.size(), i + cols);
+				this.addEntry(new RowEntry(null, new ArrayList<>(items.subList(i, end))));
 			}
 		}
 
-		@Override
-		protected void extractDefaultLabel(final ActiveTextCollector output) {
+		private void populate() {
+			this.clearEntries();
+
+			if (ProfileScreen.this.custom || WebProfile.hasCustomSkin()) {
+				this.addEntry(new RowEntry("Uploaded Skin", null));
+				List<SkinItem> uploaded = new ArrayList<>(1);
+				uploaded.add(new SkinItem(true, -1, "Uploaded Skin", WebProfile::skin));
+				this.addEntry(new RowEntry(null, uploaded));
+			}
+
+			int defaultCount = WebProfile.defaultSkinCount();
+			this.addEntry(new RowEntry("Default Skins (" + defaultCount + ")", null));
+			List<SkinItem> defaults = new ArrayList<>(defaultCount);
+			for (int i = 0; i < defaultCount; i++) {
+				final int idx = i;
+				defaults.add(new SkinItem(
+					false,
+					idx,
+					skinSubtitle(idx),
+					() -> WebProfile.skinFor(idx, ProfileScreen.this.slim)
+				));
+			}
+			this.addChunkedRows(defaults, 9);
+
+			int consoleCount = WebProfile.consoleSkinCount();
+			this.addEntry(new RowEntry("Console Edition (" + consoleCount + ")", null));
+			List<SkinItem> console = new ArrayList<>(consoleCount);
+			for (int i = 0; i < consoleCount; i++) {
+				final int idx = defaultCount + i;
+				console.add(new SkinItem(
+					false,
+					idx,
+					skinSubtitle(idx),
+					() -> WebProfile.skinFor(idx, WebProfile.consoleDefaultSlim(idx))
+				));
+			}
+			this.addChunkedRows(console, 8);
 		}
 
-		@Override
-		public void updateWidgetNarration(final NarrationElementOutput output) {
-			this.defaultButtonNarrationText(output);
+		final class RowEntry extends ObjectSelectionList.Entry<RowEntry> {
+			private final @Nullable String sectionTitle;
+			private final @Nullable List<SkinItem> items;
+
+			RowEntry(final @Nullable String sectionTitle, final @Nullable List<SkinItem> items) {
+				this.sectionTitle = sectionTitle;
+				this.items = items;
+			}
+
+			private int startX() {
+				if (this.items == null || this.items.isEmpty()) {
+					return this.getContentX();
+				}
+				int totalW = this.items.size() * (TILE + TILE_GAP) - TILE_GAP;
+				return this.getContentX() + (this.getContentWidth() - totalW) / 2;
+			}
+
+			@Override
+			public void extractContent(final GuiGraphicsExtractor graphics, final int mouseX, final int mouseY, final boolean hovered, final float a) {
+				int x = this.getContentX();
+				int y = this.getContentY();
+				int w = this.getContentWidth();
+				int h = this.getContentHeight();
+
+				if (this.sectionTitle != null) {
+					int textY = y + h - 12;
+					int titleW = ProfileScreen.this.font.width(this.sectionTitle);
+					int cx = x + w / 2;
+					int lineY = textY + 4;
+					int leftLineEnd = cx - titleW / 2 - 6;
+					int rightLineStart = cx + titleW / 2 + 6;
+					if (leftLineEnd > x + 4) {
+						graphics.fill(x + 4, lineY, leftLineEnd, lineY + 1, 0x55AAAAAA);
+					}
+					if (rightLineStart < x + w - 4) {
+						graphics.fill(rightLineStart, lineY, x + w - 4, lineY + 1, 0x55AAAAAA);
+					}
+					graphics.centeredText(ProfileScreen.this.font, this.sectionTitle, cx, textY, GOLD);
+					return;
+				}
+
+				if (this.items == null || this.items.isEmpty()) {
+					return;
+				}
+
+				boolean pointerInList = mouseY >= SkinGridList.this.getY() && mouseY < SkinGridList.this.getBottom();
+				int sx = this.startX();
+				int ty = y + (h - TILE) / 2;
+
+				for (int i = 0; i < this.items.size(); i++) {
+					SkinItem item = this.items.get(i);
+					int tx = sx + i * (TILE + TILE_GAP);
+					boolean selected = item.isSelected(ProfileScreen.this);
+					boolean tileHovered = pointerInList
+						&& mouseX >= tx && mouseX < tx + TILE
+						&& mouseY >= ty && mouseY < ty + TILE;
+
+					PlayerSkin skin = item.skinSupplier().get();
+					if (tileHovered) {
+						ProfileScreen.this.hoveredSkinName = item.label();
+						ProfileScreen.this.hoveredSkinPreview = skin;
+					}
+
+					int bg = selected ? 0xFF3E3A1E : (tileHovered ? 0xFF424242 : 0xFF222222);
+					int border = selected ? GOLD : (tileHovered ? WHITE : 0xFF5A5A5A);
+					graphics.fill(tx, ty, tx + TILE, ty + TILE, bg);
+					graphics.outline(tx, ty, TILE, TILE, border);
+					if (selected) {
+						graphics.outline(tx + 1, ty + 1, TILE - 2, TILE - 2, 0xAAFFF080);
+					}
+
+					if (skin != null) {
+						PlayerFaceExtractor.extractRenderState(
+							graphics,
+							skin,
+							tx + (TILE - FACE) / 2,
+							ty + (TILE - FACE) / 2,
+							FACE
+						);
+					}
+				}
+			}
+
+			@Override
+			public boolean mouseClicked(final MouseButtonEvent event, final boolean doubleClick) {
+				if (this.items == null || this.items.isEmpty() || event.button() != InputConstants.MOUSE_BUTTON_LEFT) {
+					return false;
+				}
+				int mx = (int) event.x();
+				int my = (int) event.y();
+				int sx = this.startX();
+				int ty = this.getContentY() + (this.getContentHeight() - TILE) / 2;
+				if (my < ty || my >= ty + TILE) {
+					return false;
+				}
+				for (int i = 0; i < this.items.size(); i++) {
+					int tx = sx + i * (TILE + TILE_GAP);
+					if (mx >= tx && mx < tx + TILE) {
+						ProfileScreen.this.selectSkinItem(this.items.get(i));
+						return true;
+					}
+				}
+				return false;
+			}
+
+			@Override
+			public Component getNarration() {
+				if (this.sectionTitle != null) {
+					return Component.literal(this.sectionTitle);
+				}
+				return Component.literal("Skin row");
+			}
 		}
 	}
 }

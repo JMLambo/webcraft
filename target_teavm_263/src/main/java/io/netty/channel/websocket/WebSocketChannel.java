@@ -24,7 +24,7 @@ public class WebSocketChannel extends AbstractChannel {
 	private final SocketAddress remoteAddress;
 	private final ChannelPromise connectPromise = this.newPromise();
 	private final Queue<ByteBuf> outbound = new ArrayDeque<>();
-	private final boolean rawPipe;
+	private boolean rawPipe;
 	private Transport transport;
 	private boolean opened;
 
@@ -35,6 +35,24 @@ public class WebSocketChannel extends AbstractChannel {
 	public WebSocketChannel(final SocketAddress remoteAddress, final boolean rawPipe) {
 		this.remoteAddress = remoteAddress;
 		this.rawPipe = rawPipe;
+	}
+
+	public void setRawPipe(final boolean rawPipe) {
+		this.rawPipe = rawPipe;
+	}
+
+	public void onPacketFrame(final byte[] packetWithoutLengthPrefix) {
+		if (!this.isOpen()) {
+			return;
+		}
+		final ByteBuf buf = Unpooled.wrappedBuffer(withLengthPrefix(packetWithoutLengthPrefix));
+		this.eventLoop().execute(() -> {
+			if (this.isOpen()) {
+				this.pipeline().fireChannelRead(buf);
+			} else {
+				ReferenceCountUtil.release(buf);
+			}
+		});
 	}
 
 	public static String uriFor(final String host, final int port, final boolean pageIsSecure) {
