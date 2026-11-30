@@ -68,6 +68,7 @@ STAGE_CACHE = REPO / "build" / "stage-cache"
 UGLIFY_BIN = REPO / "build" / "teavm" / "source" / "core" / "node_modules" / "uglify-js" / "bin" / "uglifyjs"
 sys.path.insert(0, str(HERE))
 from bake_shaders_263 import library_classpath
+import encode_relays
 from gen_asset_index import LAZY_UNIFONT_ASSETS, extract_lazy_assets, object_overlay, wanted
 from gen_lang_index import langs_of
 from gen_sound_index import download, stage
@@ -475,6 +476,30 @@ def _minify_js_one(node_bin, uglify_bin, name, raw_bytes, work_dir, use_cache=Tr
     except (OSError, subprocess.SubprocessError):
         return name, raw_bytes, False
 
+def _apply_relays_to_net_js(args, data):
+    src = data.decode("utf-8")
+    relays_arg = getattr(args, "relays", None)
+    no_relays = getattr(args, "no_relays", False)
+    if relays_arg:
+        rpath = Path(relays_arg)
+        if not rpath.is_file():
+            raise StageError("relays file not found: %s" % rpath)
+        entries = encode_relays.load_file(str(rpath))
+        if not entries:
+            raise StageError("no relays found in %s" % rpath)
+        patched = encode_relays.patch_source(src, entries)
+        return patched.encode("utf-8"), len(entries), str(rpath), True
+    existing = encode_relays.count_relays(src)
+    if existing > 0:
+        return data, existing, "minecraft-web-net.js", False
+    default_file = REPO / "relays.local.txt"
+    if not no_relays and default_file.is_file():
+        entries = encode_relays.load_file(str(default_file))
+        if entries:
+            patched = encode_relays.patch_source(src, entries)
+            return patched.encode("utf-8"), len(entries), "relays.local.txt", True
+    return data, 0, "", False
+
 def stage_page(args, jar, out, work):
     sources = [(TEMPLATES / name, name) for name in PAGE_FILES]
     sources.append((HERE / "minecraft_blobstore.js", "minecraft_blobstore.js"))
@@ -482,22 +507,29 @@ def stage_page(args, jar, out, work):
     do_minify = (not getattr(args, "no_minify", False)) and bool(node_bin) and UGLIFY_BIN.is_file()
     use_cache = not getattr(args, "no_cache", False)
     js_jobs = []
+    relay_info = (0, "")
     for source, name in sources:
         data = source.read_bytes().replace(b"\r\n", b"\n")
+        file_cache = use_cache
+        if name == "minecraft-web-net.js":
+            data, rcount, rsrc, freshly_encoded = _apply_relays_to_net_js(args, data)
+            relay_info = (rcount, rsrc)
+            if freshly_encoded or rcount > 0:
+                file_cache = False
         if do_minify and name.endswith(".js"):
-            js_jobs.append((name, data))
+            js_jobs.append((name, data, file_cache))
         else:
             (out / name).write_bytes(data)
     if js_jobs:
         min_work = work / "jsmin"
         min_work.mkdir(exist_ok=True)
-        raw_total = sum(len(d) for _, d in js_jobs)
+        raw_total = sum(len(d) for _, d, _ in js_jobs)
         min_total = 0
         min_ok = 0
         workers = min(len(js_jobs), max(2, min(os.cpu_count() or 4, 6)))
         with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-            futs = [pool.submit(_minify_js_one, node_bin, UGLIFY_BIN, name, data, min_work, use_cache)
-                    for name, data in js_jobs]
+            futs = [pool.submit(_minify_js_one, node_bin, UGLIFY_BIN, name, data, min_work, fcache)
+                    for name, data, fcache in js_jobs]
             for fut in futs:
                 name, result, ok = fut.result()
                 (out / name).write_bytes(result)
@@ -526,6 +558,7 @@ def stage_page(args, jar, out, work):
     for ref in re.findall(r'(?:src|href)="([^":?#]+)"', html):
         if not (out / ref).is_file():
             raise StageError("index.html loads %s, which was not staged" % ref)
+    return relay_info
 
 def build(args, out, work):
     with open(REPO / "port_version.json", encoding="utf-8") as handle:
@@ -723,7 +756,7 @@ def build(args, out, work):
         loose_bytes += lazy_inline_bytes
         if gone:
             raise StageError("objects disappeared from the launcher store while staging: %s" % some(gone))
-        stage_page(args, jar, out, work)
+        relay_count, relay_source = stage_page(args, jar, out, work)
         if not args.no_precompress:
             # .br/.gz/.zst siblings of the engine and the page files, sent with Content-Encoding by
             # serve_minecraft_web.py. The uncompressed 57 MB engine is too big for Chrome's HTTP cache,
@@ -767,6 +800,10 @@ def build(args, out, work):
     print("sounds:    %d" % len(sounds))
     print("objects/:  %d files, %s" % (len(loose), megabytes(loose_bytes)))
     print("engine:    %s" % megabytes((out / "wasm-gc" / ENGINE_FILES[0]).stat().st_size))
+    if relay_count:
+        print("relays:    %d built-in (obfuscated from %s)" % (relay_count, relay_source))
+    else:
+        notes.append("no built-in relays configured (add relays.local.txt or pass --relays <file>)")
     wgsl_wasm_out = out / "wasm-gc" / WGSL_TRANSLATOR_WASM
     if wgsl_wasm_out.is_file():
         print("wgsl wasm: %s (%s)" % (megabytes(wgsl_wasm_out.stat().st_size), WGSL_TRANSLATOR_WASM))
@@ -807,6 +844,11 @@ def main():
                         help="SHA-1 verify every sound/language object in the launcher store instead of size only")
     parser.add_argument("--no-minify", action="store_true",
                         help="do not minify staged site/*.js with uglify-js even when present")
+    parser.add_argument("--relays", type=Path, default=None,
+                        help="bake obfuscated built-in relays from this file into staged minecraft-web-net.js "
+                             "(default: auto-uses relays.local.txt if present and template has none)")
+    parser.add_argument("--no-relays", action="store_true",
+                        help="do not auto-load relays.local.txt when staging minecraft-web-net.js")
     parser.add_argument("--no-cache", action="store_true",
                         help="ignore and do not update build/stage-cache/")
     parser.add_argument("--raw-assets", action="store_true",
@@ -820,7 +862,7 @@ def main():
     args = parser.parse_args()
     args.naga = find_naga(args.naga)
     for name in ("jar", "assets", "engine", "out", "version_json", "libraries", "shader_bake",
-                 "wgsl_translator_wasm"):
+                 "wgsl_translator_wasm", "relays"):
         if getattr(args, name):
             setattr(args, name, getattr(args, name).resolve())
     args.libraries = args.libraries or args.assets.parent / "libraries"

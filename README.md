@@ -69,26 +69,16 @@ Open `http://127.0.0.1:8262`. To pack a finished build into a single offline HTM
 ## Performance
 
 <p align="center">
-  <img src="docs/media/perf-f3.webp" alt="298 FPS at 32-chunk render distance on WebGPU with no shaders" width="800" />
+  <img src="docs/media/perf-f3.webp" alt="267 FPS at 32-chunk render distance on WebGPU with no shaders" width="800" />
   <br />
-  <em>298 FPS at 32-chunk render distance on WebGPU, no shaders (<code>TeaVM WasmGC</code>)</em>
+  <em>267 FPS at 32-chunk render distance on WebGPU, no shaders</em>
 </p>
 
 <p align="center">
-  <img src="docs/media/shaders-f3.webp" alt="123 FPS at 32-chunk render distance with Complementary Unbound r5.10 on WebGPU" width="800" />
+  <img src="docs/media/shaders-f3.webp" alt="127 FPS at 32-chunk render distance with Complementary Unbound r5.10 on WebGPU" width="800" />
   <br />
-  <em>123 FPS in the same spot with Complementary Unbound r5.10 on WebGPU (<code>TeaVM WasmGC</code>)</em>
+  <em>127 FPS in the same spot with Complementary Unbound r5.10 on WebGPU</em>
 </p>
-
-## Star history
-
-<a href="https://star-history.com/#chiikabu/webcraft&Date">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=chiikabu/webcraft&type=Date&theme=dark" />
-    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=chiikabu/webcraft&type=Date" />
-    <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=chiikabu/webcraft&type=Date" />
-  </picture>
-</a>
 
 ## Legal
 

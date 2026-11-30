@@ -52,7 +52,11 @@ public final class WebRelays {
 	}
 
 	public static String token(final String relay) {
-		String t = tokenJs(RelayStore.normalize(relay));
+		String clean = RelayStore.normalize(relay);
+		if (RelayStore.builtinIndex(clean) > 0) {
+			return "";
+		}
+		String t = tokenJs(clean);
 		return t.isEmpty() ? lsGet(WebRelayAuth.KEY_RELAY_TOKEN) : t;
 	}
 
@@ -140,7 +144,7 @@ public final class WebRelays {
 	@JSBody(params = { "list", "token" }, script = NET + "try{if(n)n.p(list,token);}catch(e){}")
 	private static native void probeJs(String list, String token);
 
-	@JSBody(params = { "u" }, script = NET + "try{return n?String(n.u(u)):u;}catch(e){return u;}")
+	@JSBody(params = { "u" }, script = NET + "try{return n&&n.h?String(n.h(u)):u;}catch(e){return u;}")
 	private static native String unmaskJs(String u);
 
 	@JSBody(params = { "u" }, script = NET + "try{return n?String(n.a(u)):u;}catch(e){return u;}")

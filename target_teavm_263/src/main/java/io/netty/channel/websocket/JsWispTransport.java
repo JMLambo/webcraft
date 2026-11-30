@@ -83,10 +83,12 @@ public final class JsWispTransport implements WebSocketChannel.Transport {
 		channel.attach(new JsWispTransport(session, net.minecraft.client.web.LanServers.takePassword(host, port),
 			batches != null ? net.minecraft.client.web.LanGate.CAP_BATCH : ""));
 
+		final int qAt = uri.indexOf('?');
+		final String safeUri = qAt >= 0 ? uri.substring(0, qAt) : uri;
 		final int connectTimeout = Window.setTimeout(
 			() -> {
 				WebRelayRpc.forgetBinaryStream(streamId);
-				channel.onError("timed out opening relay tunnel " + uri);
+				channel.onError("timed out opening relay tunnel " + safeUri);
 			}, CONNECT_TIMEOUT_MS);
 
 		WebRelayRpc.registerBinaryStream(streamId, new WebRelayRpc.BinaryHandler() {

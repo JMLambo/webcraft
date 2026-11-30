@@ -44,8 +44,11 @@ import io
 import json
 import os
 import re
+import shutil
 import struct
+import subprocess
 import sys
+import tempfile
 import time
 import zipfile
 import zlib
@@ -64,6 +67,7 @@ from minecraft_xz import (
     xml_utf8_encode,
 )
 from build_xz_decoder import build as build_decoder
+import encode_relays
 from ogvp_v4 import encode_ogg_pack
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -1343,7 +1347,59 @@ def build_archive(sounds_mode, xz_preset, xz_extreme, zig, shaderpacks_dir=None,
         res["sfx_packed"] = ogvp_audio
     return res
 
-def page_parts():
+def _minify_net_js(source):
+    node_bin = shutil.which("node")
+    uglify_bin = os.path.join(REPO, "build", "teavm", "source", "core", "node_modules", "uglify-js", "bin", "uglifyjs")
+    if not node_bin or not os.path.isfile(uglify_bin):
+        return source
+    try:
+        with tempfile.TemporaryDirectory(prefix="offline-net-") as work:
+            src_path = os.path.join(work, "in.js")
+            out_path = os.path.join(work, "out.js")
+            with open(src_path, "w", encoding="utf-8", newline="\n") as handle:
+                handle.write(source)
+            proc = subprocess.run(
+                [node_bin, uglify_bin, src_path, "-c", "-m",
+                 "-b", "beautify=false,inline_script=true", "-o", out_path],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60,
+            )
+            if proc.returncode != 0 or not os.path.isfile(out_path):
+                return source
+            minified = open(out_path, encoding="utf-8").read()
+            if not minified or re.search(r"</script|<!--|\]\]>", minified, re.I):
+                return source
+            chk = subprocess.run([node_bin, "--check", out_path],
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+            return minified if chk.returncode == 0 else source
+    except (OSError, subprocess.SubprocessError):
+        return source
+
+def _resolve_net_js(relays_file=None, auto_relays=True):
+    staged_path = os.path.join(SRC, "minecraft-web-net.js")
+    tpl_path = os.path.join(REPO, "target_teavm_263", "wasm-gc", "minecraft-web-net.js")
+    if relays_file:
+        if not os.path.isfile(relays_file):
+            raise ValueError("relays file not found: %s" % relays_file)
+        entries = encode_relays.load_file(relays_file)
+        if not entries:
+            raise ValueError("no relays found in %s" % relays_file)
+        patched = encode_relays.patch_source(text(tpl_path).replace("\r\n", "\n"), entries)
+        print("relays: %d built-in (obfuscated from %s)" % (len(entries), relays_file), flush=True)
+        return _minify_net_js(patched)
+    staged = text(staged_path)
+    if encode_relays.has_baked_relays(staged):
+        return staged
+    default_relays = os.path.join(REPO, "relays.local.txt")
+    if auto_relays and os.path.isfile(default_relays):
+        entries = encode_relays.load_file(default_relays)
+        if entries:
+            patched = encode_relays.patch_source(text(tpl_path).replace("\r\n", "\n"), entries)
+            print("relays: %d built-in (obfuscated from relays.local.txt)" % len(entries), flush=True)
+            return _minify_net_js(patched)
+    print("NOTE: offline bundle has 0 built-in relays (add relays.local.txt or pass --relays <file>)", flush=True)
+    return staged
+
+def page_parts(relays_file=None, auto_relays=True):
     mesh = text(os.path.join(SRC, "minecraft-web-mesh.js"))
     mesh_re = re.compile(r'new Worker\(\s*new URL\(\s*["\']minecraft-web-mesh-worker\.js["\']\s*,\s*location\.href\s*\)\s*\)')
     mesh, mesh_subs = mesh_re.subn(
@@ -1353,7 +1409,13 @@ def page_parts():
         raise ValueError("minecraft-web-mesh.js no longer spawns its worker the expected way")
     scripts = [("minecraft_xz_loader.js", text(os.path.join(REPO, "scripts", "minecraft_xz_loader.js")))]
     for name in PAGE_SCRIPTS:
-        scripts.append((name, mesh if name == "minecraft-web-mesh.js" else text(os.path.join(SRC, name))))
+        if name == "minecraft-web-mesh.js":
+            body = mesh
+        elif name == "minecraft-web-net.js":
+            body = _resolve_net_js(relays_file=relays_file, auto_relays=auto_relays)
+        else:
+            body = text(os.path.join(SRC, name))
+        scripts.append((name, body))
     for required in ("boot-logo.png", "favicon.png"):
         if not os.path.isfile(os.path.join(SRC, required)):
             raise ValueError("%s missing from %s: stage the site first" % (required, SRC))
@@ -1537,12 +1599,17 @@ def main():
                         help="optionally bundle shader packs listed in DIR/packs.json (none bundled by default)")
     parser.add_argument("--no-shaderpacks", action="store_true",
                         help="do not bundle any shader packs (default)")
+    parser.add_argument("--relays", metavar="FILE", default=None,
+                        help="bake obfuscated built-in relays from FILE into the offline bundle "
+                             "(default: keeps staged site relays or auto-uses relays.local.txt)")
+    parser.add_argument("--no-relays", action="store_true",
+                        help="do not auto-load relays.local.txt when site/minecraft-web-net.js has none")
     args = parser.parse_args()
     if args.no_shaderpacks:
         args.shaderpacks = None
     if args.web:
         SRC = os.path.abspath(args.web)
-    parts = page_parts()
+    parts = page_parts(relays_file=args.relays, auto_relays=(not args.no_relays))
 
     if args.reuse_archive_from:
         if args.variants is not None and len(args.variants) != 1:

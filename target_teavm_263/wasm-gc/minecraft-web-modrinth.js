@@ -679,29 +679,22 @@
 		return scored.map(function (x) { return x.relay; });
 	}
 
-	function unmaskRelay(url) {
-		var net = getNetApi();
-		try { return (net && typeof net.u === "function") ? String(net.u(url)) : url; }
-		catch (e) { return url; }
-	}
-
 	function buildCarrierSocketUrl(relayUrl) {
-		var real = unmaskRelay(relayUrl);
 		var net = getNetApi();
 		var token = (net && typeof net.k === "function") ? String(net.k(relayUrl) || "") : lsGet(KEY_TOKEN);
 		var transport = lsGet(KEY_TRANSPORT);
 		var q = [];
 		if (token) { q.push("token=" + encodeURIComponent(token)); }
 		if (transport === "webrtc" || transport === "websocket") { q.push("transport=" + transport); }
-		return real + (q.length ? "?" + q.join("&") : "");
+		return relayUrl + (q.length ? "?" + q.join("&") : "");
 	}
 
 	// Open a WebRTC DataChannel (falling back to WebSocket socket-v1) matching WebRelayRpc
 	function createWispCarrier(relayEntry, overrideSocketUrl) {
-		var realUrl = overrideSocketUrl || buildCarrierSocketUrl(relayEntry.url);
+		var targetUrl = overrideSocketUrl || buildCarrierSocketUrl(relayEntry.url);
 		var transport = "auto";
 		try {
-			var sp = new URL(realUrl).searchParams.get("transport");
+			var sp = new URL(targetUrl).searchParams.get("transport");
 			if (sp === "webrtc" || sp === "websocket") { transport = sp; }
 		} catch (e) {}
 
@@ -895,7 +888,10 @@
 				if (carrier.closed || carrier.readyState === 1 || carrier.kind !== "websocket") { return; }
 				var ws;
 				try {
-					ws = new WebSocket(realUrl, "socket-v1");
+					var netApi = getNetApi();
+					ws = (!overrideSocketUrl && netApi && typeof netApi.w === "function")
+						? netApi.w(targetUrl, "socket-v1")
+						: new WebSocket(targetUrl, "socket-v1");
 				} catch (e) {
 					failAll("WebSocket open failed: " + e);
 					return;
@@ -996,12 +992,12 @@
 				.then(gatherIce)
 				.then(function () {
 					if (carrier.closed || carrier.readyState === 1 || carrier.kind !== "webrtc") { return null; }
-					var ep = new URL(realUrl);
+					var ep = new URL(targetUrl);
 					var tok = ep.searchParams.get("token") || "";
 					var net = getNetApi();
 					var sp;
 					if (net && typeof net.r === "function") {
-						sp = net.r(relayEntry.url, pc.localDescription, tok);
+						sp = net.r(overrideSocketUrl || relayEntry.url, pc.localDescription, tok);
 					} else {
 						ep.protocol = ep.protocol === "wss:" ? "https:" : "http:";
 						ep.pathname = "/rtc/offer";
@@ -1012,6 +1008,7 @@
 							method: "POST",
 							headers: hdrs,
 							credentials: "omit",
+							referrerPolicy: "no-referrer",
 							body: JSON.stringify(pc.localDescription)
 						}).then(function (r) {
 							if (!r.ok) { throw new Error("RTC signaling HTTP " + r.status); }
