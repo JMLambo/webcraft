@@ -50,6 +50,19 @@ public final class WebGpuPackBridge {
 		return WebGpuIds.closeGeneration;
 	}
 
+	public static boolean handleAlive(int handle) {
+		return handle > 0 && isLive() && WebGpuNatives.packHandleAlive(handle);
+	}
+
+	public static void flushEncoder() {
+		if (isLive()) {
+			WebGpuCommandEncoder enc = WebGpuDevice.current.encoder;
+			enc.endActivePhysicalPass();
+			enc.flushPendingClears();
+			WebGpuNatives.flushEncoder();
+		}
+	}
+
 	static boolean hasActiveWorldHook() {
 		WorldHook hook = worldHook;
 		return hook != null && hook.isActive();
@@ -252,26 +265,6 @@ public final class WebGpuPackBridge {
 		enc.flushPendingClears();
 		WebGpuNatives.packPrepDepth(srcDepthView, dstDepthView, dstColorView, srcColorView, dstColorFmt == null ? "" : dstColorFmt);
 		enc.countCopy();
-	}
-
-	public static void fullscreenDraw(
-		int pipeHandle, int bgHandle, int dynOff,
-		String colorViewsCsv, String colorFmtsCsv, boolean clearColor,
-		int depthView, String depthFmt, int w, int h
-	) {
-		if (!isLive() || pipeHandle <= 0) {
-			return;
-		}
-		WebGpuCommandEncoder enc = WebGpuDevice.current.encoder;
-		enc.endActivePhysicalPass();
-		enc.flushPendingClears();
-		WebGpuNatives.packFullscreenDraw(
-			pipeHandle, bgHandle, dynOff,
-			colorViewsCsv == null ? "" : colorViewsCsv,
-			colorFmtsCsv == null ? "" : colorFmtsCsv,
-			clearColor, depthView, depthFmt == null ? "" : depthFmt, w, h
-		);
-		enc.countDraw();
 	}
 
 	public static void fullscreenDrawViews(

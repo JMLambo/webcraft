@@ -57,6 +57,12 @@ public class TMessageDigest {
 		if (len <= 0) {
 			return;
 		}
+		if (input.hasArray()) {
+			int pos = input.position();
+			engine.update(input.array(), input.arrayOffset() + pos, len);
+			input.position(pos + len);
+			return;
+		}
 		byte[] chunk = new byte[len];
 		input.get(chunk);
 		engine.update(chunk, 0, len);

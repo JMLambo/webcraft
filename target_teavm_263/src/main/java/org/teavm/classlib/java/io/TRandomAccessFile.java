@@ -102,9 +102,8 @@ public class TRandomAccessFile implements DataInput, DataOutput, Closeable {
 
     public int read() throws IOException {
         ensureOpened();
-        byte[] buffer = new byte[1];
-        int read = accessor.read(buffer, 0, 1);
-        return read > 0 ? buffer[0] & 0xff : -1;
+        int read = accessor.read(buff, 0, 1);
+        return read > 0 ? buff[0] & 0xff : -1;
     }
 
     @Override

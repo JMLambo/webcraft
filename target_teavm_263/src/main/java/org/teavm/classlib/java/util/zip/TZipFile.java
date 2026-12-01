@@ -72,10 +72,10 @@ public class TZipFile implements TZipConstants {
 
         if (raf != null) {
             mRaf = null;
+            mEntries.clear();
             raf.close();
             if (fileToDeleteOnClose != null) {
-                new File(fileName).delete();
-                // fileToDeleteOnClose.delete();
+                fileToDeleteOnClose.delete();
                 fileToDeleteOnClose = null;
             }
         }
@@ -113,7 +113,7 @@ public class TZipFile implements TZipConstants {
         }
 
         TZipEntry ze = mEntries.get(entryName);
-        if (ze == null) {
+        if (ze == null && !entryName.endsWith("/")) {
             ze = mEntries.get(entryName + "/");
         }
         return ze;
@@ -143,7 +143,7 @@ public class TZipFile implements TZipConstants {
         rafstrm.skip(entry.nameLen + localExtraLenOrWhatever);
         rafstrm.mLength = rafstrm.mOffset + entry.compressedSize;
         if (entry.compressionMethod == java.util.zip.ZipEntry.DEFLATED) {
-            int bufSize = Math.max(1024, (int) Math.min(entry.getSize(), 65535L));
+            int bufSize = (int) Math.max(512L, Math.min(entry.compressedSize + 1L, 8192L));
             return new ZipInflaterInputStream(rafstrm, new TInflater(true), bufSize, entry);
         } else {
             return rafstrm;
@@ -181,26 +181,41 @@ public class TZipFile implements TZipConstants {
          * No need to synchronize mRaf here -- we only do this when we
          * first open the Zip file.
          */
-        long scanOffset = mRaf.length() - ENDHDR;
+        long fileLen = mRaf.length();
+        long scanOffset = fileLen - ENDHDR;
         if (scanOffset < 0) {
             throw new TZipException();
         }
 
-        long stopOffset = scanOffset - 65536;
-        if (stopOffset < 0) {
-            stopOffset = 0;
-        }
-
-        while (true) {
-            mRaf.seek(scanOffset);
-            if (TZipEntry.readIntLE(mRaf) == 101010256L) {
-                break;
+        // Fast path: no comment — EOCD sits right at fileLen - ENDHDR.
+        mRaf.seek(scanOffset);
+        if (TZipEntry.readIntLE(mRaf) != 101010256L) {
+            long stopOffset = Math.max(0L, scanOffset - 65536L);
+            int windowLen = (int) (fileLen - stopOffset);
+            byte[] tail = new byte[windowLen];
+            mRaf.seek(stopOffset);
+            int read = 0;
+            while (read < windowLen) {
+                int n = mRaf.read(tail, read, windowLen - read);
+                if (n <= 0) {
+                    break;
+                }
+                read += n;
             }
-
-            scanOffset--;
-            if (scanOffset < stopOffset) {
+            int found = -1;
+            for (int pos = Math.min(read - ENDHDR, (int) (scanOffset - stopOffset)); pos >= 0; pos--) {
+                if ((tail[pos] & 0xFF) == 0x50
+                        && (tail[pos + 1] & 0xFF) == 0x4B
+                        && (tail[pos + 2] & 0xFF) == 0x05
+                        && (tail[pos + 3] & 0xFF) == 0x06) {
+                    found = pos;
+                    break;
+                }
+            }
+            if (found < 0) {
                 throw new TZipException();
             }
+            mRaf.seek(stopOffset + found + 4L);
         }
 
         /*
@@ -234,7 +249,7 @@ public class TZipFile implements TZipConstants {
          * empty block signature).  
          */
         scanOffset = centralDirOffset;
-        stopOffset = scanOffset + 6;
+        long stopOffset = scanOffset + 6;
         
         while (true) {
             mRaf.seek(scanOffset);
@@ -284,12 +299,15 @@ public class TZipFile implements TZipConstants {
 
         @Override
         public int read() throws IOException {
-            byte[] singleByteBuf = new byte[1];
-            if (read(singleByteBuf, 0, 1) == 1) {
-                return singleByteBuf[0] & 0XFF;
-            } else {
+            if (mOffset >= mLength) {
                 return -1;
             }
+            mSharedRaf.seek(mOffset);
+            int b = mSharedRaf.read();
+            if (b >= 0) {
+                mOffset++;
+            }
+            return b;
         }
 
         @Override

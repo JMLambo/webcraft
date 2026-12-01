@@ -1,0 +1,7 @@
+[
+  {
+    "start": 3122,
+    "delete": 0,
+    "insert": "data.isDefinitelyHomogenous() ? data.web263ReadOnlyBytes() : "
+  }
+]

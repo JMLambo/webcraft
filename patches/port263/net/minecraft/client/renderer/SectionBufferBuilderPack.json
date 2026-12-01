@@ -1,0 +1,1 @@
+[{"start":299,"delete":0,"insert":"   private static final int WEB263_MAX_INITIAL_CAPACITY = 262144;\n"},{"start":585,"delete":0,"insert":"Math.min("},{"start":603,"delete":0,"insert":", WEB263_MAX_INITIAL_CAPACITY)"}]

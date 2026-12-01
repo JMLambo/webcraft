@@ -546,6 +546,30 @@ public final class MemoryUtil {
 		putIntLE(a, off + 32, normal);
 	}
 
+	public static void memPutParticleVertex(long address, int x, int y, int z, int u, int v, int abgr, int light) {
+		if (linear(address)) {
+			Address a = at(address);
+			a.putInt(x);
+			a.add(4).putInt(y);
+			a.add(8).putInt(z);
+			a.add(12).putInt(u);
+			a.add(16).putInt(v);
+			a.add(20).putInt(abgr);
+			a.add(24).putInt(light);
+			return;
+		}
+		Block block = resolveRange(address, 28);
+		int off = (int) (address - block.base);
+		byte[] a = block.array;
+		putIntLE(a, off, x);
+		putIntLE(a, off + 4, y);
+		putIntLE(a, off + 8, z);
+		putIntLE(a, off + 12, u);
+		putIntLE(a, off + 16, v);
+		putIntLE(a, off + 20, abgr);
+		putIntLE(a, off + 24, light);
+	}
+
 	private static void putIntLE(byte[] a, int off, int value) {
 		a[off] = (byte) value;
 		a[off + 1] = (byte) (value >> 8);

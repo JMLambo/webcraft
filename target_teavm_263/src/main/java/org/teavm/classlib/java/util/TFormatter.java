@@ -41,6 +41,15 @@ import org.teavm.classlib.java.text.TDecimalFormat;
  * unrelated format exception. Only {@code write()} differs from upstream.
  */
 public final class TFormatter implements Closeable, Flushable {
+    private static TDecimalFormat cachedFloatFormat;
+    private static Locale cachedFloatLocale;
+    private static Locale cachedFloatDefaultLocale;
+    private static int cachedFloatDefaultMaxInt;
+    private static int cachedFloatDefaultMinInt;
+    private static Locale cachedGroupLocale;
+    private static char cachedGroupSep;
+    private static int cachedGroupSize;
+
     private Locale locale;
     private Appendable out;
     private IOException ioException;
@@ -183,13 +192,18 @@ public final class TFormatter implements Closeable, Flushable {
         }
 
         void write() throws IOException {
+            int len = format.length();
             while (true) {
                 int next = format.indexOf('%', index);
                 if (next < 0) {
-                    out.append(format.substring(index));
+                    if (index < len) {
+                        out.append(format, index, len);
+                    }
                     break;
                 }
-                out.append(format.substring(index, next));
+                if (next > index) {
+                    out.append(format, index, next);
+                }
                 index = next + 1;
 
                 formatSpecifierStart = index;
@@ -287,26 +301,56 @@ public final class TFormatter implements Closeable, Flushable {
                 throw new IllegalFormatConversionException(specifier, arg == null ? null : arg.getClass());
             }
 
-            TDecimalFormat format = new TDecimalFormat();
-            format.setDecimalFormatSymbols(new DecimalFormatSymbols(locale));
-            if (width != -1) {
-                int decimalSize = predictDecimalSize(negative, format);
-                format.setMaximumIntegerDigits(decimalSize);
-                if ((flags & TFormattableFlags.ZERO_PADDED) != 0) {
-                    format.setMinimumIntegerDigits(decimalSize);
+            TDecimalFormat format;
+            boolean useCached = (flags & (TFormattableFlags.PARENTHESIZED_NEGATIVE | TFormattableFlags.SIGNED | TFormattableFlags.LEADING_SPACE)) == 0;
+            if (useCached) {
+                Locale defLocale = Locale.getDefault();
+                if (cachedFloatFormat == null
+                        || !locale.equals(cachedFloatLocale)
+                        || !defLocale.equals(cachedFloatDefaultLocale)) {
+                    TDecimalFormat df = new TDecimalFormat();
+                    df.setDecimalFormatSymbols(new DecimalFormatSymbols(locale));
+                    cachedFloatFormat = df;
+                    cachedFloatLocale = locale;
+                    cachedFloatDefaultLocale = defLocale;
+                    cachedFloatDefaultMaxInt = df.getMaximumIntegerDigits();
+                    cachedFloatDefaultMinInt = df.getMinimumIntegerDigits();
                 }
-            }
-            format.setMaximumFractionDigits(precision);
-            format.setMinimumFractionDigits(precision);
-            format.setGroupingUsed((flags & TFormattableFlags.GROUPING_SEPARATOR) != 0);
-            if ((flags & TFormattableFlags.PARENTHESIZED_NEGATIVE) != 0) {
-                format.setNegativePrefix("(");
-                format.setNegativeSuffix(")");
-            }
-            if ((flags & TFormattableFlags.SIGNED) != 0) {
-                format.setPositivePrefix("+"); // DecimalFormatSymbols has no plus sign
-            } else if ((flags & TFormattableFlags.LEADING_SPACE) != 0) {
-                format.setPositivePrefix(" ");
+                format = cachedFloatFormat;
+                format.setMaximumIntegerDigits(cachedFloatDefaultMaxInt);
+                format.setMinimumIntegerDigits(cachedFloatDefaultMinInt);
+                if (width != -1) {
+                    int decimalSize = predictDecimalSize(negative, format);
+                    format.setMaximumIntegerDigits(decimalSize);
+                    if ((flags & TFormattableFlags.ZERO_PADDED) != 0) {
+                        format.setMinimumIntegerDigits(decimalSize);
+                    }
+                }
+                format.setMaximumFractionDigits(precision);
+                format.setMinimumFractionDigits(precision);
+                format.setGroupingUsed((flags & TFormattableFlags.GROUPING_SEPARATOR) != 0);
+            } else {
+                format = new TDecimalFormat();
+                format.setDecimalFormatSymbols(new DecimalFormatSymbols(locale));
+                if (width != -1) {
+                    int decimalSize = predictDecimalSize(negative, format);
+                    format.setMaximumIntegerDigits(decimalSize);
+                    if ((flags & TFormattableFlags.ZERO_PADDED) != 0) {
+                        format.setMinimumIntegerDigits(decimalSize);
+                    }
+                }
+                format.setMaximumFractionDigits(precision);
+                format.setMinimumFractionDigits(precision);
+                format.setGroupingUsed((flags & TFormattableFlags.GROUPING_SEPARATOR) != 0);
+                if ((flags & TFormattableFlags.PARENTHESIZED_NEGATIVE) != 0) {
+                    format.setNegativePrefix("(");
+                    format.setNegativeSuffix(")");
+                }
+                if ((flags & TFormattableFlags.SIGNED) != 0) {
+                    format.setPositivePrefix("+"); // DecimalFormatSymbols has no plus sign
+                } else if ((flags & TFormattableFlags.LEADING_SPACE) != 0) {
+                    format.setPositivePrefix(" ");
+                }
             }
 
             String str = format.format(arg);
@@ -412,23 +456,33 @@ public final class TFormatter implements Closeable, Flushable {
             verifyFlags(specifier, MASK_FOR_INT_DECIMAL_FORMAT);
             verifyIntFlags();
 
-            String str;
             Object arg = args[argumentIndex];
+            if ((flags & ~TFormattableFlags.PREVIOUS_ARGUMENT) == 0 && width < 0 && !upperCase) {
+                if (arg instanceof Integer || arg instanceof Byte || arg instanceof Short) {
+                    out.append(Integer.toString(((Number) arg).intValue()));
+                    return;
+                } else if (arg instanceof Long) {
+                    out.append(Long.toString((Long) arg));
+                    return;
+                }
+            }
+
+            String str;
             boolean negative;
             if (arg instanceof Long) {
                 long value = (Long) arg;
-                str = Long.toString(Math.abs(value));
                 negative = value < 0;
+                str = value == Long.MIN_VALUE ? "9223372036854775808" : Long.toString(negative ? -value : value);
             } else if (arg instanceof Integer || arg instanceof Byte || arg instanceof Short) {
                 int value = ((Number) arg).intValue();
-                str = Integer.toString(Math.abs(value));
                 negative = value < 0;
+                str = value == Integer.MIN_VALUE ? "2147483648" : Integer.toString(negative ? -value : value);
             } else {
                 throw new IllegalFormatConversionException(specifier, arg != null ? arg.getClass() : null);
             }
 
             int additionalSymbols = 0;
-            StringBuilder sb = new StringBuilder();
+            StringBuilder sb = new StringBuilder(str.length() + 4);
             if (negative) {
                 if ((flags & TFormattableFlags.PARENTHESIZED_NEGATIVE) != 0) {
                     sb.append('(');
@@ -447,10 +501,16 @@ public final class TFormatter implements Closeable, Flushable {
                 }
             }
 
-            StringBuilder valueSb = new StringBuilder();
+            String digits = str;
             if ((flags & TFormattableFlags.GROUPING_SEPARATOR) != 0) {
-                char separator = new DecimalFormatSymbols(locale).getGroupingSeparator();
-                int size = ((DecimalFormat) NumberFormat.getNumberInstance(locale)).getGroupingSize();
+                StringBuilder valueSb = new StringBuilder(str.length() + str.length() / 3);
+                if (cachedGroupLocale == null || !locale.equals(cachedGroupLocale)) {
+                    cachedGroupSep = new DecimalFormatSymbols(locale).getGroupingSeparator();
+                    cachedGroupSize = ((DecimalFormat) NumberFormat.getNumberInstance(locale)).getGroupingSize();
+                    cachedGroupLocale = locale;
+                }
+                char separator = cachedGroupSep;
+                int size = cachedGroupSize;
                 int offset = str.length() % size;
                 if (offset == 0) {
                     offset = size;
@@ -458,22 +518,21 @@ public final class TFormatter implements Closeable, Flushable {
 
                 int prev = 0;
                 for (int i = offset; i < str.length(); i += size) {
-                    valueSb.append(str.substring(prev, i));
+                    valueSb.append(str, prev, i);
                     valueSb.append(separator);
                     prev = i;
                 }
-                valueSb.append(str.substring(prev));
-            } else {
-                valueSb.append(str);
+                valueSb.append(str, prev, str.length());
+                digits = valueSb.toString();
             }
 
             if ((flags & TFormattableFlags.ZERO_PADDED) != 0) {
-                int actual = valueSb.length() + additionalSymbols;
+                int actual = digits.length() + additionalSymbols;
                 for (int i = actual; i < width; ++i) {
-                    sb.append(Character.forDigit(0, 10));
+                    sb.append('0');
                 }
             }
-            sb.append(valueSb);
+            sb.append(digits);
 
             if (negative && (flags & TFormattableFlags.PARENTHESIZED_NEGATIVE) != 0) {
                 sb.append(')');
@@ -500,20 +559,21 @@ public final class TFormatter implements Closeable, Flushable {
                 throw new IllegalFormatConversionException(specifier, arg != null ? arg.getClass() : null);
             }
 
-            StringBuilder sb = new StringBuilder();
             if ((flags & TFormattableFlags.ALTERNATE) != 0) {
                 String prefix = radixLog2 == 4 ? "0x" : "0";
                 str = prefix + str;
             }
 
-            if ((flags & TFormattableFlags.ZERO_PADDED) != 0) {
+            if ((flags & TFormattableFlags.ZERO_PADDED) != 0 && str.length() < width) {
+                StringBuilder sb = new StringBuilder(width);
                 for (int i = str.length(); i < width; ++i) {
-                    sb.append(Character.forDigit(0, 10));
+                    sb.append('0');
                 }
+                sb.append(str);
+                str = sb.toString();
             }
-            sb.append(str);
 
-            formatGivenString(upperCase, sb.toString());
+            formatGivenString(upperCase, str);
         }
 
         private void verifyIntFlags() {
@@ -565,13 +625,9 @@ public final class TFormatter implements Closeable, Flushable {
         }
 
         private void mayBeAppendSpaces(String str) throws IOException {
-            if (width > str.length()) {
-                int diff = width - str.length();
-                StringBuilder sb = new StringBuilder(diff);
-                for (int i = 0; i < diff; ++i) {
-                    sb.append(' ');
-                }
-                out.append(sb);
+            int diff = width - str.length();
+            for (int i = 0; i < diff; ++i) {
+                out.append(' ');
             }
         }
 

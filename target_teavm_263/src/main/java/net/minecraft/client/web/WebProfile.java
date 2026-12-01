@@ -76,7 +76,10 @@ public final class WebProfile {
 	@Nullable
 	private static PlayerSkin customSkin;
 	@Nullable
-	private static String customSkinKey;
+	private static String customSkinPng;
+	private static boolean customSkinSlim;
+	private static boolean customSkinTexLoaded;
+	private static final Identifier CUSTOM_SKIN_ID = Identifier.fromNamespaceAndPath("minecraft_web", "skins/custom");
 
 	private WebProfile() {
 	}
@@ -189,16 +192,29 @@ public final class WebProfile {
 
 	public static PlayerSkin skin() {
 		if (customPng != null) {
-			String key = (slim ? "slim:" : "wide:") + customPng;
-			if (!key.equals(customSkinKey)) {
-				customSkin = registerCustomSkin(customPng, slim ? PlayerModelType.SLIM : PlayerModelType.WIDE);
-				customSkinKey = key;
+			if (!customPng.equals(customSkinPng)) {
+				customSkinTexLoaded = uploadCustomSkinTexture(customPng);
+				customSkinPng = customPng;
+				customSkin = customSkinTexLoaded ? buildCustomSkin(slim) : null;
+				customSkinSlim = slim;
+			} else if (customSkinTexLoaded && (customSkin == null || customSkinSlim != slim)) {
+				customSkin = buildCustomSkin(slim);
+				customSkinSlim = slim;
 			}
 			if (customSkin != null) {
 				return customSkin;
 			}
 		}
 		return skinFor(skinIndex, slim);
+	}
+
+	private static PlayerSkin buildCustomSkin(final boolean slimArms) {
+		return new PlayerSkin(
+			new ClientAsset.ResourceTexture(CUSTOM_SKIN_ID, CUSTOM_SKIN_ID),
+			null,
+			null,
+			slimArms ? PlayerModelType.SLIM : PlayerModelType.WIDE,
+			false);
 	}
 
 	public static void applySkin() {
@@ -238,6 +254,18 @@ public final class WebProfile {
 
 	public static void clearCustomSkin() {
 		customPng = null;
+		customSkin = null;
+		customSkinPng = null;
+		if (customSkinTexLoaded) {
+			customSkinTexLoaded = false;
+			try {
+				Minecraft mc = Minecraft.getInstance();
+				if (mc != null && mc.getTextureManager() != null) {
+					mc.getTextureManager().release(CUSTOM_SKIN_ID);
+				}
+			} catch (Throwable ignored) {
+			}
+		}
 		remove(KEY_PNG);
 		applySkin();
 	}
@@ -259,17 +287,23 @@ public final class WebProfile {
 		}
 	}
 
-	@Nullable
-	private static PlayerSkin registerCustomSkin(final String dataUrl, final PlayerModelType model) {
-		Identifier id = Identifier.fromNamespaceAndPath("minecraft_web", "skins/custom");
+	private static boolean uploadCustomSkinTexture(final String dataUrl) {
+		NativeImage image = null;
 		try {
-			NativeImage image = NativeImage.read(decodeDataUrl(dataUrl));
+			image = NativeImage.read(decodeDataUrl(dataUrl));
 			image = SkinTextureDownloader.processLegacySkin(image, "custom skin upload");
-			Minecraft.getInstance().getTextureManager().register(id, new DynamicTexture(() -> "minecraft_web custom skin", image));
-			return new PlayerSkin(new ClientAsset.ResourceTexture(id, id), null, null, model, false);
+			Minecraft.getInstance().getTextureManager().register(CUSTOM_SKIN_ID, new DynamicTexture(() -> "minecraft_web custom skin", image));
+			image = null;
+			return true;
 		} catch (Throwable e) {
+			if (image != null) {
+				try {
+					image.close();
+				} catch (Throwable ignored) {
+				}
+			}
 			System.out.println("[26.3-web] custom skin rejected, falling back to the default: " + e);
-			return null;
+			return false;
 		}
 	}
 
@@ -339,7 +373,7 @@ public final class WebProfile {
 		+ "input.onchange = function() {"
 		+ "  var f = input.files && input.files[0];"
 		+ "  input.value = '';"
-		+ "  if (!f) { return; }"
+		+ "  if (!f || f.size > 4194304) { return; }"
 		+ "  var fr = new FileReader();"
 		+ "  fr.onload = function() {"
 		+ "    var img = new Image();"

@@ -8,10 +8,20 @@ import org.teavm.jso.JSBody;
 import org.teavm.jso.typedarrays.Int8Array;
 
 public final class WebMeshWorker implements Web263MeshOffload.Bridge {
+	private static WebMeshWorker instance;
 	private boolean sentTagOn;
 	private float[] sentTagTable;
+	private int cachedCaps;
+	private boolean capsCached;
 
 	private WebMeshWorker() {
+	}
+
+	public static void beginFrame() {
+		WebMeshWorker w = instance;
+		if (w != null) {
+			w.capsCached = false;
+		}
 	}
 
 	public static void install(final boolean disabled) {
@@ -23,7 +33,9 @@ public final class WebMeshWorker implements Web263MeshOffload.Bridge {
 			System.out.println("[26.3-web] mesh worker: page script missing, sections mesh on the main thread");
 			return;
 		}
-		Web263MeshOffload.bridge = new WebMeshWorker();
+		WebMeshWorker worker = new WebMeshWorker();
+		instance = worker;
+		Web263MeshOffload.bridge = worker;
 		System.out.println("[26.3-web] mesh worker: bridge installed");
 	}
 
@@ -35,6 +47,7 @@ public final class WebMeshWorker implements Web263MeshOffload.Bridge {
 		jsSetTags(Int8Array.copyFromJavaArray(blob));
 		this.sentTagOn = on;
 		this.sentTagTable = table;
+		this.capsCached = false;
 	}
 
 	@Override
@@ -42,6 +55,8 @@ public final class WebMeshWorker implements Web263MeshOffload.Bridge {
 		boolean active = ShaderBlockIds.active;
 		if (active) {
 			if (!jsCanTag()) {
+				this.cachedCaps = 0;
+				this.capsCached = false;
 				return 0;
 			}
 			float[] table = ShaderBlockIds.table;
@@ -51,7 +66,13 @@ public final class WebMeshWorker implements Web263MeshOffload.Bridge {
 		} else if (this.sentTagOn) {
 			this.syncTags(false, null);
 		}
-		return jsCaps();
+		if (this.capsCached && this.cachedCaps != 0) {
+			return this.cachedCaps;
+		}
+		int c = jsCaps();
+		this.cachedCaps = c;
+		this.capsCached = c != 0;
+		return c;
 	}
 
 	@Override
@@ -83,6 +104,22 @@ public final class WebMeshWorker implements Web263MeshOffload.Bridge {
 	public void note(final int kind, final int a, final int b) {
 		jsNote(kind, a, b);
 	}
+
+	@Override
+	public void onDispose() {
+		jsDispose();
+	}
+
+	@Override
+	public int resyncEpoch() {
+		return jsResyncEpoch();
+	}
+
+	@JSBody(script = "if (globalThis.__twitMesh && globalThis.__twitMesh.dispose) { globalThis.__twitMesh.dispose(); }")
+	private static native void jsDispose();
+
+	@JSBody(script = "return (globalThis.__twitMesh && globalThis.__twitMesh.resyncEpoch) ? (globalThis.__twitMesh.resyncEpoch() | 0) : 0;")
+	private static native int jsResyncEpoch();
 
 	@JSBody(script = "return globalThis.__twitMesh.caps() | 0;")
 	private static native int jsCaps();

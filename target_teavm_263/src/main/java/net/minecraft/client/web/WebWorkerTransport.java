@@ -46,6 +46,31 @@ public final class WebWorkerTransport {
 			+ "  self.onmessage = null;\n"
 			+ "  self.__minecraftDeobf = !!d.deobf;\n"
 			+ "  if (d.assets && d.index) { self.__minecraftAssetsIndex = d.index; self.__minecraftAssetsBinRaw = d.assets; self.__minecraftGenAssets = d.assets; self.__minecraftGenIndex = d.index; }\n"
+			+ "  self.__minecraftStructuresPending = false;\n"
+			+ "  self.__minecraftStructuresPromise = null;\n"
+			+ "  if (d.structAssets && d.structIndex) {\n"
+			+ "    self.__minecraftStructuresIndex = d.structIndex;\n"
+			+ "    self.__minecraftStructuresBinRaw = d.structAssets;\n"
+			+ "  } else if (d.expectStructures) {\n"
+			+ "    self.__minecraftStructuresPending = true;\n"
+			+ "    self.__minecraftStructuresPromise = new Promise(function(resolve) {\n"
+			+ "      var onStruct = function(e2) {\n"
+			+ "        var d2 = e2.data;\n"
+			+ "        if (!d2 || !d2.__minecraftWebStructures) return;\n"
+			+ "        self.removeEventListener('message', onStruct);\n"
+			+ "        self.__minecraftStructuresPending = false;\n"
+			+ "        if (d2.assets && d2.index) {\n"
+			+ "          self.__minecraftStructuresIndex = d2.index;\n"
+			+ "          self.__minecraftStructuresBinRaw = d2.assets;\n"
+			+ "        }\n"
+			+ "        if (typeof self.__minecraftOnStructuresArrived === 'function') {\n"
+			+ "          try { self.__minecraftOnStructuresArrived(); } catch (errS) {}\n"
+			+ "        }\n"
+			+ "        resolve(null);\n"
+			+ "      };\n"
+			+ "      self.addEventListener('message', onStruct);\n"
+			+ "    });\n"
+			+ "  }\n"
 			+ "  var loadOpts;\n"
 			+ "  if (d.serverRuntime) {\n"
 			+ "    self.__minecraftServerRuntimeSource = d.serverRuntime;\n"
@@ -69,11 +94,11 @@ public final class WebWorkerTransport {
 			+ compilePassthroughShim()
 			+ "  try {\n"
 			+ "    self.__minecraftServerModule = d.module;\n"
-			+ "    Promise.resolve(self.TeaVM.wasmGC.load(d.module, loadOpts).then(function(teavm) {\n"
+			+ "    Promise.resolve(self.TeaVM.wasmGC.load(d.module, loadOpts)).then(function(teavm) {\n"
 			+ "      try { var s = self.__mcWebSimd || self.__twitSimd; var m = self.__teavmMemory || (teavm && teavm.exports && teavm.exports['teavm.memory']); if (s && m) { s.bind(m); } } catch (err2) {}\n"
 			+ "      if (d.genWasm && d.genRuntime) { WebAssembly.compile(d.genWasm, {builtins: ['js-string']}).then(function(gm) { self.__minecraftGenModule = gm; d.genWasm = null; }).catch(fail); }\n"
 			+ "      return teavm.exports.main([]);\n"
-			+ "    })).catch(fail);\n"
+			+ "    }).catch(fail);\n"
 			+ "  } catch (error) { fail(error); }\n"
 			+ "};\n";
 	}
@@ -83,6 +108,7 @@ public final class WebWorkerTransport {
 		+ " ? globalThis.__minecraftWebSharedModule : globalThis.__minecraftClientModule;"
 		+ "var raw = globalThis.__minecraftWorkerAssetsRaw || globalThis.__minecraftAssetsBinRaw;"
 		+ "var indexVal = globalThis.__minecraftWorkerAssetsIndex || globalThis.__minecraftAssetsIndex;"
+		+ "var preParsed = globalThis.__minecraftParsedAssetsIndex || null;"
 		+ "var serverRuntime = typeof globalThis.__minecraftWorkerServerRuntime === 'string' ? globalThis.__minecraftWorkerServerRuntime : null;"
 		+ "var genRuntime = typeof globalThis.__minecraftWorkerGenRuntime === 'string' ? globalThis.__minecraftWorkerGenRuntime : null;"
 		+ "var genWasm = globalThis.__minecraftWorkerGenWasm || null;"
@@ -92,37 +118,95 @@ public final class WebWorkerTransport {
 		+ "globalThis.__minecraftWorkerServerWasm = undefined;"
 		+ "globalThis.__minecraftWorkerGenRuntime = undefined;"
 		+ "globalThis.__minecraftWorkerGenWasm = undefined;"
-		+ "var serverAssets = null, serverIndex = null, transfer = [];"
-		+ "if (raw && raw.buffer && (typeof indexVal === 'string' || (indexVal && typeof indexVal === 'object'))) {"
+		+ "var serverAssets = null, serverIndex = null, transfer = [], parsed = null, keys = null, offs = null, lens = null, structBytes = 0, clientTotal = 0;"
+		+ "if (raw && raw.buffer && (preParsed || typeof indexVal === 'string' || (indexVal && typeof indexVal === 'object'))) {"
 		+ "  try {"
-		+ "    var parsed = typeof indexVal === 'string' ? JSON.parse(indexVal) : indexVal;"
-		+ "    var outIdx = {}, total = 0, keys = Object.keys(parsed);"
-		+ "    for (var i = 0; i < keys.length; i++) {"
-		+ "      var k = keys[i];"
-		+ "      if (k.indexOf('assets/minecraft/') !== 0 || k.indexOf('assets/minecraft/lang/') === 0) { total += parsed[k][1]; }"
+		+ "    var outIdx = {}, total = 0;"
+		+ "    if (preParsed && preParsed.keys && preParsed.offs && preParsed.lens) {"
+		+ "      keys = preParsed.keys; offs = preParsed.offs; lens = preParsed.lens;"
+		+ "      structBytes = preParsed.structBytes | 0; clientTotal = preParsed.clientTotal | 0; total = preParsed.serverTotal | 0;"
+		+ "      parsed = preParsed.obj || true;"
+		+ "    } else {"
+		+ "      parsed = typeof indexVal === 'string' ? JSON.parse(indexVal) : indexVal;"
+		+ "      if (typeof indexVal === 'string' && globalThis.__minecraftAssetsIndex === indexVal) { globalThis.__minecraftAssetsIndex = parsed; }"
+		+ "      keys = Object.keys(parsed);"
+		+ "      offs = new Int32Array(keys.length); lens = new Int32Array(keys.length); var cur = 0;"
+		+ "      for (var i = 0; i < keys.length; i++) {"
+		+ "        var k = keys[i], e = parsed[k], o0, l0;"
+		+ "        if (Array.isArray(e)) { o0 = e[0] | 0; l0 = e[1] | 0; }"
+		+ "        else { o0 = cur; l0 = e | 0; cur += l0; }"
+		+ "        offs[i] = o0; lens[i] = l0;"
+		+ "        if (k.indexOf('assets/minecraft/') !== 0 || k.indexOf('assets/minecraft/lang/') === 0) { total += l0; }"
+		+ "        if (k.indexOf('data/minecraft/structure/') === 0) { structBytes += l0; } else { clientTotal += l0; }"
+		+ "      }"
 		+ "    }"
 		+ "    var compact = new Uint8Array(total), pos = 0;"
 		+ "    for (var j = 0; j < keys.length; j++) {"
 		+ "      var k2 = keys[j];"
 		+ "      if (k2.indexOf('assets/minecraft/') !== 0 || k2.indexOf('assets/minecraft/lang/') === 0) {"
-		+ "        var span = parsed[k2], off = span[0], len = span[1];"
+		+ "        var off = offs[j], len = lens[j];"
 		+ "        compact.set(raw.subarray(off, off + len), pos);"
-		+ "        outIdx[k2] = [pos, len];"
+		+ "        outIdx[k2] = len;"
 		+ "        pos += len;"
 		+ "      }"
 		+ "    }"
 		+ "    serverAssets = compact; serverIndex = outIdx; transfer.push(compact.buffer);"
-		+ "  } catch (e) { serverAssets = raw; serverIndex = indexVal; }"
+		+ "  } catch (e) { serverAssets = raw; serverIndex = indexVal; parsed = null; keys = null; }"
 		+ "}"
 		+ "if (genWasm && genWasm.buffer) { transfer.push(genWasm.buffer); }"
+		+ "var readyStruct = globalThis.__minecraftStructuresReady || null;"
+		+ "var needStructAsync = !readyStruct && structBytes === 0 && typeof globalThis.__minecraftEnsureStructures === 'function';"
 		+ "var blob = new Blob([source], {type: 'text/javascript'});"
 		+ "var url = URL.createObjectURL(blob);"
 		+ "var w; try { w = new Worker(url); } catch(e) { URL.revokeObjectURL(url); throw e; }"
 		+ "w.__minecraftSourceUrl = url;"
 		+ "var deobf = /[?&]deobf=1(?:[&]|$)/.test(location.search || '');"
 		+ "try { w.postMessage({__minecraftWebSharedBoot: true, module: mod, index: serverIndex, assets: serverAssets,"
+		+ "  structIndex: readyStruct ? readyStruct.index : null, structAssets: readyStruct ? readyStruct.bin : null,"
+		+ "  expectStructures: needStructAsync,"
 		+ "  serverRuntime: serverRuntime, genRuntime: genRuntime, genWasm: genWasm, deobf: deobf}, transfer); }"
 		+ "catch(e) { w.terminate(); URL.revokeObjectURL(url); throw e; }"
+		+ "if (readyStruct && typeof globalThis.__minecraftReleaseStructures === 'function') {"
+		+ "  globalThis.__minecraftReleaseStructures();"
+		+ "}"
+		+ "if (needStructAsync) {"
+		+ "  var structSent = false;"
+		+ "  var deliverStructures = function() {"
+		+ "    if (structSent) { return; }"
+		+ "    structSent = true;"
+		+ "    Promise.resolve(globalThis.__minecraftEnsureStructures()).then(function(s) {"
+		+ "      try { w.postMessage({__minecraftWebStructures: true, index: s ? s.index : null, assets: s ? s.bin : null}); } catch (e3) {}"
+		+ "      if (typeof globalThis.__minecraftReleaseStructures === 'function') { globalThis.__minecraftReleaseStructures(); }"
+		+ "    }, function() {"
+		+ "      try { w.postMessage({__minecraftWebStructures: true, index: null, assets: null}); } catch (e4) {}"
+		+ "    });"
+		+ "  };"
+		+ "  w.__minecraftDeliverStructures = deliverStructures;"
+		+ "  globalThis.__minecraftDeliverWorkerStructures = deliverStructures;"
+		+ "  if (globalThis.MinecraftWeb && globalThis.MinecraftWeb.titleSeen) { deliverStructures(); }"
+		+ "}"
+		+ "if (parsed && keys && structBytes > 8 * 1024 * 1024 && globalThis.__minecraftAssetsBinRaw === raw) {"
+		+ "  try {"
+		+ "    var cBin = new Uint8Array(clientTotal), cIdx = {}, cPos = 0;"
+		+ "    var cKeys = [], cOffsArr = [], cLensArr = [];"
+		+ "    for (var ci = 0; ci < keys.length; ci++) {"
+		+ "      var ck = keys[ci];"
+		+ "      if (ck.indexOf('data/minecraft/structure/') !== 0) {"
+		+ "        var cOff = offs[ci], cLen = lens[ci];"
+		+ "        cBin.set(raw.subarray(cOff, cOff + cLen), cPos);"
+		+ "        cIdx[ck] = cLen;"
+		+ "        cKeys.push(ck); cOffsArr.push(cPos); cLensArr.push(cLen);"
+		+ "        cPos += cLen;"
+		+ "      }"
+		+ "    }"
+		+ "    var cCount = cKeys.length;"
+		+ "    var cOffs = new Int32Array(cCount), cLens = new Int32Array(cCount);"
+		+ "    for (var cj = 0; cj < cCount; cj++) { cOffs[cj] = cOffsArr[cj]; cLens[cj] = cLensArr[cj]; }"
+		+ "    globalThis.__minecraftAssetsBinRaw = cBin;"
+		+ "    globalThis.__minecraftAssetsIndex = cIdx;"
+		+ "    globalThis.__minecraftParsedAssetsIndex = { obj: cIdx, keys: cKeys, offs: cOffs, lens: cLens, sorted: !!parsed.sorted, serverTotal: Math.max(0, (parsed.serverTotal || 0) - structBytes), structBytes: 0, clientTotal: cPos, hasWgsl: !!parsed.hasWgsl, panoSpans: parsed.panoSpans || null };"
+		+ "  } catch (e2) {}"
+		+ "}"
 		+ "return w;")
 	private static native JSObject spawnWithSharedModule(String source);
 
@@ -314,13 +398,47 @@ public final class WebWorkerTransport {
 		+ "    || typeof serverRuntime !== 'string' || !serverWasm || !serverWasm.buffer) {"
 		+ "  throw new Error('embedded worker assets are not ready');"
 		+ "}"
+		+ "var genRuntime = globalThis.__minecraftWorkerGenRuntime, genWasm = globalThis.__minecraftWorkerGenWasm;"
+		+ "var preParsed = globalThis.__minecraftParsedAssetsIndex || null;"
+		+ "var serverAssets = raw, serverIndex = index, parsed = null, keys = null, offs = null, lens = null, structBytes = 0, clientTotal = 0;"
+		+ "var transfer = [serverWasm.buffer]; if (genWasm && genWasm.buffer) transfer.push(genWasm.buffer);"
+		+ "try {"
+		+ "  var outIdx = {}, total = 0;"
+		+ "  if (preParsed && preParsed.keys && preParsed.offs && preParsed.lens) {"
+		+ "    keys = preParsed.keys; offs = preParsed.offs; lens = preParsed.lens;"
+		+ "    structBytes = preParsed.structBytes | 0; clientTotal = preParsed.clientTotal | 0; total = preParsed.serverTotal | 0;"
+		+ "    parsed = preParsed.obj || true;"
+		+ "  } else {"
+		+ "    parsed = typeof index === 'string' ? JSON.parse(index) : index;"
+		+ "    if (typeof index === 'string' && globalThis.__minecraftAssetsIndex === index) { globalThis.__minecraftAssetsIndex = parsed; }"
+		+ "    keys = Object.keys(parsed);"
+		+ "    offs = new Int32Array(keys.length); lens = new Int32Array(keys.length); var cur = 0;"
+		+ "    for (var i = 0; i < keys.length; i++) {"
+		+ "      var k = keys[i], e = parsed[k], o0, l0;"
+		+ "      if (Array.isArray(e)) { o0 = e[0] | 0; l0 = e[1] | 0; }"
+		+ "      else { o0 = cur; l0 = e | 0; cur += l0; }"
+		+ "      offs[i] = o0; lens[i] = l0;"
+		+ "      if (k.indexOf('assets/minecraft/') !== 0 || k.indexOf('assets/minecraft/lang/') === 0) { total += l0; }"
+		+ "      if (k.indexOf('data/minecraft/structure/') === 0) { structBytes += l0; } else { clientTotal += l0; }"
+		+ "    }"
+		+ "  }"
+		+ "  var compact = new Uint8Array(total), pos = 0;"
+		+ "  for (var j = 0; j < keys.length; j++) {"
+		+ "    var k2 = keys[j];"
+		+ "    if (k2.indexOf('assets/minecraft/') !== 0 || k2.indexOf('assets/minecraft/lang/') === 0) {"
+		+ "      var off = offs[j], len = lens[j];"
+		+ "      compact.set(raw.subarray(off, off + len), pos);"
+		+ "      outIdx[k2] = len;"
+		+ "      pos += len;"
+		+ "    }"
+		+ "  }"
+		+ "  serverAssets = compact; serverIndex = outIdx; transfer.push(compact.buffer);"
+		+ "} catch (e) { parsed = null; keys = null; }"
 		+ "var blob = new Blob([source], {type: 'text/javascript'});"
 		+ "var url = URL.createObjectURL(blob);"
 		+ "var w; try { w = new Worker(url); } catch(e) { URL.revokeObjectURL(url); throw e; }"
 		+ "w.__minecraftSourceUrl = url;"
-		+ "var genRuntime = globalThis.__minecraftWorkerGenRuntime, genWasm = globalThis.__minecraftWorkerGenWasm;"
-		+ "var transfer = [serverWasm.buffer]; if (genWasm && genWasm.buffer) transfer.push(genWasm.buffer);"
-		+ "try { w.postMessage({__minecraftWorkerAssets: true, index: index, assets: raw,"
+		+ "try { w.postMessage({__minecraftWorkerAssets: true, index: serverIndex, assets: serverAssets,"
 		+ "  serverRuntime: serverRuntime, serverWasm: serverWasm,"
 		+ "  genRuntime: genRuntime || null, genWasm: genWasm || null}, transfer);"
 		+ "} catch(e) { w.terminate(); URL.revokeObjectURL(url); throw e; }"
@@ -330,6 +448,23 @@ public final class WebWorkerTransport {
 		+ "globalThis.__minecraftWorkerAssetsIndex = undefined;"
 		+ "globalThis.__minecraftWorkerServerRuntime = undefined;"
 		+ "globalThis.__minecraftWorkerServerWasm = undefined;"
+		+ "if (parsed && keys && structBytes > 8 * 1024 * 1024 && globalThis.__minecraftAssetsBinRaw === raw) {"
+		+ "  try {"
+		+ "    var cBin = new Uint8Array(clientTotal), cIdx = {}, cPos = 0;"
+		+ "    for (var ci = 0; ci < keys.length; ci++) {"
+		+ "      var ck = keys[ci];"
+		+ "      if (ck.indexOf('data/minecraft/structure/') !== 0) {"
+		+ "        var cOff = offs[ci], cLen = lens[ci];"
+		+ "        cBin.set(raw.subarray(cOff, cOff + cLen), cPos);"
+		+ "        cIdx[ck] = cLen;"
+		+ "        cPos += cLen;"
+		+ "      }"
+		+ "    }"
+		+ "    globalThis.__minecraftAssetsBinRaw = cBin;"
+		+ "    globalThis.__minecraftAssetsIndex = cIdx;"
+		+ "    globalThis.__minecraftParsedAssetsIndex = undefined;"
+		+ "  } catch (e2) {}"
+		+ "}"
 		+ "return w;")
 	public static native JSObject spawnWithEmbeddedAssets(String source);
 
@@ -341,8 +476,103 @@ public final class WebWorkerTransport {
 		"return URL.createObjectURL(new Blob([js], {type: 'text/javascript'}));")
 	public static native String blobUrl(String js);
 
+	private static final int IPC_STAGE_MAX_RETAIN = 262_144;
+	private static long ipcStagePtr;
+	private static int ipcStageCap;
+
+	private static void copyBytesToLinear(final byte[] src, final int srcOff, final long dstPtr, final int len) {
+		int i = 0;
+		int limit8 = len & ~7;
+		long p = dstPtr;
+		while (i < limit8) {
+			int idx = srcOff + i;
+			long lo = ((long)(src[idx] & 0xFF))
+				| (((long)(src[idx + 1] & 0xFF)) << 8)
+				| (((long)(src[idx + 2] & 0xFF)) << 16)
+				| (((long)(src[idx + 3] & 0xFF)) << 24);
+			long hi = ((long)(src[idx + 4] & 0xFF))
+				| (((long)(src[idx + 5] & 0xFF)) << 8)
+				| (((long)(src[idx + 6] & 0xFF)) << 16)
+				| (((long)(src[idx + 7] & 0xFF)) << 24);
+			org.lwjgl.system.MemoryUtil.memPutLong(p, lo | (hi << 32));
+			p += 8L;
+			i += 8;
+		}
+		if ((len - i) >= 4) {
+			int idx = srcOff + i;
+			int word = (src[idx] & 0xFF)
+				| ((src[idx + 1] & 0xFF) << 8)
+				| ((src[idx + 2] & 0xFF) << 16)
+				| ((src[idx + 3] & 0xFF) << 24);
+			org.lwjgl.system.MemoryUtil.memPutInt(p, word);
+			p += 4L;
+			i += 4;
+		}
+		while (i < len) {
+			org.lwjgl.system.MemoryUtil.memPutByte(p, src[srcOff + i]);
+			p += 1L;
+			i++;
+		}
+	}
+
+	public static Int8Array copySliceToInt8(final byte[] data, final int offset, final int length) {
+		if (length <= 0) {
+			return Int8Array.create(0);
+		}
+		if (offset == 0 && length == data.length) {
+			return Int8Array.copyFromJavaArray(data);
+		}
+		if (org.lwjgl.system.MemoryUtil.LINEAR && hasTeavmMemory()) {
+			boolean temp = length > IPC_STAGE_MAX_RETAIN;
+			long ptr;
+			if (temp) {
+				ptr = org.lwjgl.system.MemoryUtil.nmemAlloc(length);
+			} else {
+				if (ipcStagePtr == org.lwjgl.system.MemoryUtil.NULL || ipcStageCap < length) {
+					if (ipcStagePtr != org.lwjgl.system.MemoryUtil.NULL) {
+						org.lwjgl.system.MemoryUtil.nmemFree(ipcStagePtr);
+					}
+					int cap = ipcStageCap > 0 ? ipcStageCap : 4096;
+					while (cap < length) {
+						cap <<= 1;
+					}
+					if (cap > IPC_STAGE_MAX_RETAIN) {
+						cap = IPC_STAGE_MAX_RETAIN;
+					}
+					ipcStagePtr = org.lwjgl.system.MemoryUtil.nmemAlloc(cap);
+					ipcStageCap = cap;
+				}
+				ptr = ipcStagePtr;
+			}
+			try {
+				copyBytesToLinear(data, offset, ptr, length);
+				return sliceLinearToInt8((int)ptr, length);
+			} finally {
+				if (temp) {
+					org.lwjgl.system.MemoryUtil.nmemFree(ptr);
+				}
+			}
+		}
+		byte[] trimmed = new byte[length];
+		System.arraycopy(data, offset, trimmed, 0, length);
+		return Int8Array.copyFromJavaArray(trimmed);
+	}
+
+	@JSBody(script = "return !!(globalThis.__teavmMemory && globalThis.__teavmMemory.buffer);")
+	private static native boolean hasTeavmMemory();
+
+	@JSBody(params = {"ptr", "len"}, script =
+		"var out = new Int8Array(len | 0);"
+		+ "out.set(new Int8Array(globalThis.__teavmMemory.buffer, ptr >>> 0, len | 0));"
+		+ "return out;")
+	private static native Int8Array sliceLinearToInt8(int ptr, int len);
+
 	public static void send(final JSObject worker, final String channel, final byte[] data) {
 		postTransfer(worker, channel, Int8Array.copyFromJavaArray(data));
+	}
+
+	public static void send(final JSObject worker, final String channel, final byte[] data, final int offset, final int length) {
+		postTransfer(worker, channel, copySliceToInt8(data, offset, length));
 	}
 
 	@JSBody(params = {"worker", "ch", "view"}, script =
@@ -354,10 +584,18 @@ public final class WebWorkerTransport {
 	}
 
 	@JSBody(params = {"worker", "handler"}, script =
-		"worker.onmessage = function(e) { handler(e.data.ch, e.data.dat); };")
+		"worker.onmessage = function(e) {"
+		+ "  var d = e.data;"
+		+ "  if (!d) { return; }"
+		+ "  if (d.__minecraftNeedStructures) { if (worker.__minecraftDeliverStructures) { worker.__minecraftDeliverStructures(); } return; }"
+		+ "  if (!d.ch) { return; }"
+		+ "  handler(d.ch, d.dat);"
+		+ "};")
 	private static native void attach(JSObject worker, Handler handler);
 
-	@JSBody(params = {"worker"}, script = "worker.terminate();"
+	@JSBody(params = {"worker"}, script =
+		"try { worker.onmessage = null; worker.onerror = null; worker.onmessageerror = null; } catch(e) {}"
+		+ "worker.terminate();"
 		+ "if (worker.__minecraftSourceUrl) { URL.revokeObjectURL(worker.__minecraftSourceUrl); delete worker.__minecraftSourceUrl; }")
 	public static native void terminate(JSObject worker);
 
@@ -379,6 +617,10 @@ public final class WebWorkerTransport {
 		selfPostTransfer(channel, Int8Array.copyFromJavaArray(data));
 	}
 
+	public static void selfSend(final String channel, final byte[] data, final int offset, final int length) {
+		selfPostTransfer(channel, copySliceToInt8(data, offset, length));
+	}
+
 	@JSBody(params = {"ch", "view"}, script =
 		"self.postMessage({ch: ch, dat: view.buffer}, [view.buffer]);")
 	private static native void selfPostTransfer(String ch, Int8Array view);
@@ -388,7 +630,11 @@ public final class WebWorkerTransport {
 	}
 
 	@JSBody(params = {"handler"}, script =
-		"self.onmessage = function(e) { handler(e.data.ch, e.data.dat); };")
+		"self.onmessage = function(e) {"
+		+ "  var d = e.data;"
+		+ "  if (!d || !d.ch) { return; }"
+		+ "  handler(d.ch, d.dat);"
+		+ "};")
 	private static native void selfAttach(Handler handler);
 
 	@JSBody(script = "return typeof window === 'undefined' && typeof self !== 'undefined';")

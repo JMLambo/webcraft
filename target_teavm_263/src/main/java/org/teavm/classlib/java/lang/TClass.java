@@ -65,6 +65,14 @@ import org.teavm.runtime.RuntimeClass;
 import org.teavm.runtime.RuntimeObject;
 
 public final class TClass<T> extends TObject implements TAnnotatedElement, TType, TGenericDeclaration {
+    private static final TField[] EMPTY_FIELDS = new TField[0];
+    private static final TMethod[] EMPTY_METHODS = new TMethod[0];
+    private static final TConstructor<?>[] EMPTY_CONSTRUCTORS = new TConstructor<?>[0];
+    private static final TClass<?>[] EMPTY_CLASSES = new TClass<?>[0];
+    private static final TAnnotation[] EMPTY_ANNOTATIONS = new TAnnotation[0];
+    private static final TTypeVariable<?>[] EMPTY_TYPE_VARS = new TTypeVariable<?>[0];
+    private static final TModule UNNAMED_MODULE = new TModule();
+
     private static Map<String, TClass<?>> nameMap;
     String name;
     String simpleName;
@@ -77,6 +85,7 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
     private TField[] fields;
     private TConstructor<T>[] declaredConstructors;
     private TMethod[] declaredMethods;
+    private TMethod[] publicMethods;
     private static boolean reflectionInitialized;
     private GenericMetadata genericMetadata;
 
@@ -96,8 +105,10 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
     @Override
     @SuppressWarnings("unchecked")
     public TTypeVariable<TClass<T>>[] getTypeParameters() {
-        if (isArray() || isPrimitive()) return new TTypeVariable[0];
-        return (TTypeVariable<TClass<T>>[]) (Object) getGenericMetadata().parameters.clone();
+        if (isArray() || isPrimitive()) return (TTypeVariable<TClass<T>>[]) (Object) EMPTY_TYPE_VARS;
+        var params = getGenericMetadata().parameters;
+        return params.length == 0 ? (TTypeVariable<TClass<T>>[]) (Object) EMPTY_TYPE_VARS
+                : (TTypeVariable<TClass<T>>[]) (Object) params.clone();
     }
 
     public TType getGenericSuperclass() {
@@ -415,31 +426,37 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
         return getClass(Platform.getArrayItem(platformClass));
     }
 
-    public TField[] getDeclaredFields() throws TSecurityException {
+    private TField[] getDeclaredFieldsInternal() {
         if (isPrimitive() || isArray()) {
-            return new TField[0];
+            return EMPTY_FIELDS;
         }
         if (declaredFields == null) {
             initReflection();
             if (PlatformDetector.isJavaScript()) {
                 JSClass jsClass = (JSClass) getPlatformClass().getMetadata();
                 JSArray<JSField> jsFields = jsClass.getFields();
-                declaredFields = new TField[jsFields.getLength()];
-                for (int i = 0; i < jsFields.getLength(); ++i) {
-                    JSField jsField = jsFields.get(i);
-                    declaredFields[i] = new TField(this, jsField.getName(), jsField.getModifiers(),
-                            jsField.getAccessLevel(), TClass.getClass(jsField.getType()),
-                            FieldReader.forJs(jsField.getGetter()),
-                            FieldWriter.forJs(jsField.getSetter()),
-                            (TAnnotation[]) (Object) jsField.getAnnotations());
+                int len = jsFields.getLength();
+                if (len == 0) {
+                    declaredFields = EMPTY_FIELDS;
+                } else {
+                    declaredFields = new TField[len];
+                    for (int i = 0; i < len; ++i) {
+                        JSField jsField = jsFields.get(i);
+                        declaredFields[i] = new TField(this, jsField.getName(), jsField.getModifiers(),
+                                jsField.getAccessLevel(), TClass.getClass(jsField.getType()),
+                                FieldReader.forJs(jsField.getGetter()),
+                                FieldWriter.forJs(jsField.getSetter()),
+                                (TAnnotation[]) (Object) jsField.getAnnotations());
+                    }
                 }
             } else {
                 var infoList = getDeclaredFieldsImpl();
-                if (infoList == null) {
-                    declaredFields = new TField[0];
+                if (infoList == null || infoList.count() == 0) {
+                    declaredFields = EMPTY_FIELDS;
                 } else {
-                    declaredFields = new TField[infoList.count()];
-                    for (var i = 0; i < declaredFields.length; ++i) {
+                    int len = infoList.count();
+                    declaredFields = new TField[len];
+                    for (var i = 0; i < len; ++i) {
                         var fieldInfo = infoList.get(i);
                         declaredFields[i] = new TField(this, fieldInfo.name(), fieldInfo.modifiers(),
                                 fieldInfo.accessLevel(), (TClass<?>) (Object) fieldInfo.type(),
@@ -449,7 +466,12 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
                 }
             }
         }
-        return declaredFields.clone();
+        return declaredFields;
+    }
+
+    public TField[] getDeclaredFields() throws TSecurityException {
+        TField[] result = getDeclaredFieldsInternal();
+        return result.length == 0 ? EMPTY_FIELDS : result.clone();
     }
 
     private native FieldInfoList getDeclaredFieldsImpl();
@@ -467,7 +489,7 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
 
     public TField[] getFields() throws TSecurityException {
         if (isPrimitive() || isArray()) {
-            return new TField[0];
+            return EMPTY_FIELDS;
         }
 
         if (fields == null) {
@@ -477,13 +499,13 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
                 collectPublicFields(cls, fieldList, visited);
             }
 
-            fields = fieldList.toArray(new TField[fieldList.size()]);
+            fields = fieldList.isEmpty() ? EMPTY_FIELDS : fieldList.toArray(new TField[fieldList.size()]);
         }
-        return fields.clone();
+        return fields.length == 0 ? EMPTY_FIELDS : fields.clone();
     }
 
     public TField getDeclaredField(String name) throws TNoSuchFieldException {
-        for (TField field : getDeclaredFields()) {
+        for (TField field : getDeclaredFieldsInternal()) {
             if (field.getName().equals(name)) {
                 return field;
             }
@@ -492,6 +514,11 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
     }
 
     public TField getField(String name) throws TNoSuchFieldException {
+        for (TField field : getDeclaredFieldsInternal()) {
+            if (TModifier.isPublic(field.getModifiers()) && field.getName().equals(name)) {
+                return field;
+            }
+        }
         TField result = findField(name, new HashSet<>());
         if (result == null) {
             throw new TNoSuchFieldException();
@@ -504,13 +531,13 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
             return null;
         }
 
-        for (TField field : getDeclaredFields()) {
+        for (TField field : getDeclaredFieldsInternal()) {
             if (TModifier.isPublic(field.getModifiers()) && field.getName().equals(name)) {
                 return field;
             }
         }
 
-        for (TClass<?> iface : getInterfaces()) {
+        for (TClass<?> iface : getInterfacesInternal()) {
             TField field = iface.findField(name, visited);
             if (field != null) {
                 return field;
@@ -534,16 +561,17 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
 
     @SuppressWarnings({ "raw", "unchecked" })
     public TConstructor<?>[] getDeclaredConstructors() throws TSecurityException {
-        return getDeclaredConstructorsImpl();
+        TConstructor<?>[] result = getDeclaredConstructorsInternal();
+        return result.length == 0 ? EMPTY_CONSTRUCTORS : result.clone();
     }
 
     public int getDeclaredConstructorCount() throws TSecurityException {
-        return getDeclaredConstructorsImpl().length;
+        return getDeclaredConstructorsInternal().length;
     }
 
     @SuppressWarnings({ "raw", "unchecked" })
     public TConstructor<T> getConstructor0(boolean publicOnly) throws TNoSuchMethodException {
-        for (TConstructor<?> constructor : getDeclaredConstructorsImpl()) {
+        for (TConstructor<?> constructor : getDeclaredConstructorsInternal()) {
             if (constructor.getParameterCount() == 0
                     && (!publicOnly || TModifier.isPublic(constructor.getModifiers()))) {
                 return (TConstructor<T>) constructor;
@@ -553,9 +581,9 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
     }
 
     @SuppressWarnings({ "raw", "unchecked" })
-    private TConstructor<?>[] getDeclaredConstructorsImpl() throws TSecurityException {
+    private TConstructor<?>[] getDeclaredConstructorsInternal() throws TSecurityException {
         if (isPrimitive() || isArray()) {
-            return new TConstructor<?>[0];
+            return EMPTY_CONSTRUCTORS;
         }
 
         if (declaredConstructors == null) {
@@ -563,64 +591,76 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
             if (PlatformDetector.isJavaScript()) {
                 JSClass jsClass = (JSClass) getPlatformClass().getMetadata();
                 JSArray<JSMethodMember> jsMethods = jsClass.getMethods();
-                declaredConstructors = new TConstructor[jsMethods.getLength()];
+                int total = jsMethods.getLength();
+                TConstructor<T>[] tmp = new TConstructor[total];
                 int count = 0;
-                for (int i = 0; i < jsMethods.getLength(); ++i) {
+                for (int i = 0; i < total; ++i) {
                     JSMethodMember jsMethod = jsMethods.get(i);
                     if (!jsMethod.getName().equals("<init>")) {
                         continue;
                     }
                     PlatformSequence<PlatformClass> jsParameterTypes = jsMethod.getParameterTypes();
-                    TClass<?>[] parameterTypes = new TClass<?>[jsParameterTypes.getLength()];
-                    for (int j = 0; j < parameterTypes.length; ++j) {
+                    int pLen = jsParameterTypes.getLength();
+                    TClass<?>[] parameterTypes = pLen == 0 ? EMPTY_CLASSES : new TClass<?>[pLen];
+                    for (int j = 0; j < pLen; ++j) {
                         parameterTypes[j] = getClass(jsParameterTypes.get(j));
                     }
-                    declaredConstructors[count++] = new TConstructor<>(this, jsMethod.getName(),
+                    tmp[count++] = new TConstructor<>(this, jsMethod.getName(),
                             jsMethod.getModifiers(), jsMethod.getAccessLevel(), parameterTypes,
                             MethodCaller.forJs(jsMethod.getCallable()), null,
                             MethodCaller.forJs(jsMethod.getParameterAnnotations()));
                 }
-                declaredConstructors = Arrays.copyOf(declaredConstructors, count);
+                declaredConstructors = count == 0 ? (TConstructor<T>[]) EMPTY_CONSTRUCTORS
+                        : (count == total ? tmp : Arrays.copyOf(tmp, count));
             } else {
                 var methodInfoList = getDeclaredMethodsImpl();
-                if (methodInfoList == null) {
-                    declaredConstructors = new TConstructor[0];
+                if (methodInfoList == null || methodInfoList.count() == 0) {
+                    declaredConstructors = (TConstructor<T>[]) EMPTY_CONSTRUCTORS;
                 } else {
-                    declaredConstructors = new TConstructor[methodInfoList.count()];
+                    int total = methodInfoList.count();
+                    TConstructor<T>[] tmp = new TConstructor[total];
                     int count = 0;
-                    for (int i = 0; i < methodInfoList.count(); ++i) {
+                    for (int i = 0; i < total; ++i) {
                         var methodInfo = methodInfoList.get(i);
                         if (!methodInfo.name().equals("<init>")) {
                             continue;
                         }
                         var paramTypeInfoList = methodInfo.parameterTypes();
-                        var parameterTypes = new TClass<?>[paramTypeInfoList.count()];
-                        for (int j = 0; j < parameterTypes.length; ++j) {
+                        int pLen = paramTypeInfoList.count();
+                        var parameterTypes = pLen == 0 ? EMPTY_CLASSES : new TClass<?>[pLen];
+                        for (int j = 0; j < pLen; ++j) {
                             parameterTypes[j] = (TClass<?>) (Object) paramTypeInfoList.get(j);
                         }
-                        declaredConstructors[count++] = new TConstructor<>(this, methodInfo.name(),
+                        tmp[count++] = new TConstructor<>(this, methodInfo.name(),
                                 methodInfo.modifiers(), methodInfo.accessLevel(), parameterTypes,
                                 methodInfo.caller(), (TAnnotation[]) (Object) methodInfo.annotations(),
                                 methodInfo.parameterAnnotations());
                     }
-                    declaredConstructors = Arrays.copyOf(declaredConstructors, count);
+                    declaredConstructors = count == 0 ? (TConstructor<T>[]) EMPTY_CONSTRUCTORS
+                            : (count == total ? tmp : Arrays.copyOf(tmp, count));
                 }
             }
         }
-        return declaredConstructors.clone();
+        return declaredConstructors;
     }
 
     public TConstructor<?>[] getConstructors() throws TSecurityException {
-        TConstructor<?>[] declaredConstructors = getDeclaredConstructors();
-        TConstructor<?>[] constructors = new TConstructor<?>[declaredConstructors.length];
+        TConstructor<?>[] declared = getDeclaredConstructorsInternal();
+        if (declared.length == 0) {
+            return EMPTY_CONSTRUCTORS;
+        }
+        TConstructor<?>[] constructors = new TConstructor<?>[declared.length];
 
         int sz = 0;
-        for (TConstructor<?> constructor : declaredConstructors) {
+        for (TConstructor<?> constructor : declared) {
             if (TModifier.isPublic(constructor.getModifiers())) {
                 constructors[sz++] = constructor;
             }
         }
 
+        if (sz == 0) {
+            return EMPTY_CONSTRUCTORS;
+        }
         if (sz < constructors.length) {
             constructors = Arrays.copyOf(constructors, sz);
         }
@@ -631,7 +671,7 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
     @SuppressWarnings({ "raw", "unchecked" })
     public TConstructor<T> getDeclaredConstructor(TClass<?>... parameterTypes)
             throws TSecurityException, TNoSuchMethodException {
-        for (TConstructor<?> constructor : getDeclaredConstructorsImpl()) {
+        for (TConstructor<?> constructor : getDeclaredConstructorsInternal()) {
             if (Arrays.equals(constructor.getParameterTypes(), parameterTypes)) {
                 return (TConstructor<T>) constructor;
             }
@@ -642,7 +682,7 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
     @SuppressWarnings({ "raw", "unchecked" })
     public TConstructor<T> getConstructor(TClass<?>... parameterTypes)
             throws TSecurityException, TNoSuchMethodException {
-        for (TConstructor<?> constructor : getDeclaredConstructorsImpl()) {
+        for (TConstructor<?> constructor : getDeclaredConstructorsInternal()) {
             if (TModifier.isPublic(constructor.getModifiers())
                     && Arrays.equals(constructor.getParameterTypes(), parameterTypes)) {
                 return (TConstructor<T>) constructor;
@@ -655,73 +695,84 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
         if (!visited.add(iface)) {
             return;
         }
-        for (TField field : iface.getDeclaredFields()) {
+        for (TField field : iface.getDeclaredFieldsInternal()) {
             if (Modifier.isPublic(field.getModifiers())) {
                 fields.add(field);
             }
         }
-        for (TClass<?> superInterface : iface.getInterfaces()) {
+        for (TClass<?> superInterface : iface.getInterfacesInternal()) {
             collectPublicFields(superInterface, fields, visited);
         }
     }
 
-    public TMethod[] getDeclaredMethods() {
+    private TMethod[] getDeclaredMethodsInternal() {
         if (isPrimitive() || isArray()) {
-            return new TMethod[0];
+            return EMPTY_METHODS;
         }
         if (declaredMethods == null) {
             initReflection();
             if (PlatformDetector.isJavaScript()) {
                 JSClass jsClass = (JSClass) getPlatformClass().getMetadata();
                 JSArray<JSMethodMember> jsMethods = jsClass.getMethods();
-                declaredMethods = new TMethod[jsMethods.getLength()];
+                int total = jsMethods.getLength();
+                TMethod[] tmp = new TMethod[total];
                 int count = 0;
-                for (int i = 0; i < jsMethods.getLength(); ++i) {
+                for (int i = 0; i < total; ++i) {
                     JSMethodMember jsMethod = jsMethods.get(i);
                     if (jsMethod.getName().equals("<init>") || jsMethod.getName().equals("<clinit>")) {
                         continue;
                     }
                     PlatformSequence<PlatformClass> jsParameterTypes = jsMethod.getParameterTypes();
-                    TClass<?>[] parameterTypes = new TClass<?>[jsParameterTypes.getLength()];
-                    for (int j = 0; j < parameterTypes.length; ++j) {
+                    int pLen = jsParameterTypes.getLength();
+                    TClass<?>[] parameterTypes = pLen == 0 ? EMPTY_CLASSES : new TClass<?>[pLen];
+                    for (int j = 0; j < pLen; ++j) {
                         parameterTypes[j] = getClass(jsParameterTypes.get(j));
                     }
                     TClass<?> returnType = getClass(jsMethod.getReturnType());
-                    declaredMethods[count++] = new TMethod(this, jsMethod.getName(), jsMethod.getModifiers(),
+                    tmp[count++] = new TMethod(this, jsMethod.getName(), jsMethod.getModifiers(),
                             jsMethod.getAccessLevel(), returnType, parameterTypes,
                             MethodCaller.forJs(jsMethod.getCallable()), null,
                             MethodCaller.forJs(jsMethod.getDefaultValue()),
                             MethodCaller.forJs(jsMethod.getParameterAnnotations()));
                 }
-                declaredMethods = Arrays.copyOf(declaredMethods, count);
+                declaredMethods = count == 0 ? EMPTY_METHODS
+                        : (count == total ? tmp : Arrays.copyOf(tmp, count));
             } else {
                 var methodInfoList = getDeclaredMethodsImpl();
-                if (methodInfoList == null) {
-                    declaredMethods = new TMethod[0];
+                if (methodInfoList == null || methodInfoList.count() == 0) {
+                    declaredMethods = EMPTY_METHODS;
                 } else {
-                    declaredMethods = new TMethod[methodInfoList.count()];
+                    int total = methodInfoList.count();
+                    TMethod[] tmp = new TMethod[total];
                     int count = 0;
-                    for (int i = 0; i < methodInfoList.count(); ++i) {
+                    for (int i = 0; i < total; ++i) {
                         var methodInfo = methodInfoList.get(i);
                         if (methodInfo.name().equals("<init>") || methodInfo.name().equals("<clinit>")) {
                             continue;
                         }
                         var paramTypeInfoList = methodInfo.parameterTypes();
-                        var parameterTypes = new TClass<?>[paramTypeInfoList.count()];
-                        for (int j = 0; j < parameterTypes.length; ++j) {
+                        int pLen = paramTypeInfoList.count();
+                        var parameterTypes = pLen == 0 ? EMPTY_CLASSES : new TClass<?>[pLen];
+                        for (int j = 0; j < pLen; ++j) {
                             parameterTypes[j] = (TClass<?>) (Object) paramTypeInfoList.get(j);
                         }
                         var returnType = methodInfo.returnType();
-                        declaredMethods[count++] = new TMethod(this, methodInfo.name(), methodInfo.modifiers(),
+                        tmp[count++] = new TMethod(this, methodInfo.name(), methodInfo.modifiers(),
                                 methodInfo.accessLevel(), (TClass<?>) (Object) returnType, parameterTypes,
                                 methodInfo.caller(), (TAnnotation[]) (Object) methodInfo.annotations(),
                                 methodInfo.defaultValue(), methodInfo.parameterAnnotations());
                     }
-                    declaredMethods = Arrays.copyOf(declaredMethods, count);
+                    declaredMethods = count == 0 ? EMPTY_METHODS
+                            : (count == total ? tmp : Arrays.copyOf(tmp, count));
                 }
             }
         }
-        return declaredMethods.clone();
+        return declaredMethods;
+    }
+
+    public TMethod[] getDeclaredMethods() {
+        TMethod[] result = getDeclaredMethodsInternal();
+        return result.length == 0 ? EMPTY_METHODS : result.clone();
     }
 
     private native MethodInfoList getDeclaredMethodsImpl();
@@ -729,7 +780,7 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
     public TMethod getDeclaredMethod(String name, TClass<?>... parameterTypes) throws TNoSuchMethodException,
             TSecurityException {
         TMethod bestFit = null;
-        for (TMethod method : getDeclaredMethods()) {
+        for (TMethod method : getDeclaredMethodsInternal()) {
             if (method.getName().equals(name) && Arrays.equals(method.getParameterTypes(), parameterTypes)) {
                 if (bestFit == null || bestFit.getReturnType().isAssignableFrom(method.getReturnType())) {
                     bestFit = method;
@@ -742,23 +793,45 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
         return bestFit;
     }
 
+    private TMethod[] getMethodsInternal() throws TSecurityException {
+        if (publicMethods == null) {
+            Map<MethodSignature, TMethod> methods = new HashMap<>();
+            findMethods(this, methods, new HashSet<>());
+            publicMethods = methods.isEmpty() ? EMPTY_METHODS : methods.values().toArray(new TMethod[methods.size()]);
+        }
+        return publicMethods;
+    }
+
     public TMethod[] getMethods() throws TSecurityException {
-        Map<MethodSignature, TMethod> methods = new HashMap<>();
-        findMethods(this, methods);
-        return methods.values().toArray(new TMethod[methods.size()]);
+        TMethod[] result = getMethodsInternal();
+        return result.length == 0 ? EMPTY_METHODS : result.clone();
     }
 
     public TMethod getMethod(String name, TClass<?>... parameterTypes) throws TNoSuchMethodException,
             TSecurityException {
-        TMethod method = findMethod(this, null, name, parameterTypes);
+        TMethod method = null;
+        if (publicMethods != null) {
+            for (TMethod m : publicMethods) {
+                if (m.getName().equals(name) && Arrays.equals(m.getParameterTypes(), parameterTypes)) {
+                    if (method == null || method.getReturnType().isAssignableFrom(m.getReturnType())) {
+                        method = m;
+                    }
+                }
+            }
+        } else {
+            method = findMethod(this, null, name, parameterTypes, new HashSet<>());
+        }
         if (method == null) {
             throw new TNoSuchMethodException();
         }
         return method;
     }
 
-    private static void findMethods(TClass<?> cls, Map<MethodSignature, TMethod> methods) {
-        for (TMethod method : cls.getDeclaredMethods()) {
+    private static void findMethods(TClass<?> cls, Map<MethodSignature, TMethod> methods, Set<TClass<?>> visited) {
+        if (!visited.add(cls)) {
+            return;
+        }
+        for (TMethod method : cls.getDeclaredMethodsInternal()) {
             if (TModifier.isPublic(method.getModifiers())) {
                 MethodSignature signature = new MethodSignature(method.getName(), method.getParameterTypes(),
                         method.getReturnType());
@@ -771,17 +844,21 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
         if (!cls.isInterface()) {
             TClass<?> superclass = cls.getSuperclass();
             if (superclass != null) {
-                findMethods(superclass, methods);
+                findMethods(superclass, methods, visited);
             }
         }
 
-        for (TClass<?> iface : cls.getInterfaces()) {
-            findMethods(iface, methods);
+        for (TClass<?> iface : cls.getInterfacesInternal()) {
+            findMethods(iface, methods, visited);
         }
     }
 
-    private static TMethod findMethod(TClass<?> cls, TMethod current, String name, TClass<?>[] parameterTypes) {
-        for (TMethod method : cls.getDeclaredMethods()) {
+    private static TMethod findMethod(TClass<?> cls, TMethod current, String name, TClass<?>[] parameterTypes,
+            Set<TClass<?>> visited) {
+        if (!visited.add(cls)) {
+            return current;
+        }
+        for (TMethod method : cls.getDeclaredMethodsInternal()) {
             if (TModifier.isPublic(method.getModifiers()) && method.getName().equals(name)
                     && Arrays.equals(method.getParameterTypes(), parameterTypes)) {
                 if (current == null || current.getReturnType().isAssignableFrom(method.getReturnType())) {
@@ -793,12 +870,12 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
         if (!cls.isInterface()) {
             TClass<?> superclass = cls.getSuperclass();
             if (superclass != null) {
-                current = findMethod(superclass, current, name, parameterTypes);
+                current = findMethod(superclass, current, name, parameterTypes, visited);
             }
         }
 
-        for (TClass<?> iface : cls.getInterfaces()) {
-            current = findMethod(iface, current, name, parameterTypes);
+        for (TClass<?> iface : cls.getInterfacesInternal()) {
+            current = findMethod(iface, current, name, parameterTypes, visited);
         }
 
         return current;
@@ -861,22 +938,37 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
     }
 
     @SuppressWarnings("unchecked")
+    private TClass<? super T>[] getInterfacesInternal() {
+        if (PlatformDetector.isWebAssemblyGC()) {
+            var result = getInterfacesImpl();
+            return result != null && result.length != 0 ? result : (TClass<? super T>[]) EMPTY_CLASSES;
+        }
+        return getInterfaces();
+    }
+
+    @SuppressWarnings("unchecked")
     @PluggableDependency(ClassGenerator.class)
     public TClass<? super T>[] getInterfaces() {
         if (PlatformDetector.isWebAssemblyGC()) {
             var result = getInterfacesImpl();
-            return result != null ? result.clone() : (TClass<? super T>[]) new TClass<?>[0];
+            return result != null && result.length != 0 ? result.clone() : (TClass<? super T>[]) EMPTY_CLASSES;
         } else {
             PlatformSequence<PlatformClass> supertypes = platformClass.getMetadata().getSupertypes();
-
-            TClass<? super T>[] filteredSupertypes = (TClass<? super T>[]) new TClass<?>[supertypes.getLength()];
+            int len = supertypes.getLength();
+            if (len == 0) {
+                return (TClass<? super T>[]) EMPTY_CLASSES;
+            }
+            TClass<? super T>[] filteredSupertypes = (TClass<? super T>[]) new TClass<?>[len];
             int j = 0;
-            for (int i = 0; i < supertypes.getLength(); ++i) {
-                if (supertypes.get(i) != platformClass.getMetadata().getSuperclass()) {
+            PlatformClass superCls = platformClass.getMetadata().getSuperclass();
+            for (int i = 0; i < len; ++i) {
+                if (supertypes.get(i) != superCls) {
                     filteredSupertypes[j++] = (TClass<? super T>) getClass(supertypes.get(i));
                 }
             }
-
+            if (j == 0) {
+                return (TClass<? super T>[]) EMPTY_CLASSES;
+            }
             if (filteredSupertypes.length > j) {
                 filteredSupertypes = Arrays.copyOf(filteredSupertypes, j);
             }
@@ -999,7 +1091,7 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
 
     public TClass<?>[] getDeclaredClasses() {
         if (isPrimitive() || isArray()) {
-            return new TClass<?>[0];
+            return EMPTY_CLASSES;
         }
         return (TClass<?>[]) (Object) GenericMetadataGenerator.declaredClasses((Class<?>) (Object) this);
     }
@@ -1041,24 +1133,32 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
         return (S) annotationsByType.get(annotationClass);
     }
 
-    @Override
-    public TAnnotation[] getAnnotations() {
+    private TAnnotation[] getAnnotationsInternal() {
         if (annotationsCache == null) {
             TClass<?> cls = this;
             var initial = true;
-            var map = new LinkedHashMap<Class<?>, TAnnotation>();
+            LinkedHashMap<Class<?>, TAnnotation> map = null;
             while (cls != null) {
-                for (var annot : cls.getDeclaredAnnotations()) {
+                for (var annot : cls.getDeclaredAnnotationsInternal()) {
                     if (initial || isInherited(annot)) {
+                        if (map == null) {
+                            map = new LinkedHashMap<>();
+                        }
                         map.putIfAbsent(annot.annotationType(), annot);
                     }
                 }
                 cls = cls.getSuperclass();
                 initial = false;
             }
-            annotationsCache = map.values().toArray(new TAnnotation[0]);
+            annotationsCache = map == null ? EMPTY_ANNOTATIONS : map.values().toArray(new TAnnotation[map.size()]);
         }
-        return annotationsCache.clone();
+        return annotationsCache;
+    }
+
+    @Override
+    public TAnnotation[] getAnnotations() {
+        TAnnotation[] result = getAnnotationsInternal();
+        return result.length == 0 ? EMPTY_ANNOTATIONS : result.clone();
     }
 
     @Override
@@ -1087,19 +1187,24 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
         }
     }
 
-    @Override
-    public TAnnotation[] getDeclaredAnnotations() {
+    private TAnnotation[] getDeclaredAnnotationsInternal() {
         if (declaredAnnotationsCache == null) {
             if (PlatformDetector.isWebAssemblyGC()) {
                 declaredAnnotationsCache = getDeclaredAnnotationsImpl();
             } else {
                 declaredAnnotationsCache = (TAnnotation[]) Platform.getAnnotations(getPlatformClass());
             }
-            if (declaredAnnotationsCache == null) {
-                declaredAnnotationsCache = new TAnnotation[0];
+            if (declaredAnnotationsCache == null || declaredAnnotationsCache.length == 0) {
+                declaredAnnotationsCache = EMPTY_ANNOTATIONS;
             }
         }
-        return declaredAnnotationsCache.clone();
+        return declaredAnnotationsCache;
+    }
+
+    @Override
+    public TAnnotation[] getDeclaredAnnotations() {
+        TAnnotation[] result = getDeclaredAnnotationsInternal();
+        return result.length == 0 ? EMPTY_ANNOTATIONS : result.clone();
     }
 
     private native TAnnotation[] getDeclaredAnnotationsImpl();
@@ -1108,8 +1213,13 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
         if (annotationsByType != null) {
             return;
         }
-        annotationsByType = new HashMap<>();
-        for (TAnnotation annot : getAnnotations()) {
+        TAnnotation[] all = getAnnotationsInternal();
+        if (all.length == 0) {
+            annotationsByType = java.util.Collections.emptyMap();
+            return;
+        }
+        annotationsByType = new HashMap<>(all.length * 2);
+        for (TAnnotation annot : all) {
             annotationsByType.put((TClass<?>) (Object) annot.annotationType(), annot);
         }
     }
@@ -1161,7 +1271,7 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
     }
 
     public TModule getModule() {
-        return new TModule();
+        return UNNAMED_MODULE;
     }
 
     public boolean isRecord() {

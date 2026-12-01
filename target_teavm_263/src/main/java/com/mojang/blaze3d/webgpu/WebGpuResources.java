@@ -210,6 +210,7 @@ final class WebGpuBuffer extends BaseGpuBuffer {
 	boolean dirtyQueued;
 	int lastReadFrame = -1;
 	int stagedFrame = -1;
+	int writeGen;
 	boolean boundInGroup;
 	private boolean closed;
 

@@ -81,6 +81,7 @@ public abstract class AbstractChannel implements Channel {
 				this.pipeline.fireChannelInactive();
 			}
 			this.closeFuture.setSuccess();
+			this.pipeline.destroy();
 		}
 		return this.closeFuture;
 	}

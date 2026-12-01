@@ -1,1 +1,112 @@
-[{"start":1366,"delete":0,"insert":[{"copy":1320,"length":35},"LanServerDetection;\n"]},{"start":4414,"delete":0,"insert":["   private static final Component LAN_UNAVAILABLE_LABEL = Component.literal(\"LAN discovery is unavailable in this build",{"copy":4410,"length":38},"LAN_UNAVAILABLE_HINT = Component.literal(\"Add a server with a ws:// or wss:// address instead\");\n"]},{"start":5303,"delete":5,"insert":"LANHeader"},{"start":5718,"delete":0,"insert":"   }\n\n   public void setLanDetecting(final boolean detecting) {\n      this.lanHeader.setDetecting(detecting);\n"},{"start":8419,"delete":0,"insert":"      private boolean detecting = true;\n\n      void setDetecting(final boolean detecting) {\n         this.detecting = detecting;\n      }\n"},{"start":8582,"delete":0,"insert":["         if (!this.detecting) {\n            graphics.centeredText",{"copy":8360,"length":42},"LAN_UNAVAILABLE_LABEL, this.getContentXMiddle(), this.getContentY(), -6250336);\n            graphics.centeredText(this.minecraft.font, ServerSelectionList.LAN_UNAVAILABLE_HINT, this.getContentXMiddle(), this.getContentY() + 12, -9408400);\n            return;\n         }\n\n"]},{"start":8902,"delete":0,"insert":" this.detecting ?"},{"start":8937,"delete":0,"insert":" : ServerSelectionList.LAN_UNAVAILABLE_LABEL"},{"start":9506,"delete":0,"insert":"      private static final Component LAN_JOIN_HINT = Component.literal(\"Select to join\");\n"},{"start":10303,"delete":0,"insert":["if (LanServerDetection.webDiscovery != null",{"copy":10347,"length":51},"LAN_JOIN_HINT",{"copy":10417,"length":88}]}]
+[
+  {
+    "start": 1366,
+    "delete": 0,
+    "insert": [
+      {
+        "copy": 1320,
+        "length": 35
+      },
+      "LanServerDetection;\n"
+    ]
+  },
+  {
+    "start": 4414,
+    "delete": 0,
+    "insert": [
+      "   private static final Component LAN_UNAVAILABLE_LABEL = Component.literal(\"LAN discovery is unavailable in this build",
+      {
+        "copy": 4410,
+        "length": 38
+      },
+      "LAN_UNAVAILABLE_HINT = Component.literal(\"Add a server with a ws:// or wss:// address instead\");\n"
+    ]
+  },
+  {
+    "start": 5303,
+    "delete": 5,
+    "insert": "LANHeader"
+  },
+  {
+    "start": 5718,
+    "delete": 0,
+    "insert": "   }\n\n   public void setLanDetecting(final boolean detecting) {\n      this.lanHeader.setDetecting(detecting);\n"
+  },
+  {
+    "start": 6532,
+    "delete": 0,
+    "insert": [
+      "      for (",
+      {
+        "copy": 27228,
+        "length": 38
+      },
+      "entry : this.onlineServers) {\n         entry.close();\n      }\n"
+    ]
+  },
+  {
+    "start": 7837,
+    "delete": 0,
+    "insert": [
+      "      for (",
+      {
+        "copy": 27228,
+        "length": 38
+      },
+      "entry : this.onlineServers) {\n         entry.close();\n      }",
+      {
+        "copy": 6531,
+        "length": 34
+      },
+      "\n"
+    ]
+  },
+  {
+    "start": 8419,
+    "delete": 0,
+    "insert": "      private boolean detecting = true;\n\n      void setDetecting(final boolean detecting) {\n         this.detecting = detecting;\n      }\n"
+  },
+  {
+    "start": 8582,
+    "delete": 0,
+    "insert": [
+      "         if (!this.detecting) {\n            graphics.centeredText",
+      {
+        "copy": 8360,
+        "length": 42
+      },
+      "LAN_UNAVAILABLE_LABEL, this.getContentXMiddle(), this.getContentY(), -6250336);\n            graphics.centeredText(this.minecraft.font, ServerSelectionList.LAN_UNAVAILABLE_HINT, this.getContentXMiddle(), this.getContentY() + 12, -9408400);\n            return;\n         }\n\n"
+    ]
+  },
+  {
+    "start": 8902,
+    "delete": 0,
+    "insert": " this.detecting ?"
+  },
+  {
+    "start": 8937,
+    "delete": 0,
+    "insert": " : ServerSelectionList.LAN_UNAVAILABLE_LABEL"
+  },
+  {
+    "start": 9506,
+    "delete": 0,
+    "insert": "      private static final Component LAN_JOIN_HINT = Component.literal(\"Select to join\");\n"
+  },
+  {
+    "start": 10303,
+    "delete": 0,
+    "insert": [
+      "if (LanServerDetection.webDiscovery != null",
+      {
+        "copy": 10347,
+        "length": 51
+      },
+      "LAN_JOIN_HINT",
+      {
+        "copy": 10417,
+        "length": 88
+      }
+    ]
+  }
+]

@@ -1,1 +1,92 @@
-[{"start":4417,"delete":0,"insert":"(EntityRenderer)"},{"start":4440,"delete":41,"insert":""},{"start":4503,"delete":3,"insert":""},{"start":4558,"delete":0,"insert":"(EntityRenderer)"},{"start":4581,"delete":41,"insert":""},{"start":4647,"delete":3,"insert":""},{"start":6277,"delete":0,"insert":["   ",{"copy":5934,"length":32},"net.minecraft.world.phys.AABB getBoundingBoxForCulling",{"copy":6343,"length":51},"return this.getRenderer(entity).getBoundingBoxForCulling(entity, partialTicks);\n"]}]
+[
+  {
+    "start": 4225,
+    "delete": 0,
+    "insert": "private static final boolean WEB263_LAZY = \"true\".equals(System.getProperty(\"web263.lazyModels\"));\n   private @Nullable ResourceManager web263DeferredManager;\n\n   public void web263EnsureLoaded() {\n      ResourceManager manager = this.web263DeferredManager;\n      if (manager != null) {\n         this.web263DeferredManager = null;\n         this.web263LoadRenderers(manager);\n      }\n   }\n\n   public void web263Cancel() {\n      this.web263DeferredManager = null;\n   }\n\n   "
+  },
+  {
+    "start": 4309,
+    "delete": 0,
+    "insert": "\n      if (this.web263DeferredManager != null) {\n         this.web263EnsureLoaded();\n      }"
+  },
+  {
+    "start": 4417,
+    "delete": 0,
+    "insert": "(EntityRenderer)"
+  },
+  {
+    "start": 4440,
+    "delete": 41,
+    "insert": ""
+  },
+  {
+    "start": 4503,
+    "delete": 3,
+    "insert": ""
+  },
+  {
+    "start": 4558,
+    "delete": 0,
+    "insert": "(EntityRenderer)"
+  },
+  {
+    "start": 4581,
+    "delete": 41,
+    "insert": ""
+  },
+  {
+    "start": 4647,
+    "delete": 3,
+    "insert": ""
+  },
+  {
+    "start": 5204,
+    "delete": 0,
+    "insert": "      if (this.web263DeferredManager != null) {\n         this.web263EnsureLoaded();\n      }\n"
+  },
+  {
+    "start": 5529,
+    "delete": 0,
+    "insert": "      if (this.web263DeferredManager != null) {\n         this.web263EnsureLoaded();\n      }\n"
+  },
+  {
+    "start": 6277,
+    "delete": 0,
+    "insert": [
+      "   ",
+      {
+        "copy": 5934,
+        "length": 32
+      },
+      "net.minecraft.world.phys.AABB getBoundingBoxForCulling",
+      {
+        "copy": 6343,
+        "length": 51
+      },
+      "return this.getRenderer(entity).getBoundingBoxForCulling(entity, partialTicks);\n"
+    ]
+  },
+  {
+    "start": 9190,
+    "delete": 0,
+    "insert": [
+      {
+        "copy": 5877,
+        "length": 33
+      },
+      "null;\n"
+    ]
+  },
+  {
+    "start": 9419,
+    "delete": 0,
+    "insert": [
+      "      if (WEB263_LAZY && this.renderers.isEmpty() && this.web263DeferredManager == null) {\n         this.web263DeferredManager = resourceManager;\n         return;\n      }\n      this.web263DeferredManager = null;\n      this.web263LoadRenderers(resourceManager);\n   }\n\n   private void web263LoadRenderers",
+      {
+        "copy": 9377,
+        "length": 41
+      },
+      "\n"
+    ]
+  }
+]

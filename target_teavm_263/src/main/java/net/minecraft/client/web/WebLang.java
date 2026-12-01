@@ -35,34 +35,62 @@ public final class WebLang {
 			langs.put("en_us", new LanguageInfo("US", "English", false));
 			LangIndexJs parsed = fetch();
 			if (parsed != null) {
-				JSArrayReader<JSString> codes = parsed.getCodes();
-				JSArrayReader<JSString> shas = parsed.getHashes();
-				String[] paths = new String[codes.getLength()];
-				for (int i = 0; i < paths.length; i++) {
-					paths[i] = PREFIX + codes.get(i).stringValue() + ".json";
-					map.put(paths[i], shas.get(i).stringValue());
+				int fileCount = parsed.getFileCount();
+				String[] paths = new String[fileCount];
+				String joinedCodes = parsed.getJoinedCodes();
+				String joinedHashes = parsed.getJoinedHashes();
+				int cPos = 0, cLen = joinedCodes.length();
+				int hPos = 0, hLen = joinedHashes.length();
+				for (int i = 0; i < fileCount; i++) {
+					int cNl = joinedCodes.indexOf('\n', cPos);
+					String code = cNl < 0 ? joinedCodes.substring(cPos, cLen) : joinedCodes.substring(cPos, cNl);
+					cPos = cNl < 0 ? cLen : cNl + 1;
+					int hNl = joinedHashes.indexOf('\n', hPos);
+					String sha = hNl < 0 ? joinedHashes.substring(hPos, hLen) : joinedHashes.substring(hPos, hNl);
+					hPos = hNl < 0 ? hLen : hNl + 1;
+					paths[i] = PREFIX + code + ".json";
+					map.put(paths[i], sha);
 				}
 				assetPaths = paths;
 
-				JSArrayReader<JSString> infoCodes = parsed.getInfoCodes();
-				JSArrayReader<JSString> names = parsed.getNames();
-				JSArrayReader<JSString> regions = parsed.getRegions();
-				JSArrayReader<JSString> rtl = parsed.getBidirectional();
-				for (int i = 0; i < infoCodes.getLength(); i++) {
-					langs.put(
-						infoCodes.get(i).stringValue(),
-						new LanguageInfo(regions.get(i).stringValue(), names.get(i).stringValue(), "1".equals(rtl.get(i).stringValue()))
-					);
+				int infoCount = parsed.getInfoCount();
+				String joinedInfoCodes = parsed.getJoinedInfoCodes();
+				String joinedNames = parsed.getJoinedNames();
+				String joinedRegions = parsed.getJoinedRegions();
+				String bidiBits = parsed.getBidiBits();
+				int icPos = 0, icLen = joinedInfoCodes.length();
+				int nPos = 0, nLen = joinedNames.length();
+				int rPos = 0, rLen = joinedRegions.length();
+				for (int i = 0; i < infoCount; i++) {
+					int icNl = joinedInfoCodes.indexOf('\n', icPos);
+					String code = icNl < 0 ? joinedInfoCodes.substring(icPos, icLen) : joinedInfoCodes.substring(icPos, icNl);
+					icPos = icNl < 0 ? icLen : icNl + 1;
+					int nNl = joinedNames.indexOf('\n', nPos);
+					String name = nNl < 0 ? joinedNames.substring(nPos, nLen) : joinedNames.substring(nPos, nNl);
+					nPos = nNl < 0 ? nLen : nNl + 1;
+					int rNl = joinedRegions.indexOf('\n', rPos);
+					String region = rNl < 0 ? joinedRegions.substring(rPos, rLen) : joinedRegions.substring(rPos, rNl);
+					rPos = rNl < 0 ? rLen : rNl + 1;
+					boolean bidi = i < bidiBits.length() && bidiBits.charAt(i) == '1';
+					langs.put(code, new LanguageInfo(region, name, bidi));
 				}
 
 				lazyPresent = parsed.getHasLazy();
 				if (lazyPresent) {
-					JSArrayReader<JSString> lazyPaths = parsed.getLazyPaths();
-					JSArrayReader<JSString> lazyHashes = parsed.getLazyHashes();
-					for (int i = 0; i < lazyPaths.getLength(); i++) {
-						String sha1 = lazyHashes.get(i).stringValue();
+					int lazyCount = parsed.getLazyCount();
+					String joinedLazyPaths = parsed.getJoinedLazyPaths();
+					String joinedLazyHashes = parsed.getJoinedLazyHashes();
+					int lpPos = 0, lpLen = joinedLazyPaths.length();
+					int lhPos = 0, lhLen = joinedLazyHashes.length();
+					for (int i = 0; i < lazyCount; i++) {
+						int lpNl = joinedLazyPaths.indexOf('\n', lpPos);
+						String lp = lpNl < 0 ? joinedLazyPaths.substring(lpPos, lpLen) : joinedLazyPaths.substring(lpPos, lpNl);
+						lpPos = lpNl < 0 ? lpLen : lpNl + 1;
+						int lhNl = joinedLazyHashes.indexOf('\n', lhPos);
+						String sha1 = lhNl < 0 ? joinedLazyHashes.substring(lhPos, lhLen) : joinedLazyHashes.substring(lhPos, lhNl);
+						lhPos = lhNl < 0 ? lhLen : lhNl + 1;
 						if (sha1.length() >= 2) {
-							lazy.put(lazyPaths.get(i).stringValue(), "objects/" + sha1.substring(0, 2) + "/" + sha1);
+							lazy.put(lp, "objects/" + sha1.substring(0, 2) + "/" + sha1);
 						}
 					}
 				}
@@ -106,37 +134,55 @@ public final class WebLang {
 	}
 
 	private static @Nullable LangIndexJs fetch() {
+		String prefetched = consumePrefetchedIndex();
+		if (prefetched != null) {
+			return parse(prefetched);
+		}
 		XMLHttpRequest xhr = WebPackResources.getSync(INDEX, false);
 		return xhr == null ? null : parse(xhr.getResponseText());
 	}
 
+	@JSBody(params = {}, script = "var t = globalThis.__minecraftLangIndexText;"
+		+ "if (typeof t === 'string') { globalThis.__minecraftLangIndexText = undefined; return t; }"
+		+ "return null;")
+	private static native @Nullable String consumePrefetchedIndex();
+
 	private interface LangIndexJs extends JSObject {
 		@JSProperty
-		JSArrayReader<JSString> getCodes();
+		int getFileCount();
 
 		@JSProperty
-		JSArrayReader<JSString> getHashes();
+		String getJoinedCodes();
 
 		@JSProperty
-		JSArrayReader<JSString> getInfoCodes();
+		String getJoinedHashes();
 
 		@JSProperty
-		JSArrayReader<JSString> getNames();
+		int getInfoCount();
 
 		@JSProperty
-		JSArrayReader<JSString> getRegions();
+		String getJoinedInfoCodes();
 
 		@JSProperty
-		JSArrayReader<JSString> getBidirectional();
+		String getJoinedNames();
+
+		@JSProperty
+		String getJoinedRegions();
+
+		@JSProperty
+		String getBidiBits();
 
 		@JSProperty
 		boolean getHasLazy();
 
 		@JSProperty
-		JSArrayReader<JSString> getLazyPaths();
+		int getLazyCount();
 
 		@JSProperty
-		JSArrayReader<JSString> getLazyHashes();
+		String getJoinedLazyPaths();
+
+		@JSProperty
+		String getJoinedLazyHashes();
 	}
 
 	@JSBody(params = { "text" }, script = "var o = JSON.parse(text);"
@@ -144,20 +190,22 @@ public final class WebLang {
 		+ "var hashes = new Array(codes.length);"
 		+ "for (var i = 0; i < codes.length; i++) { hashes[i] = f[codes[i]]; }"
 		+ "var l = o.languages || {}; var infoCodes = Object.keys(l);"
-		+ "var names = [], regions = [], bidi = [];"
+		+ "var names = new Array(infoCodes.length), regions = new Array(infoCodes.length), bidi = '';"
 		+ "for (var j = 0; j < infoCodes.length; j++) {"
 		+ "  var e = l[infoCodes[j]] || {};"
-		+ "  names.push(e.name || infoCodes[j]);"
-		+ "  regions.push(e.region || '');"
-		+ "  bidi.push(e.bidirectional ? '1' : '0');"
+		+ "  names[j] = String(e.name || infoCodes[j]).replace(/[\\r\\n]+/g, ' ');"
+		+ "  regions[j] = String(e.region || '').replace(/[\\r\\n]+/g, ' ');"
+		+ "  bidi += e.bidirectional ? '1' : '0';"
 		+ "}"
 		+ "var hasLazy = !!(o.lazy && typeof o.lazy === 'object' && !Array.isArray(o.lazy));"
 		+ "var lz = hasLazy ? o.lazy : {};"
 		+ "var lazyPaths = Object.keys(lz).sort();"
 		+ "var lazyHashes = new Array(lazyPaths.length);"
 		+ "for (var k = 0; k < lazyPaths.length; k++) { lazyHashes[k] = String(lz[lazyPaths[k]] || ''); }"
-		+ "return { codes: codes, hashes: hashes, infoCodes: infoCodes,"
-		+ "         names: names, regions: regions, bidirectional: bidi,"
-		+ "         hasLazy: hasLazy, lazyPaths: lazyPaths, lazyHashes: lazyHashes };")
+		+ "return { fileCount: codes.length, joinedCodes: codes.join('\\n'), joinedHashes: hashes.join('\\n'),"
+		+ "         infoCount: infoCodes.length, joinedInfoCodes: infoCodes.join('\\n'),"
+		+ "         joinedNames: names.join('\\n'), joinedRegions: regions.join('\\n'), bidiBits: bidi,"
+		+ "         hasLazy: hasLazy, lazyCount: lazyPaths.length,"
+		+ "         joinedLazyPaths: lazyPaths.join('\\n'), joinedLazyHashes: lazyHashes.join('\\n') };")
 	private static native LangIndexJs parse(String text);
 }

@@ -12,6 +12,12 @@ public final class WispTransitSession {
 	public interface Sink {
 		void data(byte[] mcBytes);
 
+		default void data(final byte[] frame, final int offset, final int length) {
+			byte[] copy = new byte[length];
+			System.arraycopy(frame, offset, copy, 0, length);
+			this.data(copy);
+		}
+
 		void closed(int reason);
 	}
 
@@ -48,7 +54,7 @@ public final class WispTransitSession {
 		switch (WispCodec.type(frame)) {
 			case WispCodec.TYPE_DATA -> {
 				if (WispCodec.streamId(frame) == this.streamId) {
-					this.sink.data(WispCodec.payload(frame));
+					this.sink.data(frame, WispCodec.HEADER_BYTES, frame.length - WispCodec.HEADER_BYTES);
 				}
 			}
 			case WispCodec.TYPE_CLOSE -> {

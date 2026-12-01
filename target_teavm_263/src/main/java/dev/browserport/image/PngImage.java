@@ -21,6 +21,16 @@ public final class PngImage {
 	public final int height;
 	public final int components;
 
+	private static final class ExposedByteArrayOutputStream extends ByteArrayOutputStream {
+		ExposedByteArrayOutputStream(int size) {
+			super(size);
+		}
+
+		byte[] buffer() {
+			return this.buf;
+		}
+	}
+
 	private PngImage(byte[] pixels, int width, int height, int components) {
 		this.pixels = pixels;
 		this.width = width;
@@ -37,7 +47,7 @@ public final class PngImage {
 		byte[] palette = null, transparency = null;
 		boolean seenData = false, endedData = false, ended = false;
 		int firstIdatOffset = -1, firstIdatLen = 0, totalCompressed = 0;
-		ByteArrayOutputStream compressed = null;
+		ExposedByteArrayOutputStream compressed = null;
 		CRC32 crc = VERIFY_CRC ? new CRC32() : null;
 		for (int offset = 8; offset < data.length;) {
 			if (data.length - offset < 12) throw invalid("truncated chunk");
@@ -87,7 +97,7 @@ public final class PngImage {
 							firstIdatOffset = body;
 							firstIdatLen = length;
 						} else {
-							compressed = new ByteArrayOutputStream(totalCompressed);
+							compressed = new ExposedByteArrayOutputStream(totalCompressed);
 							compressed.write(data, firstIdatOffset, firstIdatLen);
 							compressed.write(data, body, length);
 						}
@@ -122,7 +132,8 @@ public final class PngImage {
 			if (compressed == null) {
 				raw = WebInflate.zlib(data, firstIdatOffset, firstIdatLen, (int) expected);
 			} else {
-				raw = WebInflate.zlib(compressed.toByteArray(), (int) expected);
+				raw = WebInflate.zlib(compressed.buffer(), 0, compressed.size(), (int) expected);
+				compressed = null;
 			}
 		} catch (RuntimeException failure) {
 			throw new IOException("Could not load image: corrupt PNG data", failure);
@@ -230,6 +241,10 @@ public final class PngImage {
 		}
 		int cursor = 0, bpp = Math.max(1, channels * depth / 8), shift = depth == 16 ? 8 : 0;
 		int maximum = depth == 16 ? 65535 : 255;
+		int trGray = (transparency != null && color == 0) ? readShort(transparency, 0) : -1;
+		int trR = (transparency != null && color == 2) ? readShort(transparency, 0) : -1;
+		int trG = (transparency != null && color == 2) ? readShort(transparency, 2) : -1;
+		int trB = (transparency != null && color == 2) ? readShort(transparency, 4) : -1;
 		for (int pass = firstPass; pass < lastPass; pass++) {
 			int[] p = PASSES[pass];
 			int w = passSize(width, p[0], p[2]), h = passSize(height, p[1], p[3]);
@@ -250,15 +265,14 @@ public final class PngImage {
 						r = palette[r * 3] & 255;
 					} else if (color == 0 || color == 4) {
 						if (color == 4) a = sample(raw, line, index + 1, depth);
-						else if (transparency != null && r == readShort(transparency, 0)) a = 0;
+						else if (r == trGray) a = 0;
 						if (depth < 8) r *= 255 / ((1 << depth) - 1);
 						g = b = r;
 					} else {
 						g = sample(raw, line, index + 1, depth);
 						b = sample(raw, line, index + 2, depth);
 						if (color == 6) a = sample(raw, line, index + 3, depth);
-						else if (transparency != null && r == readShort(transparency, 0)
-								&& g == readShort(transparency, 2) && b == readShort(transparency, 4)) a = 0;
+						else if (r == trR && g == trG && b == trB) a = 0;
 					}
 					int out = ((p[1] + y * p[3]) * width + p[0] + x * p[2]) * components;
 					if (components < 3) {

@@ -26,13 +26,11 @@ public final class ByteBufUtil {
 	}
 
 	public static int utf8Bytes(final CharSequence seq) {
-		return seq.toString().getBytes(StandardCharsets.UTF_8).length;
+		return ByteBuf.utf8Length(seq);
 	}
 
 	public static int writeUtf8(final ByteBuf buffer, final CharSequence seq) {
-		byte[] bytes = seq.toString().getBytes(StandardCharsets.UTF_8);
-		buffer.writeBytes(bytes);
-		return bytes.length;
+		return buffer.writeCharSequence(seq, StandardCharsets.UTF_8);
 	}
 
 	public static byte[] getBytes(final ByteBuf buffer) {

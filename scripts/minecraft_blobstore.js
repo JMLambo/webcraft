@@ -4,24 +4,6 @@
   var api = factory();
   if (typeof module !== "undefined" && module.exports) { module.exports = api; }
   if (typeof root !== "undefined") {
-    root.__minecraftHydrateAssets = api.hydrateAssets;
-    root.__minecraftInstallBlobStore = function () {
-      if (!root.__minecraftBlobStore && typeof root.indexedDB !== "undefined" && root.indexedDB) {
-        try { root.__minecraftBlobStore = api.idbBackend(root.indexedDB, "minecraft-assets", "blobs"); }
-        catch (e) { root.__minecraftBlobStore = null; }
-      }
-      return root.__minecraftBlobStore || null;
-    };
-    root.__minecraftHydrateThen = function (key, continuation) {
-      api.hydrateThen(root, key, continuation);
-    };
-    root.__minecraftInstallIpfsStore = function () {
-      if (!root.__minecraftIpfsStore && typeof root.indexedDB !== "undefined" && root.indexedDB) {
-        try { root.__minecraftIpfsStore = api.idbBackendMulti(root.indexedDB, "minecraft-ipfs", "blobs"); }
-        catch (e) { root.__minecraftIpfsStore = null; }
-      }
-      return root.__minecraftIpfsStore || null;
-    };
     root.__minecraftInstallWebStore = function () {
       if (!root.__minecraftWebStore && typeof root.indexedDB !== "undefined" && root.indexedDB) {
         try { root.__minecraftWebStore = api.idbBackendMulti(root.indexedDB, "minecraft-web", "blobs"); }
@@ -39,6 +21,11 @@
     };
     root.__minecraftFetchThenCache = api.fetchThenCache;
     root.__minecraftPruneStore = api.prune;
+    root.__minecraftHasCacheHints = api.hasHints;
+    root.__minecraftAddCacheHint = api.addHint;
+    root.__minecraftRemoveCacheHint = api.removeHint;
+    root.__minecraftSetCacheWritesDeferred = api.setWritesDeferred;
+    root.__minecraftFlushCacheWrites = api.flushDeferredWrites;
   }
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   "use strict";
@@ -93,63 +80,47 @@
     };
   }
 
-  function idbBackend(idb, dbName, storeName) {
-    var withDb = cachedDb(idb, dbName, storeName);
-    return {
-      get: function (key) {
-        return withDb(function (db) {
-          var tx = db.transaction(storeName, "readonly");
-          return req(tx.objectStore(storeName).get(key)).then(function (v) {
-            if (v === undefined || v === null) { return null; }
-            if (typeof Blob !== "undefined" && v instanceof Blob) {
-              return v.arrayBuffer().then(function (b) { return new Uint8Array(b); });
-            }
-            return v instanceof Uint8Array ? v : new Uint8Array(v);
-          });
-        });
-      },
-      put: function (key, bytes) {
-        var payload = (typeof Blob !== "undefined") ? new Blob([bytes]) : bytes;
-        return withDb(function (db) {
-          return new Promise(function (resolve, reject) {
-            var tx = db.transaction(storeName, "readwrite");
-            var os = tx.objectStore(storeName);
-            os.clear();
-            os.put(payload, key);
-            tx.oncomplete = function () { resolve(); };
-            tx.onerror = function () { reject(tx.error); };
-            tx.onabort = function () { reject(tx.error); };
-          });
-        });
-      },
-      clear: function () {
-        return withDb(function (db) {
-          return new Promise(function (resolve, reject) {
-            var tx = db.transaction(storeName, "readwrite");
-            tx.objectStore(storeName).clear();
-            tx.oncomplete = function () { resolve(); };
-            tx.onerror = function () { reject(tx.error); };
-            tx.onabort = function () { reject(tx.error); };
-          });
-        });
-      }
-    };
+  function unwrapBytes(v) {
+    if (v === undefined || v === null) { return null; }
+    if (typeof Blob !== "undefined" && v instanceof Blob) {
+      return v.arrayBuffer().then(function (b) { return new Uint8Array(b); });
+    }
+    return v instanceof Uint8Array ? v : new Uint8Array(v);
   }
 
   function idbBackendMulti(idb, dbName, storeName) {
     var withDb = cachedDb(idb, dbName, storeName);
+    var pendingGets = null;
+    function flushGets() {
+      var batch = pendingGets;
+      pendingGets = null;
+      if (!batch || !batch.length) { return; }
+      withDb(function (db) {
+        var tx = db.transaction(storeName, "readonly");
+        var os = tx.objectStore(storeName);
+        for (var i = 0; i < batch.length; i++) {
+          (function (item) {
+            var r = os.get(item.key);
+            r.onsuccess = function () {
+              try { Promise.resolve(unwrapBytes(r.result)).then(item.resolve, item.reject); }
+              catch (err) { item.reject(err); }
+            };
+            r.onerror = function () { item.reject(r.error); };
+          })(batch[i]);
+        }
+      }).catch(function (err) {
+        for (var j = 0; j < batch.length; j++) { batch[j].reject(err); }
+      });
+    }
     return {
       _hintKey: dbName ? (dbName + ".shards_v1") : null,
       get: function (key) {
-        return withDb(function (db) {
-          var tx = db.transaction(storeName, "readonly");
-          return req(tx.objectStore(storeName).get(key)).then(function (v) {
-            if (v === undefined || v === null) { return null; }
-            if (typeof Blob !== "undefined" && v instanceof Blob) {
-              return v.arrayBuffer().then(function (b) { return new Uint8Array(b); });
-            }
-            return v instanceof Uint8Array ? v : new Uint8Array(v);
-          });
+        return new Promise(function (resolve, reject) {
+          if (!pendingGets) {
+            pendingGets = [];
+            Promise.resolve().then(flushGets);
+          }
+          pendingGets.push({ key: key, resolve: resolve, reject: reject });
         });
       },
       put: function (key, bytes) {
@@ -186,45 +157,27 @@
     };
   }
 
-  function hydrateAssets(store, key, coldInflate) {
-    if (!store) { return Promise.resolve(coldInflate()); }
-    return Promise.resolve()
-      .then(function () { return store.get(key); })
-      .catch(function () { return null; })
-      .then(function (cached) {
-        if (cached && cached.length) { return cached; }
-        return Promise.resolve(coldInflate()).then(function (bytes) {
-          try { Promise.resolve(store.put(key, bytes)).catch(function () {}); } catch (e) {}
-          return bytes;
-        });
-      });
-  }
-
-  function hydrateThen(root, key, continuation) {
-    var done = function () { try { continuation(); } catch (e) {} };
-    var store = (root && root.__minecraftInstallBlobStore) ? root.__minecraftInstallBlobStore() : null;
-    if (!store) { done(); return; }
-    Promise.resolve().then(function () { return store.get(key); })
-      .then(function (cached) { if (cached && cached.length) { root.__minecraftAssetsBinRaw = cached; } })
-      .catch(function () {})
-      .then(done);
-  }
+  var hintCache = Object.create(null);
 
   function readHints(hintKey) {
     if (!hintKey || typeof localStorage === "undefined" || !localStorage) { return null; }
+    if (Object.prototype.hasOwnProperty.call(hintCache, hintKey)) { return hintCache[hintKey]; }
     var raw;
     try { raw = localStorage.getItem(hintKey); } catch (e) { return null; }
-    if (!raw) { return {}; }
-    try {
-      var parsed = JSON.parse(raw);
-      return (parsed && typeof parsed === "object" && !Array.isArray(parsed)) ? parsed : {};
-    } catch (e) {
-      return {};
+    var map = {};
+    if (raw) {
+      try {
+        var parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) { map = parsed; }
+      } catch (e) {}
     }
+    hintCache[hintKey] = map;
+    return map;
   }
 
   function writeHints(hintKey, map) {
     if (!hintKey || typeof localStorage === "undefined" || !localStorage) { return; }
+    hintCache[hintKey] = map;
     try { localStorage.setItem(hintKey, JSON.stringify(map)); } catch (e) {}
   }
 
@@ -253,6 +206,44 @@
     if (changed) { writeHints(hintKey, h); }
   }
 
+  var writesDeferred = false;
+  var deferredPutQueue = [];
+  var deferredDraining = false;
+
+  function drainDeferredPuts() {
+    if (deferredDraining) { return; }
+    deferredDraining = true;
+    function next() {
+      if (!deferredPutQueue.length) {
+        deferredDraining = false;
+        return;
+      }
+      var item = deferredPutQueue.shift();
+      try {
+        Promise.resolve(item.store.put(item.key, item.bytes)).then(function () {
+          if (item.hintKey) { addHint(item.hintKey, item.key); }
+        }, function () {}).then(next, next);
+      } catch (e) {
+        next();
+      }
+    }
+    next();
+  }
+
+  function setWritesDeferred(flag) {
+    writesDeferred = !!flag;
+    if (!writesDeferred && deferredPutQueue.length) {
+      drainDeferredPuts();
+    }
+  }
+
+  function flushDeferredWrites() {
+    writesDeferred = false;
+    if (deferredPutQueue.length) {
+      drainDeferredPuts();
+    }
+  }
+
   function fetchThenCache(store, key, urls, opts) {
     opts = opts || {};
     var hintKey = (store && store._hintKey) ? store._hintKey : null;
@@ -260,11 +251,18 @@
     function downloadAndStore() {
       return fetchFirst(urls, 0, !!opts.decompress).then(function (bytes) {
         if (store) {
-          try {
-            Promise.resolve(store.put(key, bytes)).then(function () {
-              if (hintKey) { addHint(hintKey, key); }
-            }, function () {});
-          } catch (e) {}
+          if (writesDeferred) {
+            deferredPutQueue.push({ store: store, key: key, bytes: bytes, hintKey: hintKey });
+          } else {
+            var doPut = function () {
+              try {
+                Promise.resolve(store.put(key, bytes)).then(function () {
+                  if (hintKey) { addHint(hintKey, key); }
+                }, function () {});
+              } catch (e) {}
+            };
+            if (typeof setTimeout === "function") { setTimeout(doPut, 60); } else { doPut(); }
+          }
         }
         return bytes;
       });
@@ -323,16 +321,32 @@
     }).catch(function () {});
   }
 
-  function mapBackend() {
-    var m = new Map();
-    return {
-      get: function (k) { return Promise.resolve(m.has(k) ? m.get(k) : null); },
-      put: function (k, v) { m.clear(); m.set(k, v); return Promise.resolve(); },
-      clear: function () { m.clear(); return Promise.resolve(); },
-      _map: m
-    };
+  function storeHasHints(store, keys) {
+    if (!store || !store._hintKey) { return true; }
+    var h = readHints(store._hintKey);
+    if (h === null) { return true; }
+    for (var i = 0; i < keys.length; i++) {
+      if (!h[keys[i]]) { return false; }
+    }
+    return true;
   }
 
-  return { idbBackend: idbBackend, idbBackendMulti: idbBackendMulti, hydrateAssets: hydrateAssets,
-           hydrateThen: hydrateThen, fetchThenCache: fetchThenCache, prune: prune, mapBackend: mapBackend };
+  function storeAddHint(store, key) {
+    if (store && store._hintKey) { addHint(store._hintKey, key); }
+  }
+
+  function storeRemoveHint(store, key) {
+    if (store && store._hintKey) { removeHint(store._hintKey, key); }
+  }
+
+  return {
+    idbBackendMulti: idbBackendMulti,
+    fetchThenCache: fetchThenCache,
+    prune: prune,
+    hasHints: storeHasHints,
+    addHint: storeAddHint,
+    removeHint: storeRemoveHint,
+    setWritesDeferred: setWritesDeferred,
+    flushDeferredWrites: flushDeferredWrites
+  };
 });

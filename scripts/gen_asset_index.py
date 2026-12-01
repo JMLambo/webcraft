@@ -21,6 +21,7 @@ EXCLUDED_PREFIXES = (
 
 EXCLUDED_EXACT = (
     "assets/minecraft/textures/gui/title/realms.png",
+    "assets/minecraft/textures/gui/presets/isles.png",
 )
 
 KEPT_LANG = ("en_us.json", "deprecated.json")

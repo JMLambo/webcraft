@@ -1,0 +1,117 @@
+[
+  {
+    "start": 158,
+    "delete": 0,
+    "insert": "import net.minecraft.SharedConstants;\n"
+  },
+  {
+    "start": 384,
+    "delete": 0,
+    "insert": "   @FunctionalInterface\n   public interface SimdPerlinStackHook {\n      boolean evalVolume(\n         byte[][] perms,\n         double[] offsetX,\n         double[] offsetY,\n         double[] offsetZ,\n         double[] frequencies,\n         float[] amplitudes,\n         DensityBuffer buffer,\n         DensityVolume volume,\n         double xzScale,\n         double yScale,\n         float amplitude,\n         boolean overwrite\n      );\n   }\n\n   @FunctionalInterface\n   public interface SimdSmearedPerlinStackHook {\n      boolean evalVolume(\n         byte[][] perms,\n         double[] offsetX,\n         double[] offsetY,\n         double[] offsetZ,\n         double[] fudgeYScales,\n         double[] frequencies,\n         float[] amplitudes,\n         DensityBuffer buffer,\n         DensityVolume volume,\n         double xzScale,\n         double yScale,\n         float amplitude,\n         boolean overwrite\n      );\n   }\n\n   @FunctionalInterface\n   public interface SimdShiftedXzPerlinStackHook {\n      boolean evalShiftedXzVolume(\n         byte[][] perms,\n         double[] offsetX,\n         double[] offsetY,\n         double[] offsetZ,\n         double[] frequencies,\n         float[] amplitudes,\n         DensityBuffer shiftXAndOut,\n         DensityBuffer shiftZ,\n         DensityVolume volume,\n         double xzScale,\n         double yScale\n      );\n   }\n\n   public static SimdPerlinStackHook simdPerlinStackHook;\n   public static SimdSmearedPerlinStackHook simdSmearedPerlinStackHook;\n   public static SimdShiftedXzPerlinStackHook simdShiftedXzPerlinStackHook;\n\n"
+  },
+  {
+    "start": 2042,
+    "delete": 0,
+    "insert": [
+      "   public boolean fillVolumeSimd",
+      {
+        "copy": 1687,
+        "length": 131
+      },
+      "return false;\n   }\n\n   public boolean sampleShiftedXzVolumeSimd(\n      final DensityBuffer shiftXAndOut, final DensityBuffer shiftZ",
+      {
+        "copy": 4029,
+        "length": 71
+      },
+      "\n   ) {\n      return false;\n   }\n\n   public static boolean sampleShiftedXzSinglePerlinSimd(\n      final PerlinNoise noise, final DensityBuffer shiftXAndOut, final DensityBuffer shiftZ",
+      {
+        "copy": 4970,
+        "length": 71
+      },
+      "\n   ) {\n      SimdShiftedXzPerlinStackHook hook = simdShiftedXzPerlinStackHook;\n      if (hook == null || SharedConstants.DEBUG_ENABLE_FARLANDS) {\n         return false;\n      }\n      return hook.evalShiftedXzVolume(\n         new byte[][]{noise.perms},\n         new double[]{noise.offsetX},\n         new double[]{noise.offsetY},\n         new double[]{noise.offsetZ},\n         new double[]{1.0},\n         new float[]{1.0F},\n         shiftXAndOut,\n         shiftZ,\n         volume,\n         xzScale,\n         yScale\n      );\n   }\n\n"
+    ]
+  },
+  {
+    "start": 3502,
+    "delete": 0,
+    "insert": "      private final byte[][] perms;\n      private final double[] offsetX;\n      private final double[] offsetY;\n      private final double[] offsetZ;\n      private final double[] frequencies;\n      private final float[] amplitudes;\n\n"
+  },
+  {
+    "start": 3582,
+    "delete": 0,
+    "insert": [
+      "         int n = layers.length;\n         this.perms = new byte[n][];\n         this.offsetX = new double[n];\n         this.offsetY = new double[n];\n         this.offsetZ = new double[n];\n         this.frequencies = new double[n];\n         this.amplitudes = new float[n];\n         for (int i = 0; i < n; i++) {\n            NoiseStack.Layer layer = layers[i];\n            PerlinNoise pn = (PerlinNoise)layer.noise;\n            this.perms[i] = pn.perms;\n            this.offsetX[i] = pn.offsetX;\n            this.offsetY[i] = pn.offsetY;\n            this.offsetZ[i] = pn.offsetZ;\n            this.frequencies[i]",
+      {
+        "copy": 3792,
+        "length": 32
+      },
+      "this.amplitudes[i] = layer.amplitude;\n         }\n"
+    ]
+  },
+  {
+    "start": 4127,
+    "delete": 0,
+    "insert": "         SimdPerlinStackHook hook = simdPerlinStackHook;\n         if (hook != null\n            && !SharedConstants.DEBUG_ENABLE_FARLANDS\n            && hook.evalVolume(\n               this.perms,\n               this.offsetX,\n               this.offsetY,\n               this.offsetZ,\n               this.frequencies,\n               this.amplitudes,\n               buffer,\n               volume,\n               xzScale,\n               yScale,\n               amplitude,\n               false\n            )) {\n            return;\n         }\n\n"
+  },
+  {
+    "start": 4371,
+    "delete": 0,
+    "insert": [
+      "\n      @Override\n      public boolean fillVolumeSimd",
+      {
+        "copy": 4002,
+        "length": 134
+      },
+      "SimdPerlinStackHook hook = simdPerlinStackHook;\n         return hook != null\n            && !SharedConstants.DEBUG_ENABLE_FARLANDS\n            && hook.evalVolume(\n               this.perms,\n               this.offsetX,\n               this.offsetY,\n               this.offsetZ,\n               this.frequencies,\n               this.amplitudes,\n               buffer,\n               volume,\n               xzScale,\n               yScale,\n               amplitude,\n               true\n            ",
+      {
+        "copy": 4520,
+        "length": 41
+      },
+      "boolean sampleShiftedXzVolumeSimd(\n         final DensityBuffer shiftXAndOut, final DensityBuffer shiftZ",
+      {
+        "copy": 4970,
+        "length": 71
+      },
+      "\n      ) {\n         SimdShiftedXzPerlinStackHook hook = simdShiftedXzPerlinStackHook;\n         return hook != null\n            && !SharedConstants.DEBUG_ENABLE_FARLANDS\n            && hook.evalShiftedXzVolume(\n               this.perms,\n               this.offsetX,\n               this.offsetY,\n               this.offsetZ,\n               this.frequencies,\n               this.amplitudes,\n               shiftXAndOut,\n               shiftZ,\n               volume,\n               xzScale,\n               yScale\n            );\n      }\n"
+    ]
+  },
+  {
+    "start": 4380,
+    "delete": 0,
+    "insert": "@SuppressWarnings(\"deprecation\")\n   "
+  },
+  {
+    "start": 4435,
+    "delete": 1,
+    "insert": "\n      private final byte[][] perms;\n      private final double[] offsetX;\n      private final double[] offsetY;\n      private final double[] offsetZ;\n      private final double[] fudgeYScales;\n      private final double[] frequencies;\n      private final float[] amplitudes;\n      private final boolean allSimdValid;\n\n"
+  },
+  {
+    "start": 4523,
+    "delete": 0,
+    "insert": [
+      "         int n = layers.length;\n         this.perms = new byte[n][];\n         this.offsetX = new double[n];\n         this.offsetY = new double[n];\n         this.offsetZ = new double[n];\n         this.fudgeYScales = new double[n];\n         this.frequencies = new double[n];\n         this.amplitudes = new float[n];\n         boolean valid = true;\n         for (int i = 0; i < n; i++) {\n            NoiseStack.Layer layer = layers[i];\n            SmearedPerlinNoise sp = (SmearedPerlinNoise)layer.noise;\n            this.perms[i] = sp.perms;\n            this.offsetX[i] = sp.offsetX;\n            this.offsetY[i] = sp.offsetY;\n            this.offsetZ[i] = sp.offsetZ;\n            double fudge = sp.fudgeYScale();\n            this.fudgeYScales[i] = fudge;\n            if (!Double.isFinite(fudge) || Math.abs(fudge) < 1.0E-6) {\n               valid = false;\n            }\n            this.frequencies[i]",
+      {
+        "copy": 3792,
+        "length": 32
+      },
+      "this.amplitudes[i] = layer.amplitude;\n         }\n         this.allSimdValid = valid;\n"
+    ]
+  },
+  {
+    "start": 5068,
+    "delete": 0,
+    "insert": "         SimdSmearedPerlinStackHook hook = simdSmearedPerlinStackHook;\n         if (hook != null\n            && this.allSimdValid\n            && !SharedConstants.DEBUG_ENABLE_FARLANDS\n            && hook.evalVolume(\n               this.perms,\n               this.offsetX,\n               this.offsetY,\n               this.offsetZ,\n               this.fudgeYScales,\n               this.frequencies,\n               this.amplitudes,\n               buffer,\n               volume,\n               xzScale,\n               yScale,\n               amplitude,\n               false\n            )) {\n            return;\n         }\n\n"
+  },
+  {
+    "start": 5312,
+    "delete": 0,
+    "insert": [
+      "\n      @Override\n      public boolean fillVolumeSimd",
+      {
+        "copy": 4002,
+        "length": 134
+      },
+      "SimdSmearedPerlinStackHook hook = simdSmearedPerlinStackHook;\n         return hook != null\n            && this.allSimdValid\n            && !SharedConstants.DEBUG_ENABLE_FARLANDS\n            && hook.evalVolume(\n               this.perms,\n               this.offsetX,\n               this.offsetY,\n               this.offsetZ,\n               this.fudgeYScales,\n               this.frequencies,\n               this.amplitudes,\n               buffer,\n               volume,\n               xzScale,\n               yScale,\n               amplitude,\n               true\n            );\n      }\n"
+    ]
+  }
+]

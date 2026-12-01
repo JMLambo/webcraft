@@ -1,1 +1,22 @@
-[{"start":51,"delete":0,"insert":"import net.minecraft.SharedConstants;\n"},{"start":538,"delete":0,"insert":"\n   @FunctionalInterface\n   public interface SimdSmearedVolumeHook {\n      boolean addToVolume(\n         byte[] perms,\n         double offsetX,\n         double offsetY,\n         double offsetZ,\n         double fudgeYScale,\n         DensityBuffer buffer,\n         DensityVolume volume,\n         double xzScale,\n         double yScale,\n         float amplitude\n      );\n   }\n\n   public static SimdSmearedVolumeHook simdSmearedVolumeHook;\n"},{"start":2063,"delete":0,"insert":"      SimdSmearedVolumeHook hook = simdSmearedVolumeHook;\n      if (hook != null\n         && !SharedConstants.DEBUG_ENABLE_FARLANDS\n         && Double.isFinite(this.fudgeYScale)\n         && Math.abs(this.fudgeYScale) >= 1.0E-6\n         && hook.addToVolume(\n            this.perms, this.offsetX, this.offsetY, this.offsetZ, this.fudgeYScale, buffer, volume, xzScale, yScale, amplitude\n         )) {\n         return;\n      }\n\n"}]
+[
+  {
+    "start": 51,
+    "delete": 0,
+    "insert": "import net.minecraft.SharedConstants;\n"
+  },
+  {
+    "start": 538,
+    "delete": 0,
+    "insert": "\n   @FunctionalInterface\n   public interface SimdSmearedVolumeHook {\n      boolean addToVolume(\n         byte[] perms,\n         double offsetX,\n         double offsetY,\n         double offsetZ,\n         double fudgeYScale,\n         DensityBuffer buffer,\n         DensityVolume volume,\n         double xzScale,\n         double yScale,\n         float amplitude\n      );\n   }\n\n   public static SimdSmearedVolumeHook simdSmearedVolumeHook;\n"
+  },
+  {
+    "start": 682,
+    "delete": 0,
+    "insert": "   }\n\n   double fudgeYScale() {\n      return this.fudgeYScale;\n"
+  },
+  {
+    "start": 2063,
+    "delete": 0,
+    "insert": "      SimdSmearedVolumeHook hook = simdSmearedVolumeHook;\n      if (hook != null\n         && !SharedConstants.DEBUG_ENABLE_FARLANDS\n         && Double.isFinite(this.fudgeYScale)\n         && Math.abs(this.fudgeYScale) >= 1.0E-6\n         && hook.addToVolume(\n            this.perms, this.offsetX, this.offsetY, this.offsetZ, this.fudgeYScale, buffer, volume, xzScale, yScale, amplitude\n         )) {\n         return;\n      }\n\n"
+  }
+]

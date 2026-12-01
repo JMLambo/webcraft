@@ -133,14 +133,12 @@ public abstract class TSimpleStreamImpl<T> implements TStream<T> {
 
     @Override
     public void forEachOrdered(Consumer<? super T> action) {
-        while (true) {
-            boolean hasMore = next(e -> {
-                action.accept(e);
-                return true;
-            });
-            if (!hasMore) {
-                return;
-            }
+        Predicate<T> consumer = e -> {
+            action.accept(e);
+            return true;
+        };
+        while (next(consumer)) {
+            // go on
         }
     }
 
@@ -155,7 +153,8 @@ public abstract class TSimpleStreamImpl<T> implements TStream<T> {
         int estimatedSize = estimateSize();
         if (estimatedSize < 0) {
             List<T> list = new ArrayList<>();
-            while (next(list::add)) {
+            Predicate<T> adder = list::add;
+            while (next(adder)) {
                 // go on
             }
             A[] array = generator.apply(list.size());
@@ -209,14 +208,12 @@ public abstract class TSimpleStreamImpl<T> implements TStream<T> {
     @Override
     public <R> R collect(Supplier<R> supplier, BiConsumer<R, ? super T> accumulator, BiConsumer<R, R> combiner) {
         R collection = supplier.get();
-        while (true) {
-            boolean hasMore = next(e -> {
-                accumulator.accept(collection, e);
-                return true;
-            });
-            if (!hasMore) {
-                break;
-            }
+        Predicate<T> consumer = e -> {
+            accumulator.accept(collection, e);
+            return true;
+        };
+        while (next(consumer)) {
+            // go on
         }
         return collection;
     }
@@ -225,14 +222,12 @@ public abstract class TSimpleStreamImpl<T> implements TStream<T> {
     public <R, A> R collect(TCollector<? super T, A, R> collector) {
         A collection = collector.supplier().get();
         BiConsumer<A, ? super T> accumulator = collector.accumulator();
-        while (true) {
-            boolean hasMore = next(e -> {
-                accumulator.accept(collection, e);
-                return true;
-            });
-            if (!hasMore) {
-                break;
-            }
+        Predicate<T> consumer = e -> {
+            accumulator.accept(collection, e);
+            return true;
+        };
+        while (next(consumer)) {
+            // go on
         }
         return collector.finisher().apply(collection);
     }

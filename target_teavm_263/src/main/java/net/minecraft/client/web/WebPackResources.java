@@ -28,10 +28,15 @@ import org.teavm.jso.typedarrays.Int8Array;
 public class WebPackResources implements PackResources {
 	private static final String LAZY_ASSETS_INDEX = "lazy_assets.json";
 
+	private static final int STRUCT_FLAG = 0x40000000;
+
 	private static String[] index;
 	private static int[] offsets;
 	private static int[] lengths;
 	private static Int8Array jsBundle;
+	private static Int8Array jsStructBundle;
+	private static boolean audioMerged;
+	private static boolean structuresMerged;
 	private static @Nullable Map<String, String> lazyAssets;
 	private static final LruByteCache<String, byte[]> LAZY_CACHE =
 		new LruByteCache<>(4L * 1024L * 1024L, bytes -> bytes.length);
@@ -50,6 +55,68 @@ public class WebPackResources implements PackResources {
 
 	public static void preload() {
 		index();
+		if (hasPendingStructuresPromise()) {
+			registerStructuresArrived(WebPackResources::ensureStructuresMerged);
+		}
+	}
+
+	public static void ensureStructuresMerged() {
+		if (structuresMerged) {
+			return;
+		}
+		if (index == null) {
+			index();
+			return;
+		}
+		if (hasEmbeddedStructures()) {
+			mergeEmbeddedStructures();
+		}
+	}
+
+	public static boolean structuresPending() {
+		ensureStructuresMerged();
+		return !structuresMerged && hasPendingStructuresPromise();
+	}
+
+	public static void awaitStructures(final Runnable onReady) {
+		ensureStructuresMerged();
+		if (structuresMerged || !hasPendingStructuresPromise()) {
+			onReady.run();
+			return;
+		}
+		requestAndAwaitStructures(() -> {
+			ensureStructuresMerged();
+			onReady.run();
+		});
+	}
+
+	public static void ensureAudioIndexed() {
+		if (audioMerged) {
+			return;
+		}
+		audioMerged = true;
+		index();
+		merge(WebAudio.assetPaths());
+	}
+
+	private static String[] splitLines(String joined, int count) {
+		String[] out = new String[count];
+		if (count == 0) {
+			return out;
+		}
+		int pos = 0;
+		int total = joined.length();
+		for (int i = 0; i < count; i++) {
+			int nl = joined.indexOf('\n', pos);
+			if (nl < 0) {
+				out[i] = joined.substring(pos, total);
+				pos = total;
+			} else {
+				out[i] = joined.substring(pos, nl);
+				pos = nl + 1;
+			}
+		}
+		return out;
 	}
 
 	private static String[] index() {
@@ -66,17 +133,9 @@ public class WebPackResources implements PackResources {
 				}
 				parsed = parseIndex(xhr);
 			}
-			JSArrayReader<JSString> keys = parsed.getPaths();
-			Int32Array off = parsed.getOffsets();
-			Int32Array len = parsed.getLengths();
-			String[] paths = new String[keys.getLength()];
-			int[] o = new int[paths.length];
-			int[] l = new int[paths.length];
-			for (int i = 0; i < paths.length; i++) {
-				paths[i] = keys.get(i).stringValue();
-				o[i] = off.get(i);
-				l[i] = len.get(i);
-			}
+			int[] o = parsed.getOffsets().copyToJavaArray();
+			int[] l = parsed.getLengths().copyToJavaArray();
+			String[] paths = splitLines(parsed.getJoinedPaths(), o.length);
 			index = paths;
 			offsets = o;
 			lengths = l;
@@ -87,12 +146,83 @@ public class WebPackResources implements PackResources {
 			if (jsBundle == null) {
 				System.out.println("[26.3-web] assets.bin absent; falling back to one XHR per resource");
 			}
+			if (hasEmbeddedStructures()) {
+				mergeEmbeddedStructures();
+			}
 		}
 		return index;
 	}
 
+	private static void mergeEmbeddedStructures() {
+		if (structuresMerged) {
+			return;
+		}
+		IndexJs parsed = parseEmbeddedStructuresIndex();
+		jsStructBundle = decodeEmbeddedStructuresBundle();
+		if (parsed == null || jsStructBundle == null) {
+			return;
+		}
+		structuresMerged = true;
+		int[] sOff = parsed.getOffsets().copyToJavaArray();
+		int[] sLen = parsed.getLengths().copyToJavaArray();
+		String[] sPaths = splitLines(parsed.getJoinedPaths(), sOff.length);
+		if (sPaths.length == 0) {
+			return;
+		}
+		String[] merged = new String[index.length + sPaths.length];
+		int[] o = new int[merged.length];
+		int[] l = new int[merged.length];
+		int a = 0;
+		int b = 0;
+		int out = 0;
+		while (a < index.length || b < sPaths.length) {
+			int cmp = a == index.length ? 1 : (b == sPaths.length ? -1 : index[a].compareTo(sPaths[b]));
+			if (cmp < 0) {
+				merged[out] = index[a];
+				o[out] = offsets[a];
+				l[out] = lengths[a];
+				a++;
+			} else if (cmp > 0) {
+				merged[out] = sPaths[b];
+				o[out] = sOff[b] | STRUCT_FLAG;
+				l[out] = sLen[b];
+				b++;
+			} else {
+				merged[out] = index[a];
+				o[out] = offsets[a];
+				l[out] = lengths[a];
+				a++;
+				b++;
+			}
+			out++;
+		}
+		index = out == merged.length ? merged : Arrays.copyOf(merged, out);
+		offsets = out == o.length ? o : Arrays.copyOf(o, out);
+		lengths = out == l.length ? l : Arrays.copyOf(l, out);
+		System.out.println("[26.3-web] structures.bin: " + sPaths.length + " structures (" + jsStructBundle.getLength() + " bytes)");
+	}
+
+	@org.teavm.jso.JSFunctor
+	private interface VoidCb extends JSObject {
+		void run();
+	}
+
+	@JSBody(params = {}, script = "return !!(globalThis.__minecraftStructuresPending && globalThis.__minecraftStructuresPromise);")
+	private static native boolean hasPendingStructuresPromise();
+
+	@JSBody(params = { "cb" }, script = "globalThis.__minecraftOnStructuresArrived = cb;")
+	private static native void registerStructuresArrived(VoidCb cb);
+
+	@JSBody(params = { "cb" }, script =
+		"if (!globalThis.__minecraftStructuresPending || !globalThis.__minecraftStructuresPromise) { cb(); return; }"
+		+ "if (!globalThis.__minecraftStructuresRequested) {"
+		+ "  globalThis.__minecraftStructuresRequested = true;"
+		+ "  try { self.postMessage({ __minecraftNeedStructures: true }); } catch (e) {}"
+		+ "}"
+		+ "Promise.resolve(globalThis.__minecraftStructuresPromise).then(function () { cb(); }, function () { cb(); });")
+	private static native void requestAndAwaitStructures(VoidCb cb);
+
 	private static void mergeExternal() {
-		merge(WebAudio.assetPaths());
 		merge(WebLang.assetPaths());
 	}
 
@@ -105,27 +235,35 @@ public class WebPackResources implements PackResources {
 		int[] l = new int[merged.length];
 		int a = 0;
 		int b = 0;
-		for (int i = 0; i < merged.length; i++) {
-			boolean takeExtra = a == index.length || (b < extra.length && extra[b].compareTo(index[a]) < 0);
-			if (takeExtra) {
-				merged[i] = extra[b++];
-				o[i] = -1;
-				l[i] = merged[i].endsWith(".ogg") ? 0 : 1;
-			} else {
-				merged[i] = index[a];
-				o[i] = offsets[a];
-				l[i] = lengths[a];
+		int out = 0;
+		while (a < index.length || b < extra.length) {
+			int cmp = a == index.length ? 1 : (b == extra.length ? -1 : index[a].compareTo(extra[b]));
+			if (cmp < 0) {
+				merged[out] = index[a];
+				o[out] = offsets[a];
+				l[out] = lengths[a];
 				a++;
+			} else if (cmp > 0) {
+				merged[out] = extra[b++];
+				o[out] = -1;
+				l[out] = merged[out].endsWith(".ogg") ? 0 : 1;
+			} else {
+				merged[out] = index[a];
+				o[out] = offsets[a];
+				l[out] = lengths[a];
+				a++;
+				b++;
 			}
+			out++;
 		}
-		index = merged;
-		offsets = o;
-		lengths = l;
+		index = out == merged.length ? merged : Arrays.copyOf(merged, out);
+		offsets = out == o.length ? o : Arrays.copyOf(o, out);
+		lengths = out == l.length ? l : Arrays.copyOf(l, out);
 	}
 
 	private interface IndexJs extends JSObject {
 		@JSProperty
-		JSArrayReader<JSString> getPaths();
+		String getJoinedPaths();
 
 		@JSProperty
 		Int32Array getOffsets();
@@ -135,10 +273,22 @@ public class WebPackResources implements PackResources {
 	}
 
 	@JSBody(params = { "xhr" }, script = "var o = JSON.parse(xhr.responseText);"
-		+ "var k = Object.keys(o); k.sort();"
-		+ "var n = k.length, off = new Int32Array(n), len = new Int32Array(n);"
-		+ "for (var i = 0; i < n; i++) { var e = o[k[i]]; off[i] = e[0]; len[i] = e[1]; }"
-		+ "return { paths: k, offsets: off, lengths: len };")
+		+ "var k = Object.keys(o), n = k.length, off = new Int32Array(n), len = new Int32Array(n);"
+		+ "var sorted = true, cur = 0;"
+		+ "for (var i = 0; i < n; i++) {"
+		+ "  if (i > 0 && k[i - 1] > k[i]) { sorted = false; }"
+		+ "  var e = o[k[i]];"
+		+ "  if (Array.isArray(e)) { off[i] = e[0] | 0; len[i] = e[1] | 0; }"
+		+ "  else { off[i] = cur; var l = e | 0; len[i] = l; cur += l; }"
+		+ "}"
+		+ "if (!sorted) {"
+		+ "  var ord = new Array(n); for (var j = 0; j < n; j++) { ord[j] = j; }"
+		+ "  ord.sort(function (a, b) { return k[a] < k[b] ? -1 : (k[a] > k[b] ? 1 : 0); });"
+		+ "  var sk = new Array(n), so = new Int32Array(n), sl = new Int32Array(n);"
+		+ "  for (var m = 0; m < n; m++) { var p = ord[m]; sk[m] = k[p]; so[m] = off[p]; sl[m] = len[p]; }"
+		+ "  k = sk; off = so; len = sl;"
+		+ "}"
+		+ "return { joinedPaths: k.join('\\n'), offsets: off, lengths: len };")
 	private static native IndexJs parseIndex(XMLHttpRequest xhr);
 
 	@JSBody(params = { "xhr" }, script = "var s = xhr.responseText, n = s.length, a = new Int8Array(n);"
@@ -150,25 +300,77 @@ public class WebPackResources implements PackResources {
 		+ " && (typeof __minecraftAssetsBinRaw !== 'undefined' || typeof __minecraftAssetsBin !== 'undefined');")
 	private static native boolean hasEmbedded();
 
-	@JSBody(params = {}, script = "var o = __minecraftAssetsIndex;"
+	@JSBody(params = {}, script = "var pre = globalThis.__minecraftParsedAssetsIndex;"
+		+ "if (pre && typeof pre.joinedPaths === 'string' && pre.sortedOffs && pre.sortedLens) {"
+		+ "  globalThis.__minecraftParsedAssetsIndex = undefined;"
+		+ "  globalThis.__minecraftAssetsIndex = undefined;"
+		+ "  return { joinedPaths: pre.joinedPaths, offsets: pre.sortedOffs, lengths: pre.sortedLens };"
+		+ "}"
+		+ "var o = __minecraftAssetsIndex;"
+		+ "globalThis.__minecraftAssetsIndex = undefined;"
+		+ "globalThis.__minecraftParsedAssetsIndex = undefined;"
 		+ "if (typeof o === 'string') { o = JSON.parse(o); }"
-		+ "var k = Object.keys(o); k.sort();"
-		+ "var n = k.length, off = new Int32Array(n), len = new Int32Array(n);"
-		+ "for (var i = 0; i < n; i++) { var e = o[k[i]]; off[i] = e[0]; len[i] = e[1]; }"
-		+ "return { paths: k, offsets: off, lengths: len };")
+		+ "var k = Object.keys(o), n = k.length, off = new Int32Array(n), len = new Int32Array(n);"
+		+ "var sorted = true, cur = 0;"
+		+ "for (var i = 0; i < n; i++) {"
+		+ "  if (i > 0 && k[i - 1] > k[i]) { sorted = false; }"
+		+ "  var e = o[k[i]];"
+		+ "  if (Array.isArray(e)) { off[i] = e[0] | 0; len[i] = e[1] | 0; }"
+		+ "  else { off[i] = cur; var l = e | 0; len[i] = l; cur += l; }"
+		+ "}"
+		+ "if (!sorted) {"
+		+ "  var ord = new Array(n); for (var j = 0; j < n; j++) { ord[j] = j; }"
+		+ "  ord.sort(function (a, b) { return k[a] < k[b] ? -1 : (k[a] > k[b] ? 1 : 0); });"
+		+ "  var sk = new Array(n), so = new Int32Array(n), sl = new Int32Array(n);"
+		+ "  for (var m = 0; m < n; m++) { var p = ord[m]; sk[m] = k[p]; so[m] = off[p]; sl[m] = len[p]; }"
+		+ "  k = sk; off = so; len = sl;"
+		+ "}"
+		+ "return { joinedPaths: k.join('\\n'), offsets: off, lengths: len };")
 	private static native IndexJs parseEmbeddedIndex();
 
 	@JSBody(params = {}, script = "if (typeof __minecraftAssetsBinRaw !== 'undefined' && __minecraftAssetsBinRaw) {"
 		+ "  var r = __minecraftAssetsBinRaw;"
 		+ "  var v = new Int8Array(r.buffer, r.byteOffset, r.byteLength);"
-			+ "  globalThis.__minecraftAssetsBinRaw = undefined;"
+		+ "  globalThis.__minecraftAssetsBinRaw = undefined;"
 		+ "  return v;"
 		+ "}"
 		+ "var s = atob(__minecraftAssetsBin), n = s.length, a = new Int8Array(n);"
 		+ "for (var i = 0; i < n; i++) { a[i] = s.charCodeAt(i); }"
-			+ "globalThis.__minecraftAssetsBin = undefined;"
+		+ "globalThis.__minecraftAssetsBin = undefined;"
 		+ "return a;")
 	private static native Int8Array decodeEmbeddedBundle();
+
+	@JSBody(params = {}, script = "return typeof globalThis.__minecraftStructuresIndex !== 'undefined'"
+		+ " && !!globalThis.__minecraftStructuresIndex && !!globalThis.__minecraftStructuresBinRaw;")
+	private static native boolean hasEmbeddedStructures();
+
+	@JSBody(params = {}, script = "var o = globalThis.__minecraftStructuresIndex;"
+		+ "globalThis.__minecraftStructuresIndex = undefined;"
+		+ "if (!o) { return null; }"
+		+ "if (typeof o === 'string') { o = JSON.parse(o); }"
+		+ "var k = Object.keys(o), n = k.length, off = new Int32Array(n), len = new Int32Array(n);"
+		+ "var sorted = true, cur = 0;"
+		+ "for (var i = 0; i < n; i++) {"
+		+ "  if (i > 0 && k[i - 1] > k[i]) { sorted = false; }"
+		+ "  var e = o[k[i]];"
+		+ "  if (Array.isArray(e)) { off[i] = e[0] | 0; len[i] = e[1] | 0; }"
+		+ "  else { off[i] = cur; var l = e | 0; len[i] = l; cur += l; }"
+		+ "}"
+		+ "if (!sorted) {"
+		+ "  var ord = new Array(n); for (var j = 0; j < n; j++) { ord[j] = j; }"
+		+ "  ord.sort(function (a, b) { return k[a] < k[b] ? -1 : (k[a] > k[b] ? 1 : 0); });"
+		+ "  var sk = new Array(n), so = new Int32Array(n), sl = new Int32Array(n);"
+		+ "  for (var m = 0; m < n; m++) { var p = ord[m]; sk[m] = k[p]; so[m] = off[p]; sl[m] = len[p]; }"
+		+ "  k = sk; off = so; len = sl;"
+		+ "}"
+		+ "return { joinedPaths: k.join('\\n'), offsets: off, lengths: len };")
+	private static native IndexJs parseEmbeddedStructuresIndex();
+
+	@JSBody(params = {}, script = "var r = globalThis.__minecraftStructuresBinRaw;"
+		+ "globalThis.__minecraftStructuresBinRaw = undefined;"
+		+ "if (!r) { return null; }"
+		+ "return new Int8Array(r.buffer, r.byteOffset, r.byteLength);")
+	private static native Int8Array decodeEmbeddedStructuresBundle();
 
 	private static byte[] copyOut(Int8Array src) {
 		return src.copyToJavaArray();
@@ -203,9 +405,14 @@ public class WebPackResources implements PackResources {
 		+ " && (path === 'lang_index.json' || path === 'sounds_index.json' || path === 'lazy_assets.json')) {"
 		+ "  return true;"
 		+ "}"
-		+ "if (path === 'lazy_assets.json' && typeof globalThis.__minecraftFiles === 'string'"
-		+ " && globalThis.__minecraftFiles.indexOf('\"lazy_assets.json\"') < 0) {"
-		+ "  return true;"
+		+ "if (path === 'lazy_assets.json') {"
+		+ "  var f = globalThis.__minecraftFiles;"
+		+ "  if (f && typeof f === 'object' && !Object.prototype.hasOwnProperty.call(f, 'lazy_assets.json')) {"
+		+ "    return true;"
+		+ "  }"
+		+ "  if (typeof f === 'string' && f.indexOf('\"lazy_assets.json\"') < 0) {"
+		+ "    return true;"
+		+ "  }"
 		+ "}"
 		+ "return false;")
 	private static native boolean skipEmbeddedWorkerCatalog(String path);
@@ -294,8 +501,15 @@ public class WebPackResources implements PackResources {
 		return xhr == null ? null : copyOut(responseBytes(xhr));
 	}
 
+	private static boolean isAudioAssetPath(String path) {
+		return path.equals("assets/minecraft/sounds.json") || path.startsWith("assets/minecraft/sounds/");
+	}
+
 	@Nullable
 	public static InputStream openClasspath(String path) {
+		if (!audioMerged && isAudioAssetPath(path)) {
+			ensureAudioIndexed();
+		}
 		int i = find(path);
 		if (i >= 0) {
 			byte[] bytes = bytesAt(i);
@@ -329,11 +543,17 @@ public class WebPackResources implements PackResources {
 	}
 
 	private static byte @Nullable [] bytesAt(int i) {
-		if (offsets[i] < 0) {
+		int off = offsets[i];
+		if (off < 0) {
 			return lengths[i] == 0 ? NO_BYTES : fetchBytes(url(i));
 		}
+		if ((off & STRUCT_FLAG) != 0) {
+			return jsStructBundle != null
+				? copyOut(subarray(jsStructBundle, off & ~STRUCT_FLAG, lengths[i]))
+				: fetchBytes(url(i));
+		}
 		return jsBundle != null
-			? copyOut(subarray(jsBundle, offsets[i], lengths[i]))
+			? copyOut(subarray(jsBundle, off, lengths[i]))
 			: fetchBytes(url(i));
 	}
 
@@ -352,6 +572,9 @@ public class WebPackResources implements PackResources {
 	}
 
 	public static byte @Nullable [] rawAsset(String path) {
+		if (!audioMerged && isAudioAssetPath(path)) {
+			ensureAudioIndexed();
+		}
 		int i = find(path);
 		if (i >= 0) {
 			return bytesAt(i);
@@ -393,6 +616,9 @@ public class WebPackResources implements PackResources {
 	@Override
 	public IoSupplier<InputStream> getResource(PackType type, Identifier location) {
 		String path = type.getDirectory() + "/" + location.getNamespace() + "/" + location.getPath();
+		if (!audioMerged && isAudioAssetPath(path)) {
+			ensureAudioIndexed();
+		}
 		int i = find(path);
 		if (i >= 0) {
 			return this.supplier(i);
@@ -403,6 +629,10 @@ public class WebPackResources implements PackResources {
 
 	@Override
 	public void listResources(PackType type, String namespace, String directory, PackResources.ResourceOutput output) {
+		if (!audioMerged && type == PackType.CLIENT_RESOURCES && "minecraft".equals(namespace)
+			&& ("sounds".equals(directory) || directory.startsWith("sounds/"))) {
+			ensureAudioIndexed();
+		}
 		String root = type.getDirectory() + "/" + namespace + "/";
 		String prefix = root + directory + "/";
 		String[] paths = index();
@@ -444,5 +674,6 @@ public class WebPackResources implements PackResources {
 
 	@Override
 	public void close() {
+		this.cache.clear();
 	}
 }

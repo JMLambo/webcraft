@@ -30,6 +30,14 @@ public class RelaysScreen extends Screen {
 	private final List<String> rowRelays = new ArrayList<>();
 	private final List<Button> rowButtons = new ArrayList<>();
 
+	private String lastTransportMode;
+	private boolean lastTransportFallback;
+	private String lastSelected;
+	private String lastUsing;
+	private final List<String> rowLastStatus = new ArrayList<>();
+	private final List<Integer> rowLastPing = new ArrayList<>();
+	private final List<Boolean> rowLastChosen = new ArrayList<>();
+
 	public RelaysScreen(final Screen lastScreen) {
 		super(TITLE);
 		this.lastScreen = lastScreen;
@@ -48,6 +56,12 @@ public class RelaysScreen extends Screen {
 		}
 		this.rowRelays.clear();
 		this.rowButtons.clear();
+		this.rowLastStatus.clear();
+		this.rowLastPing.clear();
+		this.rowLastChosen.clear();
+		this.lastTransportMode = null;
+		this.lastSelected = null;
+		this.lastUsing = null;
 		int left = this.width / 2 - 155;
 		int right = this.width / 2 + 5;
 
@@ -69,6 +83,9 @@ public class RelaysScreen extends Screen {
 			this.addRenderableWidget(select);
 			this.rowRelays.add(relay);
 			this.rowButtons.add(select);
+			this.rowLastStatus.add(null);
+			this.rowLastPing.add(Integer.MIN_VALUE);
+			this.rowLastChosen.add(Boolean.FALSE);
 			if (custom) {
 				this.addRenderableWidget(Button.builder(Component.literal("X"), button -> {
 					WebRelays.removeCustom(relay);
@@ -85,9 +102,10 @@ public class RelaysScreen extends Screen {
 		this.addRenderableWidget(Button.builder(Component.literal("Add"), button -> this.addTyped()).bounds(left + 256, addY, 54, 20).build());
 
 		this.transportButton = this.addRenderableWidget(
-			Button.builder(transportLabel(), button -> this.cycleTransport()).bounds(left, this.height - 28, 150, 20).build());
+			Button.builder(Component.literal("Method"), button -> this.cycleTransport()).bounds(left, this.height - 28, 150, 20).build());
 		this.addRenderableWidget(Button.builder(CommonComponents.GUI_DONE, button -> this.onClose())
 			.bounds(right, this.height - 28, 150, 20).build());
+		this.refreshLabels(true);
 	}
 
 	private void addTyped() {
@@ -118,12 +136,56 @@ public class RelaysScreen extends Screen {
 		this.rebuildWidgets();
 	}
 
-	private static Component transportLabel() {
-		String mode = RelayTransport.normalize(lsGet(RelayTransport.KEY));
-		if (RelayTransport.AUTO.equals(mode) && WebRelayRpc.usedWebSocketFallback(WebRelayAuth.relaySocketUrl())) {
+	private static Component transportLabel(final String mode, final boolean fallback) {
+		if (RelayTransport.AUTO.equals(mode) && fallback) {
 			return Component.literal("Method: Auto (Method 2)");
 		}
 		return Component.literal("Method: " + RelayTransport.label(mode));
+	}
+
+	private void refreshLabels(final boolean readStorage) {
+		String mode = readStorage || this.lastTransportMode == null ? RelayTransport.normalize(lsGet(RelayTransport.KEY)) : this.lastTransportMode;
+		boolean fallback = RelayTransport.AUTO.equals(mode) && WebRelayRpc.usedWebSocketFallback(WebRelayAuth.relaySocketUrl());
+		if (!mode.equals(this.lastTransportMode) || fallback != this.lastTransportFallback) {
+			this.lastTransportMode = mode;
+			this.lastTransportFallback = fallback;
+			this.transportButton.setMessage(transportLabel(mode, fallback));
+		}
+		String selected = WebRelays.selected();
+		String current = WebRelays.current();
+		String using = WebRelays.label(current);
+		if (!selected.equals(this.lastSelected) || !using.equals(this.lastUsing)) {
+			this.lastSelected = selected;
+			this.lastUsing = using;
+			this.autoButton.setMessage(mark(Component.literal("Auto" + (using.isEmpty() ? "" : " (" + using + ")")), selected.isEmpty()));
+		}
+		for (int i = 0; i < this.rowButtons.size(); i++) {
+			String relay = this.rowRelays.get(i);
+			String status = WebRelays.status(relay);
+			int ping = WebRelays.ping(relay);
+			boolean chosen = relay.equals(selected);
+			if (status.equals(this.rowLastStatus.get(i)) && ping == this.rowLastPing.get(i) && chosen == this.rowLastChosen.get(i)) {
+				continue;
+			}
+			this.rowLastStatus.set(i, status);
+			this.rowLastPing.set(i, ping);
+			this.rowLastChosen.set(i, chosen);
+			Button button = this.rowButtons.get(i);
+			MutableComponent label = Component.literal("Relay " + (i + 1));
+			if (RelayStore.STATUS_OK.equals(status) && ping > 0) {
+				label.append(Component.literal("  " + ping + " ms").withColor(pingColor(ping)));
+			} else if (RelayStore.STATUS_CHECKING.equals(status)) {
+				label.append(Component.literal("  ...").withColor(GREY));
+			}
+			button.setMessage(mark(label, chosen));
+			button.active = !RelayStore.STATUS_FAIL.equals(status);
+		}
+	}
+
+	@Override
+	public void tick() {
+		super.tick();
+		this.refreshLabels(false);
 	}
 
 	@Override
@@ -142,25 +204,6 @@ public class RelaysScreen extends Screen {
 
 	@Override
 	public void extractRenderState(final GuiGraphicsExtractor graphics, final int mouseX, final int mouseY, final float a) {
-		this.transportButton.setMessage(transportLabel());
-		String selected = WebRelays.selected();
-		String current = WebRelays.current();
-		String using = WebRelays.label(current);
-		this.autoButton.setMessage(mark(Component.literal("Auto" + (using.isEmpty() ? "" : " (" + using + ")")), selected.isEmpty()));
-		for (int i = 0; i < this.rowButtons.size(); i++) {
-			String relay = this.rowRelays.get(i);
-			String status = WebRelays.status(relay);
-			Button button = this.rowButtons.get(i);
-			MutableComponent label = Component.literal("Relay " + (i + 1));
-			int ping = WebRelays.ping(relay);
-			if (RelayStore.STATUS_OK.equals(status) && ping > 0) {
-				label.append(Component.literal("  " + ping + " ms").withColor(pingColor(ping)));
-			} else if (RelayStore.STATUS_CHECKING.equals(status)) {
-				label.append(Component.literal("  ...").withColor(GREY));
-			}
-			button.setMessage(mark(label, relay.equals(selected)));
-			button.active = !RelayStore.STATUS_FAIL.equals(status);
-		}
 		super.extractRenderState(graphics, mouseX, mouseY, a);
 		graphics.centeredText(this.font, this.title, this.width / 2, 15, -1);
 	}

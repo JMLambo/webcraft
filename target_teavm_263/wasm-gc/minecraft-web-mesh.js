@@ -27,10 +27,11 @@
 	var killAfter = parseInt(param("meshkillafter") || "0", 10) || 0;
 
 	var workers = [], resBufs = [], resLens = [], resHead = 0, jobs = new Map(), references = new Map(), names = new Map();
-	var bufPool = [], MAX_POOL = 12, MIN_POOL_BYTES = 4096, MAX_POOL_BYTES = 524288;
+	var bufPool = [], MAX_POOL = Math.max(16, maxInflight * 2), MIN_POOL_BYTES = 4096, MAX_POOL_BYTES = 524288;
 	var cachedMem = null, cachedMemU8 = null, cachedMemI32 = null;
 	var kernelCaps = 0, kernelCapsHalo2 = 0, engineHalo = 20, ready = 0, dead = 0, kernelTags = false;
 	var lastTagBuf = null;
+	var wasmFallbackEpoch = 0;
 	var stats = {
 		submitted: 0, jobsPosted: 0, completed: 0, fallback: 0, stale: 0, declined: 0, errors: 0, parkedPeak: 0, resets: 0,
 		snapshotMicros: 0, publishMicros: 0, kernelMicros: 0, roundTripMs: 0, resultBytes: 0, jobBytes: 0, defBytes: 0,
@@ -89,9 +90,9 @@
 	function onResult(slot, buf, len, ret) {
 		if (ret) { recycleBuf(ret); }
 		var h = new Int32Array(buf, 0, 16), jobId = h[1], job = jobs.get(jobId);
-		slot.inflight = Math.max(0, slot.inflight - 1);
 		if (!job) { recycleBuf(buf); return; }
 		jobs.delete(jobId);
+		slot.inflight = Math.max(0, slot.inflight - 1);
 		stats.completed++;
 		stats.kernelMicros += h[11];
 		stats.roundTripMs += performance.now() - job.t0;
@@ -113,6 +114,14 @@
 		pushResult(buf, len);
 	}
 
+	function maybeRevokeWorkerUrl() {
+		if (ready + dead >= workerCount && typeof window !== "undefined" && window.__minecraftWebMeshWorkerUrl) {
+			var u = window.__minecraftWebMeshWorkerUrl;
+			window.__minecraftWebMeshWorkerUrl = null;
+			try { URL.revokeObjectURL(u); } catch (e) {}
+		}
+	}
+
 	function start(index) {
 		var slot = { w: null, inflight: 0, ready: false, dead: false, sendNames: index === 0 };
 		try {
@@ -120,6 +129,7 @@
 		} catch (e) {
 			console.warn("[minecraft-web] mesh worker failed to start:", e);
 			slot.dead = true; dead++;
+			maybeRevokeWorkerUrl();
 			return slot;
 		}
 		if (!slot.sendNames) {
@@ -136,7 +146,11 @@
 					slot.w.postMessage(tagCopy, [tagCopy]);
 				}
 				slot.ready = true; ready++;
+				maybeRevokeWorkerUrl();
 				console.log("[minecraft-web] mesh worker " + index + " ready, caps 0x" + (kernelCaps >>> 0).toString(16) + (d.wasm ? " [wasm-simd]" : "") + (verify ? " (verify mode)" : ""));
+			} else if (d && d.wasmFallback) {
+				wasmFallbackEpoch++;
+				console.warn("[minecraft-web] mesh worker " + index + " switched from WASM to JS kernel; requesting def resync");
 			} else if (d && d.names) {
 				for (var i = 0; i < d.names.length; i++) { names.set(d.names[i][0], d.names[i]); }
 			} else if (d && d.declined) {
@@ -148,6 +162,7 @@
 		slot.fail = function (why) {
 			console.warn("[minecraft-web] mesh worker " + index + " died: " + why + "; its sections go back to the main thread");
 			if (!slot.dead) { slot.dead = true; dead++; if (slot.ready) { ready--; } slot.ready = false; }
+			maybeRevokeWorkerUrl();
 			if (slot.w) {
 				try { slot.w.onmessage = null; slot.w.onerror = null; } catch (e1) {}
 			}
@@ -162,7 +177,17 @@
 				}
 			}
 			jobs.forEach(function (job, jobId) {
-				if (job.slot === slot) { jobs.delete(jobId); if (!job.verify) { pushResult(declineResult(jobId, job.epoch), 64); } }
+				if (job.slot === slot) {
+					jobs.delete(jobId);
+					if (job.verify) {
+						references.delete(jobId);
+						references.delete(-jobId);
+						job.bytes = null;
+						if (job.result) { recycleBuf(job.result); job.result = null; }
+					} else {
+						pushResult(declineResult(jobId, job.epoch), 64);
+					}
+				}
 			});
 			slot.inflight = 0;
 		};
@@ -186,6 +211,7 @@
 			if (onBootStatus) { T.off("status", onBootStatus); onBootStatus = null; }
 		}
 		for (var i = 0; i < workerCount; i++) { workers.push(start(i)); }
+		maybeRevokeWorkerUrl();
 	}
 	if (bootDeferred) {
 		var T = window.MinecraftWeb;
@@ -322,7 +348,14 @@
 				if (kind === 3) {
 					names.clear();
 					references.clear();
+					jobs.clear();
+					resBufs.length = 0;
+					resLens.length = 0;
+					resHead = 0;
 					bufPool.length = 0;
+					for (i = 0; i < workers.length; i++) {
+						workers[i].inflight = 0;
+					}
 				}
 				var defBytes = cachedMemU8.slice(address, address + length).buffer;
 				stats.defBytes += length;
@@ -392,6 +425,26 @@
 				recycleBuf(buf);
 			}
 		},
+		dispose: function () {
+			names.clear();
+			jobs.clear();
+			references.clear();
+			resBufs.length = 0;
+			resLens.length = 0;
+			resHead = 0;
+			bufPool.length = 0;
+			for (var i = 0; i < workers.length; i++) {
+				workers[i].inflight = 0;
+				if (!workers[i].dead) {
+					var resetBuf = new ArrayBuffer(16);
+					var resetView = new Int32Array(resetBuf);
+					resetView[0] = 3;
+					resetView[1] = -1;
+					try { workers[i].w.postMessage(resetBuf, [resetBuf]); } catch (e) {}
+				}
+			}
+		},
+		resyncEpoch: function () { return wasmFallbackEpoch; },
 		note: function (kind, a, b) {
 			if (kind === 1) { stats.submitted++; }
 			else if (kind === 2) {

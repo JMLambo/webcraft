@@ -22,84 +22,103 @@ import org.teavm.classlib.java.lang.TComparable;
 import org.teavm.jso.crypto.Crypto;
 
 public class TUUID implements TComparable<TUUID> {
-    private String value;
+    private static final char[] HEX = {
+        '0', '1', '2', '3', '4', '5', '6', '7',
+        '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'
+    };
 
-    private TUUID(String value) {
-        this.value = value;
-    }
+    private final long mostSigBits;
+    private final long leastSigBits;
+    private String cachedString;
 
     public TUUID(long mostSigBits, long leastSigBits) {
-        this.value = digits(mostSigBits >> 32, 8) + "-"
-                + digits(mostSigBits >> 16, 4) + "-"
-                + digits(mostSigBits, 4) + "-"
-                + digits(leastSigBits >> 48, 4) + "-"
-                + digits(leastSigBits, 12);
+        this.mostSigBits = mostSigBits;
+        this.leastSigBits = leastSigBits;
     }
 
-    private static String digits(long val, int digits) {
-        long hi = 1L << (digits * 4);
-        return Long.toHexString(hi | (val & (hi - 1))).substring(1);
+    private TUUID(long mostSigBits, long leastSigBits, String canonical) {
+        this.mostSigBits = mostSigBits;
+        this.leastSigBits = leastSigBits;
+        this.cachedString = canonical;
     }
 
     public long getMostSignificantBits() {
-        String[] components = value.split("-");
-        long msb = Long.parseLong(components[0], 16);
-        msb <<= 16;
-        msb |= Long.parseLong(components[1], 16);
-        msb <<= 16;
-        msb |= Long.parseLong(components[2], 16);
-        return msb;
+        return mostSigBits;
     }
 
     public long getLeastSignificantBits() {
-        String[] components = value.split("-");
-        long lsb = Long.parseLong(components[3], 16);
-        lsb <<= 48;
-        lsb |= Long.parseLong(components[4], 16);
-        return lsb;
+        return leastSigBits;
     }
 
     public int version() {
-        return (int) ((getMostSignificantBits() >> 12) & 0x0f);
+        return (int) ((mostSigBits >>> 12) & 0x0f);
     }
 
     @Override
     public int compareTo(TUUID val) {
-        int cmp = Long.compare(getMostSignificantBits(), val.getMostSignificantBits());
-        return cmp != 0 ? cmp : Long.compare(getLeastSignificantBits(), val.getLeastSignificantBits());
+        int cmp = Long.compare(mostSigBits, val.mostSigBits);
+        return cmp != 0 ? cmp : Long.compare(leastSigBits, val.leastSigBits);
     }
 
     @Override
     public boolean equals(Object o) {
+        if (this == o) {
+            return true;
+        }
         if (o instanceof TUUID) {
             TUUID other = (TUUID) o;
-            return value.equals(other.value);
-        } else {
-            return false;
+            return mostSigBits == other.mostSigBits && leastSigBits == other.leastSigBits;
         }
+        return false;
     }
 
     @Override
     public int hashCode() {
-        return value.hashCode();
+        long hilo = mostSigBits ^ leastSigBits;
+        return ((int) (hilo >> 32)) ^ (int) hilo;
     }
 
     @Override
     public String toString() {
-        return value;
+        String s = cachedString;
+        if (s == null) {
+            char[] buf = new char[36];
+            formatHex(buf, 0, mostSigBits >>> 32, 8);
+            buf[8] = '-';
+            formatHex(buf, 9, mostSigBits >>> 16, 4);
+            buf[13] = '-';
+            formatHex(buf, 14, mostSigBits, 4);
+            buf[18] = '-';
+            formatHex(buf, 19, leastSigBits >>> 48, 4);
+            buf[23] = '-';
+            formatHex(buf, 24, leastSigBits, 12);
+            s = new String(buf);
+            cachedString = s;
+        }
+        return s;
+    }
+
+    private static void formatHex(char[] buf, int off, long val, int digits) {
+        for (int i = digits - 1; i >= 0; i--) {
+            buf[off + i] = HEX[(int) (val & 0xf)];
+            val >>>= 4;
+        }
     }
 
     public static TUUID randomUUID() {
         if (PlatformDetector.isJavaScript() && Crypto.isSupported()) {
-            return new TUUID(Crypto.current().randomUUID());
+            return fromString(Crypto.current().randomUUID());
         } else {
-            String value = s4() + s4() + "-" + s4() + "-" + s4() + "-" + s4() + "-" + s4() + s4() + s4();
-            return new TUUID(value);
+            long msb = (random32() << 32) | (random32() & 0xffffffffL);
+            long lsb = (random32() << 32) | (random32() & 0xffffffffL);
+            msb = (msb & 0xffffffffffff0fffL) | 0x0000000000004000L;
+            lsb = (lsb & 0x3fffffffffffffffL) | 0x8000000000000000L;
+            return new TUUID(msb, lsb);
         }
     }
 
-    private static String s4() {
-        return Integer.toString((int) Math.floor((1 + Math.random()) * 65536), 16).substring(1);
+    private static long random32() {
+        return (long) (Math.random() * 4294967296.0);
     }
 
     /**
@@ -110,46 +129,93 @@ public class TUUID implements TComparable<TUUID> {
      * by calling it and catching the exception ({@code EntitySelectorParser.parseNameOrUUID}), so
      * every bare player name in a command was taken for a UUID: {@code /tp Alex}, {@code /kick Alex},
      * {@code /gamemode creative Alex} all answered "No entity was found". Nobody types another
-     * player's name in singleplayer; a LAN host does. The result is also put into the canonical
-     * lower-case form, because equality here compares the text.
+     * player's name in singleplayer; a LAN host does.
      */
     public static TUUID fromString(String value) {
         int length = value.length();
-        if (length == 36 && isCanonical(value)) {
-            return new TUUID(value);
-        }
         if (length > 36) {
             throw new IllegalArgumentException("UUID string too large");
+        }
+        if (length == 36 && value.charAt(8) == '-' && value.charAt(13) == '-'
+                && value.charAt(18) == '-' && value.charAt(23) == '-') {
+            long p0 = parseHexStrict(value, 0, 8);
+            long p1 = parseHexStrict(value, 9, 13);
+            long p2 = parseHexStrict(value, 14, 18);
+            long p3 = parseHexStrict(value, 19, 23);
+            long p4 = parseHexStrict(value, 24, 36);
+            if ((p0 | p1 | p2 | p3 | p4) >= 0) {
+                long msb = (p0 << 32) | (p1 << 16) | p2;
+                long lsb = (p3 << 48) | p4;
+                return isLowerAscii(value) ? new TUUID(msb, lsb, value) : new TUUID(msb, lsb);
+            }
+            throw new IllegalArgumentException("Invalid UUID string: " + value);
         }
         int dash1 = value.indexOf('-');
         int dash2 = value.indexOf('-', dash1 + 1);
         int dash3 = value.indexOf('-', dash2 + 1);
         int dash4 = value.indexOf('-', dash3 + 1);
         int dash5 = value.indexOf('-', dash4 + 1);
-        if (dash1 < 0 || dash2 < 0 || dash3 < 0 || dash4 < 0 || dash5 >= 0) {
+        if (dash1 <= 0 || dash2 <= dash1 + 1 || dash3 <= dash2 + 1 || dash4 <= dash3 + 1
+                || dash4 + 1 >= length || dash5 >= 0) {
             throw new IllegalArgumentException("Invalid UUID string: " + value);
         }
-        // Long.parseLong throws NumberFormatException, an IllegalArgumentException, on a bad group.
-        long msb = Long.parseLong(value.substring(0, dash1), 16) & 0xffffffffL;
-        msb <<= 16;
-        msb |= Long.parseLong(value.substring(dash1 + 1, dash2), 16) & 0xffffL;
-        msb <<= 16;
-        msb |= Long.parseLong(value.substring(dash2 + 1, dash3), 16) & 0xffffL;
-        long lsb = Long.parseLong(value.substring(dash3 + 1, dash4), 16) & 0xffffL;
-        lsb <<= 48;
-        lsb |= Long.parseLong(value.substring(dash4 + 1), 16) & 0xffffffffffffL;
+        long p0 = parseHexLenient(value, 0, dash1);
+        long p1 = parseHexLenient(value, dash1 + 1, dash2);
+        long p2 = parseHexLenient(value, dash2 + 1, dash3);
+        long p3 = parseHexLenient(value, dash3 + 1, dash4);
+        long p4 = parseHexLenient(value, dash4 + 1, length);
+        if ((p0 | p1 | p2 | p3 | p4) < 0) {
+            throw new IllegalArgumentException("Invalid UUID string: " + value);
+        }
+        long msb = ((p0 & 0xffffffffL) << 32) | ((p1 & 0xffffL) << 16) | (p2 & 0xffffL);
+        long lsb = ((p3 & 0xffffL) << 48) | (p4 & 0xffffffffffffL);
         return new TUUID(msb, lsb);
     }
 
-    /** 8-4-4-4-12 lower-case hex: already the text {@link #TUUID(long, long)} would produce. */
-    private static boolean isCanonical(String value) {
+    private static long parseHexStrict(String s, int start, int end) {
+        long r = 0;
+        for (int i = start; i < end; i++) {
+            int d = hexDigit(s.charAt(i));
+            if (d < 0) {
+                return -1L;
+            }
+            r = (r << 4) | d;
+        }
+        return r;
+    }
+
+    private static long parseHexLenient(String s, int start, int end) {
+        if (end - start > 16) {
+            return -1L;
+        }
+        long r = 0;
+        for (int i = start; i < end; i++) {
+            int d = hexDigit(s.charAt(i));
+            if (d < 0) {
+                return -1L;
+            }
+            r = (r << 4) | d;
+        }
+        return r;
+    }
+
+    private static int hexDigit(char c) {
+        if (c >= '0' && c <= '9') {
+            return c - '0';
+        }
+        if (c >= 'a' && c <= 'f') {
+            return c - ('a' - 10);
+        }
+        if (c >= 'A' && c <= 'F') {
+            return c - ('A' - 10);
+        }
+        return -1;
+    }
+
+    private static boolean isLowerAscii(String value) {
         for (int i = 0; i < 36; i++) {
             char c = value.charAt(i);
-            if (i == 8 || i == 13 || i == 18 || i == 23) {
-                if (c != '-') {
-                    return false;
-                }
-            } else if (!(c >= '0' && c <= '9' || c >= 'a' && c <= 'f')) {
+            if (c >= 'A' && c <= 'F') {
                 return false;
             }
         }

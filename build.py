@@ -210,6 +210,9 @@ def build_wgsl_translator(force=False, wasm_opt=True, optional=False):
                     "--enable-mutable-globals",
                     "--enable-multivalue",
                     "--enable-reference-types",
+                    "--strip-debug",
+                    "--strip-producers",
+                    "--strip-target-features",
                     part, "-o", opt_part,
                 ])
                 os.replace(opt_part, part)
@@ -239,12 +242,23 @@ def _site_baked_sha256(site_dir):
         try:
             with open(idx_path, "rb") as f:
                 idx = json.loads(gzip.decompress(f.read()).decode("utf-8"))
-            span = idx.get("assets/minecraft/shaders/baked263.bin")
-            if span and len(span) == 2:
+            off = None
+            length = None
+            cur = 0
+            for name, val in idx.items():
+                if isinstance(val, list) and len(val) == 2:
+                    o0, l0 = int(val[0]), int(val[1])
+                else:
+                    o0, l0 = cur, int(val)
+                    cur += l0
+                if name == "assets/minecraft/shaders/baked263.bin":
+                    off, length = o0, l0
+                    break
+            if off is not None and length is not None:
                 with open(bin_path, "rb") as f:
                     raw = gzip.decompress(f.read())
-                return hashlib.sha256(raw[span[0]:span[0] + span[1]]).hexdigest()
-        except (OSError, EOFError, json.JSONDecodeError, ValueError):
+                return hashlib.sha256(raw[off:off + length]).hexdigest()
+        except (OSError, EOFError, json.JSONDecodeError, ValueError, TypeError):
             pass
     return None
 

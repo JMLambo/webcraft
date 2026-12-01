@@ -513,9 +513,8 @@
 		document.addEventListener("drop", function (e) {
 			if (isFileDrag(e)) { e.preventDefault(); }
 			hideDropOverlay();
-			var modDrop = (window.MinecraftWebMods && typeof window.MinecraftWebMods.handleDrop === "function" && window.MinecraftWebMods.handleDrop)
-				|| (window.EaglerJvmBridge && typeof window.EaglerJvmBridge.handleDrop === "function" && window.EaglerJvmBridge.handleDrop)
-				|| (window.EaglerJvmTranslator && typeof window.EaglerJvmTranslator.handleDrop === "function" && window.EaglerJvmTranslator.handleDrop);
+			var modDrop = window.MinecraftWebMods && typeof window.MinecraftWebMods.handleDrop === "function"
+				? window.MinecraftWebMods.handleDrop : null;
 			if (modDrop && isFileDrag(e)) {
 				try { modDrop(e); } catch (err) { console.error("[minecraft-web] mod drop hook failed", err); }
 			}

@@ -1,0 +1,306 @@
+[
+  {
+    "start": 5034,
+    "delete": 0,
+    "insert": "   private static final int WEB263_DECORATION_STEPS = Decoration.values().length;\n   private volatile @Nullable Registry<Structure> web263CachedStructureRegistry;\n   private volatile Structure @Nullable [][] web263CachedStructuresByStep;\n\n   private Structure[][] web263StructuresByStep(final Registry<Structure> registry) {\n      Structure[][] cached = this.web263CachedStructuresByStep;\n      if (cached != null && this.web263CachedStructureRegistry == registry) {\n         return cached;\n      }\n      List<Structure>[] buckets = new List[WEB263_DECORATION_STEPS];\n      for (Structure structure : registry) {\n         int ord = structure.step().ordinal();\n         List<Structure> list = buckets[ord];\n         if (list == null) {\n            list = new ArrayList<>();\n            buckets[ord] = list;\n         }\n         list.add(structure);\n      }\n      Structure[][] result = new Structure[WEB263_DECORATION_STEPS][];\n      Structure[] empty = new Structure[0];\n      for (int i = 0; i < WEB263_DECORATION_STEPS; i++) {\n         List<Structure> list = buckets[i];\n         result[i] = list != null ? list.toArray(empty) : empty;\n      }\n      this.web263CachedStructuresByStep = result;\n      this.web263CachedStructureRegistry = registry;\n      return result;\n   }\n"
+  },
+  {
+    "start": 6941,
+    "delete": 0,
+    "insert": [
+      "      SamplerContext samplerContext = ",
+      {
+        "copy": 7021,
+        "length": 74
+      },
+      ";\n"
+    ]
+  },
+  {
+    "start": 7021,
+    "delete": 74,
+    "insert": "samplerContext"
+  },
+  {
+    "start": 7708,
+    "delete": 0,
+    "insert": "         samplerContext.web263CloseCaches();\n"
+  },
+  {
+    "start": 16678,
+    "delete": 12,
+    "insert": "boolean"
+  },
+  {
+    "start": 16691,
+    "delete": 5,
+    "insert": "hasStructures = structureManager.shouldGenerateStructures() && !chunk.getAllReferences().isEmpty();\n         "
+  },
+  {
+    "start": 16705,
+    "delete": 2,
+    "insert": "[][]"
+  },
+  {
+    "start": 16727,
+    "delete": 0,
+    "insert": "hasStructures ? this.web263StructuresByStep("
+  },
+  {
+    "start": 16745,
+    "delete": 8,
+    "insert": ""
+  },
+  {
+    "start": 16754,
+    "delete": 40,
+    "insert": ""
+  },
+  {
+    "start": 16795,
+    "delete": 2,
+    "insert": ":"
+  },
+  {
+    "start": 16798,
+    "delete": 28,
+    "insert": "null"
+  },
+  {
+    "start": 17199,
+    "delete": 8,
+    "insert": "int cx0 = centerPos"
+  },
+  {
+    "start": 17208,
+    "delete": 28,
+    "insert": "x"
+  },
+  {
+    "start": 17238,
+    "delete": 1,
+    "insert": ";\n         int cz0 = centerPos.z();\n         for (int dx = -1; dx <="
+  },
+  {
+    "start": 17241,
+    "delete": 0,
+    "insert": "; dx++"
+  },
+  {
+    "start": 17242,
+    "delete": 20,
+    "insert": ""
+  },
+  {
+    "start": 17277,
+    "delete": 0,
+    "insert": "for (int dz = -1; dz <= 1; dz++) {\n               "
+  },
+  {
+    "start": 17319,
+    "delete": 12,
+    "insert": "cx0 + dx"
+  },
+  {
+    "start": 17333,
+    "delete": 12,
+    "insert": "cz0 + dz"
+  },
+  {
+    "start": 17347,
+    "delete": 14,
+    "insert": "\n               "
+  },
+  {
+    "start": 17423,
+    "delete": 16,
+    "insert": "\n                  "
+  },
+  {
+    "start": 17487,
+    "delete": 0,
+    "insert": "\n               }"
+  },
+  {
+    "start": 17512,
+    "delete": 2,
+    "insert": ""
+  },
+  {
+    "start": 17879,
+    "delete": 26,
+    "insert": "WEB263_DECORATION_STEPS"
+  },
+  {
+    "start": 18056,
+    "delete": 16,
+    "insert": "hasStructures && stepIndex < structuresByStep"
+  },
+  {
+    "start": 18073,
+    "delete": 24,
+    "insert": "length) {\n                  Structure[] stepStructures = structuresByStep[stepIndex];\n                  for (int si = 0; si < stepStructures.length; si++) {\n                     Structure structure = stepStructures[si];\n                     if (!chunk.getReferencesForStructure(structure).isEmpty"
+  },
+  {
+    "start": 18102,
+    "delete": 136,
+    "insert": "\n                        "
+  },
+  {
+    "start": 18294,
+    "delete": 22,
+    "insert": "\n                        "
+  },
+  {
+    "start": 18405,
+    "delete": 25,
+    "insert": "\n                           "
+  },
+  {
+    "start": 18452,
+    "delete": 25,
+    "insert": "\n                           "
+  },
+  {
+    "start": 18509,
+    "delete": 23,
+    "insert": "\n\n                        "
+  },
+  {
+    "start": 18537,
+    "delete": 25,
+    "insert": "\n                           "
+  },
+  {
+    "start": 18612,
+    "delete": 25,
+    "insert": "\n                           List<StructureStart> starts = "
+  },
+  {
+    "start": 18715,
+    "delete": 0,
+    "insert": ";"
+  },
+  {
+    "start": 18743,
+    "delete": 0,
+    "insert": "for (int j = 0, m = starts"
+  },
+  {
+    "start": 18744,
+    "delete": 7,
+    "insert": "size"
+  },
+  {
+    "start": 18752,
+    "delete": 5,
+    "insert": ");"
+  },
+  {
+    "start": 18758,
+    "delete": 2,
+    "insert": "j"
+  },
+  {
+    "start": 18761,
+    "delete": 5,
+    "insert": "< m; j++) {\n                              starts.get(j)"
+  },
+  {
+    "start": 18853,
+    "delete": 1,
+    "insert": ""
+  },
+  {
+    "start": 18855,
+    "delete": 22,
+    "insert": "\n                           }\n                        "
+  },
+  {
+    "start": 18904,
+    "delete": 25,
+    "insert": "\n                           "
+  },
+  {
+    "start": 19003,
+    "delete": 25,
+    "insert": "\n                           "
+  },
+  {
+    "start": 19109,
+    "delete": 25,
+    "insert": "\n                           "
+  },
+  {
+    "start": 19170,
+    "delete": 0,
+    "insert": "\n                        }"
+  },
+  {
+    "start": 19385,
+    "delete": 0,
+    "insert": [
+      "                  ",
+      {
+        "copy": 19768,
+        "length": 61
+      },
+      "\n"
+    ]
+  },
+  {
+    "start": 19768,
+    "delete": 15,
+    "insert": "for"
+  },
+  {
+    "start": 19784,
+    "delete": 15,
+    "insert": "(int fi"
+  },
+  {
+    "start": 19802,
+    "delete": 11,
+    "insert": "0, fn = featuresInBiomeThisStep"
+  },
+  {
+    "start": 19814,
+    "delete": 3,
+    "insert": "size"
+  },
+  {
+    "start": 19818,
+    "delete": 9,
+    "insert": ""
+  },
+  {
+    "start": 19829,
+    "delete": 56,
+    "insert": " fi < fn; fi++"
+  },
+  {
+    "start": 19886,
+    "delete": 0,
+    "insert": " {"
+  },
+  {
+    "start": 19914,
+    "delete": 68,
+    "insert": ""
+  },
+  {
+    "start": 20053,
+    "delete": 8,
+    "insert": "featuresInBiomeThisStep.get(fi).value("
+  },
+  {
+    "start": 20065,
+    "delete": 0,
+    "insert": "\n                        }"
+  },
+  {
+    "start": 20309,
+    "delete": 80,
+    "insert": ""
+  }
+]

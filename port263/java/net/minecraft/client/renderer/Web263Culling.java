@@ -13,10 +13,20 @@ import org.jspecify.annotations.Nullable;
 public final class Web263Culling {
    public static @Nullable BatchCullHook simdCullHook;
    public static @Nullable DistanceSortHook simdSortHook;
+   public static @Nullable BuildSortedIndexHook simdResortHook;
 
    @FunctionalInterface
    public interface DistanceSortHook {
       VertexSorting createDistanceSorting(float camX, float camY, float camZ);
+   }
+
+   @FunctionalInterface
+   public interface BuildSortedIndexHook {
+      com.mojang.blaze3d.vertex.ByteBufferBuilder.@Nullable Result buildSortedIndexBuffer(
+         com.mojang.blaze3d.vertex.MeshData.SortState state,
+         com.mojang.blaze3d.vertex.ByteBufferBuilder target,
+         VertexSorting sorting
+      );
    }
 
    public static VertexSorting createDistanceSorting(float camX, float camY, float camZ) {
@@ -25,6 +35,15 @@ public final class Web263Culling {
          return hook.createDistanceSorting(camX, camY, camZ);
       }
       return VertexSorting.byDistance(camX, camY, camZ);
+   }
+
+   public static com.mojang.blaze3d.vertex.ByteBufferBuilder.@Nullable Result buildSortedIndexBuffer(
+      com.mojang.blaze3d.vertex.MeshData.SortState state,
+      com.mojang.blaze3d.vertex.ByteBufferBuilder target,
+      VertexSorting sorting
+   ) {
+      BuildSortedIndexHook hook = simdResortHook;
+      return hook != null ? hook.buildSortedIndexBuffer(state, target, sorting) : null;
    }
 
    @FunctionalInterface

@@ -1,1 +1,188 @@
-[{"start":4408,"delete":0,"insert":"      if (this.web263Waiting) {\n         this.web263Await();\n      }\n\n"},{"start":4560,"delete":0,"insert":"      if (this.web263Waiting) {\n         this.web263Await();\n      }\n\n"},{"start":4692,"delete":0,"insert":"      if (this.web263Waiting) {\n         this.web263Await();\n      }\n\n"},{"start":4841,"delete":0,"insert":"      if (this.web263Waiting) {\n         this.web263Await();\n      }\n\n"},{"start":4995,"delete":0,"insert":"      if (this.web263Waiting) {\n         this.web263Await();\n      }\n\n"},{"start":5316,"delete":15,"insert":"if"},{"start":5332,"delete":7,"insert":"(WEB263_LAZY && this.blockStateModelSet"},{"start":5341,"delete":0,"insert":"="},{"start":5342,"delete":13,"insert":"null && !this"},{"start":5356,"delete":16,"insert":"web263Waiting"},{"start":5373,"delete":8,"insert":" {\n         "},{"start":5415,"delete":14,"insert":"entityModels"},{"start":5501,"delete":0,"insert":["\n         return entityModels.thenCompose(preparationBarrier::wait).thenAcceptAsync(entityModelSet -> {\n            this.entityModelSet = entityModelSet;\n            this.web263Waiting = true;\n            this.web263Deferred = () -> this.web263Reload(\n               currentReload, taskExecutor, CompletableFuture.completedFuture(entityModelSet), CompletableFuture::completedFuture, Runnable::run\n            );\n         }, reloadExecutor);\n      }\n\n      return this.web263Reload(currentReload, taskExecutor, CompletableFuture.supplyAsync(EntityModelSet::vanilla, taskExecutor), preparationBarrier, reloadExecutor);\n   }\n\n   // web263: with lazyModels (default on; ?lazymodels=0 disables) the first reload builds only the entity\n   // models (the entity renderers take them when that reload applies) and keeps the rest of itself, which\n   // runs when a world starts loading or connecting (web263Start, from Minecraft.runTick) or when a getter\n   // needs it first (web263Await); another reload cancels an unstarted defer or joins an in-flight one\n   // (web263CancelOrAwait, from Minecraft.reloadResourcePacks) before old packs close\n   private static final boolean WEB263_LAZY = \"true\".equals(System.getProperty(\"web263.lazyModels\"));\n   private boolean web263Waiting;\n   private @Nullable Supplier<CompletableFuture<Void>> web263Deferred;\n   private @Nullable CompletableFuture<Void> web263Pending;\n\n   public boolean web263Waiting() {\n      return this.web263Waiting;\n   }\n\n   public void web263Start() {\n      Supplier<CompletableFuture<Void>> deferred = this.web263Deferred;\n      if (deferred != null) {\n         this.web263Deferred = null;\n         long start = Util.getMillis();\n         LOGGER.info(\"Loading block and item models (deferred from startup)\");\n         CompletableFuture<Void> pending = deferred.get().thenRun(() -> {\n            this.web263Waiting = false;\n            this.web263Pending = null;\n            LOGGER.info(\"Deferred block and item models loaded in {} ms\", Util.getMillis() - start);\n         });\n         this.web263Pending = pending.isDone() && !pending.isCompletedExceptionally() ? null : pending;\n      }\n   }\n\n   public void web263Await() {\n      this.web263Start();\n      CompletableFuture<Void> pending = this.web263Pending;\n      if (pending != null) {\n         try {\n            pending.join();\n         } finally {\n            this.web263Pending = null;\n            this.web263Waiting = false;\n         }\n      }\n   }\n\n   public void web263CancelOrAwait() {\n      this.web263Deferred = null;\n      CompletableFuture<Void> pending = this.web263Pending;\n      if (pending != null) {\n         try {\n            pending.join();\n         } finally {\n            this.web263Pending = null;\n            this.web263Waiting = false;\n         }\n      } else {\n         this.web263Waiting = false;\n      }\n   }\n\n   private CompletableFuture<Void> web263Reload",{"copy":5158,"length":40},"\n      final Executor taskExecutor,\n      final CompletableFuture<EntityModelSet> entityModelSet,\n      ",{"copy":5228,"length":44},"\n      ",{"copy":5273,"length":101}]},{"start":14510,"delete":0,"insert":"      if (this.web263Waiting) {\n         this.web263Await();\n      }\n\n"}]
+[
+  {
+    "start": 4408,
+    "delete": 0,
+    "insert": "      if (this.web263Waiting) {\n         this.web263Await();\n      }\n\n"
+  },
+  {
+    "start": 4560,
+    "delete": 0,
+    "insert": "      if (this.web263Waiting) {\n         this.web263Await();\n      }\n\n"
+  },
+  {
+    "start": 4692,
+    "delete": 0,
+    "insert": "      if (this.web263Waiting) {\n         this.web263Await();\n      }\n\n"
+  },
+  {
+    "start": 4841,
+    "delete": 0,
+    "insert": "      if (this.web263Waiting) {\n         this.web263Await();\n      }\n\n"
+  },
+  {
+    "start": 4995,
+    "delete": 0,
+    "insert": "      if (this.web263Waiting) {\n         this.web263Await();\n      }\n\n"
+  },
+  {
+    "start": 5316,
+    "delete": 15,
+    "insert": "if"
+  },
+  {
+    "start": 5332,
+    "delete": 7,
+    "insert": "(WEB263_LAZY && this.blockStateModelSet"
+  },
+  {
+    "start": 5341,
+    "delete": 0,
+    "insert": "="
+  },
+  {
+    "start": 5342,
+    "delete": 13,
+    "insert": "null && !this"
+  },
+  {
+    "start": 5356,
+    "delete": 16,
+    "insert": "web263Waiting"
+  },
+  {
+    "start": 5373,
+    "delete": 58,
+    "insert": " {\n         return"
+  },
+  {
+    "start": 5450,
+    "delete": 11,
+    "insert": "completedFuture"
+  },
+  {
+    "start": 5462,
+    "delete": 37,
+    "insert": "null"
+  },
+  {
+    "start": 5500,
+    "delete": 1,
+    "insert": [
+      {
+        "copy": 8747,
+        "length": 38
+      },
+      ".thenAcceptAsync(ignored -> {\n            this.",
+      {
+        "copy": 3742,
+        "length": 38
+      },
+      "\n            this.web263EntityModelsReady = false;\n            this.web263Waiting = true;\n            this.web263Deferred = () -> this.web263Reload(\n               currentReload, taskExecutor, CompletableFuture.supplyAsync(this::web263EnsureEntityModels, taskExecutor), CompletableFuture::completedFuture, Runnable::run\n            );\n         }, reloadExecutor);\n      }\n\n      return this.web263Reload(currentReload, taskExecutor,",
+      {
+        "copy": 5431,
+        "length": 69
+      },
+      ", preparationBarrier, reloadExecutor);\n   }\n\n   // web263: with lazyModels (default on; ?lazymodels=0 disables) the first reload defers entity,\n   // block, and item model loading until a world starts loading or connecting (web263Start, from\n   // Minecraft.runTick) or when a getter needs them first (web263Await / web263EnsureEntityModels);\n   // another reload cancels an unstarted defer or joins an in-flight one (web263CancelOrAwait,\n   // from Minecraft.reloadResourcePacks) before old packs close\n   private static final boolean WEB263_LAZY = \"true\".equals(System.getProperty(\"web263.lazyModels\"));\n   private boolean web263Waiting;\n   private boolean web263EntityModelsReady;\n   private @Nullable Supplier<CompletableFuture<Void>> web263Deferred;\n   private @Nullable CompletableFuture<Void> web263Pending;\n\n   public EntityModelSet web263EnsureEntityModels() {\n      if (!this.web263EntityModelsReady) {\n         this.",
+      {
+        "copy": 3742,
+        "length": 32
+      },
+      "vanilla();\n         this.web263EntityModelsReady = true;\n      }\n\n      return this",
+      {
+        "copy": 14398,
+        "length": 41
+      },
+      "web263Waiting() {\n      return this.web263Waiting;\n   }\n\n   public void web263Start() {\n      Supplier<CompletableFuture<Void>> deferred = this.web263Deferred;\n      if (deferred != null) {\n         this.web263Deferred = null;\n         long start = Util.getMillis();\n         LOGGER.info(\"Loading block and item models (deferred from startup)\");\n         CompletableFuture<Void> pending = deferred.get().thenRun(() -> {\n            this.web263Waiting = false;\n            this.web263Pending = null;\n            LOGGER.info(\"Deferred block and item models loaded in {} ms\", Util.getMillis() - start);\n         });\n         this.web263Pending = pending.isDone() && !pending.isCompletedExceptionally() ? null : pending;\n      }\n   }\n\n   public void web263Await() {\n      this.web263Start();\n      CompletableFuture<Void> pending = this.web263Pending;\n      if (pending != null) {\n         try {\n            pending.join();\n         } finally {\n            this.web263Pending = null;\n            this.web263Waiting = false;\n         }\n      }\n   }\n\n   public void web263CancelOrAwait() {\n      this.web263Deferred = null;\n      CompletableFuture<Void> pending = this.web263Pending;\n      if (pending != null) {\n         try {\n            pending.join();\n         } finally {\n            this.web263Pending = null;\n            this.web263Waiting = false;\n         }\n      } else {\n         this.web263Waiting = false;\n      }\n   }\n\n   private CompletableFuture<Void> web263Reload",
+      {
+        "copy": 5158,
+        "length": 40
+      },
+      {
+        "copy": 11389,
+        "length": 34
+      },
+      ",\n      final ",
+      {
+        "copy": 5381,
+        "length": 34
+      },
+      "entityModelSet,\n      ",
+      {
+        "copy": 5228,
+        "length": 44
+      },
+      "\n      ",
+      {
+        "copy": 5273,
+        "length": 101
+      }
+    ]
+  },
+  {
+    "start": 12382,
+    "delete": 0,
+    "insert": "\n              "
+  },
+  {
+    "start": 12395,
+    "delete": 0,
+    "insert": "\n              "
+  },
+  {
+    "start": 12414,
+    "delete": 0,
+    "insert": "\n              "
+  },
+  {
+    "start": 12456,
+    "delete": 0,
+    "insert": "\n              "
+  },
+  {
+    "start": 12469,
+    "delete": 0,
+    "insert": "\n              "
+  },
+  {
+    "start": 12484,
+    "delete": 0,
+    "insert": ",\n               blockAtlas.missing(),\n               itemAtlas.missing()"
+  },
+  {
+    "start": 14415,
+    "delete": 0,
+    "insert": "      this.web263EntityModelsReady = true;\n      this.atlasManager.getAtlasOrThrow(AtlasIds.BLOCKS).web263ReleaseStaticCpuImages(preparations.blockMissingSprite);\n      this.atlasManager.getAtlasOrThrow(AtlasIds.ITEMS).web263ReleaseStaticCpuImages(preparations.itemMissingSprite);\n"
+  },
+  {
+    "start": 14510,
+    "delete": 0,
+    "insert": "      if (this.web263Waiting) {\n         this.web263Await();\n      }\n\n"
+  },
+  {
+    "start": 15116,
+    "delete": 6,
+    "insert": ""
+  },
+  {
+    "start": 15126,
+    "delete": 15,
+    "insert": "::web263EnsureEntityModels"
+  },
+  {
+    "start": 15438,
+    "delete": 0,
+    "insert": [
+      ",\n      ",
+      {
+        "copy": 1486,
+        "length": 38
+      },
+      "TextureAtlasSprite blockMissingSprite,\n     ",
+      {
+        "copy": 1485,
+        "length": 39
+      },
+      "TextureAtlasSprite itemMissingSprite"
+    ]
+  }
+]

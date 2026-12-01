@@ -79,9 +79,14 @@ def precompress(web, brotli_quality=9, max_workers=None):
         (".br", (lambda d: brotli.compress(d, quality=brotli_quality, lgwin=24)) if brotli else None),
         (".zst", zstd_pack),
     )
+    root_abs = os.path.abspath(web)
+    skip_root_meta = {"sounds.json", "pipelines.json", "version.json"}
     jobs = []
     for folder, _, files in os.walk(web, followlinks=False):
+        is_root = os.path.abspath(folder) == root_abs
         for name in files:
+            if is_root and name in skip_root_meta:
+                continue
             path = os.path.join(folder, name)
             if not COMPRESSIBLE.search(name):
                 continue

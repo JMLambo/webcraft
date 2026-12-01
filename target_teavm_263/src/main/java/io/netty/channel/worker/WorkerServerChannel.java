@@ -11,7 +11,7 @@ import java.net.SocketAddress;
 
 public class WorkerServerChannel extends AbstractChannel implements ServerChannel {
 	private final SocketAddress localAddress;
-	private final ChannelHandler childHandler;
+	private ChannelHandler childHandler;
 	private final WorkerChannel.Transport transport;
 	private WorkerChannel accepted;
 
@@ -54,6 +54,8 @@ public class WorkerServerChannel extends AbstractChannel implements ServerChanne
 
 	@Override
 	protected void doClose() {
+		WorkerChannelRegistry.onServerClosed(this);
+		this.childHandler = null;
 		WorkerChannel child = this.accepted;
 		this.accepted = null;
 		if (child != null) {

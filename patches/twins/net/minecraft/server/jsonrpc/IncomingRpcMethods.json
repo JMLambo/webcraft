@@ -1,0 +1,89 @@
+[
+  {
+    "start": 39,
+    "delete": 0,
+    "insert": "import com.google.gson.JsonElement;\nimport com.google.gson.JsonNull;\n"
+  },
+  {
+    "start": 96,
+    "delete": 0,
+    "insert": "resources.Identifier;\nimport net.minecraft."
+  },
+  {
+    "start": 115,
+    "delete": 6,
+    "insert": [
+      "MethodInfo",
+      {
+        "copy": 73,
+        "length": 38
+      },
+      "internalapi.MinecraftApi"
+    ]
+  },
+  {
+    "start": 167,
+    "delete": 16,
+    "insert": "ClientInfo"
+  },
+  {
+    "start": 185,
+    "delete": 576,
+    "insert": ""
+  },
+  {
+    "start": 887,
+    "delete": 14,
+    "insert": "registry"
+  },
+  {
+    "start": 911,
+    "delete": 24,
+    "insert": "IncomingRpcMethod<Void, Void> noop = new IncomingRpcMethod<Void, Void>"
+  },
+  {
+    "start": 936,
+    "delete": 14,
+    "insert": ""
+  },
+  {
+    "start": 951,
+    "delete": 0,
+    "insert": " {\n         @Override\n         public MethodInfo<Void, Void> info() {\n            return null"
+  },
+  {
+    "start": 952,
+    "delete": 0,
+    "insert": "\n         }\n\n         @Override\n         public IncomingRpcMethod.Attributes attributes() {\n            return null;\n         }\n\n         @Override\n         public JsonElement apply(final MinecraftApi api, final JsonElement params, final ClientInfo client) {\n            return JsonNull.INSTANCE;\n         }"
+  },
+  {
+    "start": 959,
+    "delete": 328,
+    "insert": "}"
+  },
+  {
+    "start": 1302,
+    "delete": 261,
+    "insert": "Registry"
+  },
+  {
+    "start": 1573,
+    "delete": 14,
+    "insert": "registry"
+  },
+  {
+    "start": 1589,
+    "delete": 0,
+    "insert": "Identifier.withDefaultNamespace("
+  },
+  {
+    "start": 1604,
+    "delete": 90,
+    "insert": ""
+  },
+  {
+    "start": 1696,
+    "delete": 20231,
+    "insert": "noop"
+  }
+]

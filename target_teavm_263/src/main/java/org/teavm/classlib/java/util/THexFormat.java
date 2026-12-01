@@ -10,6 +10,9 @@ public final class THexFormat {
 	private static final char[] LOWER = "0123456789abcdef".toCharArray();
 	private static final char[] UPPER = "0123456789ABCDEF".toCharArray();
 
+	private static final THexFormat DEFAULT = new THexFormat("", "", "", false);
+	private static final THexFormat UPPER_DEFAULT = new THexFormat("", "", "", true);
+
 	private final String delimiter;
 	private final String prefix;
 	private final String suffix;
@@ -23,30 +26,46 @@ public final class THexFormat {
 	}
 
 	public static THexFormat of() {
-		return new THexFormat("", "", "", false);
+		return DEFAULT;
 	}
 
 	public static THexFormat ofDelimiter(String delimiter) {
-		return new THexFormat(Objects.requireNonNull(delimiter), "", "", false);
+		Objects.requireNonNull(delimiter);
+		return delimiter.isEmpty() ? DEFAULT : new THexFormat(delimiter, "", "", false);
 	}
 
 	public THexFormat withDelimiter(String delimiter) {
-		return new THexFormat(Objects.requireNonNull(delimiter), prefix, suffix, uppercase);
+		Objects.requireNonNull(delimiter);
+		return delimiter.equals(this.delimiter) ? this : new THexFormat(delimiter, prefix, suffix, uppercase);
 	}
 
 	public THexFormat withPrefix(String prefix) {
-		return new THexFormat(delimiter, Objects.requireNonNull(prefix), suffix, uppercase);
+		Objects.requireNonNull(prefix);
+		return prefix.equals(this.prefix) ? this : new THexFormat(delimiter, prefix, suffix, uppercase);
 	}
 
 	public THexFormat withSuffix(String suffix) {
-		return new THexFormat(delimiter, prefix, Objects.requireNonNull(suffix), uppercase);
+		Objects.requireNonNull(suffix);
+		return suffix.equals(this.suffix) ? this : new THexFormat(delimiter, prefix, suffix, uppercase);
 	}
 
 	public THexFormat withUpperCase() {
+		if (uppercase) {
+			return this;
+		}
+		if (delimiter.isEmpty() && prefix.isEmpty() && suffix.isEmpty()) {
+			return UPPER_DEFAULT;
+		}
 		return new THexFormat(delimiter, prefix, suffix, true);
 	}
 
 	public THexFormat withLowerCase() {
+		if (!uppercase) {
+			return this;
+		}
+		if (delimiter.isEmpty() && prefix.isEmpty() && suffix.isEmpty()) {
+			return DEFAULT;
+		}
 		return new THexFormat(delimiter, prefix, suffix, false);
 	}
 

@@ -26,6 +26,7 @@ public class TLong extends TNumber implements TComparable<TLong> {
     public static final Class<Long> TYPE = long.class;
     public static final int SIZE = 64;
     public static final int BYTES = SIZE / Byte.SIZE;
+    private static final TLong[] CACHE = new TLong[256];
     private final long value;
 
     public TLong(long value) {
@@ -37,6 +38,15 @@ public class TLong extends TNumber implements TComparable<TLong> {
     }
 
     public static TLong valueOf(long value) {
+        if (value >= -128L && value <= 127L) {
+            int idx = (int) value + 128;
+            TLong cached = CACHE[idx];
+            if (cached == null) {
+                cached = new TLong(value);
+                CACHE[idx] = cached;
+            }
+            return cached;
+        }
         return new TLong(value);
     }
 

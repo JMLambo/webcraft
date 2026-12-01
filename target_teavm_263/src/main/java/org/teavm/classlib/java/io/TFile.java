@@ -191,26 +191,42 @@ public class TFile implements Serializable, Comparable<TFile> {
 
     private String getCanonicalPathImpl() {
         String result = getAbsolutePath();
+        int len = result.length();
+        int rootLoc = fs().isWindows() ? 2 : 0;
+
+        // Zero-alloc fast path: already canonical when there is no trailing slash
+        // after root and no '.' immediately followed by separatorChar or end-of-string.
+        if (len > rootLoc && !(len > rootLoc + 1 && result.charAt(len - 1) == separatorChar)) {
+            boolean clean = true;
+            for (int i = rootLoc; i < len; i++) {
+                if (result.charAt(i) == '.' && (i + 1 == len || result.charAt(i + 1) == separatorChar)) {
+                    clean = false;
+                    break;
+                }
+            }
+            if (clean) {
+                return result;
+            }
+        }
 
         int numSeparators = 1;
-        for (int i = 0; i < result.length(); i++) {
+        for (int i = 0; i < len; i++) {
             if (result.charAt(i) == separatorChar) {
                 numSeparators++;
             }
         }
         int[] sepLocations = new int[numSeparators];
-        int rootLoc = fs().isWindows() ? 2 : 0;
-        char[] newResult = new char[result.length() + 1];
+        char[] newResult = new char[len + 1];
         int newLength = 0;
         int lastSlash = 0;
         int foundDots = 0;
         sepLocations[lastSlash] = rootLoc;
-        for (int i = 0; i <= result.length(); i++) {
+        for (int i = 0; i <= len; i++) {
             if (i < rootLoc) {
                 newResult[newLength++] = result.charAt(i);
             } else {
-                if (i == result.length() || result.charAt(i) == separatorChar) {
-                    if (i == result.length() && foundDots == 0) {
+                if (i == len || result.charAt(i) == separatorChar) {
+                    if (i == len && foundDots == 0) {
                         break;
                     }
                     if (foundDots == 1) {
@@ -267,8 +283,8 @@ public class TFile implements Serializable, Comparable<TFile> {
     }
 
     public TFile getParentFile() {
-        String path = getParent();
-        return path != null ? new TFile(getParent()) : null;
+        String parent = getParent();
+        return parent != null ? new TFile(parent) : null;
     }
 
     public static TFile[] listRoots() {
@@ -335,18 +351,13 @@ public class TFile implements Serializable, Comparable<TFile> {
     }
 
     public TFile[] listFiles(TFilenameFilter filter) {
-        TFile[] result = listFiles();
-        if (result == null) {
+        String[] names = list(filter);
+        if (names == null) {
             return null;
         }
-        int j = 0;
-        for (TFile file : result) {
-            if (filter.accept(this, file.getName())) {
-                result[j++] = file;
-            }
-        }
-        if (j < result.length) {
-            result = Arrays.copyOf(result, j);
+        TFile[] result = new TFile[names.length];
+        for (int i = 0; i < names.length; i++) {
+            result[i] = new TFile(this, names[i]);
         }
         return result;
     }
@@ -572,15 +583,37 @@ public class TFile implements Serializable, Comparable<TFile> {
 
     private static String fixSlashes(String origPath) {
         int length = origPath.length();
-        int newLength = 0;
+        if (length == 0) {
+            return origPath;
+        }
 
         if (fs().isWindows() && length == 3) {
             if (isDriveLetter(origPath.charAt(0)) && origPath.charAt(1) == ':'
                 && (origPath.charAt(2) == '/' || origPath.charAt(2) == '\\')) {
-                return origPath.substring(0, 2) + "\\";
+                return origPath.charAt(2) == '\\' ? origPath : origPath.substring(0, 2) + "\\";
             }
         }
 
+        // Zero-alloc fast path when already normalized (no wrong separator, no consecutive slashes, no trailing slash).
+        boolean prevSlash = false;
+        boolean clean = true;
+        for (int i = 0; i < length; i++) {
+            char c = origPath.charAt(i);
+            if (c == '/' || c == separatorChar) {
+                if (c != separatorChar || prevSlash) {
+                    clean = false;
+                    break;
+                }
+                prevSlash = true;
+            } else {
+                prevSlash = false;
+            }
+        }
+        if (clean && (!prevSlash || (length == 1 && origPath.charAt(0) == '/'))) {
+            return origPath;
+        }
+
+        int newLength = 0;
         boolean foundSlash = false;
         char[] newPath = origPath.toCharArray();
         for (int i = 0; i < length; i++) {
@@ -629,11 +662,18 @@ public class TFile implements Serializable, Comparable<TFile> {
     }
 
     VirtualFile findParentFile() {
-        String path = getCanonicalPathImpl();
-        if (path.isEmpty() || path.equals("/")) {
+        String canonical = getCanonicalPathImpl();
+        if (canonical.isEmpty() || canonical.equals("/")) {
             return null;
         }
-        return new TFile(path).getParentFile().findVirtualFile();
+        int index = canonical.lastIndexOf(separatorChar);
+        if (index < 0) {
+            return null;
+        }
+        String parentPath = (index == 0 || (fs().isWindows() && index == 2 && isAbsolutePath(canonical)))
+                ? canonical.substring(0, index + 1)
+                : canonical.substring(0, index);
+        return fs().getFile(parentPath);
     }
 
 

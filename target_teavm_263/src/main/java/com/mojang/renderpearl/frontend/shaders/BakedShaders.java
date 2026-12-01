@@ -28,7 +28,7 @@ public final class BakedShaders {
 	static final int V2_HANDLE_MAGIC = 0x4D435356;
 	private static @Nullable BakedShaders instance;
 
-	private final byte[] data;
+	private @Nullable byte[] data;
 	private final int version;
 	private final Map<String, int[]> spv = new HashMap<>();
 	private final Map<String, Long> spvHashes = new HashMap<>();
@@ -74,13 +74,28 @@ public final class BakedShaders {
 		}
 		this.glslOffset = this.pos;
 		// WebGPU mode (GlslCompiler.reflectionOnly == true) never uses baked GLSL strings;
-		// skip building the map eagerly and lazily parse only if glsl() is ever requested.
+		// skip building the map eagerly and drop the raw baked263.bin byte[] (v2 stores hashes only).
 		if (!GlslCompiler.reflectionOnly) {
 			this.glsl = this.readGlslTable(this.glslOffset);
+		} else if (version == VERSION_V2) {
+			this.data = null;
 		}
 	}
 
+	private byte[] ensureData() {
+		byte[] bytes = this.data;
+		if (bytes == null) {
+			bytes = WebPackResources.rawAsset(ASSET_PATH);
+			if (bytes == null) {
+				throw new IllegalStateException("Missing " + ASSET_PATH);
+			}
+			this.data = bytes;
+		}
+		return bytes;
+	}
+
 	private Map<String, int[]> readGlslTable(final int startPos) {
+		this.ensureData();
 		this.pos = startPos;
 		int glslCount = this.i32();
 		Map<String, int[]> table = new HashMap<>(Math.max(16, (int)(glslCount / 0.75F) + 1));
@@ -208,7 +223,7 @@ public final class BakedShaders {
 
 	public @Nullable String glsl(long hash, ShaderType type) {
 		int[] at = this.glslTable().get(moduleKey(hash, type));
-		return at == null ? null : new String(this.data, at[0], at[1], StandardCharsets.UTF_8);
+		return at == null ? null : new String(this.ensureData(), at[0], at[1], StandardCharsets.UTF_8);
 	}
 
 	public static String spvKey(String name, ShaderType type, ShaderDefines defines) {

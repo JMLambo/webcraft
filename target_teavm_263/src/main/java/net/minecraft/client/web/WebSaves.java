@@ -54,6 +54,12 @@ public final class WebSaves {
 
 	private static boolean enabled;
 	private static int sinceFlush;
+	private static int restoreState; // 0 = idle, 1 = in-progress, 2 = done
+	private static Runnable pendingRestoreNext;
+	private static int mutationCounter;
+	private static int lastFlushedMutation = -1;
+	private static int idleFlushSkips;
+	private static final int IDLE_SAFETY_FLUSH_SKIPS = 15;
 
 	interface PieceSink {
 		void put(String key, byte[] data, int len);
@@ -77,13 +83,48 @@ public final class WebSaves {
 	private WebSaves() {
 	}
 
+	public static void prefetchRestore() {
+		if (restoreState != 0) {
+			return;
+		}
+		restore(null, true);
+	}
+
 	public static void restore(final Runnable next) {
+		if (restoreState == 2) {
+			if (next != null) {
+				next.run();
+			}
+			return;
+		}
+		if (restoreState == 1) {
+			if (next != null) {
+				final Runnable prev = pendingRestoreNext;
+				pendingRestoreNext = prev == null ? next : () -> {
+					prev.run();
+					next.run();
+				};
+			}
+			return;
+		}
 		restore(next, true);
 	}
 
+	private static String joinRoots() {
+		StringBuilder sb = new StringBuilder();
+		for (int i = 0; i < roots.length; i++) {
+			if (i > 0) {
+				sb.append('\n');
+			}
+			sb.append(roots[i]);
+		}
+		return sb.toString();
+	}
+
 	private static void restore(final Runnable next, final boolean allowWipe) {
+		restoreState = 1;
+		pendingRestoreNext = next;
 		splitRoots();
-		installFsTracker();
 		for (String root : ROOTS) {
 			mkdirs(root);
 		}
@@ -96,7 +137,7 @@ public final class WebSaves {
 		} else if (split && wipeRequested()) {
 			System.out.println("[26.3-web] ?wipe=1 ignored: worker mode owns /saves in the other realm");
 		}
-		openAndRestore(DB, SCHEMA, wipe, (key, data) -> {
+		openAndRestore(DB, SCHEMA, wipe, joinRoots(), (key, data) -> {
 			try {
 				int index = pieceIndex(key);
 				String path = index < 0 ? key : piecePath(key);
@@ -125,9 +166,15 @@ public final class WebSaves {
 			} else {
 				System.out.println("[26.3-web] IndexedDB unavailable; worlds will not survive a reload");
 			}
+			installFsTracker();
+			restoreState = 2;
 			if (!booted[0]) {
 				booted[0] = true;
-				next.run();
+				Runnable cont = pendingRestoreNext;
+				pendingRestoreNext = null;
+				if (cont != null) {
+					cont.run();
+				}
 			}
 		});
 	}
@@ -161,10 +208,13 @@ public final class WebSaves {
 		split = false;
 		installFsTracker();
 		markAllFullDirty();
+		mutationCounter++;
 	}
 
 	public static void restoreReclaimedSaves(final Runnable next) {
 		reclaimSavesForInProcess();
+		restoreState = 0;
+		pendingRestoreNext = null;
 		restore(next, false);
 	}
 
@@ -184,6 +234,14 @@ public final class WebSaves {
 	public static void tick() {
 		if (enabled && ++sinceFlush >= FLUSH_INTERVAL_FRAMES) {
 			sinceFlush = 0;
+			if (fs() instanceof TrackingVirtualFileSystem
+					&& mutationCounter == lastFlushedMutation
+					&& dirtyPieces.isEmpty()
+					&& fullDirtyPaths.isEmpty()
+					&& ++idleFlushSkips < IDLE_SAFETY_FLUSH_SKIPS) {
+				return;
+			}
+			idleFlushSkips = 0;
 			flush();
 		}
 	}
@@ -193,6 +251,7 @@ public final class WebSaves {
 			return;
 		}
 		installFsTracker();
+		final int seenMutation = mutationCounter;
 		Map<String, long[]> current = new HashMap<>();
 		for (String root : roots) {
 			walk(root, current);
@@ -202,6 +261,7 @@ public final class WebSaves {
 		diff(snapshot, current, changed, gone);
 		addTrackedDirtyChanges(current, changed);
 		if (changed.isEmpty() && gone.isEmpty()) {
+			lastFlushedMutation = seenMutation;
 			return;
 		}
 		final List<String> batchChanged = new ArrayList<>(changed);
@@ -247,6 +307,9 @@ public final class WebSaves {
 				fullDirtyPaths.add(path);
 				dirtyPieces.remove(path);
 			}
+			mutationCounter++;
+		} else {
+			lastFlushedMutation = seenMutation;
 		}
 		snapshot.clear();
 		snapshot.putAll(current);
@@ -257,6 +320,7 @@ public final class WebSaves {
 			final List<String> batchGone,
 			final Map<String, long[]> prevGoneSnapshot,
 			final Map<String, Integer> prevGonePieces) {
+		mutationCounter++;
 		for (String path : batchChanged) {
 			snapshot.remove(path);
 			pieceHashes.remove(path);
@@ -509,7 +573,11 @@ public final class WebSaves {
 			return;
 		}
 		String norm = normalizePath(path);
-		if (!mirrored(norm) || fullDirtyPaths.contains(norm)) {
+		if (!mirrored(norm)) {
+			return;
+		}
+		mutationCounter++;
+		if (fullDirtyPaths.contains(norm)) {
 			return;
 		}
 		int firstPiece = startOffset / PIECE;
@@ -530,11 +598,13 @@ public final class WebSaves {
 		if (!mirrored(norm)) {
 			return;
 		}
+		mutationCounter++;
 		fullDirtyPaths.add(norm);
 		dirtyPieces.remove(norm);
 	}
 
 	static void markAllFullDirty() {
+		mutationCounter++;
 		fullDirtyPaths.addAll(dirtyPieces.keySet());
 		dirtyPieces.clear();
 		fullDirtyPaths.addAll(pieceHashes.keySet());
@@ -547,6 +617,11 @@ public final class WebSaves {
 		dirtyPieces.clear();
 		fullDirtyPaths.clear();
 		restoredPieces.clear();
+		mutationCounter = 0;
+		lastFlushedMutation = -1;
+		idleFlushSkips = 0;
+		restoreState = 0;
+		pendingRestoreNext = null;
 	}
 
 	private static void addTrackedDirtyChanges(final Map<String, long[]> current, final List<String> changed) {
@@ -884,6 +959,8 @@ public final class WebSaves {
 		for (String root : roots) {
 			walk(root, snapshot);
 		}
+		lastFlushedMutation = mutationCounter;
+		idleFlushSkips = 0;
 	}
 
 	static void walk(final String path, final Map<String, long[]> out) {
@@ -1034,19 +1111,21 @@ public final class WebSaves {
 		void failed();
 	}
 
-	@JSBody(params = {"name", "schema", "wipe", "onEntry", "onDone"}, script = ""
+	@JSBody(params = {"name", "schema", "wipe", "rootsSpec", "onEntry", "onDone"}, script = ""
 		+ "var settled = false;"
+		+ "var timerId = 0;"
 		+ "var finish = function(ok) { if (settled) { return; }"
-		+ " settled = true; try { onDone(ok); } catch (e) {} };"
+		+ " settled = true; if (timerId) { clearTimeout(timerId); timerId = 0; }"
+		+ " try { onDone(ok); } catch (e) {} };"
 		+ "var fail = function() { finish(false); };"
 		+ "var rq = null;"
 		+ "var deadline = function() {"
 		+ "  if (settled) { return; }"
-		+ "  if (rq && rq.readyState === 'done') { setTimeout(deadline, 1000); return; }"
+		+ "  if (rq && rq.readyState === 'done') { timerId = setTimeout(deadline, 1000); return; }"
 		+ "  console.error('[26.3-web] IndexedDB never answered (file:// origin?);"
 		+ " continuing without persistence'); finish(false);"
 		+ "};"
-		+ "setTimeout(deadline, 5000);"
+		+ "timerId = setTimeout(deadline, 5000);"
 		+ "try {"
 		+ "  if (!globalThis.indexedDB) { fail(); return; }"
 		+ "  if (wipe) { globalThis.indexedDB.deleteDatabase(name); }"
@@ -1061,21 +1140,48 @@ public final class WebSaves {
 		+ "  rq.onsuccess = function() {"
 		+ "    var db = rq.result;"
 		+ "    if (settled) { try { db.close(); } catch (e) {} return; }"
+		+ "    db.onversionchange = function() {"
+		+ "      if (globalThis.__minecraftDb === db) { globalThis.__minecraftDb = null; }"
+		+ "      try { db.close(); } catch (e) {}"
+		+ "    };"
 		+ "    globalThis.__minecraftDb = db;"
 		+ "    try {"
-		+ "      var cur = db.transaction('files', 'readonly').objectStore('files').openCursor();"
-		+ "      cur.onerror = function() { finish(true); };"
-		+ "      cur.onsuccess = function() {"
+		+ "      var os = db.transaction('files', 'readonly').objectStore('files');"
+		+ "      var ranges = [];"
+		+ "      if (rootsSpec && typeof IDBKeyRange !== 'undefined' && typeof IDBKeyRange.bound === 'function') {"
+		+ "        var list = rootsSpec.split('\\n');"
+		+ "        for (var i = 0; i < list.length; i++) {"
+		+ "          var r = list[i]; if (!r) { continue; }"
+		+ "          var p1 = r + '/';"
+		+ "          var p2 = '\\u0001' + p1;"
+		+ "          ranges.push(IDBKeyRange.bound(p1, r + '0', false, true));"
+		+ "          ranges.push(IDBKeyRange.bound(p2, '\\u0001' + r + '0', false, true));"
+		+ "        }"
+		+ "      }"
+		+ "      var scanIndex = 0;"
+		+ "      var scanNext = function() {"
 		+ "        if (settled) { return; }"
-		+ "        var c = cur.result;"
-		+ "        if (!c) { finish(true); return; }"
-		+ "        try { onEntry(c.key, new Int8Array(c.value)); } catch (e) { console.error(e); }"
-		+ "        c.continue();"
+		+ "        var cur;"
+		+ "        if (ranges.length) {"
+		+ "          if (scanIndex >= ranges.length) { finish(true); return; }"
+		+ "          cur = os.openCursor(ranges[scanIndex++]);"
+		+ "        } else {"
+		+ "          cur = os.openCursor();"
+		+ "        }"
+		+ "        cur.onerror = function() { if (ranges.length && scanIndex < ranges.length) { scanNext(); } else { finish(true); } };"
+		+ "        cur.onsuccess = function() {"
+		+ "          if (settled) { return; }"
+		+ "          var c = cur.result;"
+		+ "          if (!c) { if (ranges.length && scanIndex < ranges.length) { scanNext(); } else { finish(true); } return; }"
+		+ "          try { onEntry(c.key, new Int8Array(c.value)); } catch (e) { console.error(e); }"
+		+ "          c.continue();"
+		+ "        };"
 		+ "      };"
+		+ "      scanNext();"
 		+ "    } catch (e) { finish(true); }"
 		+ "  };"
 		+ "} catch (e) { fail(); }")
-	private static native void openAndRestore(String name, int schema, boolean wipe, EntryHandler onEntry, DoneHandler onDone);
+	private static native void openAndRestore(String name, int schema, boolean wipe, String rootsSpec, EntryHandler onEntry, DoneHandler onDone);
 
 	@JSBody(params = {"onFail"}, script = ""
 		+ "try {"
@@ -1117,7 +1223,9 @@ public final class WebSaves {
 		+ "      }"
 		+ "    };"
 		+ "  }"
-		+ "  tx.objectStore('files').put(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength), path);"
+		+ "  var buf = (data.byteOffset === 0 && data.byteLength === data.buffer.byteLength)"
+		+ "    ? data.buffer : data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength);"
+		+ "  tx.objectStore('files').put(buf, path);"
 		+ "} catch (e) {}")
 	private static native void put(String path, Int8Array data);
 

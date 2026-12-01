@@ -1,0 +1,14 @@
+[
+  {
+    "start": 729,
+    "delete": 0,
+    "insert": [
+      "   }\n\n   public void remove",
+      {
+        "copy": 627,
+        "length": 73
+      },
+      "remove(profilerMeasured);\n   }\n\n   public void clear() {\n      this.measuredInstances.clear();\n"
+    ]
+  }
+]

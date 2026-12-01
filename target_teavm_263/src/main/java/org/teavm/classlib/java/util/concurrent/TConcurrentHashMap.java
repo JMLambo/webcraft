@@ -62,6 +62,7 @@ public class TConcurrentHashMap<K, V> extends TAbstractMap<K, V>
     private int threshold;
     private transient TSet<K> cachedKeySet;
     private transient TCollection<V> cachedValues;
+    private transient TSet<Entry<K, V>> cachedEntrySet;
 
     static class HashEntry<K, V> extends TMapEntry<K, V> {
         final int origKeyHash;
@@ -391,6 +392,9 @@ public class TConcurrentHashMap<K, V> extends TAbstractMap<K, V>
             var map = (TConcurrentHashMap<K, V>) super.clone();
             map.elementCount = 0;
             map.elementData = newElementArray(elementData.length);
+            map.cachedKeySet = null;
+            map.cachedValues = null;
+            map.cachedEntrySet = null;
             map.putAll(this);
 
             return map;
@@ -455,7 +459,10 @@ public class TConcurrentHashMap<K, V> extends TAbstractMap<K, V>
 
     @Override
     public TSet<Entry<K, V>> entrySet() {
-        return new HashMapEntrySet<>(this);
+        if (cachedEntrySet == null) {
+            cachedEntrySet = new HashMapEntrySet<>(this);
+        }
+        return cachedEntrySet;
     }
 
     @Override
@@ -521,7 +528,7 @@ public class TConcurrentHashMap<K, V> extends TAbstractMap<K, V>
 
     @Override
     public V putIfAbsent(K key, V value) {
-        var hash = Objects.hashCode(key);
+        var hash = spreadHash(key);
         var entry = getEntry(key, hash);
 
         if (entry != null) {
@@ -553,13 +560,16 @@ public class TConcurrentHashMap<K, V> extends TAbstractMap<K, V>
     public V computeIfAbsent(K key, Function<? super K, ? extends V> mappingFunction) {
         Objects.requireNonNull(mappingFunction);
 
-        var hash = Objects.hashCode(key);
+        var hash = spreadHash(key);
         var entry = getEntry(key, hash);
         if (entry != null) {
             return entry.getValue();
         }
 
         var newValue = mappingFunction.apply(key);
+        if (newValue == null) {
+            return null;
+        }
         entry = getEntry(key, hash);
         if (entry != null) {
             return entry.getValue();
@@ -572,7 +582,7 @@ public class TConcurrentHashMap<K, V> extends TAbstractMap<K, V>
 
     @Override
     public V computeIfPresent(K key, BiFunction<? super K, ? super V, ? extends V> remappingFunction) {
-        int hash = Objects.hashCode(key);
+        int hash = spreadHash(key);
 
         V newValue = null;
         var newValueComputed = false;
@@ -591,7 +601,11 @@ public class TConcurrentHashMap<K, V> extends TAbstractMap<K, V>
             if (entry == null) {
                 return null;
             } else if (entry.getValue() == oldValue) {
-                entry.setValue(newValue);
+                if (newValue == null) {
+                    removeEntry(entry);
+                } else {
+                    entry.setValue(newValue);
+                }
                 return newValue;
             }
         }
@@ -599,7 +613,7 @@ public class TConcurrentHashMap<K, V> extends TAbstractMap<K, V>
 
     @Override
     public V compute(K key, BiFunction<? super K, ? super V, ? extends V> remappingFunction) {
-        var hash = Objects.hashCode(key);
+        var hash = spreadHash(key);
 
         while (true) {
             var entry = getEntry(key, hash);
@@ -630,7 +644,7 @@ public class TConcurrentHashMap<K, V> extends TAbstractMap<K, V>
     }
 
     private HashEntry<K, V> getEntry(Object key) {
-        return getEntry(key, Objects.hashCode(key));
+        return getEntry(key, spreadHash(key));
     }
 
     private HashEntry<K, V> getEntry(Object key, int hash) {
@@ -675,7 +689,7 @@ public class TConcurrentHashMap<K, V> extends TAbstractMap<K, V>
     }
 
     private HashEntry<K, V> getEntryByKeyAndValue(Object key, Object value) {
-        var hash = Objects.hashCode(key);
+        var hash = spreadHash(key);
         repeatTable:
         do {
             var table = elementData;
@@ -767,11 +781,11 @@ public class TConcurrentHashMap<K, V> extends TAbstractMap<K, V>
     }
 
     private V putImpl(K key, V value) {
-        var hash = Objects.hashCode(key);
+        var hash = spreadHash(key);
         var entry = getEntry(key, hash);
-        var index = computeIndex(hash);
 
         if (entry == null) {
+            var index = computeIndex(hash);
             entry = placeHashedEntry(key, index, hash);
         }
 
@@ -815,7 +829,8 @@ public class TConcurrentHashMap<K, V> extends TAbstractMap<K, V>
     }
 
     private void rehash(int capacity) {
-        int length = calculateCapacity(capacity == 0 ? 1 : capacity << 1);
+        int doubled = capacity <= 0 ? 1 : (capacity >= (1 << 29) ? (1 << 30) : (capacity << 1));
+        int length = calculateCapacity(doubled);
 
         var newData = newElementArray(length);
         for (int i = 0; i < elementData.length; i++) {
@@ -897,7 +912,12 @@ public class TConcurrentHashMap<K, V> extends TAbstractMap<K, V>
         return (value1 == value2) || value1.equals(value2);
     }
 
+    private static int spreadHash(Object key) {
+        int h = Objects.hashCode(key);
+        return h ^ (h >>> 16);
+    }
+
     private int computeIndex(int hash) {
-        return (hash & 0x7FFFFFFF) % elementData.length;
+        return hash & (elementData.length - 1);
     }
 }

@@ -58,13 +58,12 @@ public final class WebInflate {
 		var t0 = (typeof performance !== 'undefined' && performance.now) ? performance.now() : 0;
 		if (!globalThis.__minecraftInflate) {
 			globalThis.__minecraftInflate = (function() {
-		function inflateRaw(src, maxOutput) {
-			src = asU8(src);
+		function inflateRaw(src, srcStart, srcEnd, maxOutput) {
 			if (maxOutput === undefined) maxOutput = 0x7fffffff;
 			var d = state;
 			d.source = src;
-			d.sourceIndex = 0;
-			d.sourceLen = src.length;
+			d.sourceIndex = srcStart;
+			d.sourceLen = srcEnd;
 			d.tag = 0;
 			d.bitcount = 0;
 			d.dest = scratch;
@@ -92,43 +91,43 @@ public final class WebInflate {
 			}
 		}
 
-		function inflateZlib(src, maxOutput) {
-			src = asU8(src);
-			if (src.length < 6) throw new Error("zlib: truncated");
-			var cmf = src[0], flg = src[1];
+		function inflateZlib(src, srcStart, srcEnd, maxOutput) {
+			var len = srcEnd - srcStart;
+			if (len < 6) throw new Error("zlib: truncated");
+			var cmf = src[srcStart], flg = src[srcStart + 1];
 			if ((cmf & 0x0f) !== 8) throw new Error("zlib: not deflate");
 			if (((cmf << 8) + flg) % 31 !== 0) throw new Error("zlib: header check");
-			var off = 2;
+			var off = srcStart + 2;
 			if (flg & 0x20) {
-				if (src.length < 10) throw new Error("zlib: truncated dict");
+				if (len < 10) throw new Error("zlib: truncated dict");
 				off += 4;
 			}
-			return inflateRaw(src.subarray(off, src.length - 4), maxOutput);
+			return inflateRaw(src, off, srcEnd - 4, maxOutput);
 		}
 
-		function inflateGzip(src, maxOutput) {
-			src = asU8(src);
-			if (src.length < 18) throw new Error("gzip: truncated");
-			if (src[0] !== 0x1f || src[1] !== 0x8b) throw new Error("gzip: magic");
-			if (src[2] !== 8) throw new Error("gzip: not deflate");
-			var flg = src[3];
-			var off = 10;
+		function inflateGzip(src, srcStart, srcEnd, maxOutput) {
+			var len = srcEnd - srcStart;
+			if (len < 18) throw new Error("gzip: truncated");
+			if (src[srcStart] !== 0x1f || src[srcStart + 1] !== 0x8b) throw new Error("gzip: magic");
+			if (src[srcStart + 2] !== 8) throw new Error("gzip: not deflate");
+			var flg = src[srcStart + 3];
+			var off = srcStart + 10;
 			if (flg & 4) {
-				if (off + 2 > src.length) throw new Error("gzip: truncated extra");
+				if (off + 2 > srcEnd) throw new Error("gzip: truncated extra");
 				var xlen = src[off] | (src[off + 1] << 8);
 				off += 2 + xlen;
 			}
 			if (flg & 8) {
-				while (off < src.length && src[off] !== 0) off++;
+				while (off < srcEnd && src[off] !== 0) off++;
 				off++;
 			}
 			if (flg & 16) {
-				while (off < src.length && src[off] !== 0) off++;
+				while (off < srcEnd && src[off] !== 0) off++;
 				off++;
 			}
 			if (flg & 2) off += 2;
-			if (off + 8 > src.length) throw new Error("gzip: truncated body");
-			return inflateRaw(src.subarray(off, src.length - 8), maxOutput);
+			if (off + 8 > srcEnd) throw new Error("gzip: truncated body");
+			return inflateRaw(src, off, srcEnd - 8, maxOutput);
 		}
 
 		function asU8(src) {
@@ -176,7 +175,7 @@ public final class WebInflate {
 			var nd = new Uint8Array(n);
 			nd.set(d.dest.subarray(0, d.destLen));
 			d.dest = nd;
-			if (n <= 4194304 && n > scratch.length) {
+			if (n <= 262144 && n > scratch.length) {
 				scratch = nd;
 			}
 		}
@@ -216,10 +215,8 @@ public final class WebInflate {
 			var fbits = maxLen > 9 ? 9 : (maxLen < 1 ? 1 : maxLen);
 			var fsize = 1 << fbits;
 			t.fastMask = fsize - 1;
-			var j, len, count, i, code = 0, idx = 0;
-			if (maxLen > 9 || maxLen === 0) {
-				for (j = 0; j < fsize; ++j) fast[j] = 0;
-			}
+			fast.fill(0, 0, fsize);
+			var len, count, i, code = 0, idx = 0;
 			for (len = 1; len <= fbits; ++len) {
 				count = table[len];
 				var step = 1 << len;
@@ -233,25 +230,6 @@ public final class WebInflate {
 					++code;
 				}
 				code <<= 1;
-			}
-			if (maxLen <= 9 && maxLen > 0 && code < (fsize << 1)) {
-				for (j = 0; j < fsize; ++j) fast[j] = 0;
-				code = 0;
-				idx = 0;
-				for (len = 1; len <= fbits; ++len) {
-					count = table[len];
-					var step2 = 1 << len;
-					var shift2 = 9 - len;
-					for (i = 0; i < count; ++i) {
-						var entry2 = (trans[idx++] << 4) | len;
-						var fill2 = rev9[code & 511] >>> shift2;
-						for (; fill2 < fsize; fill2 += step2) {
-							fast[fill2] = entry2;
-						}
-						++code;
-					}
-					code <<= 1;
-				}
 			}
 		}
 
@@ -581,10 +559,8 @@ public final class WebInflate {
 		}
 		var f = globalThis.__minecraftInflate;
 		var u8 = f.asU8(src);
-		if (offset !== 0 || length !== u8.length) {
-			u8 = u8.subarray(offset, offset + length);
-		}
-		var out = mode === 1 ? f.gzip(u8, maxOutput) : (mode === 2 ? f.raw(u8, maxOutput) : f.zlib(u8, maxOutput));
+		var end = offset + length;
+		var out = mode === 1 ? f.gzip(u8, offset, end, maxOutput) : (mode === 2 ? f.raw(u8, offset, end, maxOutput) : f.zlib(u8, offset, end, maxOutput));
 		if (typeof performance !== 'undefined' && performance.now) {
 			var dt = performance.now() - t0;
 			if (typeof globalThis.__minecraftInflateMicros !== 'number') globalThis.__minecraftInflateMicros = 0;

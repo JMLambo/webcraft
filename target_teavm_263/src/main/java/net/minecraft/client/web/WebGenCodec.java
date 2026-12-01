@@ -25,7 +25,7 @@ import net.minecraft.world.level.levelgen.structure.pools.JigsawJunction;
 import net.minecraft.world.level.levelgen.structure.pools.StructureTemplatePool;
 
 final class WebGenCodec {
-	static final int PROTOCOL = 2;
+	static final int PROTOCOL = 3;
 	static final byte INIT = 1;
 	static final byte JOB = 2;
 	static final byte READY = 3;
@@ -34,11 +34,18 @@ final class WebGenCodec {
 	static final byte KIND_BIOMES = 1;
 	static final byte KIND_TERRAIN = 2;
 
+	private static final TerrainAdjustment[] TERRAIN_ADJUSTMENTS = TerrainAdjustment.values();
+	private static final StructureTemplatePool.Projection[] PROJECTIONS = StructureTemplatePool.Projection.values();
+
 	private WebGenCodec() {
 	}
 
 	static FriendlyByteBuf buf() {
 		return new FriendlyByteBuf(Unpooled.buffer());
+	}
+
+	static FriendlyByteBuf buf(final int initialCapacity) {
+		return new FriendlyByteBuf(Unpooled.buffer(initialCapacity));
 	}
 
 	static FriendlyByteBuf wrap(final byte[] bytes) {
@@ -50,6 +57,23 @@ final class WebGenCodec {
 		buf.readBytes(out);
 		buf.release();
 		return out;
+	}
+
+	static org.teavm.jso.typedarrays.Int8Array toInt8AndRelease(final FriendlyByteBuf buf) {
+		try {
+			int len = buf.readableBytes();
+			if (len == 0) {
+				return org.teavm.jso.typedarrays.Int8Array.create(0);
+			}
+			if (buf.hasArray()) {
+				return WebWorkerTransport.copySliceToInt8(buf.array(), buf.arrayOffset() + buf.readerIndex(), len);
+			}
+			byte[] out = new byte[len];
+			buf.getBytes(buf.readerIndex(), out, 0, len);
+			return org.teavm.jso.typedarrays.Int8Array.copyFromJavaArray(out);
+		} finally {
+			buf.release();
+		}
 	}
 
 	static String registryFingerprint(final Registry<Biome> biomes) {
@@ -92,14 +116,14 @@ final class WebGenCodec {
 		List<Beardifier.Rigid> pieces = new ArrayList<>(n);
 		for (int i = 0; i < n; i++) {
 			BoundingBox box = readBox(buf);
-			TerrainAdjustment adj = TerrainAdjustment.values()[buf.readVarInt()];
+			TerrainAdjustment adj = TERRAIN_ADJUSTMENTS[buf.readVarInt()];
 			pieces.add(new Beardifier.Rigid(box, adj, buf.readInt()));
 		}
 		int m = buf.readVarInt();
 		List<JigsawJunction> junctions = new ArrayList<>(m);
 		for (int i = 0; i < m; i++) {
 			int sx = buf.readInt(), sy = buf.readInt(), sz = buf.readInt(), dy = buf.readInt();
-			junctions.add(new JigsawJunction(sx, sy, sz, dy, StructureTemplatePool.Projection.values()[buf.readVarInt()]));
+			junctions.add(new JigsawJunction(sx, sy, sz, dy, PROJECTIONS[buf.readVarInt()]));
 		}
 		BoundingBox affected = buf.readBoolean() ? readBox(buf) : null;
 		return new Beardifier(pieces, junctions, affected);
@@ -152,7 +176,7 @@ final class WebGenCodec {
 		LevelChunkSection[] sections = chunk.getSections();
 		buf.writeVarInt(sections.length);
 		for (LevelChunkSection s : sections) {
-			s.write(buf);
+			s.web263WriteTerrain(buf);
 		}
 		writeHeightmap(buf, chunk, Heightmap.Types.WORLD_SURFACE_WG);
 		writeHeightmap(buf, chunk, Heightmap.Types.OCEAN_FLOOR_WG);
@@ -178,7 +202,7 @@ final class WebGenCodec {
 			throw new IllegalStateException("section count " + n + " != " + sections.length);
 		}
 		for (LevelChunkSection s : sections) {
-			s.read(buf);
+			s.web263ReadTerrain(buf);
 		}
 		readHeightmap(buf, chunk, Heightmap.Types.WORLD_SURFACE_WG);
 		readHeightmap(buf, chunk, Heightmap.Types.OCEAN_FLOOR_WG);

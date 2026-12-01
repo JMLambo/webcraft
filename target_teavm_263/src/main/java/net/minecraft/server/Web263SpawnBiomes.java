@@ -25,6 +25,11 @@ public final class Web263SpawnBiomes {
 	private Web263SpawnBiomes() {
 	}
 
+	public static void clear() {
+		server = null;
+		PER_LEVEL.clear();
+	}
+
 	public static MobSpawnSettings naturalMobSpawns(final Level level, final BlockPos pos) {
 		if (!enabled || !(level instanceof ServerLevel serverLevel)) {
 			return level.environmentAttributes().getValue(EnvironmentAttributes.NATURAL_MOB_SPAWNS, pos);

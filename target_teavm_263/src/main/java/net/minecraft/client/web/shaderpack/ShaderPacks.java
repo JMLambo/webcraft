@@ -33,6 +33,8 @@ import net.minecraft.client.renderer.state.GameRenderState;
 import net.minecraft.client.web.WebSaves;
 import net.minecraft.client.web.WebZipPack;
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.level.Level;
 import org.joml.Matrix4f;
 import org.teavm.jso.JSBody;
 import org.teavm.jso.JSFunctor;
@@ -63,7 +65,8 @@ public final class ShaderPacks {
 	private static boolean loadedSelection;
 	private static ShaderPackBackend runtime;
 	private static ShaderUniforms uniforms;
-	private static String builtFor; // "<pack>|<dimension>"
+	private static String builtForName;
+	private static ResourceKey<Level> builtForDimension;
 	private static String status = "";
 	private static final List<String> lastLog = new ArrayList<>();
 	private static Runnable onAdded;
@@ -200,6 +203,7 @@ public final class ShaderPacks {
 			System.out.println("[shaderpack] could not save the selection: " + e);
 		}
 		lsSet(LS_SELECTED, name == null ? "" : name);
+		ramCache.clear();
 		unload();
 		status = name == null ? "" : "Loads when the world is drawn";
 	}
@@ -354,12 +358,12 @@ public final class ShaderPacks {
 	}
 
 	public static String accept(final String filename, final byte[] bytes) {
-		Map<String, byte[]> entries = WebZipPack.unzip(bytes);
-		if (entries == null) {
+		Set<String> entryNames = WebZipPack.entryNames(bytes);
+		if (entryNames == null) {
 			toast("Could not add " + filename, "Not a .zip file.");
 			return "not a zip";
 		}
-		if (ShaderPack.findRoot(entries.keySet()) == null) {
+		if (ShaderPack.findRoot(entryNames) == null) {
 			toast("Could not add " + filename, "No shaders/ folder inside: not a shader pack.");
 			return "not a shader pack";
 		}
@@ -469,23 +473,13 @@ public final class ShaderPacks {
 		setTagging(false);
 		nextIdbToken++;
 		boolean closedAny = false;
-		if (job != null) {
-			if (job.runtime != null) {
-				job.runtime.close();
-				closedAny = true;
-			}
-			job = null;
-		}
-		if (runtime != null) {
-			runtime.close();
-			closedAny = true;
-		}
-		if (closedAny) {
-			maybeResyncGlState();
-		}
+		ShaderPackBackend jobRt = job != null ? job.runtime : null;
+		job = null;
+		ShaderPackBackend activeRt = runtime;
 		runtime = null;
 		uniforms = null;
-		builtFor = null;
+		builtForName = null;
+		builtForDimension = null;
 		uniformsUpdatedBeforeLevel = false;
 		reloadHintShown = false;
 		targetBytesLogged = false;
@@ -493,6 +487,28 @@ public final class ShaderPacks {
 		shadowScissor = 0;
 		rebind = false;
 		dirtyPass = false;
+		try {
+			if (jobRt != null) {
+				closedAny = true;
+				try {
+					jobRt.close();
+				} catch (Throwable t) {
+					System.err.println("[shaderpack] failed to close pending runtime: " + t);
+				}
+			}
+			if (activeRt != null) {
+				closedAny = true;
+				try {
+					activeRt.close();
+				} catch (Throwable t) {
+					System.err.println("[shaderpack] failed to close active runtime: " + t);
+				}
+			}
+		} finally {
+			if (closedAny) {
+				maybeResyncGlState();
+			}
+		}
 	}
 
 	/**
@@ -500,7 +516,10 @@ public final class ShaderPacks {
 	 * 100-300 MB of FBOs and colortex targets are released and per-world state is reset cleanly.
 	 */
 	public static void onNoLevel() {
-		if (runtime != null || job != null || builtFor != null) {
+		if (!ramCache.isEmpty()) {
+			ramCache.clear();
+		}
+		if (runtime != null || job != null || builtForName != null) {
 			unload();
 			if (selected != null) {
 				status = "Loads when the world is drawn";
@@ -541,12 +560,12 @@ public final class ShaderPacks {
 		if (!webgpu && !GlApi.ready()) {
 			return;
 		}
-		String dimension = mc.level.dimension().identifier().toString();
-		String key = name + "|" + dimension;
-		if (!key.equals(builtFor)) {
+		ResourceKey<Level> dimKey = mc.level.dimension();
+		if (dimKey != builtForDimension || !name.equals(builtForName)) {
 			unload();
-			builtFor = key;
-			job = begin(name, dimension);
+			builtForName = name;
+			builtForDimension = dimKey;
+			job = begin(name, dimKey.identifier().toString());
 		}
 		if (job != null) {
 			// the pack is still being built or warmed up: one step per frame while vanilla keeps drawing
@@ -596,7 +615,7 @@ public final class ShaderPacks {
 			return;
 		}
 		Minecraft mc = Minecraft.getInstance();
-		if (mc.level == null || !(mc.level.dimension().identifier().toString()).equals(builtFor == null ? "" : builtFor.substring(builtFor.indexOf('|') + 1))) {
+		if (mc.level == null || mc.level.dimension() != builtForDimension) {
 			return; // a dimension change rebuilds in afterLevel first
 		}
 		com.mojang.blaze3d.pipeline.RenderTarget main = gameRenderer.mainRenderTarget();
@@ -931,18 +950,21 @@ public final class ShaderPacks {
 
 	private static boolean startCompileFromCache(final Job j, final CachedPackData cached) {
 		try {
-			ShaderPack pack = cached.ramPack;
-			if (pack == null) {
+			ShaderPack tempPack = null;
+			String folder = cached.folder;
+			if (folder == null || cached.ramCustomImages == null || cached.ramCustomFlags == null) {
 				byte[] zip = j.zipBytes;
 				Map<String, byte[]> entries = zip == null ? null : WebZipPack.unzip(zip);
-				pack = entries == null ? null : ShaderPack.fromZipEntries(j.name, entries);
-				if (pack == null) {
+				tempPack = entries == null ? null : ShaderPack.fromZipEntries(j.name, entries);
+				if (tempPack == null) {
 					return false;
 				}
-				cached.ramPack = pack;
+				if (folder == null) {
+					folder = tempPack.dimensionFolder(j.dimension);
+					cached.folder = folder;
+				}
 			}
-			j.pack = pack;
-			PackPrograms programs = cached.toPackPrograms(pack, j.dimension);
+			PackPrograms programs = cached.toPackPrograms(folder, j.dimension);
 			if (programs == null) {
 				return false;
 			}
@@ -950,7 +972,7 @@ public final class ShaderPacks {
 			Map<String, byte[]> images = cached.ramCustomImages;
 			if (images == null || textureFlags == null) {
 				textureFlags = new HashMap<>();
-				images = customTextures(pack, programs, textureFlags);
+				images = customTextures(tempPack, programs, textureFlags);
 				cached.ramCustomImages = images;
 				cached.ramCustomFlags = textureFlags;
 			}
@@ -1216,7 +1238,7 @@ public final class ShaderPacks {
 		if (!j.cacheHit && shaderCacheEnabled && j.cacheKey != null) {
 			try {
 				CachedPackData cached = CachedPackData.from(j.name, programs, rt.exportFinalPassSources(),
-					j.pack, j.ramCustomImages, j.ramCustomFlags);
+					j.ramCustomImages, j.ramCustomFlags);
 				ramCache.put(j.cacheKey, cached);
 				byte[] payload = cached.serialize();
 				if (payload != null && payload.length > 0) {
@@ -1681,15 +1703,16 @@ public final class ShaderPacks {
 		int[] postPassIndices = new int[0];
 		Map<String, ShaderPackBackend.CachedPassSource> finalPasses = new LinkedHashMap<>();
 		// RAM-only helpers (not serialized to IDB) for <1 ms dimension switch hits
-		ShaderPack ramPack;
+		String folder;
 		Map<String, byte[]> ramCustomImages;
 		Map<String, Integer> ramCustomFlags;
 
 		static CachedPackData from(final String packName, final PackPrograms src,
 			final Map<String, ShaderPackBackend.CachedPassSource> finalPasses,
-			final ShaderPack ramPack, final Map<String, byte[]> ramImages, final Map<String, Integer> ramFlags) {
+			final Map<String, byte[]> ramImages, final Map<String, Integer> ramFlags) {
 			CachedPackData d = new CachedPackData();
 			d.packName = packName;
+			d.folder = src.folder;
 			d.sceneTarget = src.sceneTarget;
 			d.terrainMultiDraw = src.terrainMultiDraw;
 			d.webgpuMode = src.webgpuMode;
@@ -1717,7 +1740,6 @@ public final class ShaderPacks {
 			if (finalPasses != null) {
 				d.finalPasses.putAll(finalPasses);
 			}
-			d.ramPack = ramPack;
 			d.ramCustomImages = ramImages;
 			d.ramCustomFlags = ramFlags;
 			return d;
@@ -1769,8 +1791,8 @@ public final class ShaderPacks {
 			dst.consts.putAll(src.consts);
 		}
 
-		PackPrograms toPackPrograms(final ShaderPack pack, final String dimension) {
-			PackPrograms out = new PackPrograms(pack, dimension, null);
+		PackPrograms toPackPrograms(final String folder, final String dimension) {
+			PackPrograms out = new PackPrograms(folder, dimension);
 			out.sceneTarget = this.sceneTarget;
 			out.terrainMultiDraw = this.terrainMultiDraw;
 			out.webgpuMode = this.webgpuMode;

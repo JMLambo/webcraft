@@ -12,8 +12,33 @@ public final class LanClientWall {
 	private static int wanted = -1;
 	private static ClientPacketListener checkedFor;
 	private static boolean guest;
+	private static boolean levelHookRegistered;
 
 	private LanClientWall() {
+	}
+
+	public static void clear() {
+		checkedFor = null;
+		guest = false;
+	}
+
+	private static void ensureLevelHook() {
+		if (!levelHookRegistered) {
+			levelHookRegistered = true;
+			java.util.function.Consumer<net.minecraft.client.multiplayer.ClientLevel> previous = Minecraft.web263OnLevelChange;
+			Minecraft.web263OnLevelChange = previous == null
+				? level -> {
+					if (level == null) {
+						clear();
+					}
+				}
+				: level -> {
+					previous.accept(level);
+					if (level == null) {
+						clear();
+					}
+				};
+		}
 	}
 
 	@JSBody(script = "try { return !/[?&]lanwall=0(?:&|$)/.test(location.search || ''); } catch (e) { return true; }")
@@ -26,8 +51,11 @@ public final class LanClientWall {
 		if (wanted == 0) {
 			return false;
 		}
+		ensureLevelHook();
 		ClientPacketListener listener = Minecraft.getInstance().getConnection();
 		if (listener == null) {
+			checkedFor = null;
+			guest = false;
 			return false;
 		}
 		if (listener != checkedFor) {

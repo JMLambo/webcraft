@@ -46,8 +46,10 @@
 	}
 
 	var resetPad = function () {};
+	var resetPress = function () {};
 	function releaseAll() {
 		resetPad();
+		resetPress();
 		var ks = Object.keys(down);
 		for (var i = 0; i < ks.length; i++) {
 			var name = ks[i];
@@ -261,6 +263,11 @@
 			else if (!press.moved && e.type === "pointerup") { mouse(2, true); setTimeout(function () { mouse(2, false); }, 50); }
 			press = null;
 		};
+		resetPress = function () {
+			if (!press) { return; }
+			clearTimeout(press.timer);
+			press = null;
+		};
 		document.addEventListener("pointerup", end, true);
 		document.addEventListener("pointercancel", end, true);
 	}
@@ -317,10 +324,12 @@
 		}
 		window.addEventListener("blur", releaseAll);
 		document.addEventListener("visibilitychange", function () { if (document.hidden) { releaseAll(); } });
+		var wasChat = false;
 		T.on && T.on("status", function (text) {
 			if (!shown) { return; }
-			if (CHAT_SCREEN_RE.test(text)) { T.openKeyboard && T.openKeyboard(); }
-			if (T.layoutHotbar) { T.layoutHotbar(); }
+			var isChat = CHAT_SCREEN_RE.test(text);
+			if (isChat && !wasChat) { T.openKeyboard && T.openKeyboard(); }
+			wasChat = isChat;
 		});
 	});
 })();

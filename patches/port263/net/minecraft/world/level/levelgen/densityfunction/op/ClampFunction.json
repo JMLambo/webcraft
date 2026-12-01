@@ -1,0 +1,72 @@
+[
+  {
+    "start": 2865,
+    "delete": 0,
+    "insert": "         float[] out = SamplerContext.web263RawValues(outputBuffer);\n         float lo = this.min;\n         float hi = this.max;"
+  },
+  {
+    "start": 2889,
+    "delete": 1,
+    "insert": ","
+  },
+  {
+    "start": 2891,
+    "delete": 1,
+    "insert": "n"
+  },
+  {
+    "start": 2893,
+    "delete": 1,
+    "insert": "="
+  },
+  {
+    "start": 2917,
+    "delete": 0,
+    "insert": " < n; i"
+  },
+  {
+    "start": 2935,
+    "delete": 16,
+    "insert": "float v = out[i];\n            if "
+  },
+  {
+    "start": 2952,
+    "delete": 0,
+    "insert": "v < lo) {\n               out["
+  },
+  {
+    "start": 2953,
+    "delete": 1,
+    "insert": "]"
+  },
+  {
+    "start": 2955,
+    "delete": 9,
+    "insert": "= lo;\n            } else if "
+  },
+  {
+    "start": 2965,
+    "delete": 17,
+    "insert": "v > hi) {\n               out["
+  },
+  {
+    "start": 2983,
+    "delete": 2,
+    "insert": "]"
+  },
+  {
+    "start": 2986,
+    "delete": 9,
+    "insert": "="
+  },
+  {
+    "start": 2996,
+    "delete": 10,
+    "insert": "hi"
+  },
+  {
+    "start": 3007,
+    "delete": 0,
+    "insert": "\n            }"
+  }
+]

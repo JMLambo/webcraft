@@ -301,6 +301,8 @@ public final class WebWorkerServer extends MinecraftServer {
 					WebSaves.writeFile(dir + "/" + spec.packNames.get(i), spec.packData.get(i));
 				}
 				System.out.println("[26.3-server] stored " + spec.packNames.size() + " data pack(s) in " + dir);
+				spec.packData.clear();
+				spec.packNames.clear();
 			} catch (Exception e) {
 				access.safeClose();
 				throw e;
@@ -400,6 +402,7 @@ public final class WebWorkerServer extends MinecraftServer {
 
 	public static void stop() {
 		openGeneration++;
+		awaitingOpenStructures = false;
 		PendingOpen pending = pendingOpen;
 		pendingOpen = null;
 		if (pending != null) {
@@ -412,6 +415,12 @@ public final class WebWorkerServer extends MinecraftServer {
 		if (server != null) {
 			server.halt(false);
 		}
+		net.minecraft.server.Web263SpawnBiomes.clear();
+		net.minecraft.util.profiling.metrics.MetricsRegistry.INSTANCE.clear();
+		net.minecraft.world.level.levelgen.feature.FeatureCountTracker.clearCounts();
+		net.minecraft.world.level.block.RedstoneTorchBlock.web263ClearRecentToggles();
+		net.minecraft.world.level.chunk.storage.SerializableChunkData.web263ClearBiomeLookupCache();
+		WebSimdKernels.releaseTransientArenas();
 		discardPrewarm();
 		startPrewarm();
 	}
@@ -529,14 +538,21 @@ public final class WebWorkerServer extends MinecraftServer {
 
 	private static final class ServerProgressRelay implements LevelLoadListener {
 		private static final int RADIUS = 11;
+		private static final int DIAMETER = RADIUS * 2 + 1;
+		private static final long PROGRESS_UPDATE_INTERVAL_NANOS = 33_000_000L;
 		private final LevelLoadListener delegate;
+		private final WebLifecycleMsg.ProgressSnapshot snapshot = new WebLifecycleMsg.ProgressSnapshot();
+		private final byte[] statuses = new byte[DIAMETER * DIAMETER];
 		private ChunkLoadStatusView statusView;
 		private Stage stage = Stage.START_SERVER;
 		private int currentChunks;
 		private int totalChunks;
+		private long lastProgressSendNanos;
 
 		ServerProgressRelay(final LevelLoadListener delegate) {
 			this.delegate = delegate;
+			this.snapshot.radius = RADIUS;
+			this.snapshot.statuses = this.statuses;
 		}
 
 		void bind(final MinecraftServer server) {
@@ -581,21 +597,49 @@ public final class WebWorkerServer extends MinecraftServer {
 			if (this.statusView == null) {
 				return;
 			}
-			WebLifecycleMsg.ProgressSnapshot snapshot = new WebLifecycleMsg.ProgressSnapshot();
-			snapshot.event = event;
-			snapshot.stage = (byte)this.stage.ordinal();
-			snapshot.currentChunks = this.currentChunks;
-			snapshot.totalChunks = this.totalChunks;
-			snapshot.radius = RADIUS;
-			int diameter = RADIUS * 2 + 1;
-			snapshot.statuses = new byte[diameter * diameter];
-			for (int z = 0; z < diameter; z++) {
-				for (int x = 0; x < diameter; x++) {
+			long now = System.nanoTime();
+			if (event == WebLifecycleMsg.PROGRESS_UPDATE
+				&& this.lastProgressSendNanos != 0L
+				&& (now - this.lastProgressSendNanos) < PROGRESS_UPDATE_INTERVAL_NANOS) {
+				return;
+			}
+			this.lastProgressSendNanos = now;
+			WebLifecycleMsg.ProgressSnapshot snap = this.snapshot;
+			snap.event = event;
+			snap.stage = (byte)this.stage.ordinal();
+			snap.currentChunks = this.currentChunks;
+			snap.totalChunks = this.totalChunks;
+			byte[] grid = this.statuses;
+			for (int z = 0; z < DIAMETER; z++) {
+				int row = z * DIAMETER;
+				for (int x = 0; x < DIAMETER; x++) {
 					ChunkStatus status = this.statusView.get(x, z);
-					snapshot.statuses[z * diameter + x] = status == null ? -1 : (byte)status.getIndex();
+					grid[row + x] = status == null ? -1 : (byte)status.getIndex();
 				}
 			}
-			reply(WebLifecycleMsg.encodeProgress(snapshot));
+			reply(WebLifecycleMsg.encodeProgress(snap));
+		}
+	}
+
+	private static boolean awaitingOpenStructures;
+
+	private static void handleOpenSpec(final WebLifecycleMsg.OpenSpec spec) {
+		try {
+			PendingOpen prepared = prepareOpen(spec);
+			boolean earlyGen = WebWorkerTransport.queryInt("earlygen", 1) != 0;
+			if (earlyGen) {
+				if (WebGenLane.preSpawn()) {
+					pendingOpen = prepared;
+					yieldOnce(COMPLETE_PENDING_OPEN);
+					return;
+				}
+				completeOpen(prepared, true);
+			} else {
+				completeOpen(prepared, false);
+			}
+		} catch (Throwable e) {
+			org.slf4j.LoggerFactory.getLogger("26.3-server").error("world open failed", e);
+			reply(WebLifecycleMsg.encodeFatal(String.valueOf(e)));
 		}
 	}
 
@@ -607,23 +651,20 @@ public final class WebWorkerServer extends MinecraftServer {
 					reply(WebLifecycleMsg.encodeFatal("malformed world open request"));
 					return;
 				}
-				try {
-					PendingOpen prepared = prepareOpen(spec);
-					boolean earlyGen = WebWorkerTransport.queryInt("earlygen", 1) != 0;
-					if (earlyGen) {
-						if (WebGenLane.preSpawn()) {
-							pendingOpen = prepared;
-							yieldOnce(COMPLETE_PENDING_OPEN);
+				if (WebPackResources.structuresPending()) {
+					final int gen = openGeneration;
+					awaitingOpenStructures = true;
+					WebPackResources.awaitStructures(() -> {
+						awaitingOpenStructures = false;
+						if (gen != openGeneration) {
 							return;
 						}
-						completeOpen(prepared, true);
-					} else {
-						completeOpen(prepared, false);
-					}
-				} catch (Throwable e) {
-					org.slf4j.LoggerFactory.getLogger("26.3-server").error("world open failed", e);
-					reply(WebLifecycleMsg.encodeFatal(String.valueOf(e)));
+						handleOpenSpec(spec);
+						WebServerMain.wake();
+					});
+					return;
 				}
+				handleOpenSpec(spec);
 				break;
 			}
 			case WebLifecycleMsg.STOP:
@@ -931,13 +972,58 @@ public final class WebWorkerServer extends MinecraftServer {
 		}
 	}
 
-	static void startPrewarm() {
-		if (current != null || prewarm != null) {
+	private static boolean prewarmAwaitingStructures;
+
+	private static final YieldCallback FALLBACK_PREWARM = () -> {
+		clearFallbackPrewarmTimer();
+		startPrewarm();
+		WebServerMain.wake();
+	};
+
+	@org.teavm.jso.JSBody(params = {"cb", "ms"}, script =
+		"if (self.__minecraftPrewarmTimer) { self.clearTimeout(self.__minecraftPrewarmTimer); }"
+		+ "self.__minecraftPrewarmTimer = self.setTimeout(function() { self.__minecraftPrewarmTimer = 0; cb(); }, ms | 0);")
+	private static native void setFallbackPrewarmTimer(YieldCallback cb, int ms);
+
+	@org.teavm.jso.JSBody(script =
+		"if (self.__minecraftPrewarmTimer) { self.clearTimeout(self.__minecraftPrewarmTimer); self.__minecraftPrewarmTimer = 0; }")
+	private static native void clearFallbackPrewarmTimer();
+
+	static void scheduleFallbackPrewarm(final int delayMs) {
+		if (current != null || pendingOpen != null || awaitingOpenStructures || prewarm != null) {
 			return;
 		}
 		if (WebWorkerTransport.queryInt("prewarm", 1) == 0) {
 			return;
 		}
+		setFallbackPrewarmTimer(FALLBACK_PREWARM, delayMs);
+	}
+
+	static void onClientTitle() {
+		clearFallbackPrewarmTimer();
+		startPrewarm();
+		WebServerMain.wake();
+	}
+
+	static void startPrewarm() {
+		if (current != null || pendingOpen != null || awaitingOpenStructures || prewarm != null) {
+			return;
+		}
+		if (WebWorkerTransport.queryInt("prewarm", 1) == 0) {
+			return;
+		}
+		if (WebPackResources.structuresPending()) {
+			if (!prewarmAwaitingStructures) {
+				prewarmAwaitingStructures = true;
+				WebPackResources.awaitStructures(() -> {
+					prewarmAwaitingStructures = false;
+					startPrewarm();
+					WebServerMain.wake();
+				});
+			}
+			return;
+		}
+		clearFallbackPrewarmTimer();
 		PrewarmState p = new PrewarmState();
 		p.startMillis = System.currentTimeMillis();
 		prewarm = p;

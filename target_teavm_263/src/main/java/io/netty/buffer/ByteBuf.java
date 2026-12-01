@@ -11,6 +11,7 @@ import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 
 public class ByteBuf implements io.netty.util.ReferenceCounted, Comparable<ByteBuf> {
@@ -33,12 +34,23 @@ public class ByteBuf implements io.netty.util.ReferenceCounted, Comparable<ByteB
 	private int refCnt = 1;
 
 	public ByteBuf() {
-		this(new byte[256], true, Integer.MAX_VALUE);
+		this(EMPTY, true, Integer.MAX_VALUE);
 	}
 
 	ByteBuf(final byte[] array) {
 		this(array, false, array.length);
 		this.writerIndex = array.length;
+	}
+
+	ByteBuf(final byte[] array, final int offset, final int length) {
+		this.root = this;
+		this.parent = null;
+		this.array = array;
+		this.offset = offset;
+		this.cap = length;
+		this.growable = false;
+		this.maxCapacity = length;
+		this.writerIndex = length;
 	}
 
 	ByteBuf(final byte[] array, final boolean growable, final int maxCapacity) {
@@ -53,7 +65,7 @@ public class ByteBuf implements io.netty.util.ReferenceCounted, Comparable<ByteB
 
 	private ByteBuf(final ByteBuf parent, final int offset, final int length) {
 		this.root = parent.root;
-		this.parent = parent;
+		this.parent = parent.root;
 		this.array = null;
 		this.offset = offset;
 		this.cap = length;
@@ -462,11 +474,31 @@ public class ByteBuf implements io.netty.util.ReferenceCounted, Comparable<ByteB
 	}
 
 	public long getLong(final int index) {
-		return ((long)this.getInt(index) & 4294967295L) << 32 | this.getInt(index + 4) & 4294967295L;
+		this.checkIndex(index, 8);
+		byte[] a = this.mem();
+		int i = this.offset + index;
+		return ((long)(a[i] & 255) << 56)
+			| ((long)(a[i + 1] & 255) << 48)
+			| ((long)(a[i + 2] & 255) << 40)
+			| ((long)(a[i + 3] & 255) << 32)
+			| ((long)(a[i + 4] & 255) << 24)
+			| ((long)(a[i + 5] & 255) << 16)
+			| ((long)(a[i + 6] & 255) << 8)
+			| (a[i + 7] & 255L);
 	}
 
 	public long getLongLE(final int index) {
-		return this.getIntLE(index) & 4294967295L | ((long)this.getIntLE(index + 4) & 4294967295L) << 32;
+		this.checkIndex(index, 8);
+		byte[] a = this.mem();
+		int i = this.offset + index;
+		return (a[i] & 255L)
+			| ((long)(a[i + 1] & 255) << 8)
+			| ((long)(a[i + 2] & 255) << 16)
+			| ((long)(a[i + 3] & 255) << 24)
+			| ((long)(a[i + 4] & 255) << 32)
+			| ((long)(a[i + 5] & 255) << 40)
+			| ((long)(a[i + 6] & 255) << 48)
+			| ((long)(a[i + 7] & 255) << 56);
 	}
 
 	public char getChar(final int index) {
@@ -616,14 +648,32 @@ public class ByteBuf implements io.netty.util.ReferenceCounted, Comparable<ByteB
 	}
 
 	public ByteBuf setLong(final int index, final long value) {
-		this.setInt(index, (int)(value >>> 32));
-		this.setInt(index + 4, (int)value);
+		this.checkIndex(index, 8);
+		byte[] a = this.mem();
+		int i = this.offset + index;
+		a[i] = (byte)(value >>> 56);
+		a[i + 1] = (byte)(value >>> 48);
+		a[i + 2] = (byte)(value >>> 40);
+		a[i + 3] = (byte)(value >>> 32);
+		a[i + 4] = (byte)(value >>> 24);
+		a[i + 5] = (byte)(value >>> 16);
+		a[i + 6] = (byte)(value >>> 8);
+		a[i + 7] = (byte)value;
 		return this;
 	}
 
 	public ByteBuf setLongLE(final int index, final long value) {
-		this.setIntLE(index, (int)value);
-		this.setIntLE(index + 4, (int)(value >>> 32));
+		this.checkIndex(index, 8);
+		byte[] a = this.mem();
+		int i = this.offset + index;
+		a[i] = (byte)value;
+		a[i + 1] = (byte)(value >>> 8);
+		a[i + 2] = (byte)(value >>> 16);
+		a[i + 3] = (byte)(value >>> 24);
+		a[i + 4] = (byte)(value >>> 32);
+		a[i + 5] = (byte)(value >>> 40);
+		a[i + 6] = (byte)(value >>> 48);
+		a[i + 7] = (byte)(value >>> 56);
 		return this;
 	}
 
@@ -697,7 +747,72 @@ public class ByteBuf implements io.netty.util.ReferenceCounted, Comparable<ByteB
 		return in.read(this.internalNioBuffer(index, length), position);
 	}
 
+	static int utf8Length(final CharSequence seq) {
+		int len = seq.length();
+		int out = len;
+		for (int i = 0; i < len; i++) {
+			char c = seq.charAt(i);
+			if (c < 0x80) {
+				continue;
+			}
+			if (c < 0x800) {
+				out++;
+			} else if (c >= 0xD800 && c <= 0xDBFF && i + 1 < len) {
+				char c2 = seq.charAt(i + 1);
+				if (c2 >= 0xDC00 && c2 <= 0xDFFF) {
+					out += 2; // 2 UTF-16 chars -> 4 UTF-8 bytes (+2 over len)
+					i++;
+				}
+				// else unpaired high surrogate -> '?' (1 byte, +0 over len)
+			} else if (c >= 0xD800 && c <= 0xDFFF) {
+				// unpaired surrogate -> '?' (1 byte, +0 over len)
+			} else {
+				out += 2; // 3 UTF-8 bytes (+2 over len)
+			}
+		}
+		return out;
+	}
+
+	private static void encodeUtf8(final CharSequence seq, final byte[] dst, int pos) {
+		int len = seq.length();
+		for (int i = 0; i < len; i++) {
+			char c = seq.charAt(i);
+			if (c < 0x80) {
+				dst[pos++] = (byte)c;
+			} else if (c < 0x800) {
+				dst[pos++] = (byte)(0xC0 | (c >>> 6));
+				dst[pos++] = (byte)(0x80 | (c & 0x3F));
+			} else if (c >= 0xD800 && c <= 0xDBFF) {
+				if (i + 1 < len) {
+					char c2 = seq.charAt(i + 1);
+					if (c2 >= 0xDC00 && c2 <= 0xDFFF) {
+						int cp = 0x10000 + (((c - 0xD800) << 10) | (c2 - 0xDC00));
+						dst[pos++] = (byte)(0xF0 | (cp >>> 18));
+						dst[pos++] = (byte)(0x80 | ((cp >>> 12) & 0x3F));
+						dst[pos++] = (byte)(0x80 | ((cp >>> 6) & 0x3F));
+						dst[pos++] = (byte)(0x80 | (cp & 0x3F));
+						i++;
+						continue;
+					}
+				}
+				dst[pos++] = (byte)'?';
+			} else if (c >= 0xDC00 && c <= 0xDFFF) {
+				dst[pos++] = (byte)'?';
+			} else {
+				dst[pos++] = (byte)(0xE0 | (c >>> 12));
+				dst[pos++] = (byte)(0x80 | ((c >>> 6) & 0x3F));
+				dst[pos++] = (byte)(0x80 | (c & 0x3F));
+			}
+		}
+	}
+
 	public int setCharSequence(final int index, final CharSequence seq, final Charset charset) {
+		if (StandardCharsets.UTF_8.equals(charset)) {
+			int byteLen = utf8Length(seq);
+			this.checkIndex(index, byteLen);
+			encodeUtf8(seq, this.mem(), this.offset + index);
+			return byteLen;
+		}
 		byte[] bytes = seq.toString().getBytes(charset);
 		this.setBytes(index, bytes);
 		return bytes.length;
@@ -723,7 +838,7 @@ public class ByteBuf implements io.netty.util.ReferenceCounted, Comparable<ByteB
 
 	public byte readByte() {
 		this.checkReadable(1);
-		return this.mem()[this.at(this.readerIndex++)];
+		return this.mem()[this.offset + this.readerIndex++];
 	}
 
 	public short readUnsignedByte() {
@@ -732,16 +847,18 @@ public class ByteBuf implements io.netty.util.ReferenceCounted, Comparable<ByteB
 
 	public short readShort() {
 		this.checkReadable(2);
-		short value = this.getShort(this.readerIndex);
+		byte[] a = this.mem();
+		int i = this.offset + this.readerIndex;
 		this.readerIndex += 2;
-		return value;
+		return (short)((a[i] & 255) << 8 | a[i + 1] & 255);
 	}
 
 	public short readShortLE() {
 		this.checkReadable(2);
-		short value = this.getShortLE(this.readerIndex);
+		byte[] a = this.mem();
+		int i = this.offset + this.readerIndex;
 		this.readerIndex += 2;
-		return value;
+		return (short)(a[i] & 255 | (a[i + 1] & 255) << 8);
 	}
 
 	public int readUnsignedShort() {
@@ -764,30 +881,34 @@ public class ByteBuf implements io.netty.util.ReferenceCounted, Comparable<ByteB
 
 	public int readUnsignedMedium() {
 		this.checkReadable(3);
-		int value = this.getUnsignedMedium(this.readerIndex);
+		byte[] a = this.mem();
+		int i = this.offset + this.readerIndex;
 		this.readerIndex += 3;
-		return value;
+		return (a[i] & 255) << 16 | (a[i + 1] & 255) << 8 | a[i + 2] & 255;
 	}
 
 	public int readUnsignedMediumLE() {
 		this.checkReadable(3);
-		int value = this.getUnsignedMediumLE(this.readerIndex);
+		byte[] a = this.mem();
+		int i = this.offset + this.readerIndex;
 		this.readerIndex += 3;
-		return value;
+		return a[i] & 255 | (a[i + 1] & 255) << 8 | (a[i + 2] & 255) << 16;
 	}
 
 	public int readInt() {
 		this.checkReadable(4);
-		int value = this.getInt(this.readerIndex);
+		byte[] a = this.mem();
+		int i = this.offset + this.readerIndex;
 		this.readerIndex += 4;
-		return value;
+		return (a[i] & 255) << 24 | (a[i + 1] & 255) << 16 | (a[i + 2] & 255) << 8 | a[i + 3] & 255;
 	}
 
 	public int readIntLE() {
 		this.checkReadable(4);
-		int value = this.getIntLE(this.readerIndex);
+		byte[] a = this.mem();
+		int i = this.offset + this.readerIndex;
 		this.readerIndex += 4;
-		return value;
+		return a[i] & 255 | (a[i + 1] & 255) << 8 | (a[i + 2] & 255) << 16 | (a[i + 3] & 255) << 24;
 	}
 
 	public long readUnsignedInt() {
@@ -800,16 +921,32 @@ public class ByteBuf implements io.netty.util.ReferenceCounted, Comparable<ByteB
 
 	public long readLong() {
 		this.checkReadable(8);
-		long value = this.getLong(this.readerIndex);
+		byte[] a = this.mem();
+		int i = this.offset + this.readerIndex;
 		this.readerIndex += 8;
-		return value;
+		return ((long)(a[i] & 255) << 56)
+			| ((long)(a[i + 1] & 255) << 48)
+			| ((long)(a[i + 2] & 255) << 40)
+			| ((long)(a[i + 3] & 255) << 32)
+			| ((long)(a[i + 4] & 255) << 24)
+			| ((long)(a[i + 5] & 255) << 16)
+			| ((long)(a[i + 6] & 255) << 8)
+			| (a[i + 7] & 255L);
 	}
 
 	public long readLongLE() {
 		this.checkReadable(8);
-		long value = this.getLongLE(this.readerIndex);
+		byte[] a = this.mem();
+		int i = this.offset + this.readerIndex;
 		this.readerIndex += 8;
-		return value;
+		return (a[i] & 255L)
+			| ((long)(a[i + 1] & 255) << 8)
+			| ((long)(a[i + 2] & 255) << 16)
+			| ((long)(a[i + 3] & 255) << 24)
+			| ((long)(a[i + 4] & 255) << 32)
+			| ((long)(a[i + 5] & 255) << 40)
+			| ((long)(a[i + 6] & 255) << 48)
+			| ((long)(a[i + 7] & 255) << 56);
 	}
 
 	public char readChar() {
@@ -838,7 +975,7 @@ public class ByteBuf implements io.netty.util.ReferenceCounted, Comparable<ByteB
 
 	public ByteBuf readBytes(final byte[] dst, final int dstIndex, final int length) {
 		this.checkReadable(length);
-		this.getBytes(this.readerIndex, dst, dstIndex, length);
+		System.arraycopy(this.mem(), this.offset + this.readerIndex, dst, dstIndex, length);
 		this.readerIndex += length;
 		return this;
 	}
@@ -862,7 +999,7 @@ public class ByteBuf implements io.netty.util.ReferenceCounted, Comparable<ByteB
 
 	public ByteBuf readBytes(final ByteBuf dst, final int dstIndex, final int length) {
 		this.checkReadable(length);
-		this.getBytes(this.readerIndex, dst, dstIndex, length);
+		dst.setBytes(dstIndex, this.mem(), this.offset + this.readerIndex, length);
 		this.readerIndex += length;
 		return this;
 	}
@@ -870,14 +1007,14 @@ public class ByteBuf implements io.netty.util.ReferenceCounted, Comparable<ByteB
 	public ByteBuf readBytes(final ByteBuffer dst) {
 		int length = dst.remaining();
 		this.checkReadable(length);
-		this.getBytes(this.readerIndex, dst);
+		dst.put(this.mem(), this.offset + this.readerIndex, length);
 		this.readerIndex += length;
 		return this;
 	}
 
 	public ByteBuf readBytes(final OutputStream out, final int length) throws IOException {
 		this.checkReadable(length);
-		this.getBytes(this.readerIndex, out, length);
+		out.write(this.mem(), this.offset + this.readerIndex, length);
 		this.readerIndex += length;
 		return this;
 	}
@@ -898,13 +1035,16 @@ public class ByteBuf implements io.netty.util.ReferenceCounted, Comparable<ByteB
 
 	public CharSequence readCharSequence(final int length, final Charset charset) {
 		this.checkReadable(length);
-		CharSequence seq = this.getCharSequence(this.readerIndex, length, charset);
+		String seq = new String(this.mem(), this.offset + this.readerIndex, length, charset);
 		this.readerIndex += length;
 		return seq;
 	}
 
 	public String readString(final int length, final Charset charset) {
-		return this.readCharSequence(length, charset).toString();
+		this.checkReadable(length);
+		String seq = new String(this.mem(), this.offset + this.readerIndex, length, charset);
+		this.readerIndex += length;
+		return seq;
 	}
 
 	public ByteBuf readSlice(final int length) {
@@ -933,20 +1073,26 @@ public class ByteBuf implements io.netty.util.ReferenceCounted, Comparable<ByteB
 
 	public ByteBuf writeByte(final int value) {
 		this.ensureWritable(1);
-		this.mem()[this.at(this.writerIndex++)] = (byte)value;
+		this.mem()[this.offset + this.writerIndex++] = (byte)value;
 		return this;
 	}
 
 	public ByteBuf writeShort(final int value) {
 		this.ensureWritable(2);
-		this.setShort(this.writerIndex, value);
+		byte[] a = this.mem();
+		int i = this.offset + this.writerIndex;
+		a[i] = (byte)(value >>> 8);
+		a[i + 1] = (byte)value;
 		this.writerIndex += 2;
 		return this;
 	}
 
 	public ByteBuf writeShortLE(final int value) {
 		this.ensureWritable(2);
-		this.setShortLE(this.writerIndex, value);
+		byte[] a = this.mem();
+		int i = this.offset + this.writerIndex;
+		a[i] = (byte)value;
+		a[i + 1] = (byte)(value >>> 8);
 		this.writerIndex += 2;
 		return this;
 	}
@@ -957,42 +1103,78 @@ public class ByteBuf implements io.netty.util.ReferenceCounted, Comparable<ByteB
 
 	public ByteBuf writeMedium(final int value) {
 		this.ensureWritable(3);
-		this.setMedium(this.writerIndex, value);
+		byte[] a = this.mem();
+		int i = this.offset + this.writerIndex;
+		a[i] = (byte)(value >>> 16);
+		a[i + 1] = (byte)(value >>> 8);
+		a[i + 2] = (byte)value;
 		this.writerIndex += 3;
 		return this;
 	}
 
 	public ByteBuf writeMediumLE(final int value) {
 		this.ensureWritable(3);
-		this.setMediumLE(this.writerIndex, value);
+		byte[] a = this.mem();
+		int i = this.offset + this.writerIndex;
+		a[i] = (byte)value;
+		a[i + 1] = (byte)(value >>> 8);
+		a[i + 2] = (byte)(value >>> 16);
 		this.writerIndex += 3;
 		return this;
 	}
 
 	public ByteBuf writeInt(final int value) {
 		this.ensureWritable(4);
-		this.setInt(this.writerIndex, value);
+		byte[] a = this.mem();
+		int i = this.offset + this.writerIndex;
+		a[i] = (byte)(value >>> 24);
+		a[i + 1] = (byte)(value >>> 16);
+		a[i + 2] = (byte)(value >>> 8);
+		a[i + 3] = (byte)value;
 		this.writerIndex += 4;
 		return this;
 	}
 
 	public ByteBuf writeIntLE(final int value) {
 		this.ensureWritable(4);
-		this.setIntLE(this.writerIndex, value);
+		byte[] a = this.mem();
+		int i = this.offset + this.writerIndex;
+		a[i] = (byte)value;
+		a[i + 1] = (byte)(value >>> 8);
+		a[i + 2] = (byte)(value >>> 16);
+		a[i + 3] = (byte)(value >>> 24);
 		this.writerIndex += 4;
 		return this;
 	}
 
 	public ByteBuf writeLong(final long value) {
 		this.ensureWritable(8);
-		this.setLong(this.writerIndex, value);
+		byte[] a = this.mem();
+		int i = this.offset + this.writerIndex;
+		a[i] = (byte)(value >>> 56);
+		a[i + 1] = (byte)(value >>> 48);
+		a[i + 2] = (byte)(value >>> 40);
+		a[i + 3] = (byte)(value >>> 32);
+		a[i + 4] = (byte)(value >>> 24);
+		a[i + 5] = (byte)(value >>> 16);
+		a[i + 6] = (byte)(value >>> 8);
+		a[i + 7] = (byte)value;
 		this.writerIndex += 8;
 		return this;
 	}
 
 	public ByteBuf writeLongLE(final long value) {
 		this.ensureWritable(8);
-		this.setLongLE(this.writerIndex, value);
+		byte[] a = this.mem();
+		int i = this.offset + this.writerIndex;
+		a[i] = (byte)value;
+		a[i + 1] = (byte)(value >>> 8);
+		a[i + 2] = (byte)(value >>> 16);
+		a[i + 3] = (byte)(value >>> 24);
+		a[i + 4] = (byte)(value >>> 32);
+		a[i + 5] = (byte)(value >>> 40);
+		a[i + 6] = (byte)(value >>> 48);
+		a[i + 7] = (byte)(value >>> 56);
 		this.writerIndex += 8;
 		return this;
 	}
@@ -1019,7 +1201,7 @@ public class ByteBuf implements io.netty.util.ReferenceCounted, Comparable<ByteB
 
 	public ByteBuf writeBytes(final byte[] src, final int srcIndex, final int length) {
 		this.ensureWritable(length);
-		this.setBytes(this.writerIndex, src, srcIndex, length);
+		System.arraycopy(src, srcIndex, this.mem(), this.offset + this.writerIndex, length);
 		this.writerIndex += length;
 		return this;
 	}
@@ -1036,7 +1218,7 @@ public class ByteBuf implements io.netty.util.ReferenceCounted, Comparable<ByteB
 
 	public ByteBuf writeBytes(final ByteBuf src, final int srcIndex, final int length) {
 		this.ensureWritable(length);
-		this.setBytes(this.writerIndex, src, srcIndex, length);
+		src.getBytes(srcIndex, this.mem(), this.offset + this.writerIndex, length);
 		this.writerIndex += length;
 		return this;
 	}
@@ -1044,7 +1226,7 @@ public class ByteBuf implements io.netty.util.ReferenceCounted, Comparable<ByteB
 	public ByteBuf writeBytes(final ByteBuffer src) {
 		int length = src.remaining();
 		this.ensureWritable(length);
-		this.setBytes(this.writerIndex, src);
+		src.get(this.mem(), this.offset + this.writerIndex, length);
 		this.writerIndex += length;
 		return this;
 	}
@@ -1077,6 +1259,16 @@ public class ByteBuf implements io.netty.util.ReferenceCounted, Comparable<ByteB
 	}
 
 	public int writeCharSequence(final CharSequence seq, final Charset charset) {
+		if (StandardCharsets.UTF_8.equals(charset)) {
+			int byteLen = utf8Length(seq);
+			if (byteLen == 0) {
+				return 0;
+			}
+			this.ensureWritable(byteLen);
+			encodeUtf8(seq, this.mem(), this.offset + this.writerIndex);
+			this.writerIndex += byteLen;
+			return byteLen;
+		}
 		byte[] bytes = seq.toString().getBytes(charset);
 		this.writeBytes(bytes);
 		return bytes.length;
@@ -1084,7 +1276,8 @@ public class ByteBuf implements io.netty.util.ReferenceCounted, Comparable<ByteB
 
 	public ByteBuf writeZero(final int length) {
 		this.ensureWritable(length);
-		this.setZero(this.writerIndex, length);
+		int start = this.offset + this.writerIndex;
+		Arrays.fill(this.mem(), start, start + length, (byte)0);
 		this.writerIndex += length;
 		return this;
 	}
@@ -1163,12 +1356,14 @@ public class ByteBuf implements io.netty.util.ReferenceCounted, Comparable<ByteB
 	public int indexOf(final int fromIndex, final int toIndex, final byte value) {
 		if (fromIndex <= toIndex) {
 			int from = Math.max(fromIndex, 0);
-			if (from >= toIndex) {
+			int to = Math.min(toIndex, this.cap);
+			if (from >= to) {
 				return -1;
 			}
 			byte[] a = this.mem();
-			for (int i = from; i < toIndex; i++) {
-				if (a[this.at(i)] == value) {
+			int off = this.offset;
+			for (int i = from; i < to; i++) {
+				if (a[off + i] == value) {
 					return i;
 				}
 			}
@@ -1178,9 +1373,11 @@ public class ByteBuf implements io.netty.util.ReferenceCounted, Comparable<ByteB
 		if (from < 0 || toIndex >= this.cap) {
 			return -1;
 		}
+		int to = Math.max(toIndex, 0);
 		byte[] a = this.mem();
-		for (int i = from - 1; i >= toIndex; i--) {
-			if (a[this.at(i)] == value) {
+		int off = this.offset;
+		for (int i = from - 1; i >= to; i--) {
+			if (a[off + i] == value) {
 				return i;
 			}
 		}
@@ -1208,12 +1405,20 @@ public class ByteBuf implements io.netty.util.ReferenceCounted, Comparable<ByteB
 	public int forEachByte(final int index, final int length, final ByteProcessor processor) {
 		this.checkIndex(index, length);
 		byte[] a = this.mem();
-		for (int i = index; i < index + length; i++) {
-			if (!process(processor, a[this.at(i)])) {
-				return i;
+		int off = this.offset;
+		int end = index + length;
+		try {
+			for (int i = index; i < end; i++) {
+				if (!processor.process(a[off + i])) {
+					return i;
+				}
 			}
+			return -1;
+		} catch (RuntimeException e) {
+			throw e;
+		} catch (Exception e) {
+			throw new RuntimeException(e);
 		}
-		return -1;
 	}
 
 	public int forEachByteDesc(final ByteProcessor processor) {
@@ -1223,21 +1428,18 @@ public class ByteBuf implements io.netty.util.ReferenceCounted, Comparable<ByteB
 	public int forEachByteDesc(final int index, final int length, final ByteProcessor processor) {
 		this.checkIndex(index, length);
 		byte[] a = this.mem();
-		for (int i = index + length - 1; i >= index; i--) {
-			if (!process(processor, a[this.at(i)])) {
-				return i;
-			}
-		}
-		return -1;
-	}
-
-	private static boolean process(final ByteProcessor processor, final byte value) {
+		int off = this.offset;
 		try {
-			return processor.process(value);
-		} catch (RuntimeException var3) {
-			throw var3;
-		} catch (Exception var4) {
-			throw new RuntimeException(var4);
+			for (int i = index + length - 1; i >= index; i--) {
+				if (!processor.process(a[off + i])) {
+					return i;
+				}
+			}
+			return -1;
+		} catch (RuntimeException e) {
+			throw e;
+		} catch (Exception e) {
+			throw new RuntimeException(e);
 		}
 	}
 
@@ -1260,12 +1462,19 @@ public class ByteBuf implements io.netty.util.ReferenceCounted, Comparable<ByteB
 		if (this == other) {
 			return true;
 		}
-		if (!(other instanceof ByteBuf that) || this.readableBytes() != that.readableBytes()) {
+		if (!(other instanceof ByteBuf that)) {
 			return false;
 		}
 		int length = this.readableBytes();
+		if (length != that.readableBytes()) {
+			return false;
+		}
+		byte[] a = this.mem();
+		byte[] b = that.mem();
+		int aOff = this.offset + this.readerIndex;
+		int bOff = that.offset + that.readerIndex;
 		for (int i = 0; i < length; i++) {
-			if (this.getByte(this.readerIndex + i) != that.getByte(that.readerIndex() + i)) {
+			if (a[aOff + i] != b[bOff + i]) {
 				return false;
 			}
 		}
@@ -1278,13 +1487,15 @@ public class ByteBuf implements io.netty.util.ReferenceCounted, Comparable<ByteB
 		int intCount = length >>> 2;
 		int byteCount = length & 3;
 		int hash = 1;
-		int index = this.readerIndex;
+		byte[] a = this.mem();
+		int idx = this.offset + this.readerIndex;
 		for (int i = intCount; i > 0; i--) {
-			hash = 31 * hash + this.getInt(index);
-			index += 4;
+			int v = (a[idx] & 255) << 24 | (a[idx + 1] & 255) << 16 | (a[idx + 2] & 255) << 8 | a[idx + 3] & 255;
+			hash = 31 * hash + v;
+			idx += 4;
 		}
 		for (int i = byteCount; i > 0; i--) {
-			hash = 31 * hash + this.getByte(index++);
+			hash = 31 * hash + a[idx++];
 		}
 		return hash == 0 ? 1 : hash;
 	}
@@ -1294,8 +1505,12 @@ public class ByteBuf implements io.netty.util.ReferenceCounted, Comparable<ByteB
 		int aLen = this.readableBytes();
 		int bLen = that.readableBytes();
 		int minLen = Math.min(aLen, bLen);
+		byte[] a = this.mem();
+		byte[] b = that.mem();
+		int aOff = this.offset + this.readerIndex;
+		int bOff = that.offset + that.readerIndex;
 		for (int i = 0; i < minLen; i++) {
-			int diff = (this.getByte(this.readerIndex + i) & 255) - (that.getByte(that.readerIndex() + i) & 255);
+			int diff = (a[aOff + i] & 255) - (b[bOff + i] & 255);
 			if (diff != 0) {
 				return diff;
 			}

@@ -16,7 +16,7 @@ public final class WebPacks {
 	}
 
 	public static void install() {
-		installFileInput(WebPacks::accept);
+		installFileInput(WebPacks::accept, net.minecraft.client.web.mods.WebMods::beginBatch, net.minecraft.client.web.mods.WebMods::endBatch);
 		net.minecraft.client.gui.screens.packs.PackSelectionScreen.openPackFolderOverride = WebPacks::choosePack;
 		net.minecraft.client.gui.screens.packs.PackSelectionScreen.openPackFolderTitleOverride =
 			net.minecraft.network.chat.Component.literal("Add Pack...");
@@ -73,6 +73,7 @@ public final class WebPacks {
 			}
 			toast("Installed resource pack", name);
 		}
+		net.minecraft.client.web.mods.ModrinthClient.bumpInstallRevision();
 		return null;
 	}
 
@@ -86,6 +87,7 @@ public final class WebPacks {
 		String problem = whyNotAPack(bytes);
 		if (SHADER_PACK.equals(problem)) {
 			if (net.minecraft.client.web.shaderpack.ShaderPacks.accept(filename, bytes) == null) {
+				net.minecraft.client.web.mods.ModrinthClient.bumpInstallRevision();
 				toast("Added shader pack " + filename, "Turn it on in Options > Video Settings > Shader Packs.");
 			}
 			return;
@@ -106,6 +108,7 @@ public final class WebPacks {
 			return;
 		}
 		System.out.println("[26.3-web] added pack " + name + " to " + dir + " (" + bytes.length + " bytes)");
+		net.minecraft.client.web.mods.ModrinthClient.bumpInstallRevision();
 
 		if (screen != null) {
 			screen.reload();
@@ -239,7 +242,12 @@ public final class WebPacks {
 		void pack(String filename, Int8Array data);
 	}
 
-	@JSBody(params = {"onPack"}, script = ""
+	@JSFunctor
+	private interface BatchHook extends JSObject {
+		void run();
+	}
+
+	@JSBody(params = {"onPack", "onBatchStart", "onBatchEnd"}, script = ""
 		+ "if (document.getElementById('minecraft-pack-file')) { return; }"
 		+ "var input = document.createElement('input');"
 		+ "input.type = 'file'; input.accept = '.zip,application/zip';"
@@ -257,13 +265,34 @@ public final class WebPacks {
 		+ "document.addEventListener('drop', function(e) {"
 		+ "  e.preventDefault();"
 		+ "  var files = e.dataTransfer && e.dataTransfer.files;"
-		+ "  if (files) { Array.prototype.forEach.call(files, function(f) {"
+		+ "  if (!files || !files.length) { return; }"
+		+ "  if (files.length === 1) {"
+		+ "    var single = files[0];"
+		+ "    var sfr = new FileReader();"
+		+ "    sfr.onload = function() { onPack(single.name, new Int8Array(sfr.result)); };"
+		+ "    sfr.readAsArrayBuffer(single);"
+		+ "    return;"
+		+ "  }"
+		+ "  var loaded = new Array(files.length);"
+		+ "  var remaining = files.length;"
+		+ "  var finish = function() {"
+		+ "    if (--remaining > 0) { return; }"
+		+ "    onBatchStart();"
+		+ "    try {"
+		+ "      for (var j = 0; j < loaded.length; j++) {"
+		+ "        if (loaded[j]) { onPack(loaded[j].name, loaded[j].data); }"
+		+ "      }"
+		+ "    } finally { onBatchEnd(); }"
+		+ "  };"
+		+ "  function readOne(idx, f) {"
 		+ "    var fr = new FileReader();"
-		+ "    fr.onload = function() { onPack(f.name, new Int8Array(fr.result)); };"
+		+ "    fr.onload = function() { loaded[idx] = { name: f.name, data: new Int8Array(fr.result) }; finish(); };"
+		+ "    fr.onerror = finish;"
 		+ "    fr.readAsArrayBuffer(f);"
-		+ "  }); }"
+		+ "  }"
+		+ "  for (var i = 0; i < files.length; i++) { readOne(i, files[i]); }"
 		+ "});")
-	private static native void installFileInput(PackHandler onPack);
+	private static native void installFileInput(PackHandler onPack, BatchHook onBatchStart, BatchHook onBatchEnd);
 
 	@JSBody(params = {}, script = ""
 		+ "var input = document.getElementById('minecraft-pack-file');"

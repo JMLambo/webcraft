@@ -151,20 +151,19 @@ public class WebGpuBackend implements GpuBackend {
 	private static boolean reloading;
 
 	public static boolean deviceLost() {
-		return WebGpuNatives.state().startsWith("lost");
+		return WebGpuNatives.healthFlags() < 0;
 	}
 
 	public static boolean startupHealthy(int frames) {
-		String state = WebGpuNatives.state();
-		if (state.startsWith("lost")) {
-			reloadWithWebGl("device " + state);
+		int flags = WebGpuNatives.healthFlags();
+		if (flags < 0) {
+			reloadWithWebGl("device " + WebGpuNatives.state());
 			return false;
 		}
-		int errors = WebGpuNatives.errorCount();
-		if (errors > reportedErrors) {
-			reportedErrors = errors;
+		if (flags > reportedErrors) {
+			reportedErrors = flags;
 			if (frames < STARTUP_FRAMES) {
-				reloadWithWebGl(errors + " WebGPU error(s), last: " + WebGpuNatives.lastError());
+				reloadWithWebGl(flags + " WebGPU error(s), last: " + WebGpuNatives.lastError());
 				return false;
 			}
 		}

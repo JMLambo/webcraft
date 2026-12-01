@@ -33,13 +33,17 @@ public abstract class MessageToByteEncoder<I> extends ChannelOutboundHandlerAdap
 		ByteBuf out = ctx.alloc().buffer();
 		try {
 			this.encode(ctx, (I)msg, out);
-		} catch (RuntimeException var6) {
+		} catch (ClassCastException var6) {
 			if (out.readableBytes() != 0) {
+				out.release();
 				throw var6;
 			}
 			out.release();
 			ctx.write(msg, promise);
 			return;
+		} catch (Throwable t) {
+			out.release();
+			throw t;
 		}
 		ctx.write(out, promise);
 	}

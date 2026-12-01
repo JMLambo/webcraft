@@ -97,7 +97,9 @@ public class DefaultChannelPromise implements ChannelPromise {
 
 	private void complete(final Throwable cause) {
 		if (this.voidPromise) {
-			this.cause = cause;
+			if (cause != null && this.channel != null) {
+				this.channel.pipeline().fireExceptionCaught(cause);
+			}
 			return;
 		}
 		if (this.done) {

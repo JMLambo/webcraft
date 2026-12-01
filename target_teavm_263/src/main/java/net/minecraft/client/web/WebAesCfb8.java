@@ -90,7 +90,7 @@ public final class WebAesCfb8 {
 		int s2 = this.r2 ^ rk[2];
 		int s3 = this.r3 ^ rk[3];
 
-		for (int round = 1; round < 10; round++) {
+		for (int round = 1; round < 9; round++) {
 			int k = round << 2;
 			int t0 = T0[s0 >>> 24] ^ T1[s1 >>> 16 & 0xff] ^ T2[s2 >>> 8 & 0xff] ^ T3[s3 & 0xff] ^ rk[k];
 			int t1 = T0[s1 >>> 24] ^ T1[s2 >>> 16 & 0xff] ^ T2[s3 >>> 8 & 0xff] ^ T3[s0 & 0xff] ^ rk[k + 1];
@@ -102,7 +102,9 @@ public final class WebAesCfb8 {
 			s3 = t3;
 		}
 
-		return (SBOX[s0 >>> 24] ^ rk[40] >>> 24) & 0xff;
+		// Round 9 only needs s0 because CFB-8 outputs the top byte of round 10's first word.
+		int r9s0 = T0[s0 >>> 24] ^ T1[s1 >>> 16 & 0xff] ^ T2[s2 >>> 8 & 0xff] ^ T3[s3 & 0xff] ^ rk[36];
+		return (SBOX[r9s0 >>> 24] ^ rk[40] >>> 24) & 0xff;
 	}
 
 	private void advance(final int in) {
@@ -113,17 +115,25 @@ public final class WebAesCfb8 {
 	}
 
 	public void encrypt(final byte[] buf, final int offset, final int length) {
-		for (int i = offset; i < offset + length; i++) {
-			int c = (buf[i] ^ keyStreamByte()) & 0xff;
-			buf[i] = (byte)c;
+		this.encrypt(buf, offset, buf, offset, length);
+	}
+
+	public void encrypt(final byte[] src, final int srcOff, final byte[] dst, final int dstOff, final int length) {
+		for (int i = 0; i < length; i++) {
+			int c = (src[srcOff + i] ^ keyStreamByte()) & 0xff;
+			dst[dstOff + i] = (byte)c;
 			advance(c);
 		}
 	}
 
 	public void decrypt(final byte[] buf, final int offset, final int length) {
-		for (int i = offset; i < offset + length; i++) {
-			int c = buf[i] & 0xff;
-			buf[i] = (byte)(c ^ keyStreamByte());
+		this.decrypt(buf, offset, buf, offset, length);
+	}
+
+	public void decrypt(final byte[] src, final int srcOff, final byte[] dst, final int dstOff, final int length) {
+		for (int i = 0; i < length; i++) {
+			int c = src[srcOff + i] & 0xff;
+			dst[dstOff + i] = (byte)(c ^ keyStreamByte());
 			advance(c);
 		}
 	}

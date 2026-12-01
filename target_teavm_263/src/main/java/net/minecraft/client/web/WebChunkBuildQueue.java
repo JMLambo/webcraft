@@ -48,12 +48,15 @@ public final class WebChunkBuildQueue implements Executor {
 
 	public static void drainForFrame(final long budgetNanos, final boolean throughput) {
 		ArrayDeque<Runnable> queue = INSTANCE.queue;
-		if (queue.isEmpty()) {
+		if (queue.isEmpty() || (fixedBudgetMs <= 0.0 && budgetNanos <= 0L)) {
 			return;
 		}
 		int depth = queue.size();
 		if (depth > churnMaxQueueDepth) {
 			churnMaxQueueDepth = depth;
+		}
+		if (net.minecraft.client.renderer.chunk.Web263MeshOffload.saturated()) {
+			return;
 		}
 		long start = System.nanoTime();
 		long deadline = start + (fixedBudgetMs > 0.0 ? (long)(fixedBudgetMs * 1_000_000.0) : budgetNanos);
@@ -62,7 +65,7 @@ public final class WebChunkBuildQueue implements Executor {
 		}
 		int ran = 0;
 		Runnable task;
-		while ((task = queue.poll()) != null) {
+		while (!net.minecraft.client.renderer.chunk.Web263MeshOffload.saturated() && (task = queue.poll()) != null) {
 			try {
 				task.run();
 			} catch (Throwable e) {
@@ -74,9 +77,15 @@ public final class WebChunkBuildQueue implements Executor {
 				break;
 			}
 		}
-		churnMicros += (int)((System.nanoTime() - start) / 1000L);
-		churnTasks += ran;
-		churnFrames++;
+		if (ran > 0) {
+			churnMicros += (int)((System.nanoTime() - start) / 1000L);
+			churnTasks += ran;
+			churnFrames++;
+		}
+	}
+
+	public static void clear() {
+		INSTANCE.queue.clear();
 	}
 
 	public static void drainPostFrameForWorker(final long maxNanos) {

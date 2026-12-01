@@ -1,0 +1,419 @@
+[
+  {
+    "start": 165,
+    "delete": 0,
+    "insert": "import java.util.Arrays;\n"
+  },
+  {
+    "start": 2169,
+    "delete": 5,
+    "insert": "inVal"
+  },
+  {
+    "start": 2175,
+    "delete": 50,
+    "insert": ")"
+  },
+  {
+    "start": 2226,
+    "delete": 2,
+    "insert": "{\n         if"
+  },
+  {
+    "start": 2229,
+    "delete": 0,
+    "insert": "("
+  },
+  {
+    "start": 2283,
+    "delete": 5,
+    "insert": "outVal"
+  },
+  {
+    "start": 2292,
+    "delete": 66,
+    "insert": "\n            "
+  },
+  {
+    "start": 2447,
+    "delete": 4,
+    "insert": "inVal"
+  },
+  {
+    "start": 2453,
+    "delete": 4,
+    "insert": "outVal"
+  },
+  {
+    "start": 2459,
+    "delete": 25,
+    "insert": [
+      "\n         }\n   ",
+      {
+        "copy": 2494,
+        "length": 37
+      },
+      "ConstInSampler",
+      {
+        "copy": 2401,
+        "length": 46
+      },
+      "inVal",
+      {
+        "copy": 2634,
+        "length": 45
+      },
+      ");\n      }\n      if (",
+      {
+        "copy": 2229,
+        "length": 54
+      },
+      "outVal)) {\n   ",
+      {
+        "copy": 2494,
+        "length": 37
+      },
+      "ConstOutSampler(",
+      {
+        "copy": 2549,
+        "length": 87
+      },
+      "outVal);"
+    ]
+  },
+  {
+    "start": 4144,
+    "delete": 0,
+    "insert": "         float[] out = SamplerContext.web263RawValues(outputBuffer);\n         float minInc = this.minInclusive;\n         float maxExc = this.maxExclusive;\n         float inVal = this.whenInRange;\n         float outVal = this.whenOutOfRange;"
+  },
+  {
+    "start": 4168,
+    "delete": 1,
+    "insert": ","
+  },
+  {
+    "start": 4170,
+    "delete": 1,
+    "insert": "n"
+  },
+  {
+    "start": 4172,
+    "delete": 1,
+    "insert": "="
+  },
+  {
+    "start": 4196,
+    "delete": 0,
+    "insert": " < n; i"
+  },
+  {
+    "start": 4214,
+    "delete": 17,
+    "insert": "float v = out["
+  },
+  {
+    "start": 4232,
+    "delete": 1,
+    "insert": "];\n            out[i]"
+  },
+  {
+    "start": 4234,
+    "delete": 33,
+    "insert": "= v >= minInc && v < maxExc ? inVal : outVal"
+  },
+  {
+    "start": 4508,
+    "delete": 0,
+    "insert": [
+      {
+        "copy": 4508,
+        "length": 32
+      },
+      "ConstInSampler",
+      {
+        "copy": 3635,
+        "length": 68
+      },
+      {
+        "copy": 4624,
+        "length": 234
+      },
+      "input",
+      {
+        "copy": 4869,
+        "length": 45
+      },
+      "\n         int size = outputBuffer.size();\n         if (size == 0) {\n            return;\n         }\n\n         int sizeY = volume.sizeY();\n         int cols = volume.sizeX() * volume.sizeZ();\n         float[] out = SamplerContext.web263RawValues(outputBuffer);\n         float minInc = this.minInclusive;\n         float maxExc = this.maxExclusive;\n         float inVal = this.whenInRange;\n         boolean anyIn = false;\n         int outMinY = sizeY;\n         int outMaxY = -1;\n         for (int c = 0, base = 0; c < cols; c++, base += sizeY) {\n            for (int y = 0; y < sizeY; y++) {\n               float v = out[base + y];\n               if (v >= minInc && v < maxExc) {\n                  anyIn = true;\n               } else {\n                  if (y < outMinY) {\n                     outMinY = y;\n                  }\n                  if (y > outMaxY) {\n                     outMaxY = y;\n                  }",
+      {
+        "copy": 5539,
+        "length": 41
+      },
+      "   if (anyIn && outMinY == 0 && outMaxY == sizeY - 1) {\n               break;",
+      {
+        "copy": 5556,
+        "length": 32
+      },
+      "   if (outMaxY < outMinY) {\n            outputBuffer.fill(inVal);\n            return;\n         }\n         if (!anyIn) {\n",
+      {
+        "copy": 5161,
+        "length": 54
+      },
+      "outputBuffer, volume);\n            return;\n         }\n         if (outMinY == 0 && outMaxY == sizeY - 1) {",
+      {
+        "copy": 5064,
+        "length": 38
+      },
+      "outBuf",
+      {
+        "copy": 5122,
+        "length": 93
+      },
+      "outBuf, volume);\n               float[] outArr = SamplerContext.web263RawValues(outBuf);",
+      {
+        "copy": 5246,
+        "length": 36
+      },
+      "size",
+      {
+        "copy": 5301,
+        "length": 33
+      },
+      "v = out[i];\n                  out[i] = v >= minInc && v < maxExc ? inVal : outArr[i];",
+      {
+        "copy": 5539,
+        "length": 41
+      },
+      "   return;\n         }\n         int subSizeY = outMaxY - outMinY + 1;\n         DensityVolume subVol = SamplerContext.web263SliceY(volume, outMinY, subSizeY);",
+      {
+        "copy": 4915,
+        "length": 35
+      },
+      "outBuf = context.acquireBuffer(subVol)) {\n",
+      {
+        "copy": 5161,
+        "length": 54
+      },
+      "outBuf, subVol);\n            float[] outArr = SamplerContext.web263RawValues(outBuf);\n            for (int c = 0, base = 0, oBase = 0; c < cols; c++, base += sizeY, oBase += subSizeY) {\n               if (outMinY > 0) {\n                  Arrays.fill(out, base, base + outMinY, inVal);\n               }\n               for (int y = 0; y < subSizeY; y++) {\n                  int oi = base + outMinY + y;\n                  float v = out[oi];\n                  out[oi] = v >= minInc && v < maxExc ? inVal : outArr[oBase + y];\n               }\n               if (outMaxY + 1 < sizeY) {\n                  Arrays.fill(out, base + outMaxY + 1, base + sizeY, inVal);",
+      {
+        "copy": 5539,
+        "length": 382
+      },
+      {
+        "copy": 5966,
+        "length": 94
+      },
+      "\n   private record ConstOu",
+      {
+        "copy": 3627,
+        "length": 71
+      },
+      "DensitySampler",
+      {
+        "copy": 3703,
+        "length": 35
+      },
+      {
+        "copy": 4668,
+        "length": 190
+      },
+      {
+        "copy": 4093,
+        "length": 51
+      },
+      "         int size = outputBuffer.size();\n         if (size == 0) {\n            return;\n         }\n\n         int sizeY = volume.sizeY();\n         int cols = volume.sizeX() * volume.sizeZ();\n         float[] out = SamplerContext.web263RawValues(outputBuffer);\n         float minInc = this.minInclusive;\n         float maxExc = this.maxExclusive;\n         float outVal = this.whenOutOfRange;\n         boolean anyOut = false;\n         int inMinY = sizeY;\n         int inMaxY = -1;\n         for (int c = 0, base = 0; c < cols; c++, base += sizeY) {\n            for (int y = 0; y < sizeY; y++) {\n               float v = out[base + y];\n               if (v >= minInc && v < maxExc) {\n                  if (y < inMinY) {\n                     inMinY = y;\n                  }\n                  if (y > inMaxY) {\n                     inMaxY = y;\n                  }\n               } else {\n                  anyOut = true;",
+      {
+        "copy": 5539,
+        "length": 41
+      },
+      "   if (anyOut && inMinY == 0 && inMaxY == sizeY - 1) {\n               break;",
+      {
+        "copy": 5556,
+        "length": 32
+      },
+      "   if (inMaxY < inMinY) {\n            outputBuffer.fill(outVal);\n            return;\n         }\n         if (!anyOut) {\n   ",
+      {
+        "copy": 4844,
+        "length": 71
+      },
+      "            return;\n         }\n         if (inMinY == 0 && inMaxY == sizeY - 1) {",
+      {
+        "copy": 5064,
+        "length": 38
+      },
+      "inBuf",
+      {
+        "copy": 5122,
+        "length": 60
+      },
+      "InRange.sampleVolume(context, inBuf, volume);\n               float[] inArr = SamplerContext.web263RawValues(inBuf);",
+      {
+        "copy": 5246,
+        "length": 36
+      },
+      "size",
+      {
+        "copy": 5301,
+        "length": 33
+      },
+      "v = out[i];\n                  out[i] = v >= minInc && v < maxExc ? inArr[i] : outVal;",
+      {
+        "copy": 5539,
+        "length": 41
+      },
+      "   return;\n         }\n         int subSizeY = inMaxY - inMinY + 1;\n         DensityVolume subVol = SamplerContext.web263SliceY(volume, inMinY, subSizeY);",
+      {
+        "copy": 4915,
+        "length": 35
+      },
+      "inBuf = context.acquireBuffer(subVol)) {\n   ",
+      {
+        "copy": 4844,
+        "length": 48
+      },
+      "inBuf, subVol);\n            float[] inArr = SamplerContext.web263RawValues(inBuf);\n            for (int c = 0, base = 0, iBase = 0; c < cols; c++, base += sizeY, iBase += subSizeY) {\n               if (inMinY > 0) {\n                  Arrays.fill(out, base, base + inMinY, outVal);\n               }\n               for (int y = 0; y < subSizeY; y++) {\n                  int oi = base + inMinY + y;\n                  float v = out[oi];\n                  out[oi] = v >= minInc && v < maxExc ? inArr[iBase + y] : outVal;\n               }\n               if (inMaxY + 1 < sizeY) {\n                  Arrays.fill(out, base + inMaxY + 1, base + sizeY, outVal);",
+      {
+        "copy": 5539,
+        "length": 461
+      },
+      ";\n"
+    ]
+  },
+  {
+    "start": 4853,
+    "delete": 0,
+    "insert": [
+      {
+        "copy": 4088,
+        "length": 55
+      },
+      "\n         int size = outputBuffer.size();\n         if (size == 0) {\n            return;\n         }\n\n         int sizeY = volume.sizeY();\n         int cols = volume.sizeX() * volume.sizeZ();\n         float[] out = SamplerContext.web263RawValues(outputBuffer);\n         float minInc = this.minInclusive;\n         float maxExc = this.maxExclusive;\n         int inMinY = sizeY;\n         int inMaxY = -1;\n         int outMinY = sizeY;\n         int outMaxY = -1;\n         for (int c = 0, base = 0; c < cols; c++, base += sizeY) {\n            for (int y = 0; y < sizeY; y++) {\n               float v = out[base + y];\n               if (v >= minInc && v < maxExc) {\n                  if (y < inMinY) {\n                     inMinY = y;\n                  }\n                  if (y > inMaxY) {\n                     inMaxY = y;\n                  }\n               } else {\n                  if (y < outMinY) {\n                     outMinY = y;\n                  }\n                  if (y > outMaxY) {\n                     outMaxY = y;\n                  }",
+      {
+        "copy": 5539,
+        "length": 41
+      },
+      "   if (inMinY == 0 && inMaxY == sizeY - 1 && outMinY == 0 && outMaxY == sizeY - 1) {\n               break;\n            }\n         }\n\n         if (outMaxY < outMinY) {\n            "
+    ]
+  },
+  {
+    "start": 4914,
+    "delete": 0,
+    "insert": [
+      "\n            return;\n         }\n         if (inMaxY < inMinY) {\n            this.whenOutOfRange",
+      {
+        "copy": 4098,
+        "length": 45
+      },
+      "\n            return;\n         }"
+    ]
+  },
+  {
+    "start": 4925,
+    "delete": 0,
+    "insert": "int inSubSizeY = inMaxY - inMinY + 1;\n         int outSubSizeY = outMaxY - outMinY + 1;\n         DensityVolume inVol = inSubSizeY == sizeY ? volume : SamplerContext.web263SliceY(volume, inMinY, inSubSizeY);\n         DensityVolume outVol = outSubSizeY == sizeY ? volume : SamplerContext.web263SliceY(volume, outMinY, outSubSizeY);\n\n         "
+  },
+  {
+    "start": 4950,
+    "delete": 11,
+    "insert": "inRangeBuffer"
+  },
+  {
+    "start": 4986,
+    "delete": 6,
+    "insert": "inVol"
+  },
+  {
+    "start": 5014,
+    "delete": 5,
+    "insert": "whenInRange"
+  },
+  {
+    "start": 5042,
+    "delete": 11,
+    "insert": "inRangeBuffer"
+  },
+  {
+    "start": 5055,
+    "delete": 6,
+    "insert": "inVol"
+  },
+  {
+    "start": 5147,
+    "delete": 6,
+    "insert": "outVol"
+  },
+  {
+    "start": 5237,
+    "delete": 6,
+    "insert": "outVol"
+  },
+  {
+    "start": 5246,
+    "delete": 1,
+    "insert": "               float[] inArr = SamplerContext.web263RawValues(inRangeBuffer);\n               float[] outArr = SamplerContext.web263RawValues(whenOutOfRangeBuffer);\n               if (inSubSizeY == sizeY && outSubSizeY == sizeY) {\n   "
+  },
+  {
+    "start": 5282,
+    "delete": 13,
+    "insert": ""
+  },
+  {
+    "start": 5299,
+    "delete": 2,
+    "insert": ""
+  },
+  {
+    "start": 5328,
+    "delete": 0,
+    "insert": "   "
+  },
+  {
+    "start": 5334,
+    "delete": 5,
+    "insert": "v"
+  },
+  {
+    "start": 5342,
+    "delete": 16,
+    "insert": "out["
+  },
+  {
+    "start": 5359,
+    "delete": 1,
+    "insert": "]"
+  },
+  {
+    "start": 5380,
+    "delete": 107,
+    "insert": "   out["
+  },
+  {
+    "start": 5488,
+    "delete": 1,
+    "insert": "] = v >= minInc && v < maxExc ? inArr[i] :"
+  },
+  {
+    "start": 5490,
+    "delete": 24,
+    "insert": "outArr[i];\n                  }\n               } else {\n                  for "
+  },
+  {
+    "start": 5516,
+    "delete": 0,
+    "insert": "nt c = 0, base = 0, iBase = 0, oBase = 0; c < cols; c++, base += sizeY, iBase += inSubSizeY, oBase += outSubSizeY"
+  },
+  {
+    "start": 5517,
+    "delete": 0,
+    "insert": " {\n                     for (int y = 0; y < sizeY; y++"
+  },
+  {
+    "start": 5518,
+    "delete": 0,
+    "insert": " {\n                        int oi = base + y"
+  },
+  {
+    "start": 5519,
+    "delete": 20,
+    "insert": "\n                        float v = out[oi];\n                        out[oi] = v >= minInc && v < maxExc ? inArr[iBase + y - inMinY] : outArr[oBase + y - outMinY];\n                     }\n                  }"
+  }
+]

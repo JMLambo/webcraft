@@ -61,6 +61,7 @@ public class TBufferedReader extends TReader {
         requireOpened();
         innerReader.close();
         innerReader = null;
+        buffer = null;
     }
 
     @Override
@@ -97,34 +98,57 @@ public class TBufferedReader extends TReader {
         if (eof && index >= count) {
             return null;
         }
-        TStringBuilder line = new TStringBuilder();
+        TStringBuilder line = null;
         while (true) {
             if (index >= count) {
-                if (!fillBuffer(0, count - index)) {
-                    if (line.isEmpty()) {
+                if (!fillBuffer(0, 1)) {
+                    if (line == null || line.isEmpty()) {
                         return null;
                     }
+                    return line.toString();
+                }
+            }
+            int start = index;
+            int i = start;
+            int limit = count;
+            char[] buf = buffer;
+            char found = 0;
+            while (i < limit) {
+                char c = buf[i];
+                if (c == '\n' || c == '\r') {
+                    found = c;
                     break;
                 }
+                i++;
             }
-            char ch = buffer[index++];
-            if (ch == '\n') {
-                break;
-            } else if (ch == '\r') {
-                if (index >= count) {
-                    if (!fillBuffer(0, count - index)) {
-                        break;
+            if (found != 0) {
+                index = i + 1;
+                String result;
+                if (line == null) {
+                    result = i == start ? "" : new String(buf, start, i - start);
+                } else {
+                    if (i > start) {
+                        line.append(buf, start, i - start);
+                    }
+                    result = line.toString();
+                }
+                if (found == '\r') {
+                    if (index >= count) {
+                        if (fillBuffer(0, 1) && buffer[index] == '\n') {
+                            ++index;
+                        }
+                    } else if (buffer[index] == '\n') {
+                        ++index;
                     }
                 }
-                if (buffer[index] == '\n') {
-                    ++index;
-                }
-                break;
-            } else {
-                line.append(ch);
+                return result;
             }
+            if (line == null) {
+                line = new TStringBuilder(Math.max(32, limit - start + 16));
+            }
+            line.append(buf, start, limit - start);
+            index = limit;
         }
-        return line.toString();
     }
 
     public TStream<String> lines() {

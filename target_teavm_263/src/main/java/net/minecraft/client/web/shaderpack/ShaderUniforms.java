@@ -953,9 +953,21 @@ public final class ShaderUniforms {
 		return 0.0F;
 	}
 
-	private static boolean isZZeroToOne() {
+	private int cachedZZeroToOne; // 0 = unknown, 1 = false, 2 = true
+	private AbstractTexture cachedBlockAtlas;
+
+	private boolean isZZeroToOne() {
+		int c = this.cachedZZeroToOne;
+		if (c != 0) {
+			return c == 2;
+		}
 		GpuDevice device = RenderSystem.tryGetDevice();
-		return device != null && device.getDeviceInfo().isZZeroToOne();
+		if (device == null) {
+			return false;
+		}
+		boolean z01 = device.getDeviceInfo().isZZeroToOne();
+		this.cachedZZeroToOne = z01 ? 2 : 1;
+		return z01;
 	}
 
 	/** Computes every value for this frame. {@code projection} is vanilla's (bobbing included). */
@@ -977,7 +989,7 @@ public final class ShaderUniforms {
 		// Split view bobbing out of projection into modelView (zero allocations).
 		// WebGPU reversed-Z uses [0, 1] (near = +1, far = 0); left-multiplying by Z_REV01_TO_GL
 		// maps z_gl = -2 * z_rev01 + w so packs see exact OpenGL [-1, +1] (near = -1, far = +1).
-		if (isZZeroToOne()) {
+		if (this.isZZeroToOne()) {
 			this.scratchBobbed.set(Z_REV01_TO_GL).mul(projection);
 		} else {
 			this.scratchBobbed.scaling(1.0F, 1.0F, -1.0F).mul(projection);
@@ -1216,11 +1228,18 @@ public final class ShaderUniforms {
 				write1(this.s_maxPlayerHealth, player.getMaxHealth());
 				write1(this.s_currentPlayerHunger, player.getFoodData().getFoodLevel() / 20.0F);
 				write1(this.s_currentPlayerAir, player.getAirSupply() / (float) Math.max(1, player.getMaxAirSupply()));
-				net.minecraft.world.phys.Vec3 eye = player.getEyePosition(partial);
-				net.minecraft.world.phys.Vec3 look = player.getViewVector(partial);
-				write3(this.s_eyePosition, (float) eye.x, (float) eye.y, (float) eye.z);
-				write3(this.s_relativeEyePosition, (float) (camX - eye.x), (float) (camY - eye.y), (float) (camZ - eye.z));
-				write3(this.s_playerLookVector, (float) look.x, (float) look.y, (float) look.z);
+				double ex = player.xo + (player.getX() - player.xo) * partial;
+				double ey = player.yo + (player.getY() - player.yo) * partial + player.getEyeHeight();
+				double ez = player.zo + (player.getZ() - player.zo) * partial;
+				float pitchRad = player.getViewXRot(partial) * ((float) Math.PI / 180.0F);
+				float yawRad = -player.getViewYRot(partial) * ((float) Math.PI / 180.0F);
+				float cosPitch = (float) Math.cos(pitchRad);
+				float lx = (float) Math.sin(yawRad) * cosPitch;
+				float ly = -(float) Math.sin(pitchRad);
+				float lz = (float) Math.cos(yawRad) * cosPitch;
+				write3(this.s_eyePosition, (float) ex, (float) ey, (float) ez);
+				write3(this.s_relativeEyePosition, (float) (camX - ex), (float) (camY - ey), (float) (camZ - ez));
+				write3(this.s_playerLookVector, lx, ly, lz);
 				write1(this.s_isElytraFlying, player.isFallFlying() ? 1.0F : 0.0F);
 			}
 			write1(this.s_nightVision, nightVision);
@@ -1280,7 +1299,11 @@ public final class ShaderUniforms {
 			float atlasW = 1024.0F;
 			float atlasH = 1024.0F;
 			try {
-				AbstractTexture atlasTex = mc.getTextureManager().getTexture(TextureAtlas.LOCATION_BLOCKS);
+				AbstractTexture atlasTex = this.cachedBlockAtlas;
+				if (atlasTex == null) {
+					atlasTex = mc.getTextureManager().getTexture(TextureAtlas.LOCATION_BLOCKS);
+					this.cachedBlockAtlas = atlasTex;
+				}
 				if (atlasTex != null) {
 					GpuTextureView view = atlasTex.getTextureView();
 					int aw = view.getWidth(0);
@@ -1291,7 +1314,7 @@ public final class ShaderUniforms {
 					}
 				}
 			} catch (RuntimeException ignored) {
-				// atlas not initialized yet; keep 1024x1024 fallback
+				this.cachedBlockAtlas = null;
 			}
 			write2(this.s_atlasSize, atlasW, atlasH);
 		}
@@ -1569,6 +1592,14 @@ public final class ShaderUniforms {
 
 	private static float at(final float[] v, final int i) {
 		return i < v.length ? v[i] : v[v.length - 1];
+	}
+
+	public void setKeepSky(final float v) {
+		write1(this.s_iris_KeepSky, v);
+	}
+
+	public void setDirectScene(final float v) {
+		write1(this.s_iris_DirectScene, v);
 	}
 
 	public void set(final String name, final float v0) {

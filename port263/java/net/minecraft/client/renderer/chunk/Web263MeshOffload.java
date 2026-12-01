@@ -79,6 +79,13 @@ public final class Web263MeshOffload {
       void take(long address);
 
       void note(int kind, int a, int b);
+
+      default void onDispose() {
+      }
+
+      default int resyncEpoch() {
+         return 0;
+      }
    }
 
    public interface Job {
@@ -180,6 +187,7 @@ public final class Web263MeshOffload {
 
    private static SectionCompiler epochCompiler;
    private static int epoch;
+   private static int lastResyncEpoch;
    private static boolean broken;
    private static byte[] known = new byte[0];
    private static int[] stateNeed = new int[0];
@@ -189,6 +197,14 @@ public final class Web263MeshOffload {
    private static byte[] stateUnculled = new byte[0];
    private static final short[] idMirror = new short[(16 + 2 * 2) * (16 + 2 * 2) * (16 + 2 * 2)];
    private static final int[] extraCells = new int[4096];
+   private static final BlockState[] centerFlatScratch = new BlockState[4096];
+   private static final int[] centerIdxScratch = new int[4096];
+   private static final BlockState[] centerPaletteScratch = new BlockState[256];
+   private static final short[] centerPalIds = new short[256];
+   private static final byte[] centerPalBits = new byte[256];
+   private static final BlockState[] neighborPaletteScratch = new BlockState[256];
+   private static final int[] neighborPalIds = new int[256];
+   private static final int[] neighborRowIdxScratch = new int[16];
    private static BlockTintSource[][] stateTints = new BlockTintSource[0][];
    private static BlockTintSource[] stateFluidTint = new BlockTintSource[0];
    private static byte[] stateTint2dMask = new byte[0];
@@ -271,6 +287,75 @@ public final class Web263MeshOffload {
       Bridge b = bridge;
       if (b != null) {
          b.note(NOTE_PARKED, parked.size(), 0);
+      }
+   }
+
+   public static void onDispose() {
+      epoch++;
+      epochCompiler = null;
+      pending.clear();
+      parked.clear();
+      current = null;
+      java.util.Arrays.fill(centerFlatScratch, null);
+      java.util.Arrays.fill(centerPaletteScratch, null);
+      java.util.Arrays.fill(neighborPaletteScratch, null);
+      known = new byte[0];
+      stateNeed = new int[0];
+      stateBits = new byte[0];
+      stateExtra = new byte[0];
+      stateOccludes = new byte[0];
+      stateUnculled = new byte[0];
+      stateTints = new BlockTintSource[0][];
+      stateFluidTint = new BlockTintSource[0];
+      stateTint2dMask = new byte[0];
+      stateUniformTintGen = new int[0];
+      stateUniformTint0 = new int[0];
+      stateUniformFluidTint = new int[0];
+      partIds.clear();
+      modelIds.clear();
+      modelTraits.clear();
+      partTraits.clear();
+      shapeIds.clear();
+      shapeIdsByMask.clear();
+      spriteIds.clear();
+      sprites.clear();
+      fluidModelIds.clear();
+      fluidGroups.clear();
+      java.util.Arrays.fill(stencilChunks, null);
+      java.util.Arrays.fill(stencilColBiome, null);
+      java.util.Arrays.fill(col2dBiome, null);
+      java.util.Arrays.fill(tint2dSlotSource, null);
+      for (int s = 0; s < TINT2D_SLOTS; s++) {
+         java.util.Arrays.fill(tint2dSlotBiomeKey[s], null);
+         tint2dSlotBiomeCount[s] = 0;
+      }
+      if (resultAddress != 0L) {
+         MemoryUtil.nmemFree(resultAddress);
+         resultAddress = 0L;
+         resultCapacity = 0;
+      }
+      if (jobAddress != 0L) {
+         MemoryUtil.nmemFree(jobAddress);
+         jobAddress = 0L;
+      }
+      if (defAddress != 0L) {
+         MemoryUtil.nmemFree(defAddress);
+         defAddress = 0L;
+         defCapacity = 0;
+         defLength = 0;
+      }
+      if (referenceAddress != 0L) {
+         MemoryUtil.nmemFree(referenceAddress);
+         referenceAddress = 0L;
+         referenceCapacity = 0;
+      }
+      if (verifyPack != null) {
+         verifyPack.close();
+         verifyPack = null;
+      }
+      Bridge b = bridge;
+      if (b != null) {
+         b.onDispose();
       }
    }
 
@@ -388,17 +473,18 @@ public final class Web263MeshOffload {
 
       SectionCopy[] sections = region.web263Sections();
       SectionCopy center = sections[13];
-      BlockState[] centerFlat = center.web263Flat();
-      if (centerFlat == null || center.web263Debug()) {
+      if (!center.web263HasBlocks() || center.web263Debug()) {
          return false;
       }
 
       try {
-         if (compiler != epochCompiler) {
+         int resync = b.resyncEpoch();
+         if (compiler != epochCompiler || resync != lastResyncEpoch) {
+            lastResyncEpoch = resync;
             reset(compiler, b);
          }
 
-         return snapshot(b, caps, job, sectionPos, region, compiler, sections, centerFlat, ambientOcclusion);
+         return snapshot(b, caps, job, sectionPos, region, compiler, sections, ambientOcclusion);
       } catch (Throwable t) {
          broken = true;
          System.out.println("[26.3-web] mesh worker disabled, snapshot failed: " + t);
@@ -415,7 +501,6 @@ public final class Web263MeshOffload {
       final RenderSectionRegion region,
       final SectionCompiler compiler,
       final SectionCopy[] sections,
-      final BlockState[] centerFlat,
       final boolean ambientOcclusion
    ) {
       long startNanos = System.nanoTime();
@@ -434,6 +519,54 @@ public final class Web263MeshOffload {
       int need = 0;
       int offender = -1;
       int air = airId;
+
+      // Palette-first center inspection: resolve used center states and early-decline BEFORE unpacking 4,096 blocks or reading 26 neighbors
+      SectionCopy center = sections[13];
+      int centerPalSize = center.web263CopyPalette(centerPaletteScratch);
+      boolean centerUnpacked = false;
+      if (centerPalSize == 0) {
+         return false;
+      } else if (centerPalSize == 1) {
+         int id = idOf(centerPaletteScratch[0], compiler);
+         centerPalIds[0] = (short)id;
+         centerPalBits[0] = stateBits[id];
+         int n = stateNeed[id];
+         if ((n & (missing | NEED_NEVER | NEED_NEVER_NEIGHBOUR)) != 0) {
+            offender = id;
+         }
+         need |= n & ~NEED_DYNAMIC_NEIGHBOUR;
+         if (offender >= 0 || (need & (NEED_NEVER | NEED_NEVER_NEIGHBOUR)) != 0 || (need & missing) != 0) {
+            b.note(NOTE_FALLBACK, need, offender);
+            flushDefinitions(b);
+            return false;
+         }
+      } else if (centerPalSize > 1 && centerPalSize <= 64) {
+         long usedMask = center.web263UsedMask(centerPalSize);
+         for (int p = 0; p < centerPalSize; p++) {
+            if ((usedMask & (1L << p)) != 0L) {
+               int id = idOf(centerPaletteScratch[p], compiler);
+               centerPalIds[p] = (short)id;
+               centerPalBits[p] = stateBits[id];
+               int n = stateNeed[id];
+               if ((n & (missing | NEED_NEVER | NEED_NEVER_NEIGHBOUR)) != 0 && offender < 0) {
+                  offender = id;
+               }
+               need |= n & ~NEED_DYNAMIC_NEIGHBOUR;
+            }
+         }
+         if (offender >= 0 || (need & (NEED_NEVER | NEED_NEVER_NEIGHBOUR)) != 0 || (need & missing) != 0) {
+            b.note(NOTE_FALLBACK, need, offender);
+            flushDefinitions(b);
+            return false;
+         }
+      } else if (centerPalSize > 64) {
+         java.util.Arrays.fill(centerPalIds, 0, centerPalSize, (short)-1);
+      } else {
+         if (!center.web263UnpackInto(centerFlatScratch)) {
+            return false;
+         }
+      }
+
       BlockState last = null;
       int lastId = air;
 
@@ -455,37 +588,97 @@ public final class Web263MeshOffload {
                int x0 = sx == 0 ? 16 - pad : 0;
                int x1 = sx == 2 ? pad - 1 : 15;
                int dx = sx == 0 ? 0 : (sx == 1 ? pad : 16 + pad);
-               BlockState[] flat = sections[sx + sy * 3 + sz * 9].web263Flat();
+               SectionCopy neighbor = sections[sx + sy * 3 + sz * 9];
 
-               for (int ly = y0; ly <= y1; ly++) {
-                  for (int lz = z0; lz <= z1; lz++) {
-                     int index = ((dy + ly - y0) * HALO + (dz + lz - z0)) * HALO + dx;
-                     long rowAt = statesAt + 2L * index;
-                     if (flat == null) {
+               if (!neighbor.web263HasBlocks()) {
+                  for (int ly = y0; ly <= y1; ly++) {
+                     for (int lz = z0; lz <= z1; lz++) {
+                        int index = ((dy + ly - y0) * HALO + (dz + lz - z0)) * HALO + dx;
+                        long rowAt = statesAt + 2L * index;
                         for (int lx = x0; lx <= x1; lx++) {
                            MemoryUtil.memPutShort(rowAt, (short)air);
                            idMirror[index++] = (short)air;
                            rowAt += 2L;
                         }
-                     } else {
-                        int row = ly << 8 | lz << 4;
-
-                        for (int lx = x0; lx <= x1; lx++) {
-                           BlockState s = flat[row | lx];
-                           if (s != last) {
-                              last = s;
-                              lastId = idOf(s, compiler);
-                              int n = stateNeed[lastId] & haloMask;
-                              if ((n & (missing | NEED_NEVER_NEIGHBOUR)) != 0 && offender < 0) {
-                                 offender = lastId;
-                              }
-
-                              need |= n;
+                     }
+                  }
+               } else {
+                  BlockState single = neighbor.web263SingleState();
+                  if (single != null) {
+                     if (single != last) {
+                        last = single;
+                        lastId = idOf(single, compiler);
+                        int n = stateNeed[lastId] & haloMask;
+                        if ((n & (missing | NEED_NEVER_NEIGHBOUR)) != 0 && offender < 0) {
+                           offender = lastId;
+                        }
+                        need |= n;
+                     }
+                     short sid = (short)lastId;
+                     for (int ly = y0; ly <= y1; ly++) {
+                        for (int lz = z0; lz <= z1; lz++) {
+                           int index = ((dy + ly - y0) * HALO + (dz + lz - z0)) * HALO + dx;
+                           long rowAt = statesAt + 2L * index;
+                           for (int lx = x0; lx <= x1; lx++) {
+                              MemoryUtil.memPutShort(rowAt, sid);
+                              idMirror[index++] = sid;
+                              rowAt += 2L;
                            }
+                        }
+                     }
+                  } else {
+                     int nPalSize = neighbor.web263CopyPalette(neighborPaletteScratch);
+                     if (nPalSize > 1) {
+                        java.util.Arrays.fill(neighborPalIds, 0, nPalSize, -1);
+                        int rowLen = x1 - x0 + 1;
+                        for (int ly = y0; ly <= y1; ly++) {
+                           int yBase = ly << 8;
+                           for (int lz = z0; lz <= z1; lz++) {
+                              neighbor.web263UnpackRow(yBase | (lz << 4) | x0, rowLen, neighborRowIdxScratch);
+                              int index = ((dy + ly - y0) * HALO + (dz + lz - z0)) * HALO + dx;
+                              long rowAt = statesAt + 2L * index;
+                              for (int k = 0; k < rowLen; k++) {
+                                 int p = neighborRowIdxScratch[k];
+                                 int id = neighborPalIds[p];
+                                 if (id < 0) {
+                                    id = idOf(neighborPaletteScratch[p], compiler);
+                                    neighborPalIds[p] = id;
+                                    int n = stateNeed[id] & haloMask;
+                                    if ((n & (missing | NEED_NEVER_NEIGHBOUR)) != 0 && offender < 0) {
+                                       offender = id;
+                                    }
+                                    need |= n;
+                                 }
+                                 short sid = (short)id;
+                                 MemoryUtil.memPutShort(rowAt, sid);
+                                 idMirror[index++] = sid;
+                                 rowAt += 2L;
+                              }
+                           }
+                        }
+                     } else {
+                        for (int ly = y0; ly <= y1; ly++) {
+                           for (int lz = z0; lz <= z1; lz++) {
+                              int index = ((dy + ly - y0) * HALO + (dz + lz - z0)) * HALO + dx;
+                              long rowAt = statesAt + 2L * index;
+                              for (int lx = x0; lx <= x1; lx++) {
+                                 BlockState s = neighbor.web263GetLocal(lx, ly, lz);
+                                 if (s != last) {
+                                    last = s;
+                                    lastId = idOf(s, compiler);
+                                    int n = stateNeed[lastId] & haloMask;
+                                    if ((n & (missing | NEED_NEVER_NEIGHBOUR)) != 0 && offender < 0) {
+                                       offender = lastId;
+                                    }
 
-                           MemoryUtil.memPutShort(rowAt, (short)lastId);
-                           idMirror[index++] = (short)lastId;
-                           rowAt += 2L;
+                                    need |= n;
+                                 }
+
+                                 MemoryUtil.memPutShort(rowAt, (short)lastId);
+                                 idMirror[index++] = (short)lastId;
+                                 rowAt += 2L;
+                              }
+                           }
                         }
                      }
                   }
@@ -494,50 +687,134 @@ public final class Web263MeshOffload {
          }
       }
 
+      if (offender >= 0 || (need & (NEED_NEVER | NEED_NEVER_NEIGHBOUR)) != 0 || (need & missing) != 0) {
+         b.note(NOTE_FALLBACK, need, offender);
+         flushDefinitions(b);
+         return false;
+      }
+
       List<BlockEntity> blockEntities = null;
       long extraAt = extraBase;
       BlockPos.MutableBlockPos pos = scratchPos;
       int extraCount = 0;
-      last = null;
-      int lastBits = 0;
 
-      for (int lz = 0; lz < 16; lz++) {
+      if (centerPalSize == 1) {
+         short sid = centerPalIds[0];
+         int bits = centerPalBits[0];
          for (int ly = 0; ly < 16; ly++) {
-            int row = ly << 8 | lz << 4;
-            int index = ((pad + ly) * HALO + (pad + lz)) * HALO + pad;
-            long rowAt = statesAt + 2L * index;
-
-            for (int lx = 0; lx < 16; lx++) {
-               BlockState s = centerFlat[row | lx];
-               if (s != last) {
-                  last = s;
-                  lastId = idOf(s, compiler);
-                  lastBits = stateBits[lastId];
-                  int n = stateNeed[lastId];
-                  if ((n & (missing | NEED_NEVER | NEED_NEVER_NEIGHBOUR)) != 0 && offender < 0) {
-                     offender = lastId;
-                  }
-
-                  need |= n & ~NEED_DYNAMIC_NEIGHBOUR;
+            for (int lz = 0; lz < 16; lz++) {
+               int index = ((pad + ly) * HALO + (pad + lz)) * HALO + pad;
+               long rowAt = statesAt + 2L * index;
+               for (int lx = 0; lx < 16; lx++) {
+                  MemoryUtil.memPutShort(rowAt, sid);
+                  idMirror[index++] = sid;
+                  rowAt += 2L;
                }
-
-               MemoryUtil.memPutShort(rowAt, (short)lastId);
-               idMirror[index++] = (short)lastId;
-               rowAt += 2L;
-               if (lastBits != 0 && offender < 0) {
-                  if ((lastBits & BIT_BLOCK_ENTITY) != 0) {
-                     BlockEntity blockEntity = region.getBlockEntity(pos.set(originX + lx, originY + ly, originZ + lz));
-                     if (blockEntity != null) {
-                        if (blockEntities == null) {
-                           blockEntities = new ArrayList<>();
+               if (bits != 0) {
+                  for (int lx = 0; lx < 16; lx++) {
+                     if ((bits & BIT_BLOCK_ENTITY) != 0) {
+                        BlockEntity blockEntity = region.getBlockEntity(pos.set(originX + lx, originY + ly, originZ + lz));
+                        if (blockEntity != null) {
+                           if (blockEntities == null) {
+                              blockEntities = new ArrayList<>();
+                           }
+                           blockEntities.add(blockEntity);
                         }
-
-                        blockEntities.add(blockEntity);
+                     }
+                     if ((bits & BIT_EXTRA) != 0) {
+                        extraCells[extraCount++] = lx | lz << 4 | ly << 8;
                      }
                   }
+               }
+            }
+         }
+      } else if (centerPalSize > 1) {
+         center.web263UnpackStorage(centerIdxScratch);
+         centerUnpacked = true;
+         boolean lazyResolve = centerPalSize > 64;
+         for (int ly = 0; ly < 16; ly++) {
+            int yBase = ly << 8;
+            for (int lz = 0; lz < 16; lz++) {
+               int row = yBase | (lz << 4);
+               int index = ((pad + ly) * HALO + (pad + lz)) * HALO + pad;
+               long rowAt = statesAt + 2L * index;
+               for (int lx = 0; lx < 16; lx++) {
+                  int p = centerIdxScratch[row | lx];
+                  short sid = centerPalIds[p];
+                  if (lazyResolve && sid == -1) {
+                     int id = idOf(centerPaletteScratch[p], compiler);
+                     sid = (short)id;
+                     centerPalIds[p] = sid;
+                     centerPalBits[p] = stateBits[id];
+                     int n = stateNeed[id];
+                     if ((n & (missing | NEED_NEVER | NEED_NEVER_NEIGHBOUR)) != 0 && offender < 0) {
+                        offender = id;
+                     }
+                     need |= n & ~NEED_DYNAMIC_NEIGHBOUR;
+                  }
+                  int bits = centerPalBits[p];
+                  MemoryUtil.memPutShort(rowAt, sid);
+                  idMirror[index++] = sid;
+                  rowAt += 2L;
+                  if (bits != 0 && offender < 0) {
+                     if ((bits & BIT_BLOCK_ENTITY) != 0) {
+                        BlockEntity blockEntity = region.getBlockEntity(pos.set(originX + lx, originY + ly, originZ + lz));
+                        if (blockEntity != null) {
+                           if (blockEntities == null) {
+                              blockEntities = new ArrayList<>();
+                           }
+                           blockEntities.add(blockEntity);
+                        }
+                     }
+                     if ((bits & BIT_EXTRA) != 0) {
+                        extraCells[extraCount++] = lx | lz << 4 | ly << 8;
+                     }
+                  }
+               }
+            }
+         }
+      } else {
+         last = null;
+         int lastBits = 0;
+         for (int ly = 0; ly < 16; ly++) {
+            int yBase = ly << 8;
+            for (int lz = 0; lz < 16; lz++) {
+               int row = yBase | (lz << 4);
+               int index = ((pad + ly) * HALO + (pad + lz)) * HALO + pad;
+               long rowAt = statesAt + 2L * index;
 
-                  if ((lastBits & BIT_EXTRA) != 0) {
-                     extraCells[extraCount++] = lx | lz << 4 | ly << 8;
+               for (int lx = 0; lx < 16; lx++) {
+                  BlockState s = centerFlatScratch[row | lx];
+                  if (s != last) {
+                     last = s;
+                     lastId = idOf(s, compiler);
+                     lastBits = stateBits[lastId];
+                     int n = stateNeed[lastId];
+                     if ((n & (missing | NEED_NEVER | NEED_NEVER_NEIGHBOUR)) != 0 && offender < 0) {
+                        offender = lastId;
+                     }
+
+                     need |= n & ~NEED_DYNAMIC_NEIGHBOUR;
+                  }
+
+                  MemoryUtil.memPutShort(rowAt, (short)lastId);
+                  idMirror[index++] = (short)lastId;
+                  rowAt += 2L;
+                  if (lastBits != 0 && offender < 0) {
+                     if ((lastBits & BIT_BLOCK_ENTITY) != 0) {
+                        BlockEntity blockEntity = region.getBlockEntity(pos.set(originX + lx, originY + ly, originZ + lz));
+                        if (blockEntity != null) {
+                           if (blockEntities == null) {
+                              blockEntities = new ArrayList<>();
+                           }
+
+                           blockEntities.add(blockEntity);
+                        }
+                     }
+
+                     if ((lastBits & BIT_EXTRA) != 0) {
+                        extraCells[extraCount++] = lx | lz << 4 | ly << 8;
+                     }
                   }
                }
             }
@@ -577,7 +854,10 @@ public final class Web263MeshOffload {
             continue;
          }
 
-         extraAt = writeExtra(extraAt, id, centerFlat[ly << 8 | lz << 4 | lx], cell, region, pos.set(originX + lx, originY + ly, originZ + lz), tintGen, tint2dActive);
+         BlockState extraState = centerPalSize == 1
+            ? centerPaletteScratch[0]
+            : (centerUnpacked ? centerPaletteScratch[centerIdxScratch[cell]] : centerFlatScratch[cell]);
+         extraAt = writeExtra(extraAt, id, extraState, cell, region, pos.set(originX + lx, originY + ly, originZ + lz), tintGen, tint2dActive);
       }
 
       writeLight(lightAt, region, pad);

@@ -78,7 +78,7 @@ PAGE_FILES = ("index.html", "minecraft-web.css", "minecraft-web-net.js", "minecr
               "minecraft-web-touch.js", "minecraft-web-mesh.js", "minecraft-web-mesh-worker.js",
               "minecraft-web-simd-kernels.js",
               "minecraft-web-jvm-translator.js", "minecraft-web-jvm-bridge.js",
-              "minecraft-web-modrinth.js", "minecraft-web-wgsl.js")
+              "minecraft-web-modrinth.js", "minecraft-web-wgsl.js", "minecraft-web-updater.js")
 ENGINE_FILES = ("classes263.wasm", "classes263.wasm-runtime.js")
 WGSL_TRANSLATOR_WASM = "minecraft_web_wgsl.wasm"
 
@@ -359,6 +359,13 @@ def bundle(entries):
         offset += len(data)
     return b"".join(parts), index
 
+def bundle_compact(entries):
+    index, parts = {}, []
+    for name, data in sorted(entries, key=lambda kv: kv[0]):
+        index[name] = len(data)
+        parts.append(data)
+    return b"".join(parts), index
+
 def intact(store, objects, name, verify=False):
     entry = objects.get(name)
     if not entry:
@@ -420,7 +427,7 @@ def launcher_content(args, objects, notes):
                      % (len(lost), len(names), some(lost)))
     sounds = {name: objects[name]["hash"] for name in present}
     if sounds:
-        sound_manifest = manifest.read_bytes()
+        sound_manifest = minify_json_bytes(manifest.read_bytes())
     else:
 
         events = json.loads(manifest.read_text(encoding="utf-8")) if manifest else {}
@@ -500,11 +507,28 @@ def _apply_relays_to_net_js(args, data):
             return patched.encode("utf-8"), len(entries), "relays.local.txt", True
     return data, 0, "", False
 
+def _minify_css_bytes(data):
+    try:
+        css = data.decode("utf-8")
+        if "</style" in css.lower() or "]]>" in css:
+            return data
+        out = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+        out = re.sub(r"\s+", " ", out)
+        out = re.sub(r"\s*([{};,])\s*", r"\1", out)
+        out = re.sub(r":\s+", ":", out)
+        out = out.replace(";}", "}").strip()
+        if not out or "</style" in out.lower() or "]]>" in out:
+            return data
+        return out.encode("utf-8")
+    except Exception:
+        return data
+
 def stage_page(args, jar, out, work):
     sources = [(TEMPLATES / name, name) for name in PAGE_FILES]
     sources.append((HERE / "minecraft_blobstore.js", "minecraft_blobstore.js"))
     node_bin = shutil.which("node")
-    do_minify = (not getattr(args, "no_minify", False)) and bool(node_bin) and UGLIFY_BIN.is_file()
+    minify_enabled = not getattr(args, "no_minify", False)
+    do_minify = minify_enabled and bool(node_bin) and UGLIFY_BIN.is_file()
     use_cache = not getattr(args, "no_cache", False)
     js_jobs = []
     relay_info = (0, "")
@@ -518,6 +542,8 @@ def stage_page(args, jar, out, work):
                 file_cache = False
         if do_minify and name.endswith(".js"):
             js_jobs.append((name, data, file_cache))
+        elif minify_enabled and name.endswith(".css"):
+            (out / name).write_bytes(_minify_css_bytes(data))
         else:
             (out / name).write_bytes(data)
     if js_jobs:
@@ -551,7 +577,32 @@ def stage_page(args, jar, out, work):
     wgsl_wasm = find_wgsl_translator_wasm(getattr(args, "wgsl_translator_wasm", None), args.engine)
     if wgsl_wasm:
         shutil.copyfile(wgsl_wasm, engine / WGSL_TRANSLATOR_WASM)
+    app_ver_src = REPO / "webcraft-version.json"
+    app_ver_meta = {}
+    if app_ver_src.is_file():
+        app_ver_bytes = app_ver_src.read_bytes().replace(b"\r\n", b"\n")
+        (out / "webcraft-version.json").write_bytes(app_ver_bytes)
+        try:
+            app_ver_meta = json.loads(app_ver_bytes.decode("utf-8"))
+        except Exception as err:
+            raise StageError("webcraft-version.json is invalid JSON: %s" % err)
     html = (out / "index.html").read_text(encoding="utf-8")
+    if app_ver_meta:
+        meta_pairs = (
+            ("webcraft-version", app_ver_meta.get("version", "")),
+            ("webcraft-update-feed", app_ver_meta.get("feedUrl", "")),
+            ("webcraft-download-url", app_ver_meta.get("downloadUrl", "")),
+            ("webcraft-offline-url", app_ver_meta.get("offlineHtmlUrl", "")),
+        )
+        for mname, mval in meta_pairs:
+            if mval:
+                safe_val = str(mval).replace("&", "&amp;").replace('"', "&quot;").replace("<", "&lt;").replace(">", "&gt;")
+                html = re.sub(
+                    r'(<meta\s+name="' + re.escape(mname) + r'"\s+content=")[^"]*(")',
+                    lambda m, v=safe_val: m.group(1) + v + m.group(2),
+                    html,
+                )
+        (out / "index.html").write_text(html, encoding="utf-8")
     for needle in ("id=\"boot\"", "__minecraftInstallWebStore"):
         if needle not in html:
             raise StageError("index.html is not the shard launcher (%s missing)" % needle)
@@ -680,17 +731,21 @@ def build(args, out, work):
             print("extra:     %d bundled web resource asset(s)" % extra_count)
         lazy_assets, lazy_blobs = ({}, {}) if args.inline_unifont else extract_lazy_assets(files, LAZY_UNIFONT_ASSETS)
         json_min_count, json_min_saved = minify_json_assets(files)
-        assets, assets_index = bundle(files.items())
+        struct_files = {name: files.pop(name) for name in sorted(files) if name.startswith("data/minecraft/structure/")}
+        assets, assets_index = bundle_compact(files.items())
         index_json = compact_json(assets_index)
+        structures_bin, structures_index = bundle_compact(struct_files.items()) if struct_files else (b"", {})
+        structures_index_json = compact_json(structures_index) if struct_files else b""
 
         languages, listing, sounds, sound_manifest = launcher_content(args, objects, notes)
 
         merged = ["assets/" + SOUND_MANIFEST] + ["assets/" + name for name in sounds] \
             + ["assets/minecraft/lang/%s.json" % code for code in languages] \
             + list(lazy_assets)
-        if set(merged) & set(assets_index):
+        bundled_keys = set(assets_index) | set(structures_index)
+        if set(merged) & bundled_keys:
             raise StageError("launcher objects collide with bundled assets: %s"
-                             % some(sorted(set(merged) & set(assets_index))))
+                             % some(sorted(set(merged) & bundled_keys)))
         packed = (sorted(digest for code, digest in languages.items() if BOOT_PACK_LANGUAGE.fullmatch(code))
                   if args.pack_english else [])
         if packed:
@@ -704,6 +759,8 @@ def build(args, out, work):
         shard_meta = {
             "v": 1,
             "hasWgsl": bool(wgsl_count),
+            "hasSounds": bool(sounds),
+            "objectsEmpty": not bool(packed),
             "bakedSha256": sha256(baked),
             "indexSha256": sha256(index_json),
             "assetsSha256": sha256(assets),
@@ -716,6 +773,9 @@ def build(args, out, work):
                 {"key": "objectsMap", "url": "objects_sha.json", "gzip": False},
             ],
         }
+        if struct_files:
+            shard_meta["structuresIndexSha256"] = sha256(structures_index_json)
+            shard_meta["structuresSha256"] = sha256(structures_bin)
         outputs = {
             "assets.bin.gz": gz(assets),
             "assets_index.json.gz": gz(index_json),
@@ -730,11 +790,17 @@ def build(args, out, work):
             "version.json": version_json,
             "sounds.json": sound_manifest,
         }
+        if struct_files:
+            outputs["structures.bin.gz"] = gz(structures_bin)
+            outputs["structures_index.json.gz"] = gz(structures_index_json)
         if pipelines:
             outputs["pipelines.json"] = pipelines
         if args.raw_assets:
             outputs["assets.bin"] = assets
             outputs["assets_index.json"] = index_json
+            if struct_files:
+                outputs["structures.bin"] = structures_bin
+                outputs["structures_index.json"] = structures_index_json
         for name, data in outputs.items():
             path = out / name
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -762,26 +828,31 @@ def build(args, out, work):
             # serve_minecraft_web.py. The uncompressed 57 MB engine is too big for Chrome's HTTP cache,
             # so without them every visit downloads it again and V8's compiled-code cache never applies
             # (measured: warm boot to the title screen 8.9-9.5 s uncompressed, 7.4-7.9 s with .br).
-            wasm_out = out / "wasm-gc" / ENGINE_FILES[0]
-            wasm_sha = file_hash(wasm_out, "sha256") if use_cache else None
-            wasm_cache_map = {}
-            if wasm_sha:
-                wasm_cache_map = {
-                    ".br": STAGE_CACHE / ("wasm-%s-br%d.br" % (wasm_sha[:24], args.brotli_quality)),
-                    ".gz": STAGE_CACHE / ("wasm-%s.gz" % wasm_sha[:24]),
-                    ".zst": STAGE_CACHE / ("wasm-%s-zst19.zst" % wasm_sha[:24]),
+            cached_wasms = []
+            for wasm_rel, prefix in ((ENGINE_FILES[0], "wasm"), ("minecraft_web_wgsl.wasm", "wgsl-wasm")):
+                wasm_out = out / "wasm-gc" / wasm_rel
+                if not wasm_out.is_file():
+                    continue
+                wasm_sha = file_hash(wasm_out, "sha256") if use_cache else None
+                if not wasm_sha:
+                    continue
+                cmap = {
+                    ".br": STAGE_CACHE / ("%s-%s-br%d.br" % (prefix, wasm_sha[:24], args.brotli_quality)),
+                    ".gz": STAGE_CACHE / ("%s-%s.gz" % (prefix, wasm_sha[:24])),
+                    ".zst": STAGE_CACHE / ("%s-%s-zst19.zst" % (prefix, wasm_sha[:24])),
                 }
-                for suffix, cpath in wasm_cache_map.items():
+                for suffix, cpath in cmap.items():
                     if cpath.is_file():
                         dst = wasm_out.with_name(wasm_out.name + suffix)
                         shutil.copyfile(cpath, dst)
                         os.utime(dst, None)
                         print("  %-60s cached %s (%6.1f MB)" % (
                             os.path.relpath(str(wasm_out), str(out)), suffix, dst.stat().st_size / 1e6))
+                cached_wasms.append((wasm_out, cmap))
             from serve_minecraft_web import precompress
             precompress(str(out), args.brotli_quality)
-            if wasm_sha:
-                for suffix, cpath in wasm_cache_map.items():
+            for wasm_out, cmap in cached_wasms:
+                for suffix, cpath in cmap.items():
                     dst = wasm_out.with_name(wasm_out.name + suffix)
                     if dst.is_file() and not cpath.is_file():
                         cache_copy_in(dst, cpath)

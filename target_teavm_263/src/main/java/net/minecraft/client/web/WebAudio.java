@@ -42,25 +42,39 @@ public final class WebAudio {
 	private static int decodeCount;
 	private static int playCount;
 	private static int failCount;
+	private static int loadGeneration;
 
 	private WebAudio() {
 	}
 
 	private static Map<String, String> hashes() {
 		if (hashes == null) {
-			Map<String, String> map = new HashMap<>();
 			SoundIndexJs parsed = fetchIndex();
+			Map<String, String> map;
 			if (parsed != null) {
-				JSArrayReader<JSString> keys = parsed.getPaths();
-				JSArrayReader<JSString> values = parsed.getHashes();
-				String[] paths = new String[keys.getLength() + 1];
+				int count = parsed.getCount();
+				map = new HashMap<>(count > 0 ? (count * 4 / 3) + 1 : 4);
+				String[] paths = new String[count + 1];
 				paths[0] = MANIFEST;
-				for (int i = 0; i < keys.getLength(); i++) {
-					String key = keys.get(i).stringValue();
-					map.put(key, values.get(i).stringValue());
+				String joinedKeys = parsed.getJoinedPaths();
+				String joinedVals = parsed.getJoinedHashes();
+				int kPos = 0, kLen = joinedKeys.length();
+				int vPos = 0, vLen = joinedVals.length();
+				for (int i = 0; i < count; i++) {
+					int kNl = joinedKeys.indexOf('\n', kPos);
+					String key = kNl < 0 ? joinedKeys.substring(kPos, kLen) : joinedKeys.substring(kPos, kNl);
+					kPos = kNl < 0 ? kLen : kNl + 1;
+					int vNl = joinedVals.indexOf('\n', vPos);
+					String val = vNl < 0 ? joinedVals.substring(vPos, vLen) : joinedVals.substring(vPos, vNl);
+					vPos = vNl < 0 ? vLen : vNl + 1;
+					map.put(key, val);
 					paths[i + 1] = "assets/" + key;
 				}
 				assetPaths = paths;
+			} else {
+				map = new HashMap<>(4);
+				// Keep sounds.json indexed even if sounds_index.json is missing so subtitles still resolve.
+				assetPaths = new String[] { MANIFEST };
 			}
 			hashes = map;
 			System.out.println("[26.3-web] sounds_index.json: " + map.size() + " sounds");
@@ -69,26 +83,56 @@ public final class WebAudio {
 	}
 
 	private static @Nullable SoundIndexJs fetchIndex() {
+		String prefetched = consumePrefetchedIndex();
+		if (prefetched != null) {
+			return parseIndex(prefetched);
+		}
 		XMLHttpRequest xhr = WebPackResources.getSync(Credits.open(16136, 30250, 50385, 23859, 65126, 56952, 20221, 9246, 4539, 32873, 63645, 55483, 13858, 63345, 22935, 47295, 34047), false);
 		return xhr == null ? null : parseIndex(xhr.getResponseText());
 	}
+
+	@JSBody(params = {}, script = "var t = globalThis.__minecraftSoundsIndexText;"
+		+ "if (typeof t === 'string') { globalThis.__minecraftSoundsIndexText = undefined; return t; }"
+		+ "return null;")
+	private static native @Nullable String consumePrefetchedIndex();
 
 	public static String[] assetPaths() {
 		hashes();
 		return assetPaths;
 	}
 
+	public static boolean isAvailable() {
+		ensureArmed();
+		return audioAvailable;
+	}
+
 	public static @Nullable String url(String soundKey) {
+		String path = objectPath(soundKey);
+		return path == null ? null : objectUrl(path);
+	}
+
+	private static @Nullable String objectPath(String soundKey) {
 		String sha1 = hashes().get(soundKey);
 		if (sha1 == null) {
 			return null;
 		}
-		String path = "objects/" + sha1.substring(0, 2) + "/" + sha1;
-		return objectUrl(path);
+		return "objects/" + sha1.substring(0, 2) + "/" + sha1;
 	}
 
 	@JSBody(params = { "path" }, script = "return (typeof __minecraftObjectUrl === 'function') ? __minecraftObjectUrl(path) : path;")
 	private static native String objectUrl(String path);
+
+	@JSBody(params = {}, script =
+		"if (globalThis.__minecraftEmbeddedWorker) { return false; }"
+		+ "if (globalThis.__minecraftHasSounds === false) { return false; }"
+		+ "var t = globalThis.__minecraftSoundsIndexText;"
+		+ "if (typeof t === 'string') { return t.length > 2; }"
+		+ "var f = globalThis.__minecraftFiles;"
+		+ "if (f && typeof f === 'object' && Object.prototype.hasOwnProperty.call(f, 'sounds_index.json')) {"
+		+ "  var s = String(f['sounds_index.json'] || ''); return s.length > 2;"
+		+ "}"
+		+ "return true;")
+	private static native boolean mayHaveAudio();
 
 	private static void ensureArmed() {
 		if (armed) {
@@ -96,10 +140,10 @@ public final class WebAudio {
 		}
 		armed = true;
 		installDebug(WebAudio::debugJson);
-		if (hashes().isEmpty()) {
-			System.out.println("[26.3-web] no sounds served; audio stays silent");
-		} else if (!hasWebAudio()) {
+		if (!hasWebAudio()) {
 			System.out.println("[26.3-web] no WebAudio in this browser; audio stays silent");
+		} else if (!mayHaveAudio()) {
+			System.out.println("[26.3-web] no sounds served; audio stays silent");
 		} else {
 			audioAvailable = true;
 			armGesture(WebAudio::ensureContext);
@@ -132,7 +176,8 @@ public final class WebAudio {
 
 	public static void load(String soundKey, Consumer<@Nullable AudioBuffer> done) {
 		ensureArmed();
-		String path = audioAvailable ? url(soundKey) : null;
+		// Use the raw object path so installObjectShim serves arraybuffer directly without creating unrevoked Blob URLs.
+		String path = audioAvailable ? objectPath(soundKey) : null;
 		if (path == null) {
 			done.accept(null);
 			return;
@@ -159,7 +204,11 @@ public final class WebAudio {
 	}
 
 	private static void startFetchAndDecode(AudioContext context, String soundKey, String path) {
+		final int gen = loadGeneration;
 		fetchAndDecode(context, path, buffer -> {
+			if (gen != loadGeneration) {
+				return;
+			}
 			if (buffer != null) {
 				decoded.put(soundKey, buffer);
 				decodeCount++;
@@ -208,8 +257,18 @@ public final class WebAudio {
 	}
 
 	public static void forget() {
+		loadGeneration++;
 		decoded.clear();
 		flushDeferredLoadsAsNull();
+		if (!pending.isEmpty()) {
+			List<List<Consumer<@Nullable AudioBuffer>>> waiting = new ArrayList<>(pending.values());
+			pending.clear();
+			for (List<Consumer<@Nullable AudioBuffer>> callbacks : waiting) {
+				for (Consumer<@Nullable AudioBuffer> callback : callbacks) {
+					callback.accept(null);
+				}
+			}
+		}
 	}
 
 	public static void countPlay() {
@@ -228,10 +287,13 @@ public final class WebAudio {
 
 	private interface SoundIndexJs extends JSObject {
 		@JSProperty
-		JSArrayReader<JSString> getPaths();
+		int getCount();
 
 		@JSProperty
-		JSArrayReader<JSString> getHashes();
+		String getJoinedPaths();
+
+		@JSProperty
+		String getJoinedHashes();
 	}
 
 	@JSFunctor
@@ -253,31 +315,50 @@ public final class WebAudio {
 		+ "var k = Object.keys(o); k.sort();"
 		+ "var h = new Array(k.length);"
 		+ "for (var i = 0; i < k.length; i++) { h[i] = o[k[i]]; }"
-		+ "return { paths: k, hashes: h };")
+		+ "return { count: k.length, joinedPaths: k.join('\\n'), joinedHashes: h.join('\\n') };")
 	private static native SoundIndexJs parseIndex(String text);
 
 	@JSBody(params = {}, script = "return typeof AudioContext !== 'undefined';")
 	private static native boolean hasWebAudio();
 
 	@JSBody(params = { "ctx", "url", "cb" }, script = "try {"
+		+ "var done = false;"
+		+ "var finish = function(b) { if (!done) { done = true; cb(b); } };"
 		+ "var x = new XMLHttpRequest();"
 		+ "x.open('GET', url, true); x.responseType = 'arraybuffer';"
 		+ "x.onload = function() {"
-		+ "  if (x.status !== 200) { cb(null); return; }"
-		+ "  try { ctx.decodeAudioData(x.response, function(b) { cb(b); }, function(e) { cb(null); }); }"
-		+ "  catch (e) { cb(null); }"
+		+ "  if (x.status !== 200) { finish(null); return; }"
+		+ "  try { ctx.decodeAudioData(x.response, function(b) { finish(b); }, function() { finish(null); }); }"
+		+ "  catch (e) { finish(null); }"
 		+ "};"
-		+ "x.onerror = function() { cb(null); };"
+		+ "x.onerror = function() { finish(null); };"
+		+ "x.onabort = function() { finish(null); };"
 		+ "x.send();"
 		+ "} catch (e) { cb(null); }")
 	private static native void fetchAndDecode(AudioContext ctx, String url, DecodedCallback cb);
 
 	@JSBody(params = { "ensure" }, script = "var ctx = null;"
 		+ "var tried = false;"
-		+ "var f = function() {"
+		+ "var detached = false;"
+		+ "function detach() {"
+		+ "  if (detached) { return; }"
+		+ "  detached = true;"
+		+ "  document.removeEventListener('mousedown', f, true);"
+		+ "  document.removeEventListener('keydown', f, true);"
+		+ "  document.removeEventListener('touchstart', f, true);"
+		+ "  document.removeEventListener('pointerdown', f, true);"
+		+ "}"
+		+ "function f() {"
 		+ "  if (!tried) { tried = true; ctx = ensure(); }"
-		+ "  if (ctx && ctx.state !== 'running') { try { ctx.resume(); } catch (e) {} }"
-		+ "};"
+		+ "  if (!ctx) { detach(); return; }"
+		+ "  if (ctx.state === 'running') { detach(); return; }"
+		+ "  try {"
+		+ "    var p = ctx.resume();"
+		+ "    if (p && typeof p.then === 'function') {"
+		+ "      p.then(function() { if (ctx && ctx.state === 'running') { detach(); } }, function() {});"
+		+ "    }"
+		+ "  } catch (e) {}"
+		+ "}"
 		+ "document.addEventListener('mousedown', f, true);"
 		+ "document.addEventListener('keydown', f, true);"
 		+ "document.addEventListener('touchstart', f, true);"

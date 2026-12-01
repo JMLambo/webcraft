@@ -1,1 +1,498 @@
-[{"start":4208,"delete":0,"insert":[{"copy":4022,"length":50},"NORTH, 1.0F, blockStateNorth"]},{"start":4313,"delete":0,"insert":[{"copy":4023,"length":49},"SOUTH, 1.0F, blockStateSouth)"]},{"start":4413,"delete":0,"insert":[{"copy":4022,"length":50},"WEST, 1.0F, blockStateWest"]},{"start":4515,"delete":0,"insert":[{"copy":4023,"length":49},"EAST, 1.0F, blockStateEast)"]},{"start":4673,"delete":0,"insert":["         output.addAnimatedSprite(model.stillMaterial().sprite());\n         output.addAnimatedSprite(",{"copy":8096,"length":32},");\n         ",{"copy":12650,"length":37},"output.addAnimatedSprite(",{"copy":12892,"length":32},");\n"]},{"start":17840,"delete":0,"insert":"\n      default void addAnimatedSprite(TextureAtlasSprite sprite) {}\n"}]
+[
+  {
+    "start": 1193,
+    "delete": 0,
+    "insert": "   private final BlockPos.MutableBlockPos scratchPos = new BlockPos.MutableBlockPos();\n   private final BlockPos.MutableBlockPos scratchAbove = new BlockPos.MutableBlockPos();\n"
+  },
+  {
+    "start": 2951,
+    "delete": 0,
+    "insert": "int px = pos.getX();\n      int py = pos.getY();\n      int pz = pos.getZ();\n      BlockPos.MutableBlockPos scratch = this.scratchPos;\n      "
+  },
+  {
+    "start": 2999,
+    "delete": 3,
+    "insert": "scratch"
+  },
+  {
+    "start": 3003,
+    "delete": 8,
+    "insert": "set"
+  },
+  {
+    "start": 3012,
+    "delete": 14,
+    "insert": "px, py - 1, pz"
+  },
+  {
+    "start": 3148,
+    "delete": 3,
+    "insert": "scratch"
+  },
+  {
+    "start": 3152,
+    "delete": 8,
+    "insert": "set"
+  },
+  {
+    "start": 3161,
+    "delete": 12,
+    "insert": "px, py + 1, pz"
+  },
+  {
+    "start": 3294,
+    "delete": 3,
+    "insert": "scratch"
+  },
+  {
+    "start": 3298,
+    "delete": 8,
+    "insert": "set"
+  },
+  {
+    "start": 3307,
+    "delete": 15,
+    "insert": "px, py, pz - 1"
+  },
+  {
+    "start": 3449,
+    "delete": 3,
+    "insert": "scratch"
+  },
+  {
+    "start": 3453,
+    "delete": 8,
+    "insert": "set"
+  },
+  {
+    "start": 3462,
+    "delete": 15,
+    "insert": "px, py, pz + 1"
+  },
+  {
+    "start": 3603,
+    "delete": 3,
+    "insert": "scratch"
+  },
+  {
+    "start": 3607,
+    "delete": 8,
+    "insert": "set"
+  },
+  {
+    "start": 3616,
+    "delete": 14,
+    "insert": "px - 1, py, pz"
+  },
+  {
+    "start": 3754,
+    "delete": 3,
+    "insert": "scratch"
+  },
+  {
+    "start": 3758,
+    "delete": 8,
+    "insert": "set"
+  },
+  {
+    "start": 3767,
+    "delete": 14,
+    "insert": "px + 1, py, pz"
+  },
+  {
+    "start": 4208,
+    "delete": 0,
+    "insert": [
+      {
+        "copy": 4022,
+        "length": 50
+      },
+      "NORTH, 1.0F, blockStateNorth"
+    ]
+  },
+  {
+    "start": 4313,
+    "delete": 0,
+    "insert": [
+      {
+        "copy": 4023,
+        "length": 49
+      },
+      "SOUTH, 1.0F, blockStateSouth)"
+    ]
+  },
+  {
+    "start": 4413,
+    "delete": 0,
+    "insert": [
+      {
+        "copy": 4022,
+        "length": 50
+      },
+      "WEST, 1.0F, blockStateWest"
+    ]
+  },
+  {
+    "start": 4515,
+    "delete": 0,
+    "insert": [
+      {
+        "copy": 4023,
+        "length": 49
+      },
+      "EAST, 1.0F, blockStateEast)"
+    ]
+  },
+  {
+    "start": 4673,
+    "delete": 0,
+    "insert": [
+      "         output.addAnimatedSprite(model.stillMaterial().sprite());\n         output.addAnimatedSprite(",
+      {
+        "copy": 8096,
+        "length": 32
+      },
+      ");\n         ",
+      {
+        "copy": 12650,
+        "length": 37
+      },
+      "output.addAnimatedSprite(",
+      {
+        "copy": 12892,
+        "length": 32
+      },
+      ");\n"
+    ]
+  },
+  {
+    "start": 5443,
+    "delete": 3,
+    "insert": "scratch"
+  },
+  {
+    "start": 5447,
+    "delete": 5,
+    "insert": "set"
+  },
+  {
+    "start": 5453,
+    "delete": 0,
+    "insert": "px, py, pz - 1"
+  },
+  {
+    "start": 5551,
+    "delete": 3,
+    "insert": "scratch"
+  },
+  {
+    "start": 5556,
+    "delete": 4,
+    "insert": "et"
+  },
+  {
+    "start": 5561,
+    "delete": 0,
+    "insert": "px, py, pz + 1"
+  },
+  {
+    "start": 5658,
+    "delete": 3,
+    "insert": "scratch"
+  },
+  {
+    "start": 5662,
+    "delete": 3,
+    "insert": "se"
+  },
+  {
+    "start": 5667,
+    "delete": 0,
+    "insert": "px + 1, py, pz"
+  },
+  {
+    "start": 5762,
+    "delete": 3,
+    "insert": "scratch"
+  },
+  {
+    "start": 5766,
+    "delete": 3,
+    "insert": "se"
+  },
+  {
+    "start": 5771,
+    "delete": 0,
+    "insert": "px - 1, py, pz"
+  },
+  {
+    "start": 5931,
+    "delete": 3,
+    "insert": "scratch"
+  },
+  {
+    "start": 5935,
+    "delete": 8,
+    "insert": "set"
+  },
+  {
+    "start": 5944,
+    "delete": 40,
+    "insert": "px + 1, py, pz - 1"
+  },
+  {
+    "start": 6125,
+    "delete": 3,
+    "insert": "scratch"
+  },
+  {
+    "start": 6129,
+    "delete": 8,
+    "insert": "set"
+  },
+  {
+    "start": 6138,
+    "delete": 40,
+    "insert": "px - 1, py, pz - 1"
+  },
+  {
+    "start": 6319,
+    "delete": 3,
+    "insert": "scratch"
+  },
+  {
+    "start": 6323,
+    "delete": 8,
+    "insert": "set"
+  },
+  {
+    "start": 6332,
+    "delete": 40,
+    "insert": "px + 1, py, pz + 1"
+  },
+  {
+    "start": 6513,
+    "delete": 3,
+    "insert": "scratch"
+  },
+  {
+    "start": 6517,
+    "delete": 8,
+    "insert": "set"
+  },
+  {
+    "start": 6526,
+    "delete": 40,
+    "insert": "px - 1, py, pz + 1"
+  },
+  {
+    "start": 6615,
+    "delete": 9,
+    "insert": "x"
+  },
+  {
+    "start": 6651,
+    "delete": 9,
+    "insert": "y"
+  },
+  {
+    "start": 6687,
+    "delete": 9,
+    "insert": "z"
+  },
+  {
+    "start": 9417,
+    "delete": 3,
+    "insert": "scratch"
+  },
+  {
+    "start": 9421,
+    "delete": 5,
+    "insert": "set"
+  },
+  {
+    "start": 9427,
+    "delete": 0,
+    "insert": "px, py + 1, pz"
+  },
+  {
+    "start": 9799,
+    "delete": 3,
+    "insert": "scratch"
+  },
+  {
+    "start": 9803,
+    "delete": 5,
+    "insert": "set"
+  },
+  {
+    "start": 9809,
+    "delete": 0,
+    "insert": "px, py - 1, pz"
+  },
+  {
+    "start": 15599,
+    "delete": 2,
+    "insert": ""
+  },
+  {
+    "start": 15602,
+    "delete": 14,
+    "insert": "sum"
+  },
+  {
+    "start": 15619,
+    "delete": 3,
+    "insert": "0.0F;\n         float"
+  },
+  {
+    "start": 15623,
+    "delete": 8,
+    "insert": "weight = 0.0F"
+  },
+  {
+    "start": 15850,
+    "delete": 4,
+    "insert": "if (heightCorner >= 0"
+  },
+  {
+    "start": 15855,
+    "delete": 33,
+    "insert": "8F) {\n               sum +="
+  },
+  {
+    "start": 15901,
+    "delete": 0,
+    "insert": " * 10.0F;\n               weight += 10.0F;\n            } else if (heightCorner >= 0.0F"
+  },
+  {
+    "start": 15902,
+    "delete": 0,
+    "insert": " {\n               sum += heightCorner"
+  },
+  {
+    "start": 15903,
+    "delete": 0,
+    "insert": "\n               weight++;\n            }"
+  },
+  {
+    "start": 15925,
+    "delete": 4,
+    "insert": "if (heightSelf >= 0"
+  },
+  {
+    "start": 15930,
+    "delete": 33,
+    "insert": "8F) {\n            sum +="
+  },
+  {
+    "start": 15974,
+    "delete": 1,
+    "insert": " * 10.0F;\n            weight += 10.0F"
+  },
+  {
+    "start": 15986,
+    "delete": 4,
+    "insert": "} else if (heightSelf >= 0"
+  },
+  {
+    "start": 15991,
+    "delete": 17,
+    "insert": "0F) {\n            sum += heightSelf;\n            weight++;\n         }\n\n         if "
+  },
+  {
+    "start": 16009,
+    "delete": 15,
+    "insert": "height1 >= 0.8F) {\n            sum +="
+  },
+  {
+    "start": 16032,
+    "delete": 1,
+    "insert": " * 10.0F;\n            weight += 10.0F"
+  },
+  {
+    "start": 16044,
+    "delete": 4,
+    "insert": "} else if (height1 >= 0"
+  },
+  {
+    "start": 16049,
+    "delete": 17,
+    "insert": "0F) {\n            sum += height1;\n            weight++;\n         }\n\n         if "
+  },
+  {
+    "start": 16067,
+    "delete": 15,
+    "insert": "height2 >= 0.8F) {\n            sum +="
+  },
+  {
+    "start": 16090,
+    "delete": 1,
+    "insert": " * 10.0F;\n            weight += 10.0F"
+  },
+  {
+    "start": 16102,
+    "delete": 0,
+    "insert": "} else if (height2 >= 0.0F) {\n            sum += height2;\n            weight++;\n         }\n\n         "
+  },
+  {
+    "start": 16109,
+    "delete": 17,
+    "insert": "sum"
+  },
+  {
+    "start": 16135,
+    "delete": 11,
+    "insert": ""
+  },
+  {
+    "start": 16185,
+    "delete": 314,
+    "insert": ""
+  },
+  {
+    "start": 17018,
+    "delete": 0,
+    "insert": "this.scratchAbove.set("
+  },
+  {
+    "start": 17022,
+    "delete": 5,
+    "insert": "getX"
+  },
+  {
+    "start": 17028,
+    "delete": 0,
+    "insert": "), pos.getY() + 1, pos.getZ()"
+  },
+  {
+    "start": 17626,
+    "delete": 0,
+    "insert": "\n         "
+  },
+  {
+    "start": 17669,
+    "delete": 0,
+    "insert": "\n        "
+  },
+  {
+    "start": 17708,
+    "delete": 0,
+    "insert": "this.scratchAbove.set("
+  },
+  {
+    "start": 17712,
+    "delete": 5,
+    "insert": "getX(), pos.getY() + 1, pos.getZ"
+  },
+  {
+    "start": 17721,
+    "delete": 0,
+    "insert": "\n      )"
+  },
+  {
+    "start": 17840,
+    "delete": 0,
+    "insert": "\n      default void addAnimatedSprite(TextureAtlasSprite sprite) {}\n"
+  }
+]

@@ -98,7 +98,7 @@ public class WebMain {
 		System.setProperty(Credits.open(16150, 30252, 50378, 23864, 65121, 56953, 20163, 9233, 4513, 32803, 63638, 55468, 13928, 63354, 22928, 47281, 34039, 2192, 25633, 23918, 62245, 16541), "true");
 		System.setProperty("java.awt.headless", "true");
 		final boolean constrainedMemory = lowRamOrWeakGpu();
-		System.setProperty("web263.stagingBufferSize", constrainedMemory ? "8388608" : "33554432");
+		System.setProperty("web263.stagingBufferSize", "8388608");
 		System.setProperty("web263.vertexHeapSize", constrainedMemory ? "16777216" : "33554432");
 		System.setProperty("web263.indexHeapSize", constrainedMemory ? "4194304" : "8388608");
 		System.setProperty("web263.skipMapErrorDrain", "true");
@@ -132,6 +132,7 @@ public class WebMain {
 			return;
 		}
 		ensureWorkerStarted();
+		WebSaves.prefetchRestore();
 		SharedConstants.CHECK_DATA_FIXER_SCHEMA = false;
 		SharedConstants.tryDetectVersion();
 		long bootstrapStart = System.currentTimeMillis();
@@ -181,6 +182,7 @@ public class WebMain {
 		net.minecraft.server.MinecraftServer.maxPrepareLevelsSteps = 200;
 		net.minecraft.server.MinecraftServer.worldScreenshotsSupported = false;
 		net.minecraft.server.packs.resources.ReloadableResourceManager.forceProfiledReload = true;
+		net.minecraft.client.sounds.SoundManager.web263BeforePrepareHook = WebPackResources::ensureAudioIndexed;
 
 		WebPackResources.preload();
 
@@ -448,17 +450,27 @@ public class WebMain {
 
 	@JSBody(params = {"cb"}, script = """
 		var gpu = window.__mcgpu;
-		var q = gpu.inFlight || (gpu.inFlight = []);
-		var rec = { done: false };
-		rec.p = gpu.dev.queue.onSubmittedWorkDone().then(function () { rec.done = true; }, function (error) {
-			rec.done = true;
-			gpu.errors++;
-			gpu.lastError = String(error);
-			console.error('[webgpu] frame completion failed: ' + error);
-		});
-		q.push(rec);
-		while (q.length && q[0].done) { q.shift(); }
-		if (q.length <= 3) { cb(); } else { q[0].p.then(cb); }
+		if (!gpu.paceDone) {
+			gpu.inFlightCount = 0;
+			gpu.inFlightWaiter = null;
+			gpu.paceDone = function () {
+				if (gpu.inFlightCount > 0) { gpu.inFlightCount--; }
+				var w = gpu.inFlightWaiter;
+				if (w && gpu.inFlightCount < 3) {
+					gpu.inFlightWaiter = null;
+					w();
+				}
+			};
+			gpu.paceErr = function (error) {
+				gpu.errors++;
+				gpu.lastError = String(error);
+				console.error('[webgpu] frame completion failed: ' + error);
+				gpu.paceDone();
+			};
+		}
+		gpu.inFlightCount++;
+		gpu.dev.queue.onSubmittedWorkDone().then(gpu.paceDone, gpu.paceErr);
+		if (gpu.inFlightCount < 3) { cb(); } else { gpu.inFlightWaiter = cb; }
 		""")
 	private static native void paceGpuFrame(FrameCallback cb);
 
@@ -485,11 +497,11 @@ public class WebMain {
 
 	private static long frameAttempts;
 
-	private static long meshBudgetNanos(final long[] mark) {
+	private static long meshBudgetNanos(final long[] mark, final boolean throughput) {
 		if (minecraft == null || minecraft.options == null) {
 			return (long)(WebChunkBuildQueue.DEFAULT_BUDGET_MS * 1_000_000.0);
 		}
-		if (meshThroughputMode()) {
+		if (throughput) {
 			return (long)(WebChunkBuildQueue.LOADING_BUDGET_MS * 1_000_000.0);
 		}
 		int limit = minecraft.options.framerateLimit().get();
@@ -509,14 +521,22 @@ public class WebMain {
 		frameStartMs = System.nanoTime() / 1_000_000L;
 		frameAttempts++;
 		try {
+			WebMeshWorker.beginFrame();
 			WebWorkerNet.drainMessages();
 			WebWorkerLifecycle.updateDistances(minecraft.options.renderDistance().get(), minecraft.options.simulationDistance().get());
 			long[] mark = frameMarks;
 			mark[0] = System.nanoTime();
 			drainDeferredWork();
 			mark[1] = System.nanoTime();
+			long offloadStart = mark[1];
 			net.minecraft.client.renderer.chunk.Web263MeshOffload.frame();
-			WebChunkBuildQueue.drainForFrame(meshBudgetNanos(mark), meshThroughputMode());
+			long offloadNanos = System.nanoTime() - offloadStart;
+			boolean throughput = meshThroughputMode();
+			long meshBudget = meshBudgetNanos(mark, throughput) - offloadNanos;
+			if (throughput) {
+				meshBudget = Math.max(4_000_000L, meshBudget);
+			}
+			WebChunkBuildQueue.drainForFrame(meshBudget, throughput);
 			mark[2] = System.nanoTime();
 			minecraft.runFrame();
 			try {
@@ -725,7 +745,7 @@ public class WebMain {
 			int eq = param.indexOf('=');
 			if (eq > 0 && param.substring(0, eq).equals(name)) {
 				try {
-					return Math.max(2, Math.min(16, Integer.parseInt(param.substring(eq + 1).trim())));
+					return Integer.parseInt(param.substring(eq + 1).trim());
 				} catch (NumberFormatException ignored) {
 					return fallback;
 				}

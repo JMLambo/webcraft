@@ -192,13 +192,13 @@ public abstract class TByteBuffer extends TBuffer implements TComparable<TByteBu
     }
 
     public TByteBuffer put(int index, TByteBuffer src, int offset, int length) {
-        if (src.remaining() == 0) {
+        if (length == 0) {
             return this;
         }
         if (isReadOnly()) {
             throw new TReadOnlyBufferException();
         }
-        if (length < 0 || offset < 0 || offset + length > src.limit() || index < 0 || index + length > capacity()) {
+        if (length < 0 || offset < 0 || offset > src.capacity() - length || index < 0 || index > capacity() - length) {
             throw new IndexOutOfBoundsException();
         }
         putImpl(index, src, offset, length);
@@ -283,10 +283,18 @@ public abstract class TByteBuffer extends TBuffer implements TComparable<TByteBu
 
     @Override
     public int hashCode() {
-        int hashCode = 0;
+        int hashCode = 1;
         int pos = position();
-        for (int i = position(); i < limit; ++i) {
-            hashCode = 31 * hashCode + get(pos);
+        if (hasArray()) {
+            byte[] a = array();
+            int off = arrayOffset();
+            for (int i = pos; i < limit; ++i) {
+                hashCode = 31 * hashCode + a[off + i];
+            }
+            return hashCode;
+        }
+        for (int i = pos; i < limit; ++i) {
+            hashCode = 31 * hashCode + get(i);
         }
         return hashCode;
     }
@@ -306,6 +314,18 @@ public abstract class TByteBuffer extends TBuffer implements TComparable<TByteBu
         }
         int a = position();
         int b = other.position();
+        if (hasArray() && other.hasArray()) {
+            byte[] arrA = array();
+            byte[] arrB = other.array();
+            int offA = arrayOffset() + a;
+            int offB = other.arrayOffset() + b;
+            for (int i = 0; i < sz; ++i) {
+                if (arrA[offA + i] != arrB[offB + i]) {
+                    return false;
+                }
+            }
+            return true;
+        }
         for (int i = 0; i < sz; ++i) {
             if (get(a++) != other.get(b++)) {
                 return false;
@@ -322,6 +342,19 @@ public abstract class TByteBuffer extends TBuffer implements TComparable<TByteBu
         int sz = Math.min(remaining(), other.remaining());
         int a = position();
         int b = other.position();
+        if (hasArray() && other.hasArray()) {
+            byte[] arrA = array();
+            byte[] arrB = other.array();
+            int offA = arrayOffset() + a;
+            int offB = other.arrayOffset() + b;
+            for (int i = 0; i < sz; ++i) {
+                int r = Byte.compare(arrA[offA + i], arrB[offB + i]);
+                if (r != 0) {
+                    return r;
+                }
+            }
+            return Integer.compare(remaining(), other.remaining());
+        }
         for (int i = 0; i < sz; ++i) {
             int r = Byte.compare(get(a++), other.get(b++));
             if (r != 0) {

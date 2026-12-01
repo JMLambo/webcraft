@@ -149,15 +149,18 @@ public class TCollections extends TObject {
         return (TList<T>) EMPTY_LIST;
     }
 
+    private static final TEnumeration<?> EMPTY_ENUMERATION = new TEnumeration<>() {
+        @Override public boolean hasMoreElements() {
+            return false;
+        }
+        @Override public Object nextElement() {
+            throw new TNoSuchElementException();
+        }
+    };
+
+    @SuppressWarnings("unchecked")
     public static <T> TEnumeration<T> emptyEnumeration() {
-        return new TEnumeration<>() {
-            @Override public boolean hasMoreElements() {
-                return false;
-            }
-            @Override public T nextElement() {
-                throw new TNoSuchElementException();
-            }
-        };
+        return (TEnumeration<T>) EMPTY_ENUMERATION;
     }
 
     @SuppressWarnings("unchecked")

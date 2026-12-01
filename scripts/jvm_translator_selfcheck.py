@@ -421,6 +421,10 @@ class CodeBuilder:
         self.emit(0xC0)
         self.u2(self.cb.cp_class(cls))
 
+    def anewarray(self, cls: str):
+        self.emit(0xBD)
+        self.u2(self.cb.cp_class(cls))
+
     def catch(self, start_lbl: str, end_lbl: str, handler_lbl: str, catch_cls: str = None):
         self.exc_table.append((start_lbl, end_lbl, handler_lbl, catch_cls))
 
@@ -562,6 +566,8 @@ class JvmClassBuilder:
             return b"Z" + struct.pack(">H", self.cp_int(1 if val else 0))
         if tag == "F":
             return b"F" + struct.pack(">H", self.cp_float(val))
+        if tag == "e":
+            return b"e" + struct.pack(">HH", self.cp_utf8(val[0]), self.cp_utf8(val[1]))
         if tag == "[":
             out = bytearray(b"[" + struct.pack(">H", len(val)))
             for item in val:
@@ -1614,6 +1620,244 @@ def build_java25_regression_jar() -> tuple:
         zf.writestr("META-INF/versions/21/" + mr_cls + ".class", mr21_bytes)
     return jar_buf.getvalue(), parsed
 
+def build_mixin_087_extras_jar() -> tuple:
+    """Build a synthetic Java 21 Fabric JAR exercising Mixin 0.8.7 + MixinExtras 0.5.0 end-to-end."""
+    classes = {}
+
+    # 1. Target class: com/example/mx/CalcTarget
+    tgt_cls = "com/example/mx/CalcTarget"
+    tgt = JvmClassBuilder(tgt_cls)
+    tgt.add_field(tgt.ACC_PUBLIC | tgt.ACC_STATIC, "sideEffectHits", "I")
+    tgt.add_default_init()
+    # int helper(int v) { return v * 2; }
+    c_h = CodeBuilder(tgt)
+    c_h.emit(0x1B, 0x05, 0x68, 0xAC)  # iload_1; iconst_2; imul; ireturn
+    tgt.add_method(tgt.ACC_PUBLIC, "helper", "(I)I", c_h, max_stack=2, max_locals=2)
+    # void sideEffect(int v) { sideEffectHits += v; }
+    c_se = CodeBuilder(tgt)
+    c_se.getstatic(tgt_cls, "sideEffectHits", "I")
+    c_se.emit(0x1B, 0x60)  # iload_1; iadd
+    c_se.putstatic(tgt_cls, "sideEffectHits", "I")
+    c_se.emit(0xB1)
+    tgt.add_method(tgt.ACC_PUBLIC, "sideEffect", "(I)V", c_se, max_stack=2, max_locals=2)
+    # int compute(int x) { return this.helper(x) + 10; }
+    c_cmp = CodeBuilder(tgt)
+    c_cmp.emit(0x2A, 0x1B)  # aload_0; iload_1
+    c_cmp.invokevirtual(tgt_cls, "helper", "(I)I")
+    c_cmp.emit(0x10, 10, 0x60, 0xAC)  # bipush 10; iadd; ireturn
+    tgt.add_method(tgt.ACC_PUBLIC, "compute", "(I)I", c_cmp, max_stack=3, max_locals=2)
+    # int gated(int x) { this.sideEffect(x); return x; }
+    c_gt = CodeBuilder(tgt)
+    c_gt.emit(0x2A, 0x1B)
+    c_gt.invokevirtual(tgt_cls, "sideEffect", "(I)V")
+    c_gt.emit(0x1B, 0xAC)
+    tgt.add_method(tgt.ACC_PUBLIC, "gated", "(I)I", c_gt, max_stack=2, max_locals=2)
+    # int constantMath(int x) { return x + 7; }
+    c_cm = CodeBuilder(tgt)
+    c_cm.emit(0x1B, 0x10, 7, 0x60, 0xAC)  # iload_1; bipush 7; iadd; ireturn
+    tgt.add_method(tgt.ACC_PUBLIC, "constantMath", "(I)I", c_cm, max_stack=2, max_locals=2)
+    classes[tgt_cls + ".class"] = tgt.to_bytes()
+
+    # 2. Interface to attach via @Implements: com/example/mx/TaggedApi
+    api_cls = "com/example/mx/TaggedApi"
+    api = JvmClassBuilder(api_cls, access_flags=JvmClassBuilder.ACC_PUBLIC | JvmClassBuilder.ACC_INTERFACE | JvmClassBuilder.ACC_ABSTRACT)
+    api.add_method(api.ACC_PUBLIC | api.ACC_ABSTRACT, "getTag", "()I", None)
+    classes[api_cls + ".class"] = api.to_bytes()
+
+    # 3. IMixinConfigPlugin: com/example/mx/TestPlugin
+    plg_cls = "com/example/mx/TestPlugin"
+    plg = JvmClassBuilder(plg_cls, interfaces=["org/spongepowered/asm/mixin/extensibility/IMixinConfigPlugin"])
+    plg.add_field(plg.ACC_PUBLIC | plg.ACC_STATIC, "onLoadPkg", "Ljava/lang/String;")
+    plg.add_default_init()
+    c_ol = CodeBuilder(plg)
+    c_ol.emit(0x2B)  # aload_1
+    c_ol.putstatic(plg_cls, "onLoadPkg", "Ljava/lang/String;")
+    c_ol.emit(0xB1)
+    plg.add_method(plg.ACC_PUBLIC, "onLoad", "(Ljava/lang/String;)V", c_ol, max_stack=2, max_locals=2)
+    # boolean shouldApplyMixin(String target, String mixin) { return !mixin.endsWith("BlockedMixin"); }
+    c_sa = CodeBuilder(plg)
+    c_sa.emit(0x2C)  # aload_2
+    c_sa.ldc(plg.cp_string("BlockedMixin"))
+    c_sa.invokevirtual("java/lang/String", "endsWith", "(Ljava/lang/String;)Z")
+    c_sa.branch(0x99, "allow_mx")  # ifeq allow_mx
+    c_sa.emit(0x03, 0xAC)  # iconst_0; ireturn
+    c_sa.label("allow_mx")
+    c_sa.emit(0x04, 0xAC)  # iconst_1; ireturn
+    plg.add_method(plg.ACC_PUBLIC, "shouldApplyMixin", "(Ljava/lang/String;Ljava/lang/String;)Z", c_sa, max_stack=3, max_locals=3)
+    classes[plg_cls + ".class"] = plg.to_bytes()
+
+    # 4. Main Mixin class: com/example/mx/mixin/CalcMixin
+    mx_cls = "com/example/mx/mixin/CalcMixin"
+    mx = JvmClassBuilder(mx_cls)
+    mx.add_field(mx.ACC_PUBLIC | mx.ACC_STATIC, "headHits", "I")
+    mx.add_default_init()
+    mx.add_class_annotation("Lorg/spongepowered/asm/mixin/Mixin;", [
+        ("value", ("[", [("c", f"L{tgt_cls};")]))
+    ])
+    mx.add_class_annotation("Lorg/spongepowered/asm/mixin/Implements;", [
+        ("value", ("[", [("@", ("Lorg/spongepowered/asm/mixin/Interface;", [
+            ("iface", ("c", f"L{api_cls};")),
+            ("prefix", ("s", "mx$"))
+        ]))]))
+    ])
+    # @Inject(method = "compute", at = @At("HEAD"))
+    c_inj = CodeBuilder(mx)
+    c_inj.getstatic(mx_cls, "headHits", "I")
+    c_inj.emit(0x04, 0x60)
+    c_inj.putstatic(mx_cls, "headHits", "I")
+    c_inj.emit(0xB1)
+    mx.add_method(mx.ACC_PRIVATE, "onComputeHead", "(ILorg/spongepowered/asm/mixin/injection/callback/CallbackInfoReturnable;)V", c_inj,
+                  max_stack=2, max_locals=3, annotations=[
+        ("Lorg/spongepowered/asm/mixin/injection/Inject;", [
+            ("method", ("[", [("s", "compute")])),
+            ("at", ("[", [("@", ("Lorg/spongepowered/asm/mixin/injection/At;", [("value", ("s", "HEAD"))]))]))
+        ])
+    ])
+    # @WrapOperation(method = "compute", at = @At(value = "INVOKE", target = "Lcom/example/mx/CalcTarget;helper(I)I"))
+    # int wrapHelper(CalcTarget instance, int v, Operation<Integer> orig) { return orig.call(new Object[]{instance, Integer.valueOf(v)}).intValue() + 1; }
+    c_wo = CodeBuilder(mx)
+    c_wo.emit(0x2D)  # aload_3 (Operation)
+    c_wo.emit(0x05)  # iconst_2
+    c_wo.anewarray("java/lang/Object")
+    c_wo.emit(0x59, 0x03, 0x2B, 0x53)  # dup; iconst_0; aload_1; aastore
+    c_wo.emit(0x59, 0x04, 0x1C)        # dup; iconst_1; iload_2
+    c_wo.invokestatic("java/lang/Integer", "valueOf", "(I)Ljava/lang/Integer;")
+    c_wo.emit(0x53)                    # aastore
+    c_wo.invokeinterface("com/llamalad7/mixinextras/injector/wrapoperation/Operation", "call", "([Ljava/lang/Object;)Ljava/lang/Object;", 2)
+    c_wo.checkcast("java/lang/Integer")
+    c_wo.invokevirtual("java/lang/Integer", "intValue", "()I")
+    c_wo.emit(0x04, 0x60, 0xAC)  # iconst_1; iadd; ireturn
+    mx.add_method(mx.ACC_PRIVATE, "wrapHelper", f"(L{tgt_cls};ILcom/llamalad7/mixinextras/injector/wrapoperation/Operation;)I", c_wo,
+                  max_stack=6, max_locals=4, annotations=[
+        ("Lcom/llamalad7/mixinextras/injector/wrapoperation/WrapOperation;", [
+            ("method", ("[", [("s", "compute")])),
+            ("at", ("[", [("@", ("Lorg/spongepowered/asm/mixin/injection/At;", [
+                ("value", ("s", "INVOKE")),
+                ("target", ("s", f"L{tgt_cls};helper(I)I"))
+            ]))]))
+        ])
+    ])
+    # @ModifyReturnValue(method = "compute", at = @At("RETURN")) -> original * 3
+    c_mrv = CodeBuilder(mx)
+    c_mrv.emit(0x1B, 0x06, 0x68, 0xAC)  # iload_1; iconst_3; imul; ireturn
+    mx.add_method(mx.ACC_PRIVATE, "tripleCompute", "(I)I", c_mrv, max_stack=2, max_locals=2, annotations=[
+        ("Lcom/llamalad7/mixinextras/injector/ModifyReturnValue;", [
+            ("method", ("[", [("s", "compute")])),
+            ("at", ("[", [("@", ("Lorg/spongepowered/asm/mixin/injection/At;", [("value", ("s", "RETURN"))]))]))
+        ])
+    ])
+    # @ModifyConstant(method = "constantMath", constant = @Constant(intValue = 7)) -> 100
+    c_mc = CodeBuilder(mx)
+    c_mc.emit(0x10, 100, 0xAC)  # bipush 100; ireturn
+    mx.add_method(mx.ACC_PRIVATE, "replaceConst", "(I)I", c_mc, max_stack=2, max_locals=2, annotations=[
+        ("Lorg/spongepowered/asm/mixin/injection/ModifyConstant;", [
+            ("method", ("[", [("s", "constantMath")])),
+            ("constant", ("[", [("@", ("Lorg/spongepowered/asm/mixin/injection/Constant;", [("intValue", ("I", 7))]))]))
+        ])
+    ])
+    # @WrapWithCondition(method = "gated", at = @At(value = "INVOKE", target = "Lcom/example/mx/CalcTarget;sideEffect(I)V")) -> false
+    c_wwc = CodeBuilder(mx)
+    c_wwc.emit(0x03, 0xAC)  # iconst_0; ireturn
+    mx.add_method(mx.ACC_PRIVATE, "blockSideEffect", f"(L{tgt_cls};I)Z", c_wwc, max_stack=2, max_locals=3, annotations=[
+        ("Lcom/llamalad7/mixinextras/injector/v2/WrapWithCondition;", [
+            ("method", ("[", [("s", "gated")])),
+            ("at", ("[", [("@", ("Lorg/spongepowered/asm/mixin/injection/At;", [
+                ("value", ("s", "INVOKE")),
+                ("target", ("s", f"L{tgt_cls};sideEffect(I)V"))
+            ]))]))
+        ])
+    ])
+    # @Implements prefixed method: public int mx$getTag() { return 777; }
+    c_tag = CodeBuilder(mx)
+    c_tag.ldc(mx.cp_int(777))
+    c_tag.emit(0xAC)
+    mx.add_method(mx.ACC_PUBLIC, "mx$getTag", "()I", c_tag, max_stack=2, max_locals=1)
+    classes[mx_cls + ".class"] = mx.to_bytes()
+
+    # 5. BlockedMixin (rejected by TestPlugin.shouldApplyMixin)
+    blk_cls = "com/example/mx/mixin/BlockedMixin"
+    blk = JvmClassBuilder(blk_cls)
+    blk.add_field(blk.ACC_PUBLIC | blk.ACC_STATIC, "blockedHits", "I")
+    blk.add_default_init()
+    blk.add_class_annotation("Lorg/spongepowered/asm/mixin/Mixin;", [
+        ("value", ("[", [("c", f"L{tgt_cls};")]))
+    ])
+    c_bh = CodeBuilder(blk)
+    c_bh.getstatic(blk_cls, "blockedHits", "I")
+    c_bh.emit(0x04, 0x60)
+    c_bh.putstatic(blk_cls, "blockedHits", "I")
+    c_bh.emit(0xB1)
+    blk.add_method(blk.ACC_PRIVATE, "neverRun", "(ILorg/spongepowered/asm/mixin/injection/callback/CallbackInfoReturnable;)V", c_bh,
+                   max_stack=2, max_locals=3, annotations=[
+        ("Lorg/spongepowered/asm/mixin/injection/Inject;", [
+            ("method", ("[", [("s", "compute")])),
+            ("at", ("[", [("@", ("Lorg/spongepowered/asm/mixin/injection/At;", [("value", ("s", "HEAD"))]))]))
+        ])
+    ])
+    classes[blk_cls + ".class"] = blk.to_bytes()
+
+    # 6. PseudoMixin (@Pseudo targeting non-existent mod class — must skip with 0 unsupported)
+    ps_cls = "com/example/mx/mixin/PseudoMissingMixin"
+    ps = JvmClassBuilder(ps_cls)
+    ps.add_default_init()
+    ps.add_class_annotation("Lorg/spongepowered/asm/mixin/Pseudo;", [])
+    ps.add_class_annotation("Lorg/spongepowered/asm/mixin/Mixin;", [
+        ("targets", ("[", [("s", "com.nonexistent.AbsentOptionalMod")]))
+    ])
+    c_ps = CodeBuilder(ps); c_ps.emit(0xB1)
+    ps.add_method(ps.ACC_PRIVATE, "onAbsent", "(Lorg/spongepowered/asm/mixin/injection/callback/CallbackInfo;)V", c_ps,
+                  max_stack=1, max_locals=2, annotations=[
+        ("Lorg/spongepowered/asm/mixin/injection/Inject;", [
+            ("method", ("[", [("s", "run")])),
+            ("at", ("[", [("@", ("Lorg/spongepowered/asm/mixin/injection/At;", [("value", ("s", "HEAD"))]))]))
+        ])
+    ])
+    classes[ps_cls + ".class"] = ps.to_bytes()
+
+    # 7. RestrictedMixin (@Restriction requiring absent mod — must skip with 0 unsupported)
+    rs_cls = "com/example/mx/mixin/RestrictedMixin"
+    rs = JvmClassBuilder(rs_cls)
+    rs.add_default_init()
+    rs.add_class_annotation("Lme/fallenbreath/conditionalmixin/api/annotation/Restriction;", [
+        ("require", ("[", [("@", ("Lme/fallenbreath/conditionalmixin/api/annotation/Condition;", [
+            ("value", ("s", "definitely_absent_mod_xyz"))
+        ]))]))
+    ])
+    rs.add_class_annotation("Lorg/spongepowered/asm/mixin/Mixin;", [
+        ("value", ("[", [("c", f"L{tgt_cls};")]))
+    ])
+    c_rs = CodeBuilder(rs); c_rs.emit(0xB1)
+    rs.add_method(rs.ACC_PRIVATE, "onRestricted", "(Lorg/spongepowered/asm/mixin/injection/callback/CallbackInfo;)V", c_rs,
+                  max_stack=1, max_locals=2, annotations=[
+        ("Lorg/spongepowered/asm/mixin/injection/Inject;", [
+            ("method", ("[", [("s", "compute")])),
+            ("at", ("[", [("@", ("Lorg/spongepowered/asm/mixin/injection/At;", [("value", ("s", "HEAD"))]))]))
+        ])
+    ])
+    classes[rs_cls + ".class"] = rs.to_bytes()
+
+    parsed = [verify_classfile_binary(raw, path[:-6]) for path, raw in classes.items()]
+    fmj = {
+        "schemaVersion": 1,
+        "id": "mixin_full_test",
+        "version": "1.0.0",
+        "name": "Mixin 0.8.7 & MixinExtras 0.5.0 Test Fixture",
+        "mixins": ["mixin_full.mixins.json"],
+    }
+    mcfg = {
+        "required": True,
+        "package": "com.example.mx.mixin",
+        "plugin": "com.example.mx.TestPlugin",
+        "mixins": ["CalcMixin", "BlockedMixin", "PseudoMissingMixin", "RestrictedMixin"],
+    }
+    jar_buf = io.BytesIO()
+    with zipfile.ZipFile(jar_buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("fabric.mod.json", json.dumps(fmj))
+        zf.writestr("mixin_full.mixins.json", json.dumps(mcfg))
+        for path, raw in classes.items():
+            zf.writestr(path, raw)
+    return jar_buf.getvalue(), parsed
+
 def check_wiring_and_packaging() -> list:
     report = []
 
@@ -1698,20 +1942,32 @@ def check_css_and_java_mod_sources() -> list:
         assert "webFovModifier" in cam_patch, "WebMods.java references Camera.webFovModifier without Camera.json patch"
     for patch_rel, hooks in (
         ("net/minecraft/client/Minecraft.json", ("webClientTickHook",)),
-        ("net/minecraft/client/MouseHandler.json", ("webMouseButtonHook", "webMouseScrollHook", "webTurnSensitivityHook")),
-        ("net/minecraft/client/Options.json", ("webOptionsSaveHook",)),
-        ("net/minecraft/client/multiplayer/ClientPacketListener.json", ("webChatSendHook", "webChatReceiveHook")),
+        ("net/minecraft/client/KeyboardHandler.json", ("webKeyHook",)),
+        ("net/minecraft/client/MouseHandler.json", ("webMouseButtonHook", "webMouseScrollHook", "webTurnSensitivityHook", "webMouseGrabHook", "webMouseReleaseHook")),
+        ("net/minecraft/client/Options.json", ("webOptionsSaveHook", "webOptionsLoadHook")),
+        ("net/minecraft/client/Camera.json", ("webFovModifier", "webCameraUpdateHook")),
+        ("net/minecraft/client/gui/Gui.json", ("webScreenChangeHook",)),
+        ("net/minecraft/client/renderer/GameRenderer.json", ("webFrameStartHook", "webFrameEndHook", "webWorldRenderStartHook", "webWorldRenderEndHook")),
+        ("net/minecraft/client/renderer/extract/LevelExtractor.json", ("webLevelExtractHook",)),
+        ("net/minecraft/client/multiplayer/ClientPacketListener.json", ("webChatSendHook", "webChatReceiveHook", "webGameEventHook", "webChunkLoadHook")),
+        ("net/minecraft/client/multiplayer/MultiPlayerGameMode.json", ("webBlockUseHook", "webBlockBreakHook", "webEntityInteractHook", "webItemUseHook")),
         ("net/minecraft/client/gui/GuiGraphicsExtractor.json", ("webTooltipHook",)),
     ):
         p_txt = (REPO / "patches" / "port263" / patch_rel).read_text(encoding="utf-8")
         for hk in hooks:
             assert hk in wm_src and hk in p_txt, f"Missing {hk} in WebMods.java or patches/port263/{patch_rel}"
+    for sub_patch in (
+        "patches/port263/net/minecraft/client/gui/components/SubtitleOverlay.json",
+        "patches/port263/net/minecraft/client/sounds/SoundEngine.json",
+        "patches/port263/net/minecraft/client/sounds/SoundManager.json",
+    ):
+        assert (REPO / sub_patch).is_file(), f"Missing subtitle/sound patch {sub_patch}"
     assert "WebLifecycleMsg.safePackName" not in wm_src, "WebMods.java must not call package-private WebLifecycleMsg.safePackName"
     assert not re.search(r"</script", wm_src, re.I), "WebMods.java contains forbidden '</script'"
     assert "<!--" not in wm_src, "WebMods.java contains forbidden '<!--'"
     assert "]]>" not in wm_src, "WebMods.java contains forbidden ']]>'"
 
-    # Extract every @JSBody script string from WebMods.java and check ES5 + zero statement-position IIFEs
+    # Extract every @JSBody script string from WebMods.java and check ES5 + zero statement-position IIFEs + XHTML safety
     jsbody_blocks = []
     for m in re.finditer(r"@JSBody\s*\((.*?)\)\s*private\s+static\s+native", wm_src, re.S):
         ann = m.group(1)
@@ -1728,6 +1984,8 @@ def check_css_and_java_mod_sources() -> list:
         assert not re.search(r"\b(?:const|let)\s+[A-Za-z_$]", decoded), (
             f"Non-ES5 const/let in WebMods.java @JSBody: {decoded[:120]}"
         )
+        assert "Object.assign(" not in decoded, f"Non-ES5 Object.assign in WebMods.java @JSBody: {decoded[:120]}"
+        assert ".innerHTML" not in decoded, f"XHTML-unsafe .innerHTML in WebMods.java @JSBody: {decoded[:120]}"
         assert "=>" not in decoded, f"Non-ES5 arrow function in WebMods.java @JSBody: {decoded[:120]}"
         assert "`" not in decoded, f"Non-ES5 template literal in WebMods.java @JSBody: {decoded[:120]}"
     assert len(jsbody_blocks) >= 25, f"Expected >=25 @JSBody methods in WebMods.java, got {len(jsbody_blocks)}"
@@ -1911,6 +2169,8 @@ def build_live_js_harness(translator_path: Path, bridge_path: Path, jar_bytes: b
     if j25_jar_bytes is None:
         j25_jar_bytes, _ = build_java25_regression_jar()
     j25_b64 = base64.b64encode(j25_jar_bytes).decode("ascii")
+    mx_jar_bytes, _ = build_mixin_087_extras_jar()
+    mx_b64 = base64.b64encode(mx_jar_bytes).decode("ascii")
     t_path_js = json.dumps(str(translator_path))
     b_path_js = json.dumps(str(bridge_path))
     return f"""
@@ -2590,6 +2850,129 @@ def build_live_js_harness(translator_path: Path, bridge_path: Path, jar_bytes: b
     "eSet=" + eSetSize + " intSum=" + intSum + " wr=" + wrGet + " priv=" + privOut + " i2o=" + i2oVal + " enc=" + encVal + " fu=" + fuRead);
 
   T.unloadMod("java25_reg");
+
+  // --- Suite 3: Mixin 0.8.7 + MixinExtras 0.5.0 bytecode weaving, IMixinConfigPlugin, @Implements, @Pseudo, @Restriction & rollback ---
+  var mxStr = g.atob({json.dumps(mx_b64)});
+  var mxBytes = new Uint8Array(mxStr.length);
+  for (var mxi = 0; mxi < mxStr.length; mxi++) mxBytes[mxi] = mxStr.charCodeAt(mxi) & 0xFF;
+  var mxRep = T.loadJar("mixin_full_test", mxBytes, {{ id: "mixin_full_test", name: "MixinFull", version: "1.0.0" }});
+  check("mixin_087_extras_zero_unsupported_and_plugin",
+    mxRep && mxRep.ok && mxRep.mixinsAttached >= 5 && mxRep.mixinsUnsupported === 0 &&
+    rt.getStatic("com/example/mx/TestPlugin", "onLoadPkg") === "com.example.mx.mixin",
+    "attached=" + (mxRep && mxRep.mixinsAttached) + " unsup=" + (mxRep && mxRep.mixinsUnsupported) + " onLoadPkg=" + rt.getStatic("com/example/mx/TestPlugin", "onLoadPkg"));
+
+  var calcInst = rt.newInstance("com/example/mx/CalcTarget");
+  rt.invokeSpecial(calcInst, "com/example/mx/CalcTarget", "<init>", "()V", []);
+  var compVal = rt.invokeVirtual(calcInst, "compute", "(I)I", [5]);
+  var constVal = rt.invokeVirtual(calcInst, "constantMath", "(I)I", [5]);
+  var gatedVal = rt.invokeVirtual(calcInst, "gated", "(I)I", [9]);
+  var seHits = rt.getStatic("com/example/mx/CalcTarget", "sideEffectHits");
+  var headHits = rt.getStatic("com/example/mx/mixin/CalcMixin", "headHits");
+  var blockedHits = rt.getStatic("com/example/mx/mixin/BlockedMixin", "blockedHits");
+  var implTag = rt.invokeInterface(calcInst, "com/example/mx/TaggedApi", "getTag", "()I", []);
+  check("mixin_087_extras_bytecode_weaving_semantics",
+    compVal === 63 && constVal === 105 && gatedVal === 9 && seHits === 0 && headHits === 1 && blockedHits === 0 && implTag === 777,
+    "compute(5)=" + compVal + " constantMath(5)=" + constVal + " gated(9)=" + gatedVal + " seHits=" + seHits + " headHits=" + headHits + " blockedHits=" + blockedHits + " implTag=" + implTag);
+
+  // Verify unloading rolls back bytecode weaves cleanly (cross-mod weave & unload on a live class)
+  T.unloadMod("mixin_full_test");
+  var crossTargetUnloaded = !rt.classDefs || !rt.classDefs["com/example/mx/CalcTarget"];
+  // Reload CalcTarget via mod_base (no mixins) and apply a runtime weave owned by mod_overlay, then unload mod_overlay
+  var ovlRes = T.loadJar("mixin_full_test", mxBytes, {{ id: "mixin_full_test", name: "MixinFull", version: "1.0.0" }});
+  var calcBeforeRb = rt.newInstance("com/example/mx/CalcTarget");
+  rt.invokeSpecial(calcBeforeRb, "com/example/mx/CalcTarget", "<init>", "()V", []);
+  var beforeRb = rt.invokeVirtual(calcBeforeRb, "constantMath", "(I)I", [5]);
+  rt.addMethodWeave("com/example/mx/CalcTarget", "constantMath", "(I)I", {{
+    modId: "__rb_overlay__", kind: "ModifyReturnValue", priority: 2000,
+    run: function (mCtx, rv) {{ return rv + 1000; }}
+  }});
+  var withOvl = rt.invokeVirtual(calcBeforeRb, "constantMath", "(I)I", [5]);
+  rt.unregisterMod("__rb_overlay__");
+  var afterRb = rt.invokeVirtual(calcBeforeRb, "constantMath", "(I)I", [5]);
+  T.unloadMod("mixin_full_test");
+  check("mixin_unload_rollback_restores_original_bytecode",
+    crossTargetUnloaded && ovlRes && ovlRes.ok && beforeRb === 105 && withOvl === 1105 && afterRb === 105,
+    "unloaded=" + crossTargetUnloaded + " before=" + beforeRb + " withOvl=" + withOvl + " after=" + afterRb);
+
+  // --- Suite 4: Bridge 64-bit hook bitmask, epoch, dispatchChatSendEx, 6-field FogData, durability tooltip, key/block/simple events ---
+  var ep0 = B.getHookEpoch();
+  var fogSeen = null;
+  var keySeen = null;
+  var blockSeen = null;
+  var tipDamageSeen = -1;
+  var ctxRef = rt.__bridgeCtx;
+  rt.registerHook("__sc_bit__", "chatSend", function (ev) {{
+    if (ev.message === "cancel_me") {{ ev.cancelled = true; }}
+    else {{ ev.message = "[rewritten] " + ev.message; }}
+  }});
+  rt.registerHook("__sc_bit__", "fogSetup", function (ev) {{
+    ev.fogData.skyEnd = 512;
+    ev.fogData.cloudEnd = 768;
+    fogSeen = ev.fogData;
+  }});
+  rt.registerHook("__sc_bit__", "key", function (ev) {{ keySeen = ev.key; ev.cancelled = (ev.key === 75); }});
+  rt.registerHook("__sc_bit__", "blockUse", function (ev) {{ blockSeen = ev.pos && ev.pos.x + "," + ev.pos.y + "," + ev.pos.z; ev.cancelled = true; }});
+  rt.registerHook("__sc_bit__", "tooltipRender", function (ev) {{
+    tipDamageSeen = rt.invokeVirtual(ev.itemStack, "getDamageValue", "()I", []);
+    rt.invokeInterface(ev.list, "java/util/List", "add", "(Ljava/lang/Object;)Z", ["Extra Durability Line"]);
+  }});
+  if (ctxRef) {{ ctxRef._hookEpoch = (ctxRef._hookEpoch + 1) | 0; }}
+  var ep1 = B.getHookEpoch();
+  var maskLo = B.getHookBitmaskLo();
+  var maskHi = B.getHookBitmaskHi();
+  var hasReal = B.hasAnyRealHooks();
+  var rwMsg = B.dispatchChatSendEx("hello");
+  var cnMsg = B.dispatchChatSendEx("cancel_me");
+  var fogOut = B.dispatchFogSetup(10, 100, 128, 20, 110, 200, 300);
+  var keyCancel = B.dispatchKey(75, 0, 1, 0);
+  var blkCancel = B.dispatchBlockAction("blockUse", 10, 64, -5);
+  var tipOut = B.dispatchTooltip("minecraft:diamond_pickaxe", 1, ["Diamond Pickaxe"], 10, 20, 42, 1561);
+  rt.unregisterMod("__sc_bit__");
+  var maskHiAfter = B.getHookBitmaskHi();
+  var ep2 = B.getHookEpoch();
+  check("bridge_bitmask_epoch_and_new_mc263_dispatchers",
+    ep1 > ep0 && ep2 > ep1 && hasReal &&
+    ((maskLo & (1 << 23)) !== 0) && ((maskLo & (1 << 30)) !== 0) &&
+    ((maskHi & (1 << 0)) !== 0) && ((maskHi & (1 << 5)) !== 0) && ((maskHi & (1 << 17)) !== 0) &&
+    ((maskHiAfter & ((1 << 0) | (1 << 5) | (1 << 17))) === 0) &&
+    rwMsg === "[rewritten] hello" && cnMsg === null &&
+    fogOut && fogOut.skyEnd === 512 && fogOut.cloudEnd === 768 &&
+    keyCancel === true && keySeen === 75 &&
+    blkCancel === true && blockSeen === "10,64,-5" &&
+    tipDamageSeen === 42 && Array.isArray(tipOut) && tipOut.length >= 2,
+    "ep=" + ep0 + "->" + ep1 + "->" + ep2 + " real=" + hasReal + " lo=" + maskLo + " hi=" + maskHi + "->" + maskHiAfter + " rw=" + rwMsg + " cn=" + cnMsg + " fogSky=" + (fogOut && fogOut.skyEnd) + " key=" + keySeen + " blk=" + blockSeen + " tipDmg=" + tipDamageSeen);
+
+  // --- Suite 5: New JDK bitwise/UnicodeBlock/String.chars + MC 26.3 enums, DebugScreenEntries, ID_MAPPER, BrushableBlock & Registry.entrySet ---
+  var lnlz = rt.invokeStatic("java/lang/Long", "numberOfLeadingZeros", "(J)I", [BigInt(1)]);
+  var ibc = rt.invokeStatic("java/lang/Integer", "bitCount", "(I)I", [0xF0F]);
+  var ubLat = rt.invokeStatic("java/lang/Character$UnicodeBlock", "of", "(I)Ljava/lang/Character$UnicodeBlock;", [65]);
+  var ubCjk = rt.invokeStatic("java/lang/Character$UnicodeBlock", "of", "(I)Ljava/lang/Character$UnicodeBlock;", [0x4E00]);
+  var strCharsSum = rt.invokeInterface(rt.invokeVirtual("ABC", "chars", "()Ljava/util/stream/IntStream;", []), "java/util/stream/IntStream", "sum", "()I", []);
+  var planeH = rt.getStatic("net/minecraft/core/Direction$Plane", "HORIZONTAL");
+  var planeLen = rt.invokeVirtual(planeH, "length", "()I", []);
+  var sndSrc = rt.getStatic("net/minecraft/sounds/SoundSource", "MASTER");
+  var dbgMap = rt.getStatic("net/minecraft/client/gui/components/debug/DebugScreenEntries", "ENTRIES_BY_ID");
+  rt.invokeInterface(dbgMap, "java/util/Map", "put", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", ["k1", "v1"]);
+  var dbgGot = rt.invokeInterface(dbgMap, "java/util/Map", "get", "(Ljava/lang/Object;)Ljava/lang/Object;", ["k1"]);
+  var susSand = rt.getStatic("net/minecraft/world/level/block/Blocks", "SUSPICIOUS_SAND");
+  var susIsBrush = !!(susSand && susSand.__cls === "net/minecraft/world/level/block/BrushableBlock");
+  var selMapper = rt.getStatic("net/minecraft/client/renderer/item/properties/select/SelectItemModelProperties", "ID_MAPPER");
+  var blkReg = rt.getStatic("net/minecraft/core/registries/BuiltInRegistries", "BLOCK");
+  var stoneId = rt.invokeStatic("net/minecraft/resources/Identifier", "parse", "(Ljava/lang/String;)Lnet/minecraft/resources/Identifier;", ["minecraft:suspicious_sand"]);
+  rt.invokeStatic("net/minecraft/core/Registry", "register", "(Lnet/minecraft/core/Registry;Lnet/minecraft/resources/Identifier;Ljava/lang/Object;)Ljava/lang/Object;", [blkReg, stoneId, susSand]);
+  var regEntries = rt.invokeInterface(blkReg, "net/minecraft/core/Registry", "entrySet", "()Ljava/util/Set;", []);
+  var regIt = rt.invokeInterface(regEntries, "java/lang/Iterable", "iterator", "()Ljava/util/Iterator;", []);
+  var regFirstKeyCls = "";
+  if (rt.invokeInterface(regIt, "java/util/Iterator", "hasNext", "()Z", [])) {{
+    var e0 = rt.invokeInterface(regIt, "java/util/Iterator", "next", "()Ljava/lang/Object;", []);
+    var k0 = rt.invokeInterface(e0, "java/util/Map$Entry", "getKey", "()Ljava/lang/Object;", []);
+    regFirstKeyCls = k0 && k0.__cls ? k0.__cls : "";
+  }}
+  check("stdlib_pass2_and_mc263_enums_and_registries",
+    lnlz === 63 && ibc === 8 && ubLat && ubCjk && ubLat !== ubCjk && strCharsSum === 198 &&
+    planeLen === 4 && sndSrc && sndSrc.__cls === "net/minecraft/sounds/SoundSource" &&
+    dbgGot === "v1" && susIsBrush === true && !!selMapper && regFirstKeyCls === "net/minecraft/resources/ResourceKey",
+    "lnlz=" + lnlz + " ibc=" + ibc + " chars=" + strCharsSum + " planeLen=" + planeLen + " dbg=" + dbgGot + " brush=" + susIsBrush + " regKeyCls=" + regFirstKeyCls);
 
   var summary = {{ engine: {json.dumps(engine_kind)}, passed: passed.length, failed: failed.length, failures: failed }};
   if (failed.length === 0) {{

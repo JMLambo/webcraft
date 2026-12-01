@@ -290,7 +290,7 @@ globalThis.__minecraftXZRawDecode = async function (input, wasmInput) {
       throw error;
     }
   } else {
-    var loaded = await WebAssembly.instantiate(wasmInput, {}), exports = loaded.instance.exports;
+    var loaded = await WebAssembly.instantiate(wasmInput, {}), exports = (loaded.instance || loaded).exports;
     exports._initialize();
     var pointer = exports.malloc(rawSize + packedSize) >>> 0;
     if (!pointer) { throw new Error('Cannot allocate XZ decoder buffer'); }
@@ -328,20 +328,22 @@ globalThis.__minecraftParallelUnpack = function (wasmEl, restEl, loaderInput, on
   var wasmSpec = extract(wasmEl);
   var restSpec = extract(restEl);
   var loaderBytes = decodeLoader(loaderInput);
+  var loaderReady = (typeof WebAssembly === 'object' && typeof WebAssembly.compile === 'function')
+    ? WebAssembly.compile(loaderBytes).catch(function () { return loaderBytes; })
+    : Promise.resolve(loaderBytes);
 
   async function mainThreadOne(spec, kind) {
+    var loaderMod = await loaderReady;
     var packed = globalThis.__minecraftPayloadDecode(spec.text, spec.enc);
     spec.text = null;
-    var raw = await globalThis.__minecraftXZRawDecode(packed, loaderBytes);
+    var raw = await globalThis.__minecraftXZRawDecode(packed, loaderMod);
     packed = null;
     if (kind === 'wasm') {
       var entries = globalThis.__minecraftArchiveUnpack(raw);
       if (!entries.wasm) { throw new Error('p-wasm archive missing wasm entry'); }
       return entries.wasm.slice();
     }
-    var rawCopy = raw.slice();
-    globalThis.__minecraftArchiveUnpack(rawCopy);
-    return rawCopy;
+    return raw.slice();
   }
 
   function makeWorkerUrl() {
@@ -359,6 +361,7 @@ globalThis.__minecraftParallelUnpack = function (wasmEl, restEl, loaderInput, on
       'self.onmessage = async function (e) {',
       '  try {',
       '    var d = e.data;',
+      '    self.postMessage({ started: true });',
       '    var packed = globalThis.__minecraftPayloadDecode(d.text, d.enc);',
       '    d.text = null;',
       '    var raw = await globalThis.__minecraftXZRawDecode(packed, d.loader);',
@@ -370,7 +373,6 @@ globalThis.__minecraftParallelUnpack = function (wasmEl, restEl, loaderInput, on
       '      copy = entries.wasm.slice();',
       '    } else {',
       '      copy = raw.slice();',
-      '      globalThis.__minecraftArchiveUnpack(copy);',
       '    }',
       '    self.postMessage({ ok: true, buf: copy.buffer }, [copy.buffer]);',
       '  } catch (err) {',
@@ -387,45 +389,61 @@ globalThis.__minecraftParallelUnpack = function (wasmEl, restEl, loaderInput, on
 
   var workerUrl = makeWorkerUrl();
   function runWorker(spec, kind) {
-    return new Promise(function (resolve, reject) {
-      if (!workerUrl) {
-        mainThreadOne(spec, kind).then(resolve, reject);
-        return;
-      }
-      var w;
-      try {
-        w = new Worker(workerUrl);
-      } catch (e) {
-        mainThreadOne(spec, kind).then(resolve, reject);
-        return;
-      }
-      var settled = false;
-      w.onmessage = function (e) {
-        if (settled) { return; }
-        settled = true;
-        spec.text = null;
-        try { w.terminate(); } catch (err) {}
-        var d = e.data;
-        if (d && d.ok && d.buf) {
-          resolve(new Uint8Array(d.buf));
-        } else {
-          reject(new Error((d && d.error) || ('Offline unpack worker failed (' + kind + ')')));
+    return loaderReady.then(function (loaderMod) {
+      return new Promise(function (resolve, reject) {
+        if (!workerUrl) {
+          mainThreadOne(spec, kind).then(resolve, reject);
+          return;
         }
-      };
-      w.onerror = function (e) {
-        if (settled) { return; }
-        settled = true;
-        if (e && e.preventDefault) { e.preventDefault(); }
-        try { w.terminate(); } catch (err) {}
-        mainThreadOne(spec, kind).then(resolve, reject);
-      };
-      try {
-        w.postMessage({ text: spec.text, enc: spec.enc, loader: loaderBytes, kind: kind });
-      } catch (e) {
-        settled = true;
-        try { w.terminate(); } catch (err) {}
-        mainThreadOne(spec, kind).then(resolve, reject);
-      }
+        var w;
+        try {
+          w = new Worker(workerUrl);
+        } catch (e) {
+          mainThreadOne(spec, kind).then(resolve, reject);
+          return;
+        }
+        var settled = false;
+        var started = false;
+        w.onmessage = function (e) {
+          if (settled) { return; }
+          var d = e.data;
+          if (d && d.started) {
+            started = true;
+            spec.text = null;
+            return;
+          }
+          settled = true;
+          spec.text = null;
+          try { w.terminate(); } catch (err) {}
+          if (d && d.ok && d.buf) {
+            resolve(new Uint8Array(d.buf));
+          } else {
+            reject(new Error((d && d.error) || ('Offline unpack worker failed (' + kind + ')')));
+          }
+        };
+        w.onerror = function (e) {
+          if (settled) { return; }
+          settled = true;
+          if (e && e.preventDefault) { e.preventDefault(); }
+          try { w.terminate(); } catch (err) {}
+          if (!started && spec.text !== null) {
+            mainThreadOne(spec, kind).then(resolve, reject);
+          } else {
+            reject(new Error('Offline unpack worker crashed (' + kind + ')'));
+          }
+        };
+        try {
+          w.postMessage({ text: spec.text, enc: spec.enc, loader: loaderMod, kind: kind });
+        } catch (e) {
+          try {
+            w.postMessage({ text: spec.text, enc: spec.enc, loader: loaderBytes, kind: kind });
+          } catch (e2) {
+            settled = true;
+            try { w.terminate(); } catch (err) {}
+            mainThreadOne(spec, kind).then(resolve, reject);
+          }
+        }
+      });
     });
   }
 

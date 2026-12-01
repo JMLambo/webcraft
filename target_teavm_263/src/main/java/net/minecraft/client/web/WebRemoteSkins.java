@@ -8,6 +8,8 @@ import com.mojang.blaze3d.platform.NativeImage;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -29,45 +31,110 @@ public final class WebRemoteSkins {
 	private WebRemoteSkins() {
 	}
 
-	private static final Map<String, PlayerSkin> RESOLVED = new HashMap<>();
+	private static final class Entry {
+		final int packedHash;
+		final PlayerSkin skin;
+		final @Nullable Identifier textureId;
+
+		Entry(final int packedHash, final PlayerSkin skin, final @Nullable Identifier textureId) {
+			this.packedHash = packedHash;
+			this.skin = skin;
+			this.textureId = textureId;
+		}
+	}
+
+	private static final int MAX_CACHED_SKINS = 256;
+	private static final LinkedHashMap<UUID, Entry> RESOLVED = new LinkedHashMap<>(64, 0.75F, true);
 	private static final Set<String> INFLIGHT = new HashSet<>();
 	private static final Map<String, Long> RETRY_AT = new HashMap<>();
 	private static final Map<String, Integer> ATTEMPTS = new HashMap<>();
 	private static final int MAX_ATTEMPTS = 6;
 	private static final PlayerSkin NONE = DefaultPlayerSkin.getDefaultSkin();
 
+	private static void putResolved(final UUID id, final int packedHash, final PlayerSkin skin, final @Nullable Identifier textureId) {
+		Entry prev = RESOLVED.put(id, new Entry(packedHash, skin, textureId));
+		if (prev != null && prev.textureId != null && !prev.textureId.equals(textureId)) {
+			releaseTexture(prev.textureId);
+		}
+		if (RESOLVED.size() > MAX_CACHED_SKINS) {
+			Iterator<Map.Entry<UUID, Entry>> it = RESOLVED.entrySet().iterator();
+			while (RESOLVED.size() > MAX_CACHED_SKINS && it.hasNext()) {
+				Entry eldest = it.next().getValue();
+				it.remove();
+				if (eldest.textureId != null) {
+					releaseTexture(eldest.textureId);
+				}
+			}
+		}
+	}
+
+	private static void releaseTexture(final Identifier textureId) {
+		try {
+			Minecraft mc = Minecraft.getInstance();
+			if (mc != null && mc.getTextureManager() != null) {
+				mc.getTextureManager().release(textureId);
+			}
+		} catch (Throwable ignored) {
+		}
+	}
+
+	public static void clear() {
+		for (Entry entry : RESOLVED.values()) {
+			if (entry.textureId != null) {
+				releaseTexture(entry.textureId);
+			}
+		}
+		RESOLVED.clear();
+		INFLIGHT.clear();
+		RETRY_AT.clear();
+		ATTEMPTS.clear();
+	}
+
 	@Nullable
 	public static PlayerSkin get(final GameProfile profile) {
+		UUID id = profile.id();
 		String packed = packedTextures(profile);
-		String key = keyOf(profile.id(), packed);
-		PlayerSkin have = RESOLVED.get(key);
-		if (have != null) {
-			return have == NONE ? null : have;
+		int packedHash = packed.isEmpty() ? 0 : packed.hashCode();
+		Entry have = RESOLVED.get(id);
+		if (have != null && have.packedHash == packedHash) {
+			return have.skin == NONE ? null : have.skin;
 		}
+		String key = keyOf(id, packed, packedHash);
 		Long retryAt = RETRY_AT.get(key);
 		if (retryAt != null && System.currentTimeMillis() < retryAt) {
 			return null;
 		}
 		if (INFLIGHT.add(key)) {
-			fetch(profile, packed, key);
+			fetch(profile, packed, packedHash, key);
 		}
 		return null;
 	}
 
 	public static boolean pending(final GameProfile profile) {
-		return !RESOLVED.containsKey(keyOf(profile.id(), packedTextures(profile)));
+		UUID id = profile.id();
+		String packed = packedTextures(profile);
+		int packedHash = packed.isEmpty() ? 0 : packed.hashCode();
+		Entry have = RESOLVED.get(id);
+		return have == null || have.packedHash != packedHash;
 	}
 
 	private static boolean transient_(final int status) {
 		return status == 0 || status == 408 || status == 429 || status >= 500;
 	}
 
-	private static void deferRetry(final String key, final UUID id, final int status) {
+	private static void clearRequestState(final String key) {
+		INFLIGHT.remove(key);
+		RETRY_AT.remove(key);
+		ATTEMPTS.remove(key);
+	}
+
+	private static void deferRetry(final String key, final UUID id, final int packedHash, final int status) {
 		int attempt = ATTEMPTS.merge(key, 1, Integer::sum);
 		INFLIGHT.remove(key);
 		if (attempt >= MAX_ATTEMPTS) {
 			System.out.println("[26.3-web] remote skin: giving up on " + id + " after " + attempt + " attempts (relay HTTP " + status + ")");
-			RESOLVED.put(key, NONE);
+			clearRequestState(key);
+			putResolved(id, packedHash, NONE, null);
 			return;
 		}
 		long delayMs = 2000L << (attempt - 1);
@@ -75,11 +142,11 @@ public final class WebRemoteSkins {
 		System.out.println("[26.3-web] remote skin: retry " + id + " in " + delayMs + " ms (relay HTTP " + status + ", attempt " + attempt + ")");
 	}
 
-	private static String keyOf(final UUID id, final String packed) {
-		return id + "|" + (packed.isEmpty() ? "-" : Integer.toHexString(packed.hashCode()));
+	private static String keyOf(final UUID id, final String packed, final int packedHash) {
+		return id + "|" + (packed.isEmpty() ? "-" : Integer.toHexString(packedHash));
 	}
 
-	private static void fetch(final GameProfile profile, final String packed, final String key) {
+	private static void fetch(final GameProfile profile, final String packed, final int packedHash, final String key) {
 		UUID id = profile.id();
 		String hint = packed.isEmpty() ? "" : decodeTextures(packed);
 		String url = "";
@@ -91,13 +158,14 @@ public final class WebRemoteSkins {
 		}
 		if (url.isEmpty() && id.version() != 4) {
 			System.out.println("[26.3-web] remote skin: skipped " + id + " (no textures, uuid v" + id.version() + ")");
-			RESOLVED.put(key, NONE);
+			clearRequestState(key);
+			putResolved(id, packedHash, NONE, null);
 			return;
 		}
 		final String knownModel = model;
 		String relay = WebRelayAuth.relayUrl();
 		if (relay == null || relay.isEmpty()) {
-			fetchDirect(id, key, knownModel);
+			fetchDirect(id, packedHash, key, knownModel);
 			return;
 		}
 		StringBuilder body = new StringBuilder("{\"uuid\":\"");
@@ -108,34 +176,42 @@ public final class WebRemoteSkins {
 		body.append('}');
 		WebRelayRpc.post("/auth/skin-uuid", body.toString(), (status, text) -> {
 			if (status == 0) {
-				fetchDirect(id, key, knownModel);
+				fetchDirect(id, packedHash, key, knownModel);
 				return;
 			}
-			apply(id, key, status, text, knownModel);
+			apply(id, packedHash, key, status, text, knownModel);
 		});
 	}
 
-	private static void fetchDirect(final UUID id, final String key, final String knownModel) {
+	private static void fetchDirect(final UUID id, final int packedHash, final String key, final String knownModel) {
 		String rawId = undash(id);
 		fetchDirectPngJs("https://mc-heads.net/skin/" + rawId, "https://minotar.net/skin/" + rawId, (ok, pngBytes) -> {
+			NativeImage image = null;
 			try {
 				if (!ok || pngBytes == null || pngBytes.getLength() == 0) {
-					RESOLVED.put(key, NONE);
-					INFLIGHT.remove(key);
+					putResolved(id, packedHash, NONE, null);
 					return;
 				}
 				PlayerModelType model = PlayerModelType.byLegacyServicesName(knownModel.isEmpty() ? "classic" : knownModel);
-				NativeImage image = NativeImage.read(pngBytes.copyToJavaArray());
+				image = NativeImage.read(pngBytes.copyToJavaArray());
 				image = SkinTextureDownloader.processLegacySkin(image, "direct skin " + id);
 				Identifier tex = Identifier.fromNamespaceAndPath("minecraft_web", "skins/remote/" + rawId + "-" + Integer.toHexString(key.hashCode()));
 				Minecraft.getInstance().getTextureManager().register(tex, new DynamicTexture(() -> "minecraft_web remote skin", image));
-				RESOLVED.put(key, new PlayerSkin(new ClientAsset.ResourceTexture(tex, tex), null, null, model, false));
-				INFLIGHT.remove(key);
-				System.out.println("[26.3-web] direct remote skin applied for " + id + " (" + image.getWidth() + "x" + image.getHeight() + ")");
+				NativeImage registered = image;
+				image = null;
+				putResolved(id, packedHash, new PlayerSkin(new ClientAsset.ResourceTexture(tex, tex), null, null, model, false), tex);
+				System.out.println("[26.3-web] direct remote skin applied for " + id + " (" + registered.getWidth() + "x" + registered.getHeight() + ")");
 			} catch (Throwable e) {
+				if (image != null) {
+					try {
+						image.close();
+					} catch (Throwable ignored) {
+					}
+				}
 				System.out.println("[26.3-web] direct remote skin failed for " + id + ": " + e);
-				RESOLVED.put(key, NONE);
-				INFLIGHT.remove(key);
+				putResolved(id, packedHash, NONE, null);
+			} finally {
+				clearRequestState(key);
 			}
 		});
 	}
@@ -156,29 +232,47 @@ public final class WebRemoteSkins {
 		+ ".then(function(b) { cb(true, b); }, function() { cb(false, null); });")
 	private static native void fetchDirectPngJs(String primaryUrl, String fallbackUrl, DirectSkinCallback cb);
 
-	private static void apply(final UUID id, final String key, final int status, final String text, final String knownModel) {
+	private static void apply(final UUID id, final int packedHash, final String key, final int status, final String text, final String knownModel) {
+		NativeImage image = null;
+		boolean deferred = false;
 		try {
 			if (transient_(status)) {
-				deferRetry(key, id, status);
+				deferRetry(key, id, packedHash, status);
+				deferred = true;
 				return;
 			}
-			String pngB64 = status == 200 ? field(text, "skinPng") : "";
-			if (pngB64 == null || pngB64.isEmpty()) {
+			String parsed = status == 200 ? parseRelaySkinPayload(text) : "";
+			int nl = parsed.indexOf('\n');
+			String relayModel = nl >= 0 ? parsed.substring(0, nl) : "";
+			String pngB64 = nl >= 0 ? parsed.substring(nl + 1) : "";
+			if (pngB64.isEmpty()) {
 				System.out.println("[26.3-web] remote skin: none for " + id + " (relay HTTP " + status + "): " + (text == null ? "" : text.substring(0, Math.min(160, text.length()))));
-				RESOLVED.put(key, NONE);
+				putResolved(id, packedHash, NONE, null);
 				return;
 			}
-			String modelName = knownModel.isEmpty() ? field(text, "model") : knownModel;
+			String modelName = knownModel.isEmpty() ? relayModel : knownModel;
 			PlayerModelType model = PlayerModelType.byLegacyServicesName(modelName);
-			NativeImage image = NativeImage.read(Base64.getDecoder().decode(pngB64));
+			image = NativeImage.read(Base64.getDecoder().decode(pngB64));
 			image = SkinTextureDownloader.processLegacySkin(image, "relay skin " + id);
 			Identifier tex = Identifier.fromNamespaceAndPath("minecraft_web", "skins/remote/" + undash(id) + "-" + Integer.toHexString(key.hashCode()));
 			Minecraft.getInstance().getTextureManager().register(tex, new DynamicTexture(() -> "minecraft_web remote skin", image));
-			RESOLVED.put(key, new PlayerSkin(new ClientAsset.ResourceTexture(tex, tex), null, null, model, false));
-			System.out.println("[26.3-web] remote skin applied for " + id + " (" + image.getWidth() + "x" + image.getHeight() + ", " + model + ")");
+			NativeImage registered = image;
+			image = null;
+			putResolved(id, packedHash, new PlayerSkin(new ClientAsset.ResourceTexture(tex, tex), null, null, model, false), tex);
+			System.out.println("[26.3-web] remote skin applied for " + id + " (" + registered.getWidth() + "x" + registered.getHeight() + ", " + model + ")");
 		} catch (Throwable e) {
+			if (image != null) {
+				try {
+					image.close();
+				} catch (Throwable ignored) {
+				}
+			}
 			System.out.println("[26.3-web] remote skin failed for " + id + ": " + e);
-			RESOLVED.put(key, NONE);
+			putResolved(id, packedHash, NONE, null);
+		} finally {
+			if (!deferred) {
+				clearRequestState(key);
+			}
 		}
 	}
 
@@ -218,10 +312,13 @@ public final class WebRemoteSkins {
 		+ "} catch (e) { return ''; }")
 	private static native String decodeTextures(String b64);
 
-	@JSBody(params = { "text", "name" }, script = "try {"
-		+ "  var v = JSON.parse(text)[name];"
-		+ "  if (v === undefined || v === null) { return ''; }"
-		+ "  return typeof v === 'string' ? v : JSON.stringify(v);"
+	@JSBody(params = { "text" }, script = "try {"
+		+ "  var o = JSON.parse(text);"
+		+ "  if (!o) { return ''; }"
+		+ "  var p = typeof o.skinPng === 'string' ? o.skinPng : '';"
+		+ "  if (!p) { return ''; }"
+		+ "  var m = typeof o.model === 'string' ? o.model : '';"
+		+ "  return m + '\\n' + p;"
 		+ "} catch (e) { return ''; }")
-	private static native String field(String text, String name);
+	private static native String parseRelaySkinPayload(String text);
 }

@@ -35,14 +35,17 @@ public final class WebWorkerNet {
 		}
 		setTimeout(BOOT_TIMEOUT_LAST_CHANCE, 0);
 	};
+	private static boolean pageDrainScheduled;
+	private static final long PAGE_MICROTASK_DRAIN_BUDGET_NANOS = 2_000_000L;
 	private static final TimeoutCallback PAGE_DRAIN = () -> {
-		drainMessages();
+		pageDrainScheduled = false;
+		drainMessagesWithBudget(PAGE_MICROTASK_DRAIN_BUDGET_NANOS);
 		continuePageDrain();
 	};
 	private static boolean pageContinuationQueued;
 	private static final TimeoutCallback PAGE_CONTINUE = () -> {
 		pageContinuationQueued = false;
-		drainMessages();
+		drainMessagesWithBudget(PAGE_MICROTASK_DRAIN_BUDGET_NANOS);
 		continuePageDrain();
 	};
 
@@ -93,6 +96,8 @@ public final class WebWorkerNet {
 
 	private static void startPage(final String moduleUrl, final boolean embedded) {
 		INBOUND.clear();
+		pageDrainScheduled = false;
+		pageContinuationQueued = false;
 		INBOUND.wakeOnOffer(WebWorkerNet::schedulePageDrain);
 		BOOT.begin();
 		pageReady = false;
@@ -126,8 +131,18 @@ public final class WebWorkerNet {
 			}
 
 			@Override
+			public void send(final byte[] packet, final int offset, final int length) {
+				WebWorkerTransport.send(spawned, WebWorkerTransport.CH_PACKET, packet, offset, length);
+			}
+
+			@Override
 			public void sendBatch(final byte[] frame) {
 				WebWorkerTransport.send(spawned, WebWorkerTransport.CH_PACKET_BATCH, frame);
+			}
+
+			@Override
+			public void sendBatch(final byte[] frame, final int offset, final int length) {
+				WebWorkerTransport.send(spawned, WebWorkerTransport.CH_PACKET_BATCH, frame, offset, length);
 			}
 
 			@Override
@@ -148,11 +163,38 @@ public final class WebWorkerNet {
 		return pageReady;
 	}
 
+	private static boolean clientTitleNotified;
+	private static boolean clientTitleSent;
+
+	public static void notifyClientTitle() {
+		clientTitleNotified = true;
+		sendClientTitleIfReady();
+	}
+
+	private static void sendClientTitleIfReady() {
+		if (!clientTitleNotified || clientTitleSent || !pageReady || worker == null) {
+			return;
+		}
+		clientTitleSent = true;
+		try {
+			WebWorkerTransport.send(worker, WebWorkerBoot.CHANNEL, WebWorkerBoot.clientTitle());
+		} catch (Throwable ignored) {
+		}
+	}
+
+	@JSBody(params = {"cb"}, script =
+		"if (typeof window === 'undefined') { return; }"
+		+ "window.__minecraftNotifyWorkerTitle = cb;"
+		+ "if (window.MinecraftWeb && window.MinecraftWeb.titleSeen) { cb(); }")
+	private static native void installTitleBridge(TimeoutCallback cb);
+
 	private static void onPageBoot(final byte[] message) {
 		int result = BOOT.receive(message);
 		if (result == WebWorkerBoot.ACCEPT_READY) {
 			try {
 				exposePageTransport();
+				installTitleBridge(WebWorkerNet::notifyClientTitle);
+				sendClientTitleIfReady();
 			} catch (Throwable e) {
 				System.out.println("[26.3-web] worker READY activation failed: " + e);
 				disableWorker();
@@ -177,10 +219,13 @@ public final class WebWorkerNet {
 
 	private static void disableWorker() {
 		failed = true;
+		pageDrainScheduled = false;
+		pageContinuationQueued = false;
 		INBOUND.wakeOnOffer(null);
 		INBOUND.clear();
 		BOOT.reset();
 		pageReady = false;
+		clientTitleSent = false;
 		bootInbound = null;
 		savesInbound = null;
 		lifecycleInbound = null;
@@ -204,8 +249,18 @@ public final class WebWorkerNet {
 			}
 
 			@Override
+			public void send(final byte[] packet, final int offset, final int length) {
+				WebWorkerTransport.selfSend(WebWorkerTransport.CH_PACKET, packet, offset, length);
+			}
+
+			@Override
 			public void sendBatch(final byte[] frame) {
 				WebWorkerTransport.selfSend(WebWorkerTransport.CH_PACKET_BATCH, frame);
+			}
+
+			@Override
+			public void sendBatch(final byte[] frame, final int offset, final int length) {
+				WebWorkerTransport.selfSend(WebWorkerTransport.CH_PACKET_BATCH, frame, offset, length);
 			}
 
 			@Override
@@ -216,6 +271,11 @@ public final class WebWorkerNet {
 		WebWorkerServer.attach(message -> WebWorkerTransport.selfSend(WebLifecycleMsg.CHANNEL, message));
 		savesInbound = WebSavesIpc::respond;
 		lifecycleInbound = WebWorkerServer::serve;
+		bootInbound = message -> {
+			if (WebWorkerBoot.isClientTitle(message)) {
+				WebWorkerServer.onClientTitle();
+			}
+		};
 		WebWorkerTransport.selfReceive(INBOUND);
 	}
 
@@ -234,23 +294,34 @@ public final class WebWorkerNet {
 	private static final long PAGE_DRAIN_BUDGET_NANOS = 4_000_000L;
 
 	static int drainMessages() {
-		return INBOUND.drain(WebWorkerNet::onMessage, WebWorkerTransport.inWorker() ? 0L : PAGE_DRAIN_BUDGET_NANOS);
+		return drainMessagesWithBudget(WebWorkerTransport.inWorker() ? 0L : PAGE_DRAIN_BUDGET_NANOS);
 	}
 
-	private static void onMessage(final String channel, final byte[] data) {
+	private static int drainMessagesWithBudget(final long budgetNanos) {
+		return INBOUND.drainSlices(WebWorkerNet::onMessageSlice, budgetNanos);
+	}
+
+	private static void onMessageSlice(final String channel, final byte[] data, final int offset, final int length) {
 		if (WebWorkerTransport.CH_PACKET.equals(channel)) {
-			WorkerChannelRegistry.deliver(data);
-		} else if (WebSavesIpc.CHANNEL.equals(channel)) {
+			WorkerChannelRegistry.deliver(data, offset, length);
+			return;
+		}
+		byte[] exact = data;
+		if (offset != 0 || length != data.length) {
+			exact = new byte[length];
+			System.arraycopy(data, offset, exact, 0, length);
+		}
+		if (WebSavesIpc.CHANNEL.equals(channel)) {
 			if (savesInbound != null) {
-				savesInbound.post(data);
+				savesInbound.post(exact);
 			}
 		} else if (WebLifecycleMsg.CHANNEL.equals(channel)) {
 			if (lifecycleInbound != null) {
-				lifecycleInbound.post(data);
+				lifecycleInbound.post(exact);
 			}
 		} else if (WebWorkerBoot.CHANNEL.equals(channel)) {
 			if (bootInbound != null) {
-				bootInbound.post(data);
+				bootInbound.post(exact);
 			}
 		}
 	}
@@ -268,7 +339,10 @@ public final class WebWorkerNet {
 	private static native void setTimeout(TimeoutCallback callback, int millis);
 
 	private static void schedulePageDrain() {
-		queueMicrotask(PAGE_DRAIN);
+		if (!pageDrainScheduled) {
+			pageDrainScheduled = true;
+			queueMicrotask(PAGE_DRAIN);
+		}
 	}
 
 	@JSBody(params = {"callback"}, script = "queueMicrotask(callback);")

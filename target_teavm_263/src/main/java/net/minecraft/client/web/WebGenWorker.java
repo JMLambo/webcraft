@@ -107,10 +107,10 @@ public final class WebGenWorker {
 		WebSimdKernels.install();
 		log("gen worker " + workerIndex + " bootstrapped in " + (System.currentTimeMillis() - t) + "ms");
 		listen(data -> onMessage(data.copyToJavaArray()));
-		FriendlyByteBuf ready = WebGenCodec.buf();
+		FriendlyByteBuf ready = WebGenCodec.buf(16);
 		ready.writeByte(WebGenCodec.READY);
 		ready.writeVarInt(workerIndex);
-		reply(WebGenCodec.bytes(ready));
+		post(WebGenCodec.toInt8AndRelease(ready));
 	}
 
 	public static void fail(final Throwable e) {
@@ -211,6 +211,38 @@ public final class WebGenWorker {
 		}
 		d.neighborBiomes = neighborBiomes;
 		d.carverBiomeCache = new Long2ObjectOpenHashMap<>(256);
+		final int dSectionCount = d.sectionCount;
+		final int dMinSectionY = d.minSectionY;
+		final int dQuartMinY = d.quartMinY;
+		final int dQuartMaxY = d.quartMaxY;
+		d.biomes = new BiomeManager(new BiomeManager.Web263SectionBiomeResolver() {
+			@Override
+			public Holder<Biome> getNoiseBiome(final int qx, final int qy, final int qz) {
+				int cx = QuartPos.toSection(qx) - d.currentX + 1;
+				int cz = QuartPos.toSection(qz) - d.currentZ + 1;
+				if (cx < 0 || cx > 2 || cz < 0 || cz > 2 || (cx == 1 && cz == 1)) {
+					return d.currentChunk.getNoiseBiome(qx, qy, qz);
+				}
+				int clampedY = Mth.clamp(qy, dQuartMinY, dQuartMaxY);
+				int secIdx = (clampedY >> 2) - dMinSectionY;
+				return neighborBiomes[(cz * 3 + cx) * dSectionCount + secIdx].get(qx & 3, clampedY & 3, qz & 3);
+			}
+
+			@Override
+			public Holder<Biome> web263SingleSectionBiome(final int chunkX, final int chunkZ, final int quartY) {
+				int cx = chunkX - d.currentX + 1;
+				int cz = chunkZ - d.currentZ + 1;
+				if (cx < 0 || cx > 2 || cz < 0 || cz > 2 || (cx == 1 && cz == 1)) {
+					return d.currentChunk.web263SingleSectionBiome(quartY);
+				}
+				int clampedY = Mth.clamp(quartY, dQuartMinY, dQuartMaxY);
+				int secIdx = (clampedY >> 2) - dMinSectionY;
+				PalettedContainer<Holder<Biome>> c = neighborBiomes[(cz * 3 + cx) * dSectionCount + secIdx];
+				return c.bitsPerEntry() == 0 ? c.get(0, 0, 0) : null;
+			}
+		}, d.biomeSeed);
+		d.biomes.enablePositionCache();
+		d.possibleBiomes = new ReferenceOpenHashSet<>(32);
 		dimensions.put(dimension, d);
 		log("gen worker " + workerIndex + ": " + dimension + " ready in " + (System.currentTimeMillis() - t) + "ms"
 			+ (cachedPruned ? " (pruned)" : " (full)"));
@@ -310,13 +342,13 @@ public final class WebGenWorker {
 		int z = buf.readInt();
 		byte kind = buf.readByte();
 		Dimension d = dimensions.get(dimension);
-		FriendlyByteBuf out = WebGenCodec.buf();
+		FriendlyByteBuf out = WebGenCodec.buf(kind == WebGenCodec.KIND_BIOMES ? 2048 : 32768);
 		out.writeByte(WebGenCodec.RESULT);
 		out.writeInt(id);
 		if (d == null || d.declined != null) {
 			out.writeBoolean(false);
 			out.writeUtf(d == null ? "no INIT for " + dimension : d.declined);
-			reply(WebGenCodec.bytes(out));
+			post(WebGenCodec.toInt8AndRelease(out));
 			return;
 		}
 		try {
@@ -338,45 +370,46 @@ public final class WebGenWorker {
 						WebGenCodec.readBiomeContainers(buf, neighborBiomes, slot * sectionCount, sectionCount);
 					}
 				}
-				int quartMinY = d.quartMinY;
-				int quartMaxY = d.quartMaxY;
-				int minSectionY = d.minSectionY;
-				BiomeManager biomes = new BiomeManager((qx, qy, qz) -> {
-					int cx = QuartPos.toSection(qx) - x + 1;
-					int cz = QuartPos.toSection(qz) - z + 1;
-					if (cx < 0 || cx > 2 || cz < 0 || cz > 2 || (cx == 1 && cz == 1)) {
-						return chunk.getNoiseBiome(qx, qy, qz);
+				d.currentChunk = chunk;
+				d.currentX = x;
+				d.currentZ = z;
+				d.biomes.clearPositionCache();
+				Set<Holder<Biome>> possible = d.possibleBiomes;
+				possible.clear();
+				try {
+					chunk.collectBiomesInPalette(possible);
+					for (int slot = 0; slot < 9; slot++) {
+						if (slot == 4) {
+							continue;
+						}
+						int base = slot * sectionCount;
+						for (int s = 0; s < sectionCount; s++) {
+							neighborBiomes[base + s].forEachInPalette(possible::add);
+						}
 					}
-					int clampedY = Mth.clamp(qy, quartMinY, quartMaxY);
-					int secIdx = (clampedY >> 2) - minSectionY;
-					return neighborBiomes[(cz * 3 + cx) * sectionCount + secIdx].get(qx & 3, clampedY & 3, qz & 3);
-				}, d.biomeSeed);
-				biomes.enablePositionCache();
-				Set<Holder<Biome>> possible = new ReferenceOpenHashSet<>();
-				chunk.collectBiomesInPalette(possible);
-				for (int slot = 0; slot < 9; slot++) {
-					if (slot == 4) {
-						continue;
-					}
-					int base = slot * sectionCount;
-					for (int s = 0; s < sectionCount; s++) {
-						neighborBiomes[base + s].forEachInPalette(possible::add);
-					}
+					d.generator.web263BuildTerrain(chunk, beardifier, d.randomState, d.biomes, possible, d.carverBiomeCache);
+				} finally {
+					d.currentChunk = null;
+					possible.clear();
 				}
-				d.generator.web263BuildTerrain(chunk, beardifier, d.randomState, biomes, possible, d.carverBiomeCache);
 				Heightmap.primeHeightmaps(chunk, terrainHeightmaps());
 				out.writeBoolean(true);
 				WebGenCodec.writeTerrain(out, chunk);
 			}
+			if (++d.jobsSinceGc >= 16) {
+				d.jobsSinceGc = 0;
+				d.randomState.garbageCollect();
+			}
 		} catch (Throwable e) {
-			out = WebGenCodec.buf();
+			out.release();
+			out = WebGenCodec.buf(128);
 			out.writeByte(WebGenCodec.RESULT);
 			out.writeInt(id);
 			out.writeBoolean(false);
 			out.writeUtf(String.valueOf(e));
 			log("gen worker " + workerIndex + ": job " + id + " failed: " + e);
 		}
-		reply(WebGenCodec.bytes(out));
+		post(WebGenCodec.toInt8AndRelease(out));
 	}
 
 	private static final class Dimension {
@@ -393,6 +426,12 @@ public final class WebGenWorker {
 		int quartMaxY;
 		PalettedContainer<Holder<Biome>>[] neighborBiomes;
 		Long2ObjectOpenHashMap<BiomeGenerationSettings> carverBiomeCache;
+		BiomeManager biomes;
+		ReferenceOpenHashSet<Holder<Biome>> possibleBiomes;
+		ProtoChunk currentChunk;
+		int currentX;
+		int currentZ;
+		int jobsSinceGc;
 	}
 
 	@JSFunctor
@@ -402,10 +441,6 @@ public final class WebGenWorker {
 
 	@JSBody(params = {"onData"}, script = "self.onmessage = function(e) { onData(new Int8Array(e.data)); };")
 	private static native void listen(DataHandler onData);
-
-	private static void reply(final byte[] bytes) {
-		post(Int8Array.copyFromJavaArray(bytes));
-	}
 
 	@JSBody(params = {"dat"}, script = "self.postMessage(dat.buffer, [dat.buffer]);")
 	private static native void post(Int8Array dat);

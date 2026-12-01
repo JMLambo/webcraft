@@ -10,6 +10,11 @@ public final class WebWorkerInbox {
 		void message(String channel, byte[] data);
 	}
 
+	@FunctionalInterface
+	public interface SliceSink {
+		void message(String channel, byte[] data, int offset, int length);
+	}
+
 	private static final long STARVE_LOG_MS = 250L;
 	private static final long LOG_EVERY_MS = 1000L;
 
@@ -26,7 +31,7 @@ public final class WebWorkerInbox {
 
 	public void offer(final String channel, final byte[] data) {
 		if (channel != null && data != null) {
-			this.pending.addLast(new Message(channel, data, now()));
+			this.pending.addLast(new Message(channel, data, 0, data.length, now()));
 			if (this.wakeup != null) {
 				this.wakeup.run();
 			}
@@ -57,10 +62,9 @@ public final class WebWorkerInbox {
 		at = 0;
 		for (int i = 0; i < count; i++) {
 			int length = (frame[at] & 255) << 24 | (frame[at + 1] & 255) << 16 | (frame[at + 2] & 255) << 8 | frame[at + 3] & 255;
-			byte[] packet = new byte[length];
-			System.arraycopy(frame, at + 4, packet, 0, length);
-			at += 4 + length;
-			this.pending.addLast(new Message(channel, packet, now));
+			int off = at + 4;
+			at = off + length;
+			this.pending.addLast(new Message(channel, frame, off, length, now));
 		}
 		if (count > 0 && this.wakeup != null) {
 			this.wakeup.run();
@@ -76,7 +80,22 @@ public final class WebWorkerInbox {
 	}
 
 	public int drain(final Sink sink, final long budgetNanos) {
+		return this.drainSlices((ch, data, off, len) -> {
+			if (off == 0 && len == data.length) {
+				sink.message(ch, data);
+			} else {
+				byte[] copy = new byte[len];
+				System.arraycopy(data, off, copy, 0, len);
+				sink.message(ch, copy);
+			}
+		}, budgetNanos);
+	}
+
+	public int drainSlices(final SliceSink sink, final long budgetNanos) {
 		int count = this.pending.size();
+		if (count == 0) {
+			return 0;
+		}
 		long now = now();
 		long worst = 0L;
 		String worstChannel = null;
@@ -92,7 +111,7 @@ public final class WebWorkerInbox {
 				worst = dwell;
 				worstChannel = message.channel;
 			}
-			sink.message(message.channel, message.data);
+			sink.message(message.channel, message.data, message.offset, message.length);
 		}
 		if (worst > this.maxDwellMs) {
 			this.maxDwellMs = worst;
@@ -121,11 +140,15 @@ public final class WebWorkerInbox {
 	private static final class Message {
 		final String channel;
 		final byte[] data;
+		final int offset;
+		final int length;
 		final long arrivalMs;
 
-		Message(final String channel, final byte[] data, final long arrivalMs) {
+		Message(final String channel, final byte[] data, final int offset, final int length, final long arrivalMs) {
 			this.channel = channel;
 			this.data = data;
+			this.offset = offset;
+			this.length = length;
 			this.arrivalMs = arrivalMs;
 		}
 	}

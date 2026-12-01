@@ -1,0 +1,369 @@
+[
+  {
+    "start": 5478,
+    "delete": 29,
+    "insert": "if"
+  },
+  {
+    "start": 5509,
+    "delete": 6,
+    "insert": "index < 0 || index >= "
+  },
+  {
+    "start": 5524,
+    "delete": 0,
+    "insert": ")"
+  },
+  {
+    "start": 5525,
+    "delete": 1,
+    "insert": "{\n         throw"
+  },
+  {
+    "start": 5527,
+    "delete": 3,
+    "insert": "new"
+  },
+  {
+    "start": 5531,
+    "delete": 0,
+    "insert": "IllegalArgumentException"
+  },
+  {
+    "start": 5532,
+    "delete": 5,
+    "insert": "\"Index out of bounds: \" + "
+  },
+  {
+    "start": 5551,
+    "delete": 25,
+    "insert": "}\n      if "
+  },
+  {
+    "start": 5577,
+    "delete": 3,
+    "insert": "value"
+  },
+  {
+    "start": 5581,
+    "delete": 10,
+    "insert": "< 0 ||"
+  },
+  {
+    "start": 5603,
+    "delete": 0,
+    "insert": " > this.mask) {\n         throw new IllegalArgumentException(\"Value out of bounds: \" + value"
+  },
+  {
+    "start": 5605,
+    "delete": 0,
+    "insert": "\n      }"
+  },
+  {
+    "start": 5810,
+    "delete": 0,
+    "insert": ">"
+  },
+  {
+    "start": 6038,
+    "delete": 29,
+    "insert": "if"
+  },
+  {
+    "start": 6069,
+    "delete": 6,
+    "insert": "index < 0 || index >= "
+  },
+  {
+    "start": 6084,
+    "delete": 0,
+    "insert": ")"
+  },
+  {
+    "start": 6085,
+    "delete": 1,
+    "insert": "{\n         throw"
+  },
+  {
+    "start": 6087,
+    "delete": 3,
+    "insert": "new"
+  },
+  {
+    "start": 6091,
+    "delete": 0,
+    "insert": "IllegalArgumentException"
+  },
+  {
+    "start": 6092,
+    "delete": 5,
+    "insert": "\"Index out of bounds: \" + "
+  },
+  {
+    "start": 6111,
+    "delete": 25,
+    "insert": "}\n      if "
+  },
+  {
+    "start": 6137,
+    "delete": 3,
+    "insert": "value"
+  },
+  {
+    "start": 6141,
+    "delete": 10,
+    "insert": "< 0 ||"
+  },
+  {
+    "start": 6163,
+    "delete": 0,
+    "insert": " > this.mask) {\n         throw new IllegalArgumentException(\"Value out of bounds: \" + value"
+  },
+  {
+    "start": 6165,
+    "delete": 0,
+    "insert": "\n      }"
+  },
+  {
+    "start": 6496,
+    "delete": 25,
+    "insert": "if "
+  },
+  {
+    "start": 6522,
+    "delete": 3,
+    "insert": "value"
+  },
+  {
+    "start": 6526,
+    "delete": 10,
+    "insert": "< 0 ||"
+  },
+  {
+    "start": 6548,
+    "delete": 0,
+    "insert": " > this.mask) {\n         throw new IllegalArgumentException(\"Value out of bounds: \" + value"
+  },
+  {
+    "start": 6550,
+    "delete": 0,
+    "insert": "\n      }"
+  },
+  {
+    "start": 6834,
+    "delete": 29,
+    "insert": "if"
+  },
+  {
+    "start": 6865,
+    "delete": 6,
+    "insert": "index < 0 || index >= "
+  },
+  {
+    "start": 6880,
+    "delete": 0,
+    "insert": ")"
+  },
+  {
+    "start": 6881,
+    "delete": 1,
+    "insert": "{\n         throw"
+  },
+  {
+    "start": 6883,
+    "delete": 3,
+    "insert": "new"
+  },
+  {
+    "start": 6887,
+    "delete": 0,
+    "insert": "IllegalArgumentException"
+  },
+  {
+    "start": 6888,
+    "delete": 5,
+    "insert": "\"Index out of bounds: \" + "
+  },
+  {
+    "start": 6900,
+    "delete": 0,
+    "insert": "\n      }"
+  },
+  {
+    "start": 7095,
+    "delete": 0,
+    "insert": ">"
+  },
+  {
+    "start": 7609,
+    "delete": 0,
+    "insert": ">"
+  },
+  {
+    "start": 7830,
+    "delete": 0,
+    "insert": "if (dataLength == 0) {\n         return;\n      }\n      "
+  },
+  {
+    "start": 7851,
+    "delete": 0,
+    "insert": "\n      long m = this.mask;\n      int b = this.bits;\n      int vpl = this.valuesPerLong;"
+  },
+  {
+    "start": 7992,
+    "delete": 18,
+    "insert": "vpl"
+  },
+  {
+    "start": 8096,
+    "delete": 9,
+    "insert": "m"
+  },
+  {
+    "start": 8132,
+    "delete": 0,
+    "insert": ">"
+  },
+  {
+    "start": 8134,
+    "delete": 9,
+    "insert": "b"
+  },
+  {
+    "start": 8182,
+    "delete": 18,
+    "insert": "vpl"
+  },
+  {
+    "start": 8484,
+    "delete": 9,
+    "insert": "m"
+  },
+  {
+    "start": 8520,
+    "delete": 0,
+    "insert": [
+      ">= b;\n         }\n      }\n   }\n\n   public void web263UnpackRange(final int startIndex, final int count, final int[] dst) {\n      if (count <= 0) {\n         return;\n      }\n      int vpl = this.valuesPerLong;\n      int b = this.bits;\n      long m = this.mask;\n      int cellIdx = this.cellIndex(startIndex);\n      int inLong = startIndex - cellIdx * vpl;\n      long word = this.data[cellIdx] >>> (inLong * b);\n      int out = 0;\n      while (out < count) {\n         int take = Math.min(vpl - inLong, count - out);\n         for (int k = 0; k < take; k++) {\n            dst[out++] = (int)(word & m);\n            word >>>= b;\n         }\n         if (out < count) {\n            word = this.data[++cellIdx];\n            inLong = 0;\n         }\n      }\n   }\n\n   public void web263CountInto(final int[] counts",
+      {
+        "copy": 7779,
+        "length": 51
+      },
+      "if (dataLength == 0) {\n         return;\n      }\n      long m = this.mask;\n      int b "
+    ]
+  },
+  {
+    "start": 8532,
+    "delete": 0,
+    "insert": [
+      "\n      int vpl = this.valuesPerLong;\n      int processed",
+      {
+        "copy": 7846,
+        "length": 95
+      },
+      "\n         for (int j = 0; j < vpl; j++) {\n            counts[(int)(cellValue & m)]++;\n            cellValue >>>= b;"
+    ]
+  },
+  {
+    "start": 8543,
+    "delete": 0,
+    "insert": [
+      "\n         processed += vpl;\n      }\n\n      int remainder = this.size - processed;\n      if (remainder > 0) {\n         long cellValue = this.data[dataLength - 1];\n         for (int j = 0; j < remainder; j++) {\n            counts[(int)(cellValue & m)]++;\n            cellValue >>>= b;\n         }\n      }\n   }\n\n   public void web263PackFrom(final int[] values) {\n      int dataLength = this.data.length;\n      if (dataLength == 0) {\n         return;\n      }\n      long m = this.mask;\n      int b = this.bits;\n      int vpl = this.valuesPerLong;\n      int outputIndex = 0;\n      int inputOffset;\n\n      ",
+      {
+        "copy": 3393,
+        "length": 37
+      },
+      "this.size - vpl; inputOffset += vpl",
+      {
+        "copy": 3490,
+        "length": 35
+      },
+      "\n         for (int indexInLong = vpl",
+      {
+        "copy": 3577,
+        "length": 69
+      },
+      "b",
+      {
+        "copy": 3650,
+        "length": 65
+      },
+      "m;\n         }\n         ",
+      {
+        "copy": 3747,
+        "length": 76
+      },
+      "this.",
+      {
+        "copy": 3823,
+        "length": 87
+      },
+      "\n         ",
+      {
+        "copy": 3921,
+        "length": 110
+      },
+      "b",
+      {
+        "copy": 4035,
+        "length": 69
+      },
+      "m;\n         }\n         ",
+      {
+        "copy": 4136,
+        "length": 41
+      }
+    ]
+  },
+  {
+    "start": 8558,
+    "delete": 0,
+    "insert": [
+      "   public int web263ScanMask(final long matchMask, final int[] outIndices, final int[] outIds",
+      {
+        "copy": 7779,
+        "length": 51
+      },
+      "if (dataLength == 0 || matchMask == 0L) {\n         return 0;\n      }\n      long m = this.mask;\n      int b = this.bits;\n      int vpl = this.valuesPerLong;\n      boolean skipZeroWord = (matchMask & 1L) == 0L;\n      int outCount = 0;\n      int base",
+      {
+        "copy": 7846,
+        "length": 95
+      },
+      "\n         if (skipZeroWord && cellValue == 0L) {\n            base += vpl;\n            continue;\n         }\n         for (int j = 0; j < vpl; j++) {\n            int id = (int)(cellValue & m);\n            if ((matchMask & (1L << id)) != 0L) {\n               outIndices[outCount] = base + j;\n               outIds[outCount] = id;\n               outCount++;\n            }\n            cellValue >>>= b;\n         }\n         base += vpl",
+      {
+        "copy": 8200,
+        "length": 45
+      },
+      "base",
+      {
+        "copy": 8257,
+        "length": 81
+      },
+      "\n         if (!skipZeroWord || cellValue != 0L) {\n            for (int j = 0; j < remainder; j++) {\n               int id = (int)(cellValue & m);\n               if ((matchMask & (1L << id)) != 0L) {\n                  outIndices[outCount] = base + j;\n                  outIds[outCount] = id;\n                  outCount++;\n               }\n               cellValue >>>= b",
+      {
+        "copy": 7685,
+        "length": 38
+      },
+      "   return outCount;\n   }\n\n   public long web263UsedMask(final long fullMask",
+      {
+        "copy": 7779,
+        "length": 51
+      },
+      "if (dataLength == 0) {\n         return 0L;\n      }\n      long m = this.mask;\n      int b = this.bits;\n      int vpl = this.valuesPerLong;\n      long used = 0L;\n      int processed",
+      {
+        "copy": 7846,
+        "length": 95
+      },
+      "\n         for (int j = 0; j < vpl; j++) {\n            used |= 1L << (int)(cellValue & m);\n            cellValue >>>= b;\n         }\n         if (used == fullMask) {\n            return used;\n         }\n         processed += vpl",
+      {
+        "copy": 8200,
+        "length": 45
+      },
+      "processed",
+      {
+        "copy": 8257,
+        "length": 81
+      },
+      "\n         for (int j = 0; j < remainder; j++) {\n            used |= 1L << (int)(cellValue & m);\n            cellValue >>>= b;\n         }\n      }\n      return used;\n   }\n\n"
+    ]
+  }
+]

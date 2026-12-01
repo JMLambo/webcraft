@@ -14,6 +14,7 @@ public final class WebWorkerBoot {
 	private static final byte READY = 1;
 	private static final byte FAILED = 2;
 	private static final byte TIMEOUT = 3;
+	private static final byte CLIENT_TITLE = 4;
 
 	private boolean waiting;
 
@@ -50,6 +51,14 @@ public final class WebWorkerBoot {
 
 	public static byte[] ready() {
 		return new byte[] { READY };
+	}
+
+	public static byte[] clientTitle() {
+		return new byte[] { CLIENT_TITLE };
+	}
+
+	public static boolean isClientTitle(final byte[] message) {
+		return opOf(message) == CLIENT_TITLE;
 	}
 
 	public static byte[] failed() {

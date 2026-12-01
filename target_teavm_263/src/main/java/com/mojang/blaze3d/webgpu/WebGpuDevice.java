@@ -367,6 +367,7 @@ final class WebGpuDevice implements GpuDeviceBackend {
 
 	@Override
 	public void close() {
+		encoder.close();
 		modules.clear();
 		dummyView.close();
 		dummyView.tex.close();
@@ -515,6 +516,9 @@ final class WebGpuDevice implements GpuDeviceBackend {
 		}
 		int frame = enc.frameIndex;
 		if (buf.stagedFrame == frame) {
+			if (buf.isDirty()) {
+				buf.flushDirtyNow();
+			}
 			return true;
 		}
 		boolean alreadyReadThisFrame = buf.lastReadFrame == frame;
@@ -533,6 +537,7 @@ final class WebGpuDevice implements GpuDeviceBackend {
 		if (end <= start || buf.handle == null) {
 			return;
 		}
+		buf.writeGen++;
 		WebGpuCommandEncoder enc = current == null ? null : current.encoder;
 		int len = end - start;
 		if (stage) {
@@ -564,6 +569,7 @@ final class WebGpuDevice implements GpuDeviceBackend {
 		if (len <= 0) {
 			return;
 		}
+		buf.writeGen++;
 		int start = offset & ~3;
 		int end = (offset + len + 3) & ~3;
 		if (buf.handle == null) {
@@ -628,7 +634,7 @@ final class WebGpuDevice implements GpuDeviceBackend {
 			off = 0;
 		}
 		WebGpuCommandEncoder enc = current == null ? null : current.encoder;
-		if (enc != null && enc.frameHasGpuWork() && !enc.passOpen() && buf.owned) {
+		if (enc != null && !enc.passOpen() && buf.owned && (buf.lastReadFrame == enc.frameIndex || buf.stagedFrame == enc.frameIndex)) {
 			enc.stagedWrite(buf, start, bytes, off, n);
 		} else {
 			WebGpuNatives.writeBuffer(buf.handle, start, toJs(bytes, off, n));
@@ -639,6 +645,7 @@ final class WebGpuDevice implements GpuDeviceBackend {
 		if (len <= 0) {
 			return;
 		}
+		buf.writeGen++;
 		int start = offset & ~3;
 		int end = (offset + len + 3) & ~3;
 		if (buf.handle == null) {
@@ -687,7 +694,7 @@ final class WebGpuDevice implements GpuDeviceBackend {
 			return;
 		}
 		WebGpuCommandEncoder enc = current == null ? null : current.encoder;
-		if (enc != null && enc.frameHasGpuWork() && !enc.passOpen() && buf.owned) {
+		if (enc != null && !enc.passOpen() && buf.owned && (buf.lastReadFrame == enc.frameIndex || buf.stagedFrame == enc.frameIndex)) {
 			enc.stagedWriteLinear(buf, start, addr, len);
 		} else {
 			WebGpuNatives.writeBufferMem(buf.handle, start, (int) addr, len);

@@ -214,7 +214,7 @@ public final class WebGenLane implements Web263GenOffload.Handler {
 		}
 		idleSinceMillis = 0L;
 		int id = nextId++;
-		FriendlyByteBuf buf = WebGenCodec.buf();
+		FriendlyByteBuf buf = WebGenCodec.buf(stage == ChunkStatus.BIOMES ? 128 : 4096);
 		buf.writeByte(WebGenCodec.JOB);
 		buf.writeInt(id);
 		buf.writeUtf(level.dimension().identifier().toString());
@@ -233,7 +233,7 @@ public final class WebGenLane implements Web263GenOffload.Handler {
 				}
 			}
 		}
-		byte[] job = WebGenCodec.bytes(buf);
+		Int8Array job = WebGenCodec.toInt8AndRelease(buf);
 		Pending p = new Pending(id, stage, context, step, cache, chunk, worker);
 		pending.put(id, p);
 		owed.put(id, worker);
@@ -306,6 +306,7 @@ public final class WebGenLane implements Web263GenOffload.Handler {
 			} catch (Throwable e) {
 				System.out.println("[26.3-server] gen lane: bad result (" + e + "); disabling");
 				disable();
+				break;
 			}
 		}
 		long now = System.currentTimeMillis();
@@ -429,10 +430,15 @@ public final class WebGenLane implements Web263GenOffload.Handler {
 		}
 		List<Pending> orphans = new ArrayList<>(pending.values());
 		pending.clear();
+		owed.clear();
+		results.clear();
+		dimensionInits.clear();
+		dimensionsDeclined.clear();
 		for (GenWorker w : workers) {
 			w.terminated = true;
 			w.terminate();
 		}
+		workers.clear();
 		System.out.println("[26.3-server] gen lane disabled; " + orphans.size() + " stage(s) run inline");
 		for (Pending p : orphans) {
 			fallbacks++;
@@ -490,6 +496,10 @@ public final class WebGenLane implements Web263GenOffload.Handler {
 			postBytes(handle, Int8Array.copyFromJavaArray(bytes));
 		}
 
+		void post(final Int8Array bytes) {
+			postBytes(handle, bytes);
+		}
+
 		void terminate() {
 			if (handle != null) {
 				WebWorkerTransport.terminate(handle);
@@ -519,24 +529,27 @@ public final class WebGenLane implements Web263GenOffload.Handler {
 		+ "    var raw = self.__minecraftGenAssets;"
 		+ "    var u8 = raw instanceof Uint8Array ? raw : new Uint8Array(raw.buffer, raw.byteOffset || 0, raw.byteLength);"
 		+ "    var parsed = typeof self.__minecraftGenIndex === 'string' ? JSON.parse(self.__minecraftGenIndex) : self.__minecraftGenIndex;"
-		+ "    var keys = Object.keys(parsed), kept = [], total = 0;"
+		+ "    var keys = Object.keys(parsed), kept = [], keptOff = [], keptLen = [], total = 0, cur = 0;"
 		+ "    for (var i = 0; i < keys.length; i++) {"
-		+ "      var k = keys[i];"
+		+ "      var k = keys[i], e = parsed[k], o0, l0;"
+		+ "      if (Array.isArray(e)) { o0 = e[0] | 0; l0 = e[1] | 0; }"
+		+ "      else { o0 = cur; l0 = e | 0; cur += l0; }"
 		+ "      if (k.indexOf('data/minecraft/worldgen/') === 0"
 		+ "          || k.indexOf('data/minecraft/dimension') === 0"
 		+ "          || k.indexOf('data/minecraft/tags/') === 0"
 		+ "          || k.indexOf('data/minecraft/datapacks/') === 0"
 		+ "          || k === 'version.json'"
 		+ "          || k === 'pack.mcmeta') {"
-		+ "        kept.push(k);"
-		+ "        total += parsed[k][1];"
+		+ "        kept.push(k); keptOff.push(o0); keptLen.push(l0);"
+		+ "        total += l0;"
 		+ "      }"
 		+ "    }"
-		+ "    var compact = new Uint8Array(total), outIdx = {}, pos = 0;"
+		+ "    var useSab = typeof SharedArrayBuffer === 'function' && !!self.crossOriginIsolated;"
+		+ "    var compact = useSab ? new Uint8Array(new SharedArrayBuffer(total)) : new Uint8Array(total), outIdx = {}, pos = 0;"
 		+ "    for (var j = 0; j < kept.length; j++) {"
-		+ "      var k2 = kept[j], span = parsed[k2], off = span[0], len = span[1];"
+		+ "      var k2 = kept[j], off = keptOff[j], len = keptLen[j];"
 		+ "      compact.set(u8.subarray(off, off + len), pos);"
-		+ "      outIdx[k2] = [pos, len];"
+		+ "      outIdx[k2] = len;"
 		+ "      pos += len;"
 		+ "    }"
 		+ "    self.__minecraftGenAssets = compact;"

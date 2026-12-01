@@ -126,6 +126,13 @@ public class DefaultChannelPipeline implements ChannelPipeline {
 		}
 	}
 
+	void destroy() {
+		while (this.head.next != this.tail) {
+			AbstractChannelHandlerContext ctx = this.head.next;
+			this.unlink(ctx);
+		}
+	}
+
 	@Override
 	public ChannelHandler remove(final String name) {
 		AbstractChannelHandlerContext ctx = this.findOrThrow(name);

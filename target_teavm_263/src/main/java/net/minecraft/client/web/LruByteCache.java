@@ -26,17 +26,25 @@ final class LruByteCache<K, V> {
 	}
 
 	void put(final K key, final V value) {
+		long size = this.sizer.sizeOf(value);
+		if (size > this.capBytes) {
+			V old = this.entries.remove(key);
+			if (old != null) {
+				this.bytes -= this.sizer.sizeOf(old);
+			}
+			return;
+		}
 		V old = this.entries.put(key, value);
 		if (old != null) {
 			this.bytes -= this.sizer.sizeOf(old);
 		}
-		this.bytes += this.sizer.sizeOf(value);
+		this.bytes += size;
 		this.evictDown();
 	}
 
 	private void evictDown() {
 		java.util.Iterator<Map.Entry<K, V>> it = this.entries.entrySet().iterator();
-		while (this.bytes > this.capBytes && this.entries.size() > 1 && it.hasNext()) {
+		while (this.bytes > this.capBytes && it.hasNext()) {
 			Map.Entry<K, V> eldest = it.next();
 			this.bytes -= this.sizer.sizeOf(eldest.getValue());
 			it.remove();

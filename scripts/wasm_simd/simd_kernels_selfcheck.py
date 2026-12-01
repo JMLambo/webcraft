@@ -36,6 +36,7 @@ EXPECTED_EXPORTS = [
     "simd_mat4_mul_batch",
     "simd_perlin_add_to_volume",
     "simd_smeared_perlin_add_to_volume",
+    "simd_perlin_shifted_xz_volume",
     "wasm_xxhash32",
     "wasm_lz4_compress_block",
     "wasm_lz4_decompress_block",
@@ -52,6 +53,7 @@ PER_KERNEL_SIMD_EXPECT = {
     "simd_mat4_mul_batch": ("f32x4.mul", "f32x4.add"),
     "simd_perlin_add_to_volume": ("f32x4.", "f64x2.", "v128.store"),
     "simd_smeared_perlin_add_to_volume": ("f32x4.", "f64x2.", "v128.store"),
+    "simd_perlin_shifted_xz_volume": ("f32x4.", "f64x2.", "v128.store"),
     "wasm_xxhash32": ("i32x4.", "v128.load"),
     "wasm_lz4_compress_block": ("v128.store",),
     "wasm_lz4_decompress_block": ("v128.store",),
@@ -934,6 +936,67 @@ def ref_perlin_add_to_volume(
     return buf
 
 
+def ref_perlin_shifted_xz_volume(
+    perm, ox, oy, oz, min_x, min_y, min_z, sx, sy, sz, nx, ny, nz,
+    xz_scale, y_scale, freq, amp, shift_x, shift_z, buf, accumulate
+):
+    amp = f32(amp)
+    p = lambda k: perm[k & 255]
+    def gxz(h, rx, rz):
+        g = SIMPLEX_GRADIENT[h & 15]
+        return f32(f32(float(g[0]) * rx) + f32(float(g[2]) * rz)), f32(float(g[1]))
+    idx = 0
+    for iz in range(nz):
+        base_z = (min_z + iz * sz) * xz_scale
+        for ix in range(nx):
+            base_x = (min_x + ix * sx) * xz_scale
+            for iy in range(ny):
+                x = ref_gradient_wrap((base_x + float(shift_x[idx])) * freq) + ox
+                y = ref_gradient_wrap(((min_y + iy * sy) * y_scale) * freq) + oy
+                z = ref_gradient_wrap((base_z + float(shift_z[idx])) * freq) + oz
+                fx = math.floor(x)
+                fy = math.floor(y)
+                fz = math.floor(z)
+                rx = f32(x - fx)
+                ry = f32(y - fy)
+                rz = f32(z - fz)
+                ax = ref_smoothstep_f32(rx)
+                ay = ref_smoothstep_f32(ry)
+                az = ref_smoothstep_f32(rz)
+                x0 = p(fx)
+                x1 = p(fx + 1)
+                xy00 = p(x0 + fy)
+                xy01 = p(x0 + fy + 1)
+                xy10 = p(x1 + fy)
+                xy11 = p(x1 + fy + 1)
+                d000, g000 = gxz(p(xy00 + fz), rx, rz)
+                d100, g100 = gxz(p(xy10 + fz), f32(rx - 1.0), rz)
+                d010, g010 = gxz(p(xy01 + fz), rx, rz)
+                d110, g110 = gxz(p(xy11 + fz), f32(rx - 1.0), rz)
+                d001, g001 = gxz(p(xy00 + fz + 1), rx, f32(rz - 1.0))
+                d101, g101 = gxz(p(xy10 + fz + 1), f32(rx - 1.0), f32(rz - 1.0))
+                d011, g011 = gxz(p(xy01 + fz + 1), rx, f32(rz - 1.0))
+                d111, g111 = gxz(p(xy11 + fz + 1), f32(rx - 1.0), f32(rz - 1.0))
+                ry1 = f32(ry - 1.0)
+                val = f32(
+                    amp
+                    * ref_lerp3_f32(
+                        ax, ay, az,
+                        f32(d000 + f32(g000 * ry)),
+                        f32(d100 + f32(g100 * ry)),
+                        f32(d010 + f32(g010 * ry1)),
+                        f32(d110 + f32(g110 * ry1)),
+                        f32(d001 + f32(g001 * ry)),
+                        f32(d101 + f32(g101 * ry)),
+                        f32(d011 + f32(g011 * ry1)),
+                        f32(d111 + f32(g111 * ry1)),
+                    )
+                )
+                buf[idx] = f32(buf[idx] + val) if accumulate else val
+                idx += 1
+    return buf
+
+
 def ref_xxhash32(data: bytes, seed: int) -> int:
     P1 = 2654435761
     P2 = 2246822519
@@ -1158,6 +1221,17 @@ def build_and_load_native(tmp: Path, clang_arg: str | None = None) -> ctypes.CDL
         ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,
         ctypes.c_double, ctypes.c_double,
         ctypes.c_float,
+        c_f32_p, ctypes.c_int32,
+    ]
+    lib.simd_perlin_shifted_xz_volume.argtypes = [
+        c_u8_p,
+        ctypes.c_double, ctypes.c_double, ctypes.c_double,
+        ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,
+        ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,
+        ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,
+        ctypes.c_double, ctypes.c_double, ctypes.c_double,
+        ctypes.c_float,
+        c_f32_p, c_f32_p,
         c_f32_p, ctypes.c_int32,
     ]
     lib.wasm_xxhash32.argtypes = [c_u8_p, ctypes.c_int32, ctypes.c_uint32]
@@ -1452,7 +1526,56 @@ def run_parity_tests(lib: ctypes.CDLL) -> None:
             assert ulp <= 1 and abs(out_sp[k] - ref_sp[k]) < 1e-6, (
                 f"SmearedPerlin mismatch at {k}: got={out_sp[k]} ref={ref_sp[k]} ulp={ulp}"
             )
-    print(f"[PARITY 9/12] simd_smeared_perlin_add_to_vol   PASS (max_ulp={max_ulp_sp}, max_abs={max_abs_sp:.2e})")
+    print(f"[PARITY 9/13] simd_smeared_perlin_add_to_vol   PASS (max_ulp={max_ulp_sp}, max_abs={max_abs_sp:.2e})")
+
+    # 9b. simd_perlin_shifted_xz_volume (2D ny==1, 3D col-const ShiftA/ShiftB, 3D Y-varying, wrapped >16.7M)
+    max_ulp_sh = 0
+    max_abs_sh = 0.0
+    shifted_cases = [
+        # (minX, minY, minZ, sx, sy, sz, nx, ny, nz, y_varying, octaves: (xzSc, ySc, freq, amp, accum))
+        (-64, -64, -128, 4, 8, 4, 5, 49, 5, False, [(0.25, 0.0, 0.015625, 1.0, 0), (0.25, 0.0, 0.0625, 0.5, 1), (0.25, 0.25, 0.37, 0.25, 1)]),
+        (-19, -31, 47, 1, 1, 1, 5, 19, 4, True, [(0.25, 0.125, 0.05, 0.8, 0), (0.25, 0.125, 0.85, -0.4, 1)]),
+        (-512, 64, 256, 4, 1, 4, 13, 1, 7, False, [(0.25, 0.0, 0.0625, 1.0, 0), (0.25, 0.0, 0.45, 0.5, 1)]),
+        (20_000_000, -18_000_000, -25_000_000, 3, 5, 7, 5, 11, 3, False, [(1.25, 1.5, 0.9, 0.75, 0), (1.25, 1.5, 1.7, 0.35, 1)]),
+        (20_000_000, -18_000_000, -25_000_000, 3, 5, 7, 5, 9, 3, True, [(1.25, 1.5, 0.9, 0.75, 0)]),
+    ]
+    for min_x, min_y, min_z, sx, sy, sz, nx, ny, nz, y_vary, octaves in shifted_cases:
+        n_tot = nx * ny * nz
+        shx_list = [0.0] * n_tot
+        shz_list = [0.0] * n_tot
+        idx = 0
+        for iz in range(nz):
+            for ix in range(nx):
+                cx = f32(rng.uniform(-4.5, 4.5))
+                cz = f32(rng.uniform(-4.5, 4.5))
+                for iy in range(ny):
+                    if y_vary:
+                        shx_list[idx] = f32(rng.uniform(-4.5, 4.5))
+                        shz_list[idx] = f32(rng.uniform(-4.5, 4.5))
+                    else:
+                        shx_list[idx] = cx
+                        shz_list[idx] = cz
+                    idx += 1
+        shx_arr = (ctypes.c_float * n_tot)(*shx_list)
+        shz_arr = (ctypes.c_float * n_tot)(*shz_list)
+        out_sh = (ctypes.c_float * n_tot)()
+        ref_sh = [0.0] * n_tot
+        for xz_sc, y_sc, freq, amp, accum in octaves:
+            ox, oy, oz = rng.uniform(0.0, 256.0), rng.uniform(0.0, 256.0), rng.uniform(0.0, 256.0)
+            lib.simd_perlin_shifted_xz_volume(
+                perm_arr, ox, oy, oz, min_x, min_y, min_z, sx, sy, sz, nx, ny, nz,
+                xz_sc, y_sc, freq, f32(amp), shx_arr, shz_arr, out_sh, accum
+            )
+            ref_perlin_shifted_xz_volume(
+                perm_bytes, ox, oy, oz, min_x, min_y, min_z, sx, sy, sz, nx, ny, nz,
+                xz_sc, y_sc, freq, f32(amp), shx_list, shz_list, ref_sh, bool(accum)
+            )
+        for k in range(n_tot):
+            ulp = float_ulp_diff(out_sh[k], ref_sh[k])
+            max_ulp_sh = max(max_ulp_sh, ulp)
+            max_abs_sh = max(max_abs_sh, abs(out_sh[k] - ref_sh[k]))
+            assert ulp == 0, f"ShiftedXZ mismatch at {k} (ny={ny} y_vary={y_vary}): got={out_sh[k]} ref={ref_sh[k]} ulp={ulp}"
+    print(f"[PARITY 13/13] simd_perlin_shifted_xz_volume   PASS (max_ulp={max_ulp_sh}, max_abs={max_abs_sh:.2e})")
 
     # 10. wasm_xxhash32 (official vectors + all edge lengths + lz4-java seed 0x9747b28c)
     empty_buf = (ctypes.c_uint8 * 1)(0)
@@ -1720,6 +1843,27 @@ def run_benchmarks(lib: ctypes.CDLL) -> None:
     assert dlen == 65536 and bytes(dec_64k) == chunk_64k
     print(f" 12. wasm_lz4_decompress_block   (64 KB)    : {dt / iters * 1e6:6.1f} us/blk    ({65536 * iters / dt / 1e6:6.1f} MB/s)")
 
+    # 13. simd_perlin_shifted_xz_volume: 5x49x5 col-const ShiftA/ShiftB
+    shx_c = (ctypes.c_float * n_p_cell)()
+    shz_c = (ctypes.c_float * n_p_cell)()
+    for iz in range(5):
+        for ix in range(5):
+            vx = f32(rng.uniform(-4.0, 4.0))
+            vz = f32(rng.uniform(-4.0, 4.0))
+            base = (iz * 5 + ix) * 49
+            for iy in range(49):
+                shx_c[base + iy] = vx
+                shz_c[base + iy] = vz
+    iters = 500
+    t0 = time.perf_counter()
+    for _ in range(iters):
+        lib.simd_perlin_shifted_xz_volume(
+            perm_arr, 13.7, 42.3, 91.1, 0, -64, 0, 4, 8, 4, 5, 49, 5,
+            0.25, 0.0, 0.015625, f32(0.5), shx_c, shz_c, out_pc, 0
+        )
+    dt = time.perf_counter() - t0
+    print(f" 13. simd_perlin_shifted_xz_vol  (5x49x5)   : {dt / iters * 1e6:6.1f} us/oct    ({n_p_cell * iters / dt / 1e6:6.1f} M samples/s)")
+
 
 def run_node_wasm_check(wasm_path: Path, lib: ctypes.CDLL) -> None:
     node = shutil.which("node")
@@ -1741,6 +1885,38 @@ def run_node_wasm_check(wasm_path: Path, lib: ctypes.CDLL) -> None:
     nat_smeared = (ctypes.c_float * ntot)()
     lib.simd_smeared_perlin_add_to_volume(
         perm_arr, 17.25, 88.5, 193.75, 0.5, -32, -64, 48, 4, 8, 4, nx, ny, nz, 0.03125, 0.0625, f32(0.75), nat_smeared, 0
+    )
+    shx_list = [0.0] * ntot
+    shz_list = [0.0] * ntot
+    for iz in range(nz):
+        for ix in range(nx):
+            vx = f32(rng.uniform(-4.0, 4.0))
+            vz = f32(rng.uniform(-4.0, 4.0))
+            base = (iz * nx + ix) * ny
+            for iy in range(ny):
+                shx_list[base + iy] = vx
+                shz_list[base + iy] = vz
+    shx_arr = (ctypes.c_float * ntot)(*shx_list)
+    shz_arr = (ctypes.c_float * ntot)(*shz_list)
+    nat_shifted = (ctypes.c_float * ntot)()
+    lib.simd_perlin_shifted_xz_volume(
+        perm_arr, 17.25, 88.5, 193.75, -32, -64, 48, 4, 8, 4, nx, ny, nz,
+        0.25, 0.125, 0.03125, f32(0.75), shx_arr, shz_arr, nat_shifted, 0
+    )
+    shx_var_list = [f32(rng.uniform(-4.0, 4.0)) for _ in range(ntot)]
+    shz_var_list = [f32(rng.uniform(-4.0, 4.0)) for _ in range(ntot)]
+    shx_var_arr = (ctypes.c_float * ntot)(*shx_var_list)
+    shz_var_arr = (ctypes.c_float * ntot)(*shz_var_list)
+    nat_shifted_var = (ctypes.c_float * ntot)()
+    lib.simd_perlin_shifted_xz_volume(
+        perm_arr, 17.25, 88.5, 193.75, -32, -64, 48, 4, 8, 4, nx, ny, nz,
+        0.25, 0.125, 0.03125, f32(0.75), shx_var_arr, shz_var_arr, nat_shifted_var, 0
+    )
+    n2d = 5 * 1 * 5
+    nat_shifted_2d = (ctypes.c_float * n2d)()
+    lib.simd_perlin_shifted_xz_volume(
+        perm_arr, 17.25, 88.5, 193.75, -32, 0, 48, 4, 1, 4, 5, 1, 5,
+        0.25, 0.0, 0.03125, f32(0.75), shx_var_arr, shz_var_arr, nat_shifted_2d, 0
     )
     chunk_64k = bytearray()
     while len(chunk_64k) < 65536:
@@ -1767,6 +1943,8 @@ const f32v = new Float32Array(mem.buffer);
 
 const permPtr = 8192;
 const outPtr = 16384;
+const shxPtr = 32768;
+const shzPtr = 49152;
 for (let i = 0; i < 256; i++) u8[permPtr + i] = expected.perm[i];
 
 // 1. Perlin parity + bench
@@ -1786,6 +1964,34 @@ for (let i = 0; i < expected.smeared.length; i++) {
   if (d > maxDiffSP) maxDiffSP = d;
 }
 if (maxDiffSP !== 0) throw new Error('WASM SmearedPerlin != native: maxDiff=' + maxDiffSP);
+
+// 2b. ShiftedXzPerlin parity (col-const 3D, Y-varying 3D, 2D ny==1)
+for (let i = 0; i < expected.shx.length; i++) {
+  f32v[(shxPtr >> 2) + i] = expected.shx[i];
+  f32v[(shzPtr >> 2) + i] = expected.shz[i];
+}
+ex.simd_perlin_shifted_xz_volume(permPtr, 17.25, 88.5, 193.75, -32, -64, 48, 4, 8, 4, 5, 49, 5, 0.25, 0.125, 0.03125, 0.75, shxPtr, shzPtr, outPtr, 0);
+for (let i = 0; i < expected.shifted.length; i++) {
+  if (f32v[(outPtr >> 2) + i] !== expected.shifted[i]) {
+    throw new Error('WASM ShiftedXz col-const != native at ' + i + ': ' + f32v[(outPtr >> 2) + i] + ' != ' + expected.shifted[i]);
+  }
+}
+for (let i = 0; i < expected.shxVar.length; i++) {
+  f32v[(shxPtr >> 2) + i] = expected.shxVar[i];
+  f32v[(shzPtr >> 2) + i] = expected.shzVar[i];
+}
+ex.simd_perlin_shifted_xz_volume(permPtr, 17.25, 88.5, 193.75, -32, -64, 48, 4, 8, 4, 5, 49, 5, 0.25, 0.125, 0.03125, 0.75, shxPtr, shzPtr, outPtr, 0);
+for (let i = 0; i < expected.shiftedVar.length; i++) {
+  if (f32v[(outPtr >> 2) + i] !== expected.shiftedVar[i]) {
+    throw new Error('WASM ShiftedXz Y-varying != native at ' + i);
+  }
+}
+ex.simd_perlin_shifted_xz_volume(permPtr, 17.25, 88.5, 193.75, -32, 0, 48, 4, 1, 4, 5, 1, 5, 0.25, 0.0, 0.03125, 0.75, shxPtr, shzPtr, outPtr, 0);
+for (let i = 0; i < expected.shifted2d.length; i++) {
+  if (f32v[(outPtr >> 2) + i] !== expected.shifted2d[i]) {
+    throw new Error('WASM ShiftedXz 2D != native at ' + i);
+  }
+}
 
 // 3. XXHash32 + LZ4 parity
 const srcPtr = 65536 * 8;
@@ -1817,6 +2023,16 @@ for (let i = 0; i < 500; i++) {
 }
 const dtPerlinCell = (performance.now() - t0) * 1000 / 500;
 
+for (let i = 0; i < expected.shx.length; i++) {
+  f32v[(shxPtr >> 2) + i] = expected.shx[i];
+  f32v[(shzPtr >> 2) + i] = expected.shz[i];
+}
+t0 = performance.now();
+for (let i = 0; i < 500; i++) {
+  ex.simd_perlin_shifted_xz_volume(permPtr, 13.7, 42.3, 91.1, 0, -64, 0, 4, 8, 4, 5, 49, 5, 0.25, 0.0, 0.015625, 0.5, shxPtr, shzPtr, outPtr, 0);
+}
+const dtShiftedCell = (performance.now() - t0) * 1000 / 500;
+
 t0 = performance.now();
 for (let i = 0; i < 1000; i++) ex.wasm_xxhash32(srcPtr, 65536, 0x9747b28c);
 const dtXxh = (performance.now() - t0) * 1000 / 1000;
@@ -1829,9 +2045,10 @@ t0 = performance.now();
 for (let i = 0; i < 600; i++) ex.wasm_lz4_decompress_block(dstPtr, clen, decPtr, 65536);
 const dtDec = (performance.now() - t0) * 1000 / 600;
 
-console.log('[NODE V8 WASM-SIMD128 CHECK] PASS (bit-exact parity with native C across Perlin, SmearedPerlin, XXHash32, LZ4)');
+console.log('[NODE V8 WASM-SIMD128 CHECK] PASS (bit-exact parity with native C across Perlin, SmearedPerlin, ShiftedXzPerlin, XXHash32, LZ4)');
 console.log(`  V8 simd_perlin_add_to_volume (5x49x5)    : ${dtPerlinCell.toFixed(1)} us/oct  (${(1225 / (dtPerlinCell * 1e-6) / 1e6).toFixed(1)} M samples/s)`);
 console.log(`  V8 simd_perlin_add_to_volume (16x384x16) : ${dtPerlinChunk.toFixed(3)} ms/chunk (${(98304 / (dtPerlinChunk * 1e-3) / 1e6).toFixed(1)} M samples/s)`);
+console.log(`  V8 simd_perlin_shifted_xz    (5x49x5)    : ${dtShiftedCell.toFixed(1)} us/oct  (${(1225 / (dtShiftedCell * 1e-6) / 1e6).toFixed(1)} M samples/s)`);
 console.log(`  V8 wasm_xxhash32             (64 KB)     : ${dtXxh.toFixed(1)} us/blk  (${(65536 / (dtXxh * 1e-6) / 1e6).toFixed(1)} MB/s)`);
 console.log(`  V8 wasm_lz4_compress_block   (64KB->${clen}B): ${dtComp.toFixed(1)} us/blk  (${(65536 / (dtComp * 1e-6) / 1e6).toFixed(1)} MB/s)`);
 console.log(`  V8 wasm_lz4_decompress_block (64 KB)     : ${dtDec.toFixed(1)} us/blk  (${(65536 / (dtDec * 1e-6) / 1e6).toFixed(1)} MB/s)`);
@@ -1843,6 +2060,13 @@ console.log(`  V8 wasm_lz4_decompress_block (64 KB)     : ${dtDec.toFixed(1)} us
         "perm": perm_list,
         "perlin": [nat_perlin[i] for i in range(ntot)],
         "smeared": [nat_smeared[i] for i in range(ntot)],
+        "shx": shx_list,
+        "shz": shz_list,
+        "shifted": [nat_shifted[i] for i in range(ntot)],
+        "shxVar": shx_var_list,
+        "shzVar": shz_var_list,
+        "shiftedVar": [nat_shifted_var[i] for i in range(ntot)],
+        "shifted2d": [nat_shifted_2d[i] for i in range(n2d)],
         "chunkB64": base64.b64encode(chunk_64k).decode("ascii"),
         "hash": nat_hash,
     }), encoding="utf-8")
@@ -1872,7 +2096,7 @@ def main(argv: list[str] | None = None) -> int:
                     kernel32.FreeLibrary(ctypes.c_void_p(lib._handle))
                 except Exception:
                     pass
-    print(f"\nALL_12_WASM_SIMD_KERNELS_PASS wasm_bytes={wasm_size}")
+    print(f"\nALL_13_WASM_SIMD_KERNELS_PASS wasm_bytes={wasm_size}")
     return 0
 
 

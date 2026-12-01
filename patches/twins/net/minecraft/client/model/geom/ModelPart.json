@@ -1,0 +1,314 @@
+[
+  {
+    "start": 1270,
+    "delete": 0,
+    "insert": "private final ModelPart.Cube[] web263CubesArray;\n   private final ModelPart[] web263ChildrenArray;\n   "
+  },
+  {
+    "start": 1315,
+    "delete": 0,
+    "insert": "\n   private static final Quaternionf WEB263_ROT_SCRATCH = new Quaternionf();"
+  },
+  {
+    "start": 1470,
+    "delete": 0,
+    "insert": "      this.web263CubesArray = cubes.toArray(new ModelPart.Cube[0]);\n      this.web263ChildrenArray = children.values().toArray(new ModelPart[0]);\n"
+  },
+  {
+    "start": 3217,
+    "delete": 0,
+    "insert": "ModelPart.Cube[] cubeArr = this.web263CubesArray;\n         ModelPart[] childArr = this.web263ChildrenArray;\n         "
+  },
+  {
+    "start": 3221,
+    "delete": 0,
+    "insert": "cubeArr.length "
+  },
+  {
+    "start": 3222,
+    "delete": 20,
+    "insert": "= 0"
+  },
+  {
+    "start": 3246,
+    "delete": 0,
+    "insert": "childArr.length "
+  },
+  {
+    "start": 3247,
+    "delete": 23,
+    "insert": "= 0"
+  },
+  {
+    "start": 3386,
+    "delete": 0,
+    "insert": " && cubeArr.length != 0"
+  },
+  {
+    "start": 3512,
+    "delete": 9,
+    "insert": "int"
+  },
+  {
+    "start": 3522,
+    "delete": 5,
+    "insert": "i"
+  },
+  {
+    "start": 3528,
+    "delete": 1,
+    "insert": "="
+  },
+  {
+    "start": 3530,
+    "delete": 4,
+    "insert": "0; i < childArr"
+  },
+  {
+    "start": 3535,
+    "delete": 17,
+    "insert": "length; i++"
+  },
+  {
+    "start": 3571,
+    "delete": 5,
+    "insert": "childArr[i]"
+  },
+  {
+    "start": 5594,
+    "delete": 17,
+    "insert": "WEB263_ROT_SCRATCH"
+  },
+  {
+    "start": 5970,
+    "delete": 0,
+    "insert": "ModelPart.Cube[] cubeArr = this.web263CubesArray;\n      "
+  },
+  {
+    "start": 5975,
+    "delete": 9,
+    "insert": "int i = 0; i < cubeArr"
+  },
+  {
+    "start": 5985,
+    "delete": 4,
+    "insert": "length;"
+  },
+  {
+    "start": 5990,
+    "delete": 17,
+    "insert": "i++"
+  },
+  {
+    "start": 6020,
+    "delete": 4,
+    "insert": "cubeArr[i]"
+  },
+  {
+    "start": 11399,
+    "delete": 0,
+    "insert": "      private static final Vector3f WEB263_SCRATCH_VEC = new Vector3f();\n\n"
+  },
+  {
+    "start": 11579,
+    "delete": 0,
+    "insert": "         float m00 = matrix.m00() * 0.0625F;\n         float m01 = matrix.m01() * 0.0625F;\n         float m02 = matrix.m02() * 0.0625F;\n         float m10 = matrix.m10() * 0.0625F;\n         float m11 = matrix.m11() * 0.0625F;\n         float m12 = matrix.m12() * 0.0625F;\n         float m20 = matrix.m20() * 0.0625F;\n         float m21 = matrix.m21() * 0.0625F;\n         float m22 = matrix.m22() * 0.0625F;\n         float m30 = matrix.m30();\n         float m31 = matrix.m31();\n         float m32 = matrix.m32();\n"
+  },
+  {
+    "start": 11613,
+    "delete": 3,
+    "insert": "WEB263_SCRATCH_VEC;\n         ModelPart.Polygon[]"
+  },
+  {
+    "start": 11617,
+    "delete": 10,
+    "insert": "polys = this.polygons"
+  },
+  {
+    "start": 11629,
+    "delete": 0,
+    "insert": "         com.mojang.blaze3d.vertex.BufferBuilder fastBb =\n            builder instanceof com.mojang.blaze3d.vertex.BufferBuilder bb && bb.web263CanWriteEntityFast() ? bb : null;\n         int abgr = fastBb != null ? net.minecraft.util.ARGB.toABGR(color) : 0;\n"
+  },
+  {
+    "start": 11644,
+    "delete": 0,
+    "insert": "int pi = 0; pi < polys.length; pi++) {\n            "
+  },
+  {
+    "start": 11670,
+    "delete": 1,
+    "insert": "="
+  },
+  {
+    "start": 11672,
+    "delete": 16,
+    "insert": "polys[pi];"
+  },
+  {
+    "start": 11803,
+    "delete": 2,
+    "insert": ""
+  },
+  {
+    "start": 11838,
+    "delete": 2,
+    "insert": ""
+  },
+  {
+    "start": 11873,
+    "delete": 2,
+    "insert": ";\n            ModelPart.Vertex[] verts = polygon.vertices"
+  },
+  {
+    "start": 11877,
+    "delete": 0,
+    "insert": [
+      "            if (fastBb != null && verts.length == 4",
+      {
+        "copy": 13286,
+        "length": 36
+      },
+      "v0 = verts[0];",
+      {
+        "copy": 13289,
+        "length": 33
+      },
+      "v1 = verts[1];",
+      {
+        "copy": 13289,
+        "length": 33
+      },
+      "v2 = verts[2];",
+      {
+        "copy": 13289,
+        "length": 33
+      },
+      "v3 = verts[3];\n               float x0 = v0.x, y0 = v0.y, z0 = v0.z;\n               float x1 = v1.x, y1 = v1.y, z1 = v1.z;\n               float x2 = v2.x, y2 = v2.y, z2 = v2.z;\n               float x3 = v3.x, y3 = v3.y, z3 = v3.z;\n               fastBb.web263WriteEntityQuad(\n                  m00 * x0 + m10 * y0 + m20 * z0 + m30,\n                  m01 * x0 + m11 * y0 + m21 * z0 + m31,\n                  m02 * x0 + m12 * y0 + m22 * z0 + m32,\n                  v0.u, v0.v,\n                  m00 * x1 + m10 * y1 + m20 * z1 + m30,\n                  m01 * x1 + m11 * y1 + m21 * z1 + m31,\n                  m02 * x1 + m12 * y1 + m22 * z1 + m32,\n                  v1.u, v1.v,\n                  m00 * x2 + m10 * y2 + m20 * z2 + m30,\n                  m01 * x2 + m11 * y2 + m21 * z2 + m31,\n                  m02 * x2 + m12 * y2 + m22 * z2 + m32,\n                  v2.u, v2.v,\n                  m00 * x3 + m10 * y3 + m20 * z3 + m30,\n                  m01 * x3 + m11 * y3 + m21 * z3 + m31,\n                  m02 * x3 + m12 * y3 + m22 * z3 + m32,\n                  v3.u, v3.v,\n                  abgr,\n                  overlayCoords,\n                  lightCoords,\n                  com.mojang.blaze3d.vertex.BufferBuilder.web263PackNormal(nx, ny, nz)\n               );"
+    ]
+  },
+  {
+    "start": 11890,
+    "delete": 0,
+    "insert": "} else {\n               "
+  },
+  {
+    "start": 11895,
+    "delete": 0,
+    "insert": "int vi = 0; vi < verts.length; vi++) {\n                  "
+  },
+  {
+    "start": 11919,
+    "delete": 45,
+    "insert": ""
+  },
+  {
+    "start": 11966,
+    "delete": 99,
+    "insert": "verts[vi]"
+  },
+  {
+    "start": 12082,
+    "delete": 8,
+    "insert": "   float"
+  },
+  {
+    "start": 12091,
+    "delete": 3,
+    "insert": "vx"
+  },
+  {
+    "start": 12097,
+    "delete": 27,
+    "insert": "vertex.x;\n                  float vy ="
+  },
+  {
+    "start": 12125,
+    "delete": 2,
+    "insert": "vertex.y;\n                  float vz ="
+  },
+  {
+    "start": 12128,
+    "delete": 17,
+    "insert": "vertex.z"
+  },
+  {
+    "start": 12162,
+    "delete": 0,
+    "insert": "   "
+  },
+  {
+    "start": 12180,
+    "delete": 7,
+    "insert": "\n                     m00 * vx + m10 * vy + m20 * vz + m30"
+  },
+  {
+    "start": 12188,
+    "delete": 0,
+    "insert": "\n                     m01"
+  },
+  {
+    "start": 12189,
+    "delete": 7,
+    "insert": "* vx + m11 * vy + m21 * vz + m31"
+  },
+  {
+    "start": 12197,
+    "delete": 0,
+    "insert": "\n                     m02"
+  },
+  {
+    "start": 12198,
+    "delete": 7,
+    "insert": "* vx + m12 * vy + m22 * vz + m32"
+  },
+  {
+    "start": 12206,
+    "delete": 0,
+    "insert": "\n                    "
+  },
+  {
+    "start": 12213,
+    "delete": 0,
+    "insert": "\n                    "
+  },
+  {
+    "start": 12223,
+    "delete": 0,
+    "insert": "\n                    "
+  },
+  {
+    "start": 12233,
+    "delete": 0,
+    "insert": "\n                    "
+  },
+  {
+    "start": 12248,
+    "delete": 0,
+    "insert": "\n                    "
+  },
+  {
+    "start": 12261,
+    "delete": 0,
+    "insert": "\n                    "
+  },
+  {
+    "start": 12265,
+    "delete": 0,
+    "insert": "\n                    "
+  },
+  {
+    "start": 12269,
+    "delete": 0,
+    "insert": "\n                    "
+  },
+  {
+    "start": 12272,
+    "delete": 0,
+    "insert": "\n                  "
+  },
+  {
+    "start": 12274,
+    "delete": 0,
+    "insert": "\n               }"
+  }
+]

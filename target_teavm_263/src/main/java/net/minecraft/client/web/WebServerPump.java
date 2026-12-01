@@ -58,6 +58,7 @@ public final class WebServerPump implements MinecraftServer.ServerLoopHost {
 
 	public static void install() {
 		MinecraftServer.loopHost = new WebServerPump();
+		net.minecraft.server.level.ChunkMap.web263SingleThreaded = true;
 		if (net.minecraft.world.level.levelgen.structure.templatesystem.loader.TemplateSource.gzipInflater == null) {
 			net.minecraft.world.level.levelgen.structure.templatesystem.loader.TemplateSource.gzipInflater = WebInflate::gzip;
 		}
@@ -84,8 +85,11 @@ public final class WebServerPump implements MinecraftServer.ServerLoopHost {
 
 	@Override
 	public void halted(final MinecraftServer haltedServer) {
+		net.minecraft.server.Web263SpawnBiomes.clear();
 		if (server == haltedServer) {
 			server = null;
+			holdStart = 0L;
+			holdGaveUp = false;
 		}
 		if (shuttingDown) {
 			return;
@@ -99,6 +103,10 @@ public final class WebServerPump implements MinecraftServer.ServerLoopHost {
 				shuttingDown = false;
 			}
 		}
+		net.minecraft.util.profiling.metrics.MetricsRegistry.INSTANCE.clear();
+		net.minecraft.world.level.levelgen.feature.FeatureCountTracker.clearCounts();
+		net.minecraft.world.level.block.RedstoneTorchBlock.web263ClearRecentToggles();
+		net.minecraft.world.level.chunk.storage.SerializableChunkData.web263ClearBiomeLookupCache();
 	}
 
 	public static boolean drainIdle(final long budgetNanos) {

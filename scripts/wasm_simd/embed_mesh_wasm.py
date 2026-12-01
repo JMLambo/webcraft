@@ -30,7 +30,9 @@ import base64
 import hashlib
 import json
 from pathlib import Path
+import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -41,6 +43,15 @@ LINKER_PY = ROOT / "scripts/wasm_link_single.py"
 WORKER_WASM_GC = ROOT / "target_teavm_263/wasm-gc/minecraft-web-mesh-worker.js"
 WORKER_JS_WASM_GC = ROOT / "target_teavm_263/javascript-wasm-gc/minecraft-web-mesh-worker.js"
 QJS_BIN = Path("/root/brel/qjs")
+
+
+def _resolve_clang() -> str:
+    for cand in ("clang-21", "clang", "clang-18"):
+        found = shutil.which(cand)
+        if found:
+            return found
+    return "clang-21"
+
 
 BEGIN_MARKER = "// BEGIN_MESH_WASM_B64"
 END_MARKER = "// END_MESH_WASM_B64"
@@ -66,7 +77,7 @@ def compile_and_link_wasm(tmp_dir: Path) -> tuple[bytes, dict]:
 
     subprocess.run(
         [
-            "clang-21",
+            _resolve_clang(),
             "--target=wasm32",
             "-msimd128",
             "-O3",
@@ -177,22 +188,71 @@ def verify_static_invariants(expected_wasm: bytes) -> None:
         )
 
 
+NODE_QJS_SHIM = """
+const _fs = require("fs");
+globalThis.print = function (...a) { console.log(a.join(" ")); };
+globalThis.std = {
+    SEEK_SET: 0,
+    SEEK_END: 2,
+    loadFile: function (p) { return _fs.readFileSync(p, "utf8"); },
+    open: function (p, mode) {
+        const isRead = mode.indexOf("r") >= 0;
+        let buf = isRead ? _fs.readFileSync(p) : null;
+        let pos = 0;
+        return {
+            seek: function (off, whence) { pos = whence === 2 ? (buf ? buf.length : 0) + off : off; },
+            tell: function () { return pos; },
+            read: function (ab, off, len) {
+                new Uint8Array(ab, off, len).set(buf.subarray(pos, pos + len));
+                pos += len;
+                return len;
+            },
+            write: function (ab, off, len) {
+                _fs.writeFileSync(p, Buffer.from(ab, off, len));
+                return len;
+            },
+            close: function () {}
+        };
+    }
+};
+if (typeof globalThis.WebAssembly !== "undefined") {
+    try { delete globalThis.WebAssembly; } catch (e) { globalThis.WebAssembly = undefined; }
+}
+"""
+
+
+def _has_qjs() -> bool:
+    try:
+        return QJS_BIN.is_file() and os.access(QJS_BIN, os.X_OK)
+    except OSError:
+        return False
+
+
 def run_qjs_script(tmp_dir: Path, name: str, script: str) -> dict:
     script_path = tmp_dir / name
-    script_path.write_text(script, encoding="utf-8")
+    use_qjs = _has_qjs()
+    if use_qjs:
+        script_path.write_text(script, encoding="utf-8")
+        cmd = [str(QJS_BIN), "--std", str(script_path)]
+    else:
+        node_bin = shutil.which("node")
+        if not node_bin:
+            raise RuntimeError("Neither /root/brel/qjs nor node is available")
+        script_path.write_text(NODE_QJS_SHIM + "\n" + script, encoding="utf-8")
+        cmd = [node_bin, str(script_path)]
     proc = subprocess.run(
-        [str(QJS_BIN), "--std", str(script_path)],
+        cmd,
         capture_output=True,
         text=True,
         timeout=60,
     )
     if proc.returncode != 0:
         raise RuntimeError(
-            f"QuickJS test {name} exited {proc.returncode}:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+            f"JS test {name} exited {proc.returncode}:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
         )
     lines = [ln for ln in proc.stdout.splitlines() if ln.startswith("QJS_OK=")]
     if not lines:
-        raise RuntimeError(f"QuickJS test {name} did not emit QJS_OK:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}")
+        raise RuntimeError(f"JS test {name} did not emit QJS_OK:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}")
     return json.loads(lines[-1][len("QJS_OK=") :])
 
 
@@ -263,13 +323,16 @@ jh[14] = 18;
 
 posted.length = 0;
 self.onmessage({{ data: jobBuf }});
-if (posted.length !== 1 || !(posted[0].msg instanceof ArrayBuffer)) {{
+const res0 = posted.length === 1 ? posted[0].msg : null;
+const resBuf0 = res0 instanceof ArrayBuffer ? res0 : (res0 && res0.buf instanceof ArrayBuffer ? res0.buf : null);
+const resLen0 = res0 instanceof ArrayBuffer ? res0.byteLength : (res0 && typeof res0.len === "number" ? res0.len : -1);
+if (!resBuf0 || resLen0 < 64) {{
     throw new Error("JS fallback JOB did not post ArrayBuffer result");
 }}
-if (!posted[0].transfer || posted[0].transfer.length !== 1 || posted[0].transfer[0] !== posted[0].msg) {{
+if (!posted[0].transfer || posted[0].transfer.indexOf(resBuf0) < 0) {{
     throw new Error("JS fallback JOB transfer list mismatch");
 }}
-const rh = new Int32Array(posted[0].msg, 0, 16);
+const rh = new Int32Array(resBuf0, 0, 16);
 if (rh[0] !== 2 || rh[1] !== 42 || rh[2] !== 1 || rh[3] !== 0 || rh[4] !== -1 || rh[5] !== 15) {{
     throw new Error("JS fallback JOB header mismatch: " + Array.from(rh).join(","));
 }}
@@ -508,19 +571,28 @@ if (!s1.getLastTagsBytes() || s1.getLastTagsBytes().byteLength !== tags1.byteLen
     throw new Error("TAGS not forwarded to wasm_read_tags");
 }}
 
+function unpackReply(entry) {{
+    if (!entry) return null;
+    const m = entry.msg;
+    if (m instanceof ArrayBuffer) return {{ buf: m, len: m.byteLength, transfer: entry.transfer }};
+    if (m && m.buf instanceof ArrayBuffer) return {{ buf: m.buf, len: m.len | 0, transfer: entry.transfer }};
+    return null;
+}}
+
 s1.posted.length = 0;
 const job7 = makeJobBlob(123, 7, 0);
 s1.self.onmessage({{ data: job7 }});
-if (s1.posted.length !== 1 || !(s1.posted[0].msg instanceof ArrayBuffer)) {{
+const r1 = s1.posted.length === 1 ? unpackReply(s1.posted[0]) : null;
+if (!r1) {{
     throw new Error("WASM JOB did not post ArrayBuffer result");
 }}
-if (!s1.posted[0].transfer || s1.posted[0].transfer.length !== 1 || s1.posted[0].transfer[0] !== s1.posted[0].msg) {{
+if (!r1.transfer || r1.transfer.indexOf(r1.buf) < 0) {{
     throw new Error("WASM JOB transfer list mismatch");
 }}
-if (s1.posted[0].msg === s1.getMemBuf()) {{
+if (r1.buf === s1.getMemBuf()) {{
     throw new Error("WASM JOB transferred linear memory buffer directly instead of slicing!");
 }}
-const outH = new Int32Array(s1.posted[0].msg);
+const outH = new Int32Array(r1.buf, 0, r1.len >> 2);
 if (outH.length !== 46 || outH[0] !== 2 || outH[1] !== 123 || outH[2] !== 7 || outH[3] !== 0 ||
     outH[6] !== 112 || outH[9] !== 2 || outH[11] !== 1250 || outH[16] !== 7 || outH[17] !== 19 || outH[45] !== 0x101b) {{
     throw new Error("WASM JOB wire output mismatch: " + Array.from(outH.slice(0, 20)).join(","));
@@ -556,25 +628,27 @@ if (sChunk.posted.length !== 1 || !sChunk.posted[0].msg.names || sChunk.posted[0
 const sDecl = runScenario({{ inCap: 20000, outCap: 4096, jobRc: -5 }});
 sDecl.posted.length = 0;
 sDecl.self.onmessage({{ data: makeJobBlob(501, 1, 0) }});
-if (sDecl.posted.length !== 2 || !sDecl.posted[0].msg.declined || sDecl.posted[0].msg.job !== 501 ||
-    !(sDecl.posted[1].msg instanceof ArrayBuffer) || sDecl.posted[1].msg.byteLength !== 64 ||
-    new Int32Array(sDecl.posted[1].msg)[3] !== 1) {{
+const rDecl1 = sDecl.posted.length === 2 ? unpackReply(sDecl.posted[1]) : null;
+if (!rDecl1 || !sDecl.posted[0].msg.declined || sDecl.posted[0].msg.job !== 501 ||
+    rDecl1.len !== 64 || new Int32Array(rDecl1.buf, 0, 16)[3] !== 1) {{
     throw new Error("WASM overflow decline (-5) did not produce expected decline pair");
 }}
 
 sDecl.posted.length = 0;
 sDecl.self.onmessage({{ data: makeJobBlob(502, 1, 4000) }});
-if (sDecl.posted.length !== 2 || !sDecl.posted[0].msg.declined ||
+const rDecl2 = sDecl.posted.length === 2 ? unpackReply(sDecl.posted[1]) : null;
+if (!rDecl2 || !sDecl.posted[0].msg.declined ||
     sDecl.posted[0].msg.declined.indexOf("input") < 0 ||
-    new Int32Array(sDecl.posted[1].msg)[1] !== 502 || new Int32Array(sDecl.posted[1].msg)[3] !== 1) {{
+    new Int32Array(rDecl2.buf, 0, 16)[1] !== 502 || new Int32Array(rDecl2.buf, 0, 16)[3] !== 1) {{
     throw new Error("Oversized JOB input did not decline cleanly");
 }}
 
 const sTrap = runScenario({{ inCap: 32768, outCap: 4096, throwOnJob: true }});
 sTrap.posted.length = 0;
 sTrap.self.onmessage({{ data: makeJobBlob(503, 1, 0) }});
-if (sTrap.posted.length !== 2 || !sTrap.posted[0].msg.declined ||
-    new Int32Array(sTrap.posted[1].msg)[1] !== 503 || new Int32Array(sTrap.posted[1].msg)[3] !== 2) {{
+const rTrap = sTrap.posted.length === 2 ? unpackReply(sTrap.posted[1]) : null;
+if (!rTrap || !sTrap.posted[0].msg.declined ||
+    new Int32Array(rTrap.buf, 0, 16)[1] !== 503 || new Int32Array(rTrap.buf, 0, 16)[3] !== 2) {{
     throw new Error("WASM trap did not produce status=2 error reply");
 }}
 
@@ -602,8 +676,9 @@ if (sDefsFallback.posted.length !== 1 || sDefsFallback.posted[0].msg.names[0][1]
 }}
 sDefsFallback.posted.length = 0;
 sDefsFallback.self.onmessage({{ data: makeJobBlob(777, 1, 0) }});
-if (sDefsFallback.posted.length !== 1 || new Int32Array(sDefsFallback.posted[0].msg)[1] !== 777 ||
-    new Int32Array(sDefsFallback.posted[0].msg)[3] !== 0) {{
+const rFb = sDefsFallback.posted.length === 1 ? unpackReply(sDefsFallback.posted[0]) : null;
+if (!rFb || new Int32Array(rFb.buf, 0, 16)[1] !== 777 ||
+    new Int32Array(rFb.buf, 0, 16)[3] !== 0) {{
     throw new Error("JOB after DEFS rc=-3 fallback did not succeed on JS path");
 }}
 

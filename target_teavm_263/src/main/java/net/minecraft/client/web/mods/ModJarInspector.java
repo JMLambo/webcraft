@@ -5,6 +5,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -13,6 +14,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.zip.DataFormatException;
+import java.util.zip.Inflater;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 import java.util.zip.ZipOutputStream;
@@ -182,16 +185,16 @@ public final class ModJarInspector {
 			return invalid(filename, fallbackId, fallbackName, "Not a valid .js script or .jar/.zip archive.");
 		}
 
-		Map<String, byte[]> rawEntries = unzipSafe(bytes);
+		Map<String, LazyZipEntry> rawEntries = indexZipSafe(bytes);
 		if (rawEntries == null || rawEntries.isEmpty()) {
 			return invalid(filename, fallbackId, fallbackName, "Unreadable or empty .jar/.zip archive.");
 		}
 
-		String rootPrefix = detectOptionalSingleRoot(rawEntries);
-		Map<String, byte[]> entries = stripRootPrefix(rawEntries, rootPrefix);
+		String rootPrefix = detectOptionalSingleRoot(rawEntries.keySet());
+		Map<String, LazyZipEntry> entries = stripRootPrefixLazy(rawEntries, rootPrefix);
 
 		// 1. Check for JS bundle (.mcmod.zip or zip with eagler.mod.json / mod.json + JS)
-		ModInfo jsBundle = tryInspectJsBundle(filename, fallbackId, fallbackName, lower, entries, rootPrefix);
+		ModInfo jsBundle = tryInspectJsBundle(filename, fallbackId, fallbackName, lower, bytes, entries, rootPrefix);
 		if (jsBundle != null) {
 			return jsBundle;
 		}
@@ -212,24 +215,24 @@ public final class ModJarInspector {
 		byte[] mcmodInfo = null;
 		boolean hasFmlAnnotation = false;
 
-		for (Map.Entry<String, byte[]> entry : entries.entrySet()) {
+		for (Map.Entry<String, LazyZipEntry> entry : entries.entrySet()) {
 			String path = entry.getKey();
 			String pathLower = path.toLowerCase(Locale.ROOT);
 
 			if (path.equals("fabric.mod.json")) {
-				fabricJson = entry.getValue();
+				fabricJson = readLazyEntry(bytes, entry.getValue());
 			} else if (path.equals("quilt.mod.json")) {
-				quiltJson = entry.getValue();
+				quiltJson = readLazyEntry(bytes, entry.getValue());
 			} else if (path.equals("META-INF/neoforge.mods.toml")) {
-				neoforgeToml = entry.getValue();
+				neoforgeToml = readLazyEntry(bytes, entry.getValue());
 			} else if (path.equals("META-INF/mods.toml")) {
-				forgeToml = entry.getValue();
+				forgeToml = readLazyEntry(bytes, entry.getValue());
 			} else if (path.equals("mcmod.info")) {
-				mcmodInfo = entry.getValue();
+				mcmodInfo = readLazyEntry(bytes, entry.getValue());
 			} else if (path.equals("META-INF/fml_cache_annotation.json")) {
 				hasFmlAnnotation = true;
 			} else if (path.equals("pack.mcmeta")) {
-				packMcmetaBytes = entry.getValue();
+				packMcmetaBytes = readLazyEntry(bytes, entry.getValue());
 			}
 
 			if (pathLower.endsWith(".class") && !isNonExecutableClass(pathLower)) {
@@ -241,7 +244,10 @@ public final class ModJarInspector {
 			} else if (pathLower.startsWith("meta-inf/jars/") && pathLower.endsWith(".jar")) {
 				nestedJarCountRef[0]++;
 				if (nestedJarCountRef[0] <= MAX_NESTED_JARS) {
-					inspectNestedJar(entry.getValue(), nestedStats, nestedJarCountRef, 1);
+					byte[] nestedBytes = readLazyEntry(bytes, entry.getValue());
+					if (nestedBytes != null) {
+						inspectNestedJar(nestedBytes, nestedStats, nestedJarCountRef, 1);
+					}
 				}
 			}
 
@@ -436,17 +442,18 @@ public final class ModJarInspector {
 			return new String(bytes, StandardCharsets.UTF_8);
 		}
 		if (info.kind == ModKind.JS_BUNDLE) {
-			Map<String, byte[]> entries = unzipSafe(bytes);
+			Map<String, LazyZipEntry> entries = indexZipSafe(bytes);
 			if (entries == null || entries.isEmpty()) {
 				return null;
 			}
-			byte[] script = entries.get(info.jsEntrypoint);
-			if (script == null && !info.jsEntrypoint.isEmpty()) {
-				String root = detectOptionalSingleRoot(entries);
+			LazyZipEntry scriptEntry = entries.get(info.jsEntrypoint);
+			if (scriptEntry == null && !info.jsEntrypoint.isEmpty()) {
+				String root = detectOptionalSingleRoot(entries.keySet());
 				if (!root.isEmpty()) {
-					script = entries.get(root + info.jsEntrypoint);
+					scriptEntry = entries.get(root + info.jsEntrypoint);
 				}
 			}
+			byte[] script = scriptEntry == null ? null : readLazyEntry(bytes, scriptEntry);
 			return script == null ? null : new String(script, StandardCharsets.UTF_8);
 		}
 		return null;
@@ -490,26 +497,23 @@ public final class ModJarInspector {
 		if (zipBytes == null || !isZipMagic(zipBytes)) {
 			return false;
 		}
-		try (ZipInputStream in = new ZipInputStream(new ByteArrayInputStream(zipBytes))) {
-			ZipEntry entry;
-			byte[] buf = new byte[4096];
-			while ((entry = in.getNextEntry()) != null) {
-				if (entry.isDirectory()) {
-					continue;
-				}
-				if ("pack.mcmeta".equals(normalizeZipPath(entry.getName()))) {
-					ByteArrayOutputStream out = new ByteArrayOutputStream();
-					int n;
-					while ((n = in.read(buf, 0, buf.length)) > 0) {
-						out.write(buf, 0, n);
-					}
-					Object parsed = parseJson(new String(out.toByteArray(), StandardCharsets.UTF_8));
-					if (parsed instanceof Map<?, ?> root) {
-						Object rev = root.get("mcweb_dp_rev");
-						return rev instanceof Number num && num.intValue() >= DATA_PACK_REVISION;
-					}
-					return false;
-				}
+		Map<String, LazyZipEntry> entries = indexZipSafe(zipBytes);
+		if (entries == null) {
+			return false;
+		}
+		LazyZipEntry mcmeta = entries.get("pack.mcmeta");
+		if (mcmeta == null) {
+			return false;
+		}
+		byte[] data = readLazyEntry(zipBytes, mcmeta);
+		if (data == null) {
+			return false;
+		}
+		try {
+			Object parsed = parseJson(new String(data, StandardCharsets.UTF_8));
+			if (parsed instanceof Map<?, ?> root) {
+				Object rev = root.get("mcweb_dp_rev");
+				return rev instanceof Number num && num.intValue() >= DATA_PACK_REVISION;
 			}
 		} catch (Throwable ignored) {
 		}
@@ -576,27 +580,33 @@ public final class ModJarInspector {
 		if (modArchive == null || !isZipMagic(modArchive)) {
 			return null;
 		}
-		Map<String, byte[]> rawEntries = unzipSafe(modArchive);
+		Map<String, LazyZipEntry> rawEntries = indexZipSafe(modArchive);
 		if (rawEntries == null || rawEntries.isEmpty()) {
 			return null;
 		}
-		String rootPrefix = detectOptionalSingleRoot(rawEntries);
-		Map<String, byte[]> entries = stripRootPrefix(rawEntries, rootPrefix);
+		String rootPrefix = detectOptionalSingleRoot(rawEntries.keySet());
+		Map<String, LazyZipEntry> entries = stripRootPrefixLazy(rawEntries, rootPrefix);
 
 		Map<String, byte[]> outEntries = new LinkedHashMap<>();
-		for (Map.Entry<String, byte[]> e : entries.entrySet()) {
+		for (Map.Entry<String, LazyZipEntry> e : entries.entrySet()) {
 			String path = e.getKey();
 			if (path.startsWith(folderPrefix) && path.length() > folderPrefix.length()) {
-				outEntries.put(path, e.getValue());
+				byte[] data = readLazyEntry(modArchive, e.getValue());
+				if (data != null) {
+					outEntries.put(path, data);
+				}
 			}
 		}
 		int[] nestedPackCount = new int[]{0};
-		for (Map.Entry<String, byte[]> e : entries.entrySet()) {
+		for (Map.Entry<String, LazyZipEntry> e : entries.entrySet()) {
 			String pathLower = e.getKey().toLowerCase(Locale.ROOT);
 			if (pathLower.startsWith("meta-inf/jars/") && pathLower.endsWith(".jar")) {
 				nestedPackCount[0]++;
 				if (nestedPackCount[0] <= MAX_NESTED_JARS) {
-					collectNestedPackEntries(e.getValue(), folderPrefix, outEntries, nestedPackCount, 1);
+					byte[] nestedBytes = readLazyEntry(modArchive, e.getValue());
+					if (nestedBytes != null) {
+						collectNestedPackEntries(nestedBytes, folderPrefix, outEntries, nestedPackCount, 1);
+					}
 				}
 			}
 		}
@@ -613,14 +623,17 @@ public final class ModJarInspector {
 		}
 
 		// Preserve pack icon when present.
-		byte[] icon = entries.get("pack.png");
-		if (icon != null) {
-			outEntries.put("pack.png", icon);
+		LazyZipEntry iconEntry = entries.get("pack.png");
+		if (iconEntry != null) {
+			byte[] icon = readLazyEntry(modArchive, iconEntry);
+			if (icon != null) {
+				outEntries.put("pack.png", icon);
+			}
 		}
 
 		// Preserve existing pack.mcmeta only when it already declares 26.3 min_format & max_format;
 		// otherwise synthesize a valid 26.3 pack.mcmeta so Minecraft accepts the pack without errors.
-		byte[] existingMeta = entries.get("pack.mcmeta");
+		byte[] existingMeta = readLazyEntry(modArchive, entries.get("pack.mcmeta"));
 		String existingDesc = null;
 		boolean keepExistingMeta = false;
 		Map<?, ?> parsedExistingMeta = null;
@@ -1397,16 +1410,18 @@ public final class ModJarInspector {
 			final String fallbackId,
 			final String fallbackName,
 			final String lowerFilename,
-			final Map<String, byte[]> entries,
+			final byte[] archiveBytes,
+			final Map<String, LazyZipEntry> entries,
 			final String rootPrefix) {
-		byte[] manifestBytes = entries.get("eagler.mod.json");
-		if (manifestBytes == null) {
-			manifestBytes = entries.get("mod.json");
+		LazyZipEntry manifestEntry = entries.get("eagler.mod.json");
+		if (manifestEntry == null) {
+			manifestEntry = entries.get("mod.json");
 		}
 		boolean isExplicitMcmodZip = lowerFilename.endsWith(".mcmod.zip");
-		if (manifestBytes == null && !isExplicitMcmodZip) {
+		if (manifestEntry == null && !isExplicitMcmodZip) {
 			return null;
 		}
+		byte[] manifestBytes = manifestEntry == null ? null : readLazyEntry(archiveBytes, manifestEntry);
 
 		String id = fallbackId;
 		String name = fallbackName;
@@ -1449,7 +1464,7 @@ public final class ModJarInspector {
 		}
 
 		if (entryPath.isEmpty() || !entries.containsKey(entryPath)) {
-			entryPath = findDefaultJsEntrypoint(entries);
+			entryPath = findDefaultJsEntrypoint(entries.keySet());
 		}
 		if (entryPath.isEmpty()) {
 			if (isExplicitMcmodZip) {
@@ -1480,18 +1495,18 @@ public final class ModJarInspector {
 			Collections.singletonList(entryPath), summary.toString());
 	}
 
-	private static String findDefaultJsEntrypoint(final Map<String, byte[]> entries) {
-		if (entries.containsKey("main.js")) {
+	private static String findDefaultJsEntrypoint(final Set<String> entryNames) {
+		if (entryNames.contains("main.js")) {
 			return "main.js";
 		}
-		if (entries.containsKey("index.js")) {
+		if (entryNames.contains("index.js")) {
 			return "index.js";
 		}
-		if (entries.containsKey("mod.js")) {
+		if (entryNames.contains("mod.js")) {
 			return "mod.js";
 		}
 		String singleTopLevelJs = null;
-		for (String p : entries.keySet()) {
+		for (String p : entryNames) {
 			String pl = p.toLowerCase(Locale.ROOT);
 			if (!p.contains("/") && (pl.endsWith(".js") || pl.endsWith(".mjs"))) {
 				if (singleTopLevelJs != null) {
@@ -1803,8 +1818,75 @@ public final class ModJarInspector {
 			&& (bytes[2] == 0x03 || bytes[2] == 0x05 || bytes[2] == 0x07);
 	}
 
-	private static Map<String, byte[]> unzipSafe(final byte[] archive) {
-		Map<String, byte[]> entries = new LinkedHashMap<>();
+	private static final int MAX_ZIP_ENTRIES = 16384;
+	private static final long MAX_UNCOMPRESSED_BYTES = 128L * 1024L * 1024L;
+	private static final int MAX_ENTRY_BYTES = 32 * 1024 * 1024;
+	private static final byte[] DUMMY_INFLATE_TRAILER = new byte[]{0};
+	private static byte[] cachedIndexSource;
+	private static Map<String, LazyZipEntry> cachedIndexEntries;
+
+	private static final class LazyZipEntry {
+		final int method; // 0 = STORED, 8 = DEFLATED, -1 = materialized
+		final int localHeaderOffset;
+		final int compSize;
+		final int uncompSize;
+		final byte[] materialized;
+
+		LazyZipEntry(final int method, final int localHeaderOffset, final int compSize, final int uncompSize) {
+			this.method = method;
+			this.localHeaderOffset = localHeaderOffset;
+			this.compSize = compSize;
+			this.uncompSize = uncompSize;
+			this.materialized = null;
+		}
+
+		LazyZipEntry(final byte[] materialized) {
+			this.method = -1;
+			this.localHeaderOffset = -1;
+			this.compSize = materialized.length;
+			this.uncompSize = materialized.length;
+			this.materialized = materialized;
+		}
+	}
+
+	/** Release any cached archive directory index after batch inspection/extraction completes. */
+	public static void clearUnzipCache() {
+		cachedIndexSource = null;
+		cachedIndexEntries = null;
+	}
+
+	private static int readU16LE(final byte[] data, final int off) {
+		return (data[off] & 0xFF) | ((data[off + 1] & 0xFF) << 8);
+	}
+
+	private static long readU32LE(final byte[] data, final int off) {
+		return (data[off] & 0xFFL)
+			| ((data[off + 1] & 0xFFL) << 8)
+			| ((data[off + 2] & 0xFFL) << 16)
+			| ((data[off + 3] & 0xFFL) << 24);
+	}
+
+	private static Map<String, LazyZipEntry> indexZipSafe(final byte[] archive) {
+		if (archive == null) {
+			return null;
+		}
+		if (archive == cachedIndexSource && cachedIndexEntries != null) {
+			return cachedIndexEntries;
+		}
+		boolean[] rejected = new boolean[]{false};
+		Map<String, LazyZipEntry> indexed = indexZipFromCentralDirectory(archive, rejected);
+		if (rejected[0]) {
+			return null;
+		}
+		if (indexed != null) {
+			cachedIndexSource = archive;
+			cachedIndexEntries = indexed;
+			return indexed;
+		}
+		// Fallback for non-standard / Zip64 / streaming archives without a standard EOCD.
+		Map<String, LazyZipEntry> entries = new LinkedHashMap<>();
+		int entryCount = 0;
+		long totalBytes = 0L;
 		try (ZipInputStream in = new ZipInputStream(new ByteArrayInputStream(archive))) {
 			ZipEntry entry;
 			byte[] buffer = new byte[8192];
@@ -1812,21 +1894,225 @@ public final class ModJarInspector {
 				if (entry.isDirectory()) {
 					continue;
 				}
+				if (++entryCount > MAX_ZIP_ENTRIES) {
+					return null;
+				}
 				String name = normalizeZipPath(entry.getName());
 				if (name.isEmpty()) {
 					continue;
 				}
 				ByteArrayOutputStream out = new ByteArrayOutputStream();
+				int entryBytes = 0;
 				int n;
 				while ((n = in.read(buffer, 0, buffer.length)) > 0) {
+					entryBytes += n;
+					totalBytes += n;
+					if (entryBytes > MAX_ENTRY_BYTES || totalBytes > MAX_UNCOMPRESSED_BYTES) {
+						return null;
+					}
 					out.write(buffer, 0, n);
 				}
-				entries.put(name, out.toByteArray());
+				entries.put(name, new LazyZipEntry(out.toByteArray()));
 			}
 		} catch (Throwable e) {
 			return null;
 		}
 		return entries;
+	}
+
+	private static Map<String, LazyZipEntry> indexZipFromCentralDirectory(final byte[] archive, final boolean[] rejected) {
+		int len = archive.length;
+		if (len < 22) {
+			return null;
+		}
+		int minPos = Math.max(0, len - 22 - 65535);
+		int eocd = -1;
+		for (int pos = len - 22; pos >= minPos; pos--) {
+			if (archive[pos] == 0x50 && archive[pos + 1] == 0x4B
+					&& archive[pos + 2] == 0x05 && archive[pos + 3] == 0x06) {
+				int commentLen = readU16LE(archive, pos + 20);
+				if (pos + 22 + commentLen == len) {
+					eocd = pos;
+					break;
+				}
+			}
+		}
+		if (eocd < 0) {
+			return null;
+		}
+		int diskNo = readU16LE(archive, eocd + 4);
+		int cdDisk = readU16LE(archive, eocd + 6);
+		if (diskNo != 0 || cdDisk != 0) {
+			return null;
+		}
+		int cdEntries = readU16LE(archive, eocd + 10);
+		long cdSize = readU32LE(archive, eocd + 12);
+		long cdOffset = readU32LE(archive, eocd + 16);
+		if (cdEntries == 0xFFFF || cdSize == 0xFFFFFFFFL || cdOffset == 0xFFFFFFFFL) {
+			return null;
+		}
+		if (cdOffset + cdSize > eocd) {
+			return null;
+		}
+		int p = (int) cdOffset;
+		int cdEnd = (int) (cdOffset + cdSize);
+		Map<String, LazyZipEntry> entries = new LinkedHashMap<>(Math.min(cdEntries + 16, 4096));
+		int entryCount = 0;
+		long totalBytes = 0L;
+		while (p < cdEnd) {
+			if (p + 46 > cdEnd || readU32LE(archive, p) != 0x02014B50L) {
+				return null;
+			}
+			int flags = readU16LE(archive, p + 8);
+			if ((flags & 1) != 0) {
+				return null;
+			}
+			int method = readU16LE(archive, p + 10);
+			if (method != 0 && method != 8) {
+				return null;
+			}
+			long compSize = readU32LE(archive, p + 20);
+			long uncompSize = readU32LE(archive, p + 24);
+			int nameLen = readU16LE(archive, p + 28);
+			int extraLen = readU16LE(archive, p + 30);
+			int commentLen = readU16LE(archive, p + 32);
+			long localOffset = readU32LE(archive, p + 42);
+			if (compSize == 0xFFFFFFFFL || uncompSize == 0xFFFFFFFFL || localOffset == 0xFFFFFFFFL) {
+				return null;
+			}
+			int next = p + 46 + nameLen + extraLen + commentLen;
+			if (next > cdEnd) {
+				return null;
+			}
+			String rawName = new String(archive, p + 46, nameLen, StandardCharsets.UTF_8);
+			p = next;
+			if (rawName.endsWith("/")) {
+				continue;
+			}
+			if (++entryCount > MAX_ZIP_ENTRIES) {
+				rejected[0] = true;
+				return null;
+			}
+			if (uncompSize > MAX_ENTRY_BYTES || (totalBytes += uncompSize) > MAX_UNCOMPRESSED_BYTES) {
+				rejected[0] = true;
+				return null;
+			}
+			if (localOffset + 30 > len || readU32LE(archive, (int) localOffset) != 0x04034B50L) {
+				return null;
+			}
+			String name = normalizeZipPath(rawName);
+			if (name.isEmpty()) {
+				continue;
+			}
+			entries.put(name, new LazyZipEntry(method, (int) localOffset, (int) compSize, (int) uncompSize));
+		}
+		return entries;
+	}
+
+	private static byte[] readLazyEntry(final byte[] archive, final LazyZipEntry entry) {
+		if (entry == null) {
+			return null;
+		}
+		if (entry.materialized != null) {
+			return entry.materialized;
+		}
+		if (archive == null || entry.localHeaderOffset < 0 || entry.localHeaderOffset + 30 > archive.length) {
+			return null;
+		}
+		int off = entry.localHeaderOffset;
+		if (readU32LE(archive, off) != 0x04034B50L) {
+			return null;
+		}
+		int nameLen = readU16LE(archive, off + 26);
+		int extraLen = readU16LE(archive, off + 28);
+		long dataOffLong = (long) off + 30L + nameLen + extraLen;
+		if (dataOffLong < 0L || entry.compSize < 0 || dataOffLong + entry.compSize > archive.length) {
+			return null;
+		}
+		int dataOff = (int) dataOffLong;
+		if (entry.method == 0) {
+			if (entry.compSize > MAX_ENTRY_BYTES) {
+				return null;
+			}
+			return Arrays.copyOfRange(archive, dataOff, dataOff + entry.compSize);
+		}
+		if (entry.method != 8) {
+			return null;
+		}
+		Inflater inf = new Inflater(true);
+		try {
+			inf.setInput(archive, dataOff, entry.compSize);
+			boolean fedTrailer = false;
+			int expected = entry.uncompSize;
+			if (expected >= 0 && expected <= MAX_ENTRY_BYTES) {
+				byte[] exact = new byte[expected];
+				int filled = 0;
+				while (!inf.finished()) {
+					if (filled == expected) {
+						byte[] probe = new byte[1];
+						int extra = inf.inflate(probe, 0, 1);
+						if (extra > 0) {
+							ByteArrayOutputStream baos = new ByteArrayOutputStream(Math.min(MAX_ENTRY_BYTES, expected + 4096));
+							baos.write(exact, 0, filled);
+							baos.write(probe, 0, extra);
+							return finishInflateToStream(inf, baos, filled + extra, fedTrailer);
+						}
+						if (inf.finished()) {
+							break;
+						}
+						if (inf.needsInput() && !fedTrailer) {
+							fedTrailer = true;
+							inf.setInput(DUMMY_INFLATE_TRAILER, 0, 1);
+							continue;
+						}
+						return null;
+					}
+					int n = inf.inflate(exact, filled, expected - filled);
+					if (n > 0) {
+						filled += n;
+					} else if (inf.finished()) {
+						break;
+					} else if (inf.needsInput() && !fedTrailer) {
+						fedTrailer = true;
+						inf.setInput(DUMMY_INFLATE_TRAILER, 0, 1);
+					} else {
+						return null;
+					}
+				}
+				return filled == expected ? exact : Arrays.copyOf(exact, filled);
+			}
+			return finishInflateToStream(inf, new ByteArrayOutputStream(), 0, false);
+		} catch (DataFormatException e) {
+			return null;
+		} finally {
+			inf.end();
+		}
+	}
+
+	private static byte[] finishInflateToStream(
+			final Inflater inf,
+			final ByteArrayOutputStream out,
+			int total,
+			boolean fedTrailer) throws DataFormatException {
+		byte[] chunk = new byte[8192];
+		while (!inf.finished()) {
+			int n = inf.inflate(chunk, 0, chunk.length);
+			if (n > 0) {
+				total += n;
+				if (total > MAX_ENTRY_BYTES) {
+					return null;
+				}
+				out.write(chunk, 0, n);
+			} else if (inf.finished()) {
+				break;
+			} else if (inf.needsInput() && !fedTrailer) {
+				fedTrailer = true;
+				inf.setInput(DUMMY_INFLATE_TRAILER, 0, 1);
+			} else {
+				return null;
+			}
+		}
+		return out.toByteArray();
 	}
 
 	private static final class NestedJarStats {
@@ -1844,42 +2130,32 @@ public final class ModJarInspector {
 		if (jarBytes == null || !isZipMagic(jarBytes) || depth > 2) {
 			return;
 		}
-		try (ZipInputStream in = new ZipInputStream(new ByteArrayInputStream(jarBytes))) {
-			ZipEntry entry;
-			byte[] buffer = new byte[4096];
-			while ((entry = in.getNextEntry()) != null) {
-				if (entry.isDirectory()) {
-					continue;
-				}
-				String p = normalizeZipPath(entry.getName());
-				if (p.isEmpty()) {
-					continue;
-				}
-				String pLower = p.toLowerCase(Locale.ROOT);
-				if (pLower.endsWith(".class") && !isNonExecutableClass(pLower)) {
-					stats.classCount++;
-				} else if (p.startsWith("assets/") && p.length() > "assets/".length()) {
-					stats.assetCount++;
-				} else if (p.startsWith("data/") && p.length() > "data/".length()) {
-					stats.dataCount++;
-				} else if (depth < 2 && pLower.startsWith("meta-inf/jars/") && pLower.endsWith(".jar")) {
-					nestedCountRef[0]++;
-					if (nestedCountRef[0] <= MAX_NESTED_JARS) {
-						ByteArrayOutputStream nestedOut = new ByteArrayOutputStream();
-						int n;
-						while ((n = in.read(buffer, 0, buffer.length)) > 0) {
-							nestedOut.write(buffer, 0, n);
-						}
-						inspectNestedJar(nestedOut.toByteArray(), stats, nestedCountRef, depth + 1);
+		Map<String, LazyZipEntry> nestedIndex = indexZipSafe(jarBytes);
+		if (nestedIndex == null || nestedIndex.isEmpty()) {
+			return;
+		}
+		for (Map.Entry<String, LazyZipEntry> entry : nestedIndex.entrySet()) {
+			String p = entry.getKey();
+			String pLower = p.toLowerCase(Locale.ROOT);
+			if (pLower.endsWith(".class") && !isNonExecutableClass(pLower)) {
+				stats.classCount++;
+			} else if (p.startsWith("assets/") && p.length() > "assets/".length()) {
+				stats.assetCount++;
+			} else if (p.startsWith("data/") && p.length() > "data/".length()) {
+				stats.dataCount++;
+			} else if (depth < 2 && pLower.startsWith("meta-inf/jars/") && pLower.endsWith(".jar")) {
+				nestedCountRef[0]++;
+				if (nestedCountRef[0] <= MAX_NESTED_JARS) {
+					byte[] subJar = readLazyEntry(jarBytes, entry.getValue());
+					if (subJar != null) {
+						inspectNestedJar(subJar, stats, nestedCountRef, depth + 1);
 					}
 				}
-				if ((pLower.endsWith(".mixins.json") || (pLower.contains("mixins.") && pLower.endsWith(".json")))
-						&& !p.startsWith("assets/") && !p.startsWith("data/")) {
-					stats.hasMixins = true;
-				}
 			}
-		} catch (Throwable ignored) {
-			// Corrupt nested jar shouldn't abort outer inspection.
+			if ((pLower.endsWith(".mixins.json") || (pLower.contains("mixins.") && pLower.endsWith(".json")))
+					&& !p.startsWith("assets/") && !p.startsWith("data/")) {
+				stats.hasMixins = true;
+			}
 		}
 	}
 
@@ -1892,20 +2168,28 @@ public final class ModJarInspector {
 		if (jarBytes == null || !isZipMagic(jarBytes) || depth > 2) {
 			return;
 		}
-		Map<String, byte[]> nestedEntries = unzipSafe(jarBytes);
+		Map<String, LazyZipEntry> nestedEntries = indexZipSafe(jarBytes);
 		if (nestedEntries == null || nestedEntries.isEmpty()) {
 			return;
 		}
-		for (Map.Entry<String, byte[]> e : nestedEntries.entrySet()) {
+		for (Map.Entry<String, LazyZipEntry> e : nestedEntries.entrySet()) {
 			String p = e.getKey();
 			if (p.startsWith(folderPrefix) && p.length() > folderPrefix.length()) {
-				outEntries.putIfAbsent(p, e.getValue());
+				if (!outEntries.containsKey(p)) {
+					byte[] data = readLazyEntry(jarBytes, e.getValue());
+					if (data != null) {
+						outEntries.put(p, data);
+					}
+				}
 			} else if (depth < 2) {
 				String pLower = p.toLowerCase(Locale.ROOT);
 				if (pLower.startsWith("meta-inf/jars/") && pLower.endsWith(".jar")) {
 					nestedCountRef[0]++;
 					if (nestedCountRef[0] <= MAX_NESTED_JARS) {
-						collectNestedPackEntries(e.getValue(), folderPrefix, outEntries, nestedCountRef, depth + 1);
+						byte[] subJar = readLazyEntry(jarBytes, e.getValue());
+						if (subJar != null) {
+							collectNestedPackEntries(subJar, folderPrefix, outEntries, nestedCountRef, depth + 1);
+						}
 					}
 				}
 			}
@@ -1986,9 +2270,9 @@ public final class ModJarInspector {
 	 * When a zip wraps its entire contents in one top-level folder (and does NOT already have
 	 * standard root descriptors/folders at root), return that folder prefix (with trailing '/').
 	 */
-	private static String detectOptionalSingleRoot(final Map<String, byte[]> entries) {
+	private static String detectOptionalSingleRoot(final Set<String> entryNames) {
 		String common = null;
-		for (String name : entries.keySet()) {
+		for (String name : entryNames) {
 			int slash = name.indexOf('/');
 			if (slash <= 0) {
 				return "";
@@ -2006,12 +2290,14 @@ public final class ModJarInspector {
 		return common == null ? "" : common;
 	}
 
-	private static Map<String, byte[]> stripRootPrefix(final Map<String, byte[]> raw, final String prefix) {
+	private static Map<String, LazyZipEntry> stripRootPrefixLazy(
+			final Map<String, LazyZipEntry> raw,
+			final String prefix) {
 		if (prefix.isEmpty()) {
 			return raw;
 		}
-		Map<String, byte[]> out = new LinkedHashMap<>(raw.size());
-		for (Map.Entry<String, byte[]> e : raw.entrySet()) {
+		Map<String, LazyZipEntry> out = new LinkedHashMap<>(raw.size());
+		for (Map.Entry<String, LazyZipEntry> e : raw.entrySet()) {
 			String key = e.getKey();
 			if (key.startsWith(prefix) && key.length() > prefix.length()) {
 				out.put(key.substring(prefix.length()), e.getValue());

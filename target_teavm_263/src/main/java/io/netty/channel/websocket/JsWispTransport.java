@@ -56,13 +56,18 @@ public final class JsWispTransport implements WebSocketChannel.Transport {
 			new WispTransitSession.Sink() {
 				@Override
 				public void data(final byte[] mcBytes) {
+					this.data(mcBytes, 0, mcBytes.length);
+				}
+
+				@Override
+				public void data(final byte[] frame, final int offset, final int length) {
 					if (batches == null) {
-						channel.onBinaryFrame(mcBytes);
+						channel.onBinaryFrame(frame, offset, length);
 						return;
 					}
 					byte[] stream;
 					try {
-						stream = batches.feed(mcBytes);
+						stream = batches.feed(frame, offset, length);
 					} catch (IllegalStateException e) {
 						WebRelayRpc.forgetBinaryStream(streamId);
 						channel.onError("relay tunnel to " + host + ":" + port + " is corrupt: " + e.getMessage());

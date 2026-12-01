@@ -83,10 +83,16 @@ public class WebSocketChannel extends AbstractChannel {
 	}
 
 	public void onBinaryFrame(final byte[] frame) {
+		this.onBinaryFrame(frame, 0, frame.length);
+	}
+
+	public void onBinaryFrame(final byte[] frame, final int offset, final int length) {
 		if (!this.isOpen()) {
 			return;
 		}
-		final ByteBuf buf = Unpooled.wrappedBuffer(this.rawPipe ? frame : withLengthPrefix(frame));
+		final ByteBuf buf = this.rawPipe
+			? Unpooled.wrappedBuffer(frame, offset, length)
+			: Unpooled.wrappedBuffer(withLengthPrefix(frame, offset, length));
 		this.eventLoop().execute(() -> {
 			if (this.isOpen()) {
 				this.pipeline().fireChannelRead(buf);
@@ -188,7 +194,11 @@ public class WebSocketChannel extends AbstractChannel {
 	}
 
 	public static byte[] withLengthPrefix(final byte[] frame) {
-		int length = frame.length;
+		return withLengthPrefix(frame, 0, frame.length);
+	}
+
+	public static byte[] withLengthPrefix(final byte[] frame, final int offset, final int frameLength) {
+		int length = frameLength;
 		byte[] out = new byte[varIntSize(length) + length];
 		int i = 0;
 		while ((length & -128) != 0) {
@@ -196,7 +206,7 @@ public class WebSocketChannel extends AbstractChannel {
 			length >>>= 7;
 		}
 		out[i++] = (byte)length;
-		System.arraycopy(frame, 0, out, i, frame.length);
+		System.arraycopy(frame, offset, out, i, frameLength);
 		return out;
 	}
 
@@ -207,9 +217,8 @@ public class WebSocketChannel extends AbstractChannel {
 	}
 
 	public static byte[] stripLengthPrefix(final ByteBuf buf) {
+		int readerIndex = buf.readerIndex();
 		int available = buf.readableBytes();
-		byte[] all = new byte[available];
-		buf.getBytes(buf.readerIndex(), all);
 		int length = 0;
 		int read = 0;
 		byte b;
@@ -217,7 +226,7 @@ public class WebSocketChannel extends AbstractChannel {
 			if (read == available || read == 3) {
 				throw new CorruptedFrameException("packet length is wider than 21 bits");
 			}
-			b = all[read];
+			b = buf.getByte(readerIndex + read);
 			length |= (b & 127) << read * 7;
 			read++;
 		} while ((b & 128) != 0);
@@ -225,7 +234,7 @@ public class WebSocketChannel extends AbstractChannel {
 			throw new CorruptedFrameException("declared length " + length + " but " + (available - read) + " bytes follow");
 		}
 		byte[] frame = new byte[length];
-		System.arraycopy(all, read, frame, 0, length);
+		buf.getBytes(readerIndex + read, frame);
 		return frame;
 	}
 

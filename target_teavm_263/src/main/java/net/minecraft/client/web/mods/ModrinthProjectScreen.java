@@ -53,6 +53,7 @@ public class ModrinthProjectScreen extends Screen {
 	private String depPreviewText = "";
 	private String depPreviewVersionId = "";
 	private boolean loadedInitial;
+	private int versionsGeneration;
 
 	private @Nullable VersionList versionList;
 	private @Nullable Button installButton;
@@ -127,6 +128,7 @@ public class ModrinthProjectScreen extends Screen {
 	}
 
 	private void loadVersions() {
+		final int gen = ++this.versionsGeneration;
 		this.loadingVersions = true;
 		this.versions = new ArrayList<>();
 		this.depPreviewText = "";
@@ -143,6 +145,9 @@ public class ModrinthProjectScreen extends Screen {
 			this.hit.id,
 			loader,
 			list -> {
+				if (gen != this.versionsGeneration) {
+					return;
+				}
 				this.loadingVersions = false;
 				if (list.isEmpty() && this.fabricOnly) {
 					this.fabricOnly = false;
@@ -166,6 +171,9 @@ public class ModrinthProjectScreen extends Screen {
 				this.updateButtons();
 			},
 			err -> {
+				if (gen != this.versionsGeneration) {
+					return;
+				}
 				this.loadingVersions = false;
 				this.statusMessage = err;
 				this.statusColor = COLOR_ERROR;
@@ -706,15 +714,6 @@ public class ModrinthProjectScreen extends Screen {
 		private boolean has263(final List<String> gameVersions) {
 			for (String gv : gameVersions) {
 				if ("26.3".equals(gv)) {
-					return true;
-				}
-			}
-			return false;
-		}
-
-		private boolean has26x(final List<String> gameVersions) {
-			for (String gv : gameVersions) {
-				if (gv.startsWith("26.")) {
 					return true;
 				}
 			}

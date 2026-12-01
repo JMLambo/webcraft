@@ -1,0 +1,147 @@
+[
+  {
+    "start": 934,
+    "delete": 6,
+    "insert": "long key = pos.pack();\n      List<ServerPlayer> players ="
+  },
+  {
+    "start": 963,
+    "delete": 15,
+    "insert": "get"
+  },
+  {
+    "start": 979,
+    "delete": 8,
+    "insert": "key);\n      if "
+  },
+  {
+    "start": 988,
+    "delete": 0,
+    "insert": "players == null"
+  },
+  {
+    "start": 989,
+    "delete": 1,
+    "insert": ""
+  },
+  {
+    "start": 991,
+    "delete": 3,
+    "insert": "{\n         players"
+  },
+  {
+    "start": 995,
+    "delete": 2,
+    "insert": "="
+  },
+  {
+    "start": 1043,
+    "delete": 0,
+    "insert": ";\n         this.playersNearChunk.put(key, players"
+  },
+  {
+    "start": 1045,
+    "delete": 0,
+    "insert": "\n      }\n      return players;"
+  },
+  {
+    "start": 1194,
+    "delete": 0,
+    "insert": [
+      {
+        "copy": 1470,
+        "length": 44
+      }
+    ]
+  },
+  {
+    "start": 1215,
+    "delete": 15,
+    "insert": "get"
+  },
+  {
+    "start": 1237,
+    "delete": 1,
+    "insert": ");\n         if"
+  },
+  {
+    "start": 1239,
+    "delete": 3,
+    "insert": "(mobCounts"
+  },
+  {
+    "start": 1243,
+    "delete": 2,
+    "insert": "== null) {\n            mobCounts ="
+  },
+  {
+    "start": 1283,
+    "delete": 0,
+    "insert": ";\n            this.playerMobCounts.put(player, mobCounts"
+  },
+  {
+    "start": 1284,
+    "delete": 0,
+    "insert": ";\n         }\n         mobCounts"
+  },
+  {
+    "start": 1736,
+    "delete": 0,
+    "insert": "private static final int CATEGORY_COUNT = MobCategory.values().length;\n      "
+  },
+  {
+    "start": 1750,
+    "delete": 26,
+    "insert": "int[]"
+  },
+  {
+    "start": 1790,
+    "delete": 52,
+    "insert": "int[CATEGORY_COUNT]"
+  },
+  {
+    "start": 1917,
+    "delete": 0,
+    "insert": "[category"
+  },
+  {
+    "start": 1918,
+    "delete": 10,
+    "insert": "ordinal"
+  },
+  {
+    "start": 1929,
+    "delete": 19,
+    "insert": ""
+  },
+  {
+    "start": 1949,
+    "delete": 30,
+    "insert": "]"
+  },
+  {
+    "start": 1980,
+    "delete": 3,
+    "insert": "+"
+  },
+  {
+    "start": 2081,
+    "delete": 0,
+    "insert": "[category"
+  },
+  {
+    "start": 2082,
+    "delete": 12,
+    "insert": "ordinal"
+  },
+  {
+    "start": 2095,
+    "delete": 11,
+    "insert": ""
+  },
+  {
+    "start": 2107,
+    "delete": 0,
+    "insert": "]"
+  }
+]

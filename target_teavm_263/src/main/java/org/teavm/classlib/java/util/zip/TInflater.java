@@ -60,8 +60,6 @@ public class TInflater {
         return (int) impl.getAdler();
     }
 
-    private native int getAdlerImpl(long handle);
-
     public long getBytesRead() {
         if (impl == null) {
             throw new IllegalStateException();
@@ -84,13 +82,9 @@ public class TInflater {
         return (int) getBytesRead();
     }
 
-    private native long getTotalInImpl(long handle);
-
     public int getTotalOut() {
         return (int) getBytesWritten();
     }
-
-    private native long getTotalOutImpl(long handle);
 
     public int inflate(byte[] buf) throws TDataFormatException {
         return inflate(buf, 0, buf.length);
@@ -98,13 +92,19 @@ public class TInflater {
 
     /**
      * Added for the browser port (CompressionDecoder). jzlib only speaks byte[],
-     * so this bridges through a scratch array and advances the buffer's position
-     * by what was produced, which is the contract the caller measures.
+     * so this uses the backing array directly when available and advances the
+     * buffer's position by what was produced, which is the contract the caller measures.
      */
     public int inflate(ByteBuffer output) throws TDataFormatException {
         int len = output.remaining();
         if (len == 0) {
             return 0;
+        }
+        if (output.hasArray() && !output.isReadOnly()) {
+            int pos = output.position();
+            int produced = inflate(output.array(), output.arrayOffset() + pos, len);
+            output.position(pos + produced);
+            return produced;
         }
         byte[] scratch = new byte[len];
         int produced = inflate(scratch, 0, len);
@@ -169,8 +169,6 @@ public class TInflater {
         impl.init(nowrap);
     }
 
-    private native void resetImpl(long handle);
-
     public void setDictionary(byte[] buf) {
         setDictionary(buf, 0, buf.length);
     }
@@ -196,6 +194,12 @@ public class TInflater {
     /** Consumes the buffer's remaining bytes, leaving position == limit. */
     public void setInput(ByteBuffer input) {
         int len = input.remaining();
+        if (input.hasArray()) {
+            int pos = input.position();
+            setInput(input.array(), input.arrayOffset() + pos, len);
+            input.position(pos + len);
+            return;
+        }
         byte[] scratch = new byte[len];
         input.get(scratch);
         setInput(scratch, 0, len);

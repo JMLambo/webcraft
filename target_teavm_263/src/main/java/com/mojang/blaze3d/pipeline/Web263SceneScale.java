@@ -72,6 +72,14 @@ public final class Web263SceneScale {
 		return true;
 	}
 
+	/** Release the scaled render target when no level is loaded (e.g. Title Screen). */
+	public static void release() {
+		if (!active && spare != null) {
+			spare.destroyBuffers();
+			spare = null;
+		}
+	}
+
 	/** After the level: the main target has its full-size attachments again, with the scene stretched into the colour one. */
 	public static void end(final RenderTarget main) {
 		if (!active) {

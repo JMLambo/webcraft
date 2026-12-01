@@ -183,6 +183,13 @@ public final class PackPrograms {
 		this.macros = standardMacros(dimensionId);
 	}
 
+	PackPrograms(final String folder, final String dimensionId) {
+		this.pack = null;
+		this.folder = folder != null ? folder : "";
+		this.options = new HashMap<>();
+		this.macros = standardMacros(dimensionId);
+	}
+
 	public Program worldProgram(final String name) {
 		return this.worldPrograms.get(name);
 	}

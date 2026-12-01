@@ -15,4 +15,8 @@ public final class Web263VertexWrite {
 	public static void entity(final long pointer, final int x, final int y, final int z, final int abgr, final int u, final int v, final int overlay, final int light, final int normal) {
 		MemoryUtil.memPutEntityVertex(pointer, x, y, z, abgr, u, v, overlay, light, normal);
 	}
+
+	public static void particle(final long pointer, final int x, final int y, final int z, final int u, final int v, final int abgr, final int light) {
+		MemoryUtil.memPutParticleVertex(pointer, x, y, z, u, v, abgr, light);
+	}
 }

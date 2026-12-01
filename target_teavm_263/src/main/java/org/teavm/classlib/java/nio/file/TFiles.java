@@ -90,21 +90,32 @@ public final class TFiles {
 
 	public static TPath createDirectories(TPath path, TFileAttribute<?>... attrs) throws IOException {
 		String key = TVfs.key(path);
-		StringBuilder built = new StringBuilder();
-		for (String part : key.split("/")) {
-			if (part.isEmpty()) {
-				continue;
+		StringBuilder built = new StringBuilder(key.length());
+		int len = key.length();
+		int i = 0;
+		while (i < len) {
+			while (i < len && key.charAt(i) == '/') {
+				i++;
 			}
+			if (i >= len) {
+				break;
+			}
+			int slash = key.indexOf('/', i);
+			int end = slash < 0 ? len : slash;
+			String part = key.substring(i, end);
 			String parent = built.length() == 0 ? "/" : built.toString();
 			built.append('/').append(part);
 			VirtualFile here = TVfs.at(built.toString());
-			if (here.isDirectory()) {
-				continue;
+			if (!here.isDirectory()) {
+				if (here.isFile()) {
+					throw new TFileAlreadyExistsException(built.toString());
+				}
+				TVfs.at(parent).createDirectory(part);
 			}
-			if (here.isFile()) {
-				throw new TFileAlreadyExistsException(built.toString());
+			if (slash < 0) {
+				break;
 			}
-			TVfs.at(parent).createDirectory(part);
+			i = slash + 1;
 		}
 		return path;
 	}

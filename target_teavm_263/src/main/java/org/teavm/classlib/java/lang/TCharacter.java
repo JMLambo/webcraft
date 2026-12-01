@@ -162,7 +162,7 @@ public class TCharacter extends TObject implements TComparable<TCharacter> {
     }
 
     public static boolean isBmpCodePoint(int codePoint) {
-        return codePoint > 0 && codePoint <= MAX_VALUE;
+        return codePoint >= 0 && codePoint <= MAX_VALUE;
     }
 
     public static boolean isSupplementaryCodePoint(int codePoint) {
@@ -250,10 +250,16 @@ public class TCharacter extends TObject implements TComparable<TCharacter> {
     }
 
     public static char toLowerCase(char ch) {
+        if (ch < 128) {
+            return (ch >= 'A' && ch <= 'Z') ? (char) (ch + 32) : ch;
+        }
         return (char) toLowerCase((int) ch);
     }
 
     public static int toLowerCase(int ch) {
+        if ((ch & ~127) == 0) {
+            return (ch >= 'A' && ch <= 'Z') ? ch + 32 : ch;
+        }
         return mapChar(getLowerCaseMapping(), ch);
     }
 
@@ -269,10 +275,16 @@ public class TCharacter extends TObject implements TComparable<TCharacter> {
 
 
     public static char toUpperCase(char ch) {
+        if (ch < 128) {
+            return (ch >= 'a' && ch <= 'z') ? (char) (ch - 32) : ch;
+        }
         return (char) toUpperCase((int) ch);
     }
 
     public static int toUpperCase(int codePoint) {
+        if ((codePoint & ~127) == 0) {
+            return (codePoint >= 'a' && codePoint <= 'z') ? codePoint - 32 : codePoint;
+        }
         return mapChar(getUpperCaseMapping(), codePoint);
     }
 
@@ -351,6 +363,19 @@ public class TCharacter extends TObject implements TComparable<TCharacter> {
         if (radix < MIN_RADIX || radix > MAX_RADIX) {
             return -1;
         }
+        if ((codePoint & ~127) == 0) {
+            int d;
+            if (codePoint >= '0' && codePoint <= '9') {
+                d = codePoint - '0';
+            } else if (codePoint >= 'a' && codePoint <= 'z') {
+                d = codePoint - ('a' - 10);
+            } else if (codePoint >= 'A' && codePoint <= 'Z') {
+                d = codePoint - ('A' - 10);
+            } else {
+                return -1;
+            }
+            return d < radix ? d : -1;
+        }
         int d = getNumericValue(codePoint);
         return d < radix ? d : -1;
     }
@@ -360,6 +385,18 @@ public class TCharacter extends TObject implements TComparable<TCharacter> {
     }
 
     public static int getNumericValue(int codePoint) {
+        if ((codePoint & ~127) == 0) {
+            if (codePoint >= '0' && codePoint <= '9') {
+                return codePoint - '0';
+            }
+            if (codePoint >= 'a' && codePoint <= 'z') {
+                return codePoint - ('a' - 10);
+            }
+            if (codePoint >= 'A' && codePoint <= 'Z') {
+                return codePoint - ('A' - 10);
+            }
+            return -1;
+        }
         int[] digitMapping = getDigitMapping();
         int l = 0;
         int u = (digitMapping.length / 2) - 1;
@@ -385,10 +422,13 @@ public class TCharacter extends TObject implements TComparable<TCharacter> {
     }
 
     public static boolean isDigit(char ch) {
-        return isDigit((int) ch);
+        return ch < 128 ? (ch >= '0' && ch <= '9') : isDigit((int) ch);
     }
 
     public static boolean isDigit(int codePoint) {
+        if ((codePoint & ~127) == 0) {
+            return codePoint >= '0' && codePoint <= '9';
+        }
         return getType(codePoint) == DECIMAL_DIGIT_NUMBER;
     }
 
@@ -453,7 +493,7 @@ public class TCharacter extends TObject implements TComparable<TCharacter> {
         int r = count;
         --count;
         for (int i = 0; i < count; ++i) {
-            if (isHighSurrogate(a[offset]) && isLowSurrogate(a[offset + i + 1])) {
+            if (isHighSurrogate(a[offset + i]) && isLowSurrogate(a[offset + i + 1])) {
                 --r;
                 ++i;
             }
@@ -478,7 +518,7 @@ public class TCharacter extends TObject implements TComparable<TCharacter> {
         } else {
             int i;
             for (i = codePointOffset; i < 0 && index > 0; ++i) {
-                if (index > 0 && isLowSurrogate(seq.charAt(index - 1))
+                if (index > 1 && isLowSurrogate(seq.charAt(index - 1))
                         && isHighSurrogate(seq.charAt(index - 2))) {
                     index -= 2;
                 } else {
@@ -500,7 +540,7 @@ public class TCharacter extends TObject implements TComparable<TCharacter> {
         if (codePointOffset >= 0) {
             int i;
             for (i = 0; i < codePointOffset && index < start + count; ++i) {
-                if (index < count - 1 && isHighSurrogate(a[index])
+                if (index < start + count - 1 && isHighSurrogate(a[index])
                         && isLowSurrogate(a[index + 1])) {
                     index += 2;
                 } else {
@@ -513,7 +553,7 @@ public class TCharacter extends TObject implements TComparable<TCharacter> {
         } else {
             int i;
             for (i = codePointOffset; i < 0 && index > start; ++i) {
-                if (index > start && isLowSurrogate(a[index - 1])
+                if (index > start + 1 && isLowSurrogate(a[index - 1])
                         && isHighSurrogate(a[index - 2])) {
                     index -= 2;
                 } else {
@@ -561,18 +601,24 @@ public class TCharacter extends TObject implements TComparable<TCharacter> {
     }
 
     public static boolean isLowerCase(char ch) {
-        return isLowerCase((int) ch);
+        return ch < 128 ? (ch >= 'a' && ch <= 'z') : isLowerCase((int) ch);
     }
 
     public static boolean isLowerCase(int codePoint) {
+        if ((codePoint & ~127) == 0) {
+            return codePoint >= 'a' && codePoint <= 'z';
+        }
         return getType(codePoint) == LOWERCASE_LETTER;
     }
 
     public static boolean isUpperCase(char ch) {
-        return isUpperCase((int) ch);
+        return ch < 128 ? (ch >= 'A' && ch <= 'Z') : isUpperCase((int) ch);
     }
 
     public static boolean isUpperCase(int codePoint) {
+        if ((codePoint & ~127) == 0) {
+            return codePoint >= 'A' && codePoint <= 'Z';
+        }
         return getType(codePoint) == UPPERCASE_LETTER;
     }
 
@@ -581,22 +627,31 @@ public class TCharacter extends TObject implements TComparable<TCharacter> {
     }
 
     public static boolean isTitleCase(int codePoint) {
+        if ((codePoint & ~127) == 0) {
+            return false;
+        }
         return getType(codePoint) == TITLECASE_LETTER;
     }
 
     public static boolean isDefined(char ch) {
-        return isDefined((int) ch);
+        return ch < 128 || isDefined((int) ch);
     }
 
     public static boolean isDefined(int codePoint) {
+        if ((codePoint & ~127) == 0) {
+            return true;
+        }
         return getType(codePoint) != UNASSIGNED;
     }
 
     public static boolean isLetter(char ch) {
-        return isLetter((int) ch);
+        return ch < 128 ? ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')) : isLetter((int) ch);
     }
 
     public static boolean isLetter(int codePoint) {
+        if ((codePoint & ~127) == 0) {
+            return (codePoint >= 'a' && codePoint <= 'z') || (codePoint >= 'A' && codePoint <= 'Z');
+        }
         switch (getType(codePoint)) {
             case UPPERCASE_LETTER:
             case LOWERCASE_LETTER:
@@ -610,10 +665,17 @@ public class TCharacter extends TObject implements TComparable<TCharacter> {
     }
 
     public static boolean isLetterOrDigit(char ch) {
-        return isLetterOrDigit((int) ch);
+        return ch < 128
+                ? ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9'))
+                : isLetterOrDigit((int) ch);
     }
 
     public static boolean isLetterOrDigit(int codePoint) {
+        if ((codePoint & ~127) == 0) {
+            return (codePoint >= 'a' && codePoint <= 'z')
+                    || (codePoint >= 'A' && codePoint <= 'Z')
+                    || (codePoint >= '0' && codePoint <= '9');
+        }
         switch (getType(codePoint)) {
             case UPPERCASE_LETTER:
             case LOWERCASE_LETTER:
@@ -681,6 +743,9 @@ public class TCharacter extends TObject implements TComparable<TCharacter> {
     }
 
     public static boolean isAlphabetic(int codePoint) {
+        if ((codePoint & ~127) == 0) {
+            return (codePoint >= 'a' && codePoint <= 'z') || (codePoint >= 'A' && codePoint <= 'Z');
+        }
         switch (getType(codePoint)) {
             case UPPERCASE_LETTER:
             case LOWERCASE_LETTER:
@@ -743,6 +808,9 @@ public class TCharacter extends TObject implements TComparable<TCharacter> {
                 || codePoint >= 0x7F && codePoint <= 0x9F) {
             return true;
         }
+        if ((codePoint & ~127) == 0) {
+            return false;
+        }
         return getType(codePoint) == FORMAT;
     }
 
@@ -761,10 +829,13 @@ public class TCharacter extends TObject implements TComparable<TCharacter> {
     }
 
     public static boolean isSpaceChar(char ch) {
-        return isSpaceChar((int) ch);
+        return ch < 128 ? ch == ' ' : isSpaceChar((int) ch);
     }
 
     public static boolean isSpaceChar(int codePoint) {
+        if ((codePoint & ~127) == 0) {
+            return codePoint == ' ';
+        }
         switch (getType(codePoint)) {
             case SPACE_SEPARATOR:
             case LINE_SEPARATOR:
@@ -776,21 +847,18 @@ public class TCharacter extends TObject implements TComparable<TCharacter> {
     }
 
     public static boolean isWhitespace(char ch) {
+        if (ch < 128) {
+            return ch == ' ' || (ch >= '\t' && ch <= '\r') || (ch >= 0x1C && ch <= 0x1F);
+        }
         return isWhitespace((int) ch);
     }
 
     public static boolean isWhitespace(int codePoint) {
+        if ((codePoint & ~127) == 0) {
+            return codePoint == ' ' || (codePoint >= '\t' && codePoint <= '\r')
+                    || (codePoint >= 0x1C && codePoint <= 0x1F);
+        }
         switch (codePoint) {
-            case '\t':
-            case '\n':
-            case 0xB:
-            case '\f':
-            case '\r':
-            case 0x1C:
-            case 0x1D:
-            case 0x1E:
-            case 0x1F:
-                return true;
             case 0xA0:
             case 0x2007:
             case 0x202F:

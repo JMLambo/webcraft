@@ -451,11 +451,12 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		float scaleX = 1.0F;
 		float scaleY = 1.0F;
 		PackExpression enabledExpr;
-		final Map<Integer, Boolean> flips = new HashMap<>();
+		int flipMask;
+		int flipValue;
 		boolean hasCustomBlend;
 		boolean blendOff;
 		int[] globalBlend; // {srcRgb, dstRgb, srcAlpha, dstAlpha}
-		Map<Integer, int[]> perBufferBlend; // colortex idx -> {srcRgb, dstRgb, srcAlpha, dstAlpha}, empty = off
+		int[][] perBufferBlendByIdx; // colortex idx -> {srcRgb, dstRgb, srcAlpha, dstAlpha}, empty = off
 		final List<ShaderUniforms.UniformEntry> uniforms = new ArrayList<>();
 		final List<ShaderUniforms.UniformEntry> perDrawUniforms = new ArrayList<>();
 		int lastUniformFrame = -1;
@@ -555,7 +556,34 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 	private final List<Pass> passes = new ArrayList<>();
 	private final List<Integer> customTextures = new ArrayList<>();
 	private final Map<String, Integer> customBySampler = new HashMap<>();
-	private final Map<Integer, Integer> customFlagsByTex = new HashMap<>();
+	private int[] customFlagsByTex = new int[64];
+
+	private void putCustomFlags(final int texId, final int flags) {
+		if (texId < 0) {
+			return;
+		}
+		if (texId >= this.customFlagsByTex.length) {
+			int next = Math.max(texId + 1, this.customFlagsByTex.length * 2);
+			int oldLen = this.customFlagsByTex.length;
+			this.customFlagsByTex = Arrays.copyOf(this.customFlagsByTex, next);
+			Arrays.fill(this.customFlagsByTex, oldLen, next, -1);
+		}
+		this.customFlagsByTex[texId] = flags;
+	}
+
+	private int getCustomFlags(final int texId) {
+		if (texId >= 0 && texId < this.customFlagsByTex.length) {
+			int f = this.customFlagsByTex[texId];
+			if (f >= 0) {
+				return f;
+			}
+		}
+		return CUSTOM_FLAG_BLUR;
+	}
+
+	private void clearCustomFlags() {
+		Arrays.fill(this.customFlagsByTex, -1);
+	}
 	private Pass prep;
 	private Pass copy;
 	private int depthTex;
@@ -607,8 +635,35 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 	// {globalsSlot, chunkSectionSlot, dynTransformsSlot, atlasUnit, lightUnit} per vanilla GlRenderPipeline
 	private final Map<Object, int[]> pipelineInterfaceCache = new IdentityHashMap<>();
 
-	private final Set<Integer> ourWorldFbos = new HashSet<>();
-	private final Map<Integer, Pass> worldPassByFbo = new HashMap<>();
+	private Pass[] worldPassByFbo = new Pass[64];
+
+	private void putWorldFbo(final int fbo, final Pass p) {
+		if (fbo <= 0) {
+			return;
+		}
+		if (fbo >= this.worldPassByFbo.length) {
+			this.worldPassByFbo = Arrays.copyOf(this.worldPassByFbo, Math.max(fbo + 1, this.worldPassByFbo.length * 2));
+		}
+		this.worldPassByFbo[fbo] = p;
+	}
+
+	private Pass getWorldFboPass(final int fbo) {
+		return fbo > 0 && fbo < this.worldPassByFbo.length ? this.worldPassByFbo[fbo] : null;
+	}
+
+	private boolean isOurWorldFbo(final int fbo) {
+		return fbo > 0 && fbo < this.worldPassByFbo.length && this.worldPassByFbo[fbo] != null;
+	}
+
+	private void removeWorldFbo(final int fbo) {
+		if (fbo > 0 && fbo < this.worldPassByFbo.length) {
+			this.worldPassByFbo[fbo] = null;
+		}
+	}
+
+	private void clearWorldFbos() {
+		Arrays.fill(this.worldPassByFbo, null);
+	}
 
 	private int shadowFbo;
 	private int shadowRes;
@@ -632,7 +687,10 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 	private int depthTexOpaque;
 	private boolean directScene;
 	private boolean packedSceneTarget;
-	private final Set<Integer> translucentReadWrite = new HashSet<>();
+	private int translucentReadWriteMask;
+	private int staleColorMainMask;
+	private int staleColorAltMask;
+	private int staleShadowColorMask;
 	private boolean[] fullScreenWritten;
 	/** {@code __minecraftTune('packSharedAlt', 0/1)}: reuse main as alt when no full-screen pass writes a target. */
 	public static boolean sharedAlt = true;
@@ -641,6 +699,61 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 	private int currentPassMipmapMask;
 	// -1 before buildFinish
 	private int anyPassMipmapMask = -1;
+
+	private void markColorMipStale(final Target t, final int tex) {
+		if (t == null || tex == 0 || !t.mipmap || !filterable(t)) {
+			return;
+		}
+		int bit = 1 << t.index;
+		if (tex == t.main) {
+			this.staleColorMainMask |= bit;
+		} else if (tex == t.alt) {
+			this.staleColorAltMask |= bit;
+		}
+	}
+
+	private boolean consumeColorMipStale(final Target t, final int tex) {
+		if (t == null || tex == 0) {
+			return false;
+		}
+		int bit = 1 << t.index;
+		if (tex == t.main) {
+			if ((this.staleColorMainMask & bit) != 0) {
+				this.staleColorMainMask &= ~bit;
+				return true;
+			}
+		} else if (tex == t.alt) {
+			if ((this.staleColorAltMask & bit) != 0) {
+				this.staleColorAltMask &= ~bit;
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private void markShadowColorMipStale(final int idx) {
+		if (idx >= 0 && idx < ShaderPack.MAX_SHADOW_COLOR_TARGETS) {
+			this.staleShadowColorMask |= 1 << idx;
+		}
+	}
+
+	private boolean consumeShadowColorMipStale(final int idx) {
+		if (idx < 0 || idx >= ShaderPack.MAX_SHADOW_COLOR_TARGETS) {
+			return false;
+		}
+		int bit = 1 << idx;
+		if ((this.staleShadowColorMask & bit) != 0) {
+			this.staleShadowColorMask &= ~bit;
+			return true;
+		}
+		return false;
+	}
+
+	private void clearStaleMips() {
+		this.staleColorMainMask = 0;
+		this.staleColorAltMask = 0;
+		this.staleShadowColorMask = 0;
+	}
 
 	private int vao;
 	private int vbo;
@@ -749,6 +862,7 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		this.directives = directives;
 		this.floatTargets = GlApi.hasColorBufferFloat();
 		this.shadowDist = directives.constFloat("shadowDistance", 160.0F);
+		this.clearCustomFlags();
 	}
 
 	public boolean floatTargets() {
@@ -757,11 +871,14 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 
 	private static final String PREP_VS = "#version 300 es\nlayout(location = 0) in vec3 iris_Position;\nout vec2 uv;\n"
 		+ "void main() { uv = iris_Position.xy; gl_Position = vec4(iris_Position.xy * 2.0 - 1.0, 0.0, 1.0); }\n";
-	// Converts reversed depth (near = 1) to standard depth (near = 0) while preserving scene alpha
+	// Converts reversed depth (near = 1) to standard depth (near = 0) while preserving scene alpha;
+	// iris_DirectScene == 2 is depth-only (color mask off) and skips sampling iris_SceneColor.
 	private static final String PREP_FS = "#version 300 es\nprecision highp float;\nuniform sampler2D iris_SceneColor;\n"
 		+ "uniform highp sampler2D iris_SceneDepth;\nin vec2 uv;\nlayout(location = 0) out vec4 color;\n"
 		+ "uniform int iris_KeepSky;\nuniform int iris_DirectScene;\n"
-		+ "void main() { float d = texture(iris_SceneDepth, uv).r; if (iris_KeepSky == 1 && d == 0.0) { discard; }\n"
+		+ "void main() { float d = texture(iris_SceneDepth, uv).r;\n"
+		+ "  if (iris_DirectScene == 2) { gl_FragDepth = 1.0 - d; color = vec4(0.0); return; }\n"
+		+ "  if (iris_KeepSky == 1 && d == 0.0) { discard; }\n"
 		+ "  vec4 c = texture(iris_SceneColor, uv); if (iris_DirectScene == 1 && c.a == 0.0) { discard; }\n"
 		+ "  color = c; gl_FragDepth = 1.0 - d; }\n";
 	private static final String COPY_FS = "#version 300 es\nprecision highp float;\nuniform sampler2D colortex0;\nin vec2 uv;\n"
@@ -1165,7 +1282,7 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 			int tex = decoder == null ? 0 : decoder.upload(e.getValue(), flags);
 			if (tex != 0) {
 				this.customBySampler.put(e.getKey(), tex);
-				this.customFlagsByTex.put(tex, flags);
+				this.putCustomFlags(tex, flags);
 				this.customTextures.add(tex);
 			}
 		}
@@ -1536,7 +1653,16 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 			}
 			PackPrograms.Program p = pd.source;
 			pass.isFinal = p.name.equals("final");
-			pass.flips.putAll(p.flips);
+			for (Map.Entry<Integer, Boolean> fe : p.flips.entrySet()) {
+				int fidx = fe.getKey();
+				if (fidx >= 0 && fidx < ShaderPack.MAX_COLOR_TARGETS) {
+					int bit = 1 << fidx;
+					pass.flipMask |= bit;
+					if (Boolean.TRUE.equals(fe.getValue())) {
+						pass.flipValue |= bit;
+					}
+				}
+			}
 			pass.scaleX = p.scaleX > 0.0F && p.scaleX <= 1.0F ? p.scaleX : (p.scale > 0.0F && p.scale <= 1.0F ? p.scale : 1.0F);
 			pass.scaleY = p.scaleY > 0.0F && p.scaleY <= 1.0F ? p.scaleY : (p.scale > 0.0F && p.scale <= 1.0F ? p.scale : 1.0F);
 			pass.enabledExpr = p.enabledExpr;
@@ -1694,8 +1820,8 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 				continue;
 			}
 			for (int idx : p.drawBuffers) {
-				if (idx >= 0 && idx == smp[2]) {
-					this.translucentReadWrite.add(idx);
+				if (idx >= 0 && idx < ShaderPack.MAX_COLOR_TARGETS && idx == smp[2]) {
+					this.translucentReadWriteMask |= 1 << idx;
 				}
 			}
 		}
@@ -1711,7 +1837,7 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 				continue;
 			}
 			if (fragmentMentionsColorTarget(fs, idx)) {
-				this.translucentReadWrite.add(idx);
+				this.translucentReadWriteMask |= 1 << idx;
 			}
 		}
 	}
@@ -1803,6 +1929,19 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		GlApi.glReadBuffer(0);
 		if (GlApi.glCheckFramebufferStatus(FRAMEBUFFER) != FRAMEBUFFER_COMPLETE) {
 			this.log.add("shadow map framebuffer incomplete; no shadows");
+			if (this.shadowTex != 0 && this.shadowTex != this.farDepthTex) {
+				deleteTexture(this.shadowTex);
+			}
+			if (this.shadowFbo != 0) {
+				deleteFramebuffer(this.shadowFbo);
+				this.shadowFbo = 0;
+			}
+			for (int i = 0; i < this.shadowColorTex.length; i++) {
+				if (this.shadowColorTex[i] != 0) {
+					deleteTexture(this.shadowColorTex[i]);
+					this.shadowColorTex[i] = 0;
+				}
+			}
 			this.shadowPass = null;
 			this.shadowSolidPass = null;
 			this.shadowCutoutPass = null;
@@ -2556,7 +2695,7 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		if (png != null && decoder != null) {
 			int tex = decoder.upload(png, flags);
 			if (tex != 0) {
-				this.customFlagsByTex.put(tex, flags);
+				this.putCustomFlags(tex, flags);
 				return tex;
 			}
 		}
@@ -2572,7 +2711,7 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 			data[i * 4 + 3] = (byte) 255;
 		}
 		int tex = rgbaTexture(size, size, data);
-		this.customFlagsByTex.put(tex, CUSTOM_FLAG_BLUR);
+		this.putCustomFlags(tex, CUSTOM_FLAG_BLUR);
 		return tex;
 	}
 
@@ -2673,7 +2812,7 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 	}
 
 	private int customSamplerFor(final int texId) {
-		int flags = this.customFlagsByTex.getOrDefault(texId, CUSTOM_FLAG_BLUR);
+		int flags = this.getCustomFlags(texId);
 		boolean blur = (flags & CUSTOM_FLAG_BLUR) != 0;
 		boolean clamp = (flags & CUSTOM_FLAG_CLAMP) != 0;
 		if (blur) {
@@ -3259,21 +3398,28 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 			}
 		}
 		if (bufferBlends != null && !bufferBlends.isEmpty()) {
-			Map<Integer, int[]> parsed = new HashMap<>();
+			int[][] parsed = new int[ShaderPack.MAX_COLOR_TARGETS][];
+			boolean any = false;
 			for (Map.Entry<Integer, String> e : bufferBlends.entrySet()) {
+				int idx = e.getKey();
+				if (idx < 0 || idx >= ShaderPack.MAX_COLOR_TARGETS) {
+					continue;
+				}
 				String v = e.getValue().trim();
 				if (v.equalsIgnoreCase("off")) {
-					parsed.put(e.getKey(), new int[0]);
+					parsed[idx] = new int[0];
+					any = true;
 				} else {
 					int[] factors = parseBlendFactors(v);
 					if (factors != null) {
-						parsed.put(e.getKey(), factors);
+						parsed[idx] = factors;
+						any = true;
 					}
 				}
 			}
-			if (!parsed.isEmpty()) {
+			if (any) {
 				pass.hasCustomBlend = true;
-				pass.perBufferBlend = parsed;
+				pass.perBufferBlendByIdx = parsed;
 			}
 		}
 	}
@@ -3339,8 +3485,8 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		if (!this.hasIndexedBlend) {
 			int[] f = p.globalBlend;
 			boolean off = p.blendOff;
-			if (p.perBufferBlend != null && len > 0 && db[0] >= 0) {
-				int[] b0 = p.perBufferBlend.get(db[0]);
+			if (p.perBufferBlendByIdx != null && len > 0 && db[0] >= 0 && db[0] < ShaderPack.MAX_COLOR_TARGETS) {
+				int[] b0 = p.perBufferBlendByIdx[db[0]];
 				if (b0 != null) {
 					off = b0.length == 0;
 					f = off ? null : b0;
@@ -3363,8 +3509,8 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 				continue; // WebGL2 disallows blending on integer render targets
 			}
 			int[] f = p.blendOff ? null : p.globalBlend;
-			if (p.perBufferBlend != null) {
-				int[] ov = p.perBufferBlend.get(colIdx);
+			if (p.perBufferBlendByIdx != null) {
+				int[] ov = p.perBufferBlendByIdx[colIdx];
 				if (ov != null) {
 					f = ov.length == 0 ? null : ov;
 				}
@@ -3586,7 +3732,7 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 
 	// Before buildFinish every target counts as written (pair); after it, only real writers
 	private boolean needsAlt(final int index) {
-		return this.fullScreenWritten == null || this.fullScreenWritten[index] || this.translucentReadWrite.contains(index);
+		return this.fullScreenWritten == null || this.fullScreenWritten[index] || (this.translucentReadWriteMask & (1 << index)) != 0;
 	}
 
 	private static int altTexture(final Target t, final int w, final int h) {
@@ -3607,7 +3753,7 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		this.width = w;
 		this.height = h;
 		this.resizeGen++;
-		this.staleMips.clear();
+		this.clearStaleMips();
 
 		for (ClearBatch batch : this.clearBatches) {
 			deleteFramebuffer(batch.fbo);
@@ -3670,8 +3816,7 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 			}
 		}
 
-		this.ourWorldFbos.clear();
-		this.worldPassByFbo.clear();
+		this.clearWorldFbos();
 		this.invalidateAllPassFbos();
 	}
 
@@ -3719,8 +3864,7 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 	private void clearPassFbos(final Pass p) {
 		for (int i = 0, n = p.fboCache.size(); i < n; i++) {
 			int fbo = p.fboCache.get(i).fbo;
-			this.ourWorldFbos.remove(fbo);
-			this.worldPassByFbo.remove(fbo);
+			this.removeWorldFbo(fbo);
 			deleteFramebuffer(fbo);
 		}
 		p.fboCache.clear();
@@ -3812,7 +3956,7 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 					if (t.blendedWrite && (t.index != this.sceneTarget || includeSceneTarget)) {
 						clearBufferSlot(i, t);
 						if (t.mipmap && filterable(t) && t.alt != 0) {
-							this.staleMips.add(t.alt);
+							this.markColorMipStale(t, t.alt);
 						}
 					}
 				}
@@ -3834,7 +3978,7 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 			if (t != null && t.mipmap && filterable(t)) {
 				int tex = this.flipped[i] ? t.alt : t.main;
 				if (tex != 0) {
-					this.staleMips.add(tex);
+					this.markColorMipStale(t, tex);
 				}
 			}
 		}
@@ -3895,8 +4039,8 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 			this.depthTex = this.depthTexOpaque;
 			this.depthTexOpaque = opaque;
 			Target t0 = this.target(this.sceneTarget);
-			uniforms.set("iris_KeepSky", 0.0F);
-			uniforms.set("iris_DirectScene", 0.0F);
+			uniforms.setKeepSky(0.0F);
+			uniforms.setDirectScene(2.0F);
 			GlStateManager._colorMaskAll(false, false, false, false);
 			GlStateManager._enableDepthTest();
 			GlStateManager._depthFunc(ALWAYS);
@@ -3905,6 +4049,7 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 			this.attach(this.prep, this.scratchColors, 1, this.depthTex);
 			GlApi.glClearBufferfv(DEPTH, 0, DEPTH_ONE);
 			this.draw(this.prep, mainColor, mainDepth, uniforms, w, h);
+			uniforms.setDirectScene(0.0F);
 			GlStateManager._disableDepthTest();
 			GlStateManager._depthMask(false);
 			GlStateManager._colorMaskAll(true, true, true, true);
@@ -3958,6 +4103,15 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 				int swap = t.main;
 				t.main = t.alt;
 				t.alt = swap;
+				if (t.main != t.alt) {
+					int bit = 1 << t.index;
+					boolean mainStale = (this.staleColorMainMask & bit) != 0;
+					boolean altStale = (this.staleColorAltMask & bit) != 0;
+					if (mainStale != altStale) {
+						this.staleColorMainMask ^= bit;
+						this.staleColorAltMask ^= bit;
+					}
+				}
 			}
 		}
 		this.prepareRanThisFrame = false;
@@ -4003,27 +4157,27 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 
 		if (direct) {
 			// Direct HDR/16-bit scene: write standard depth for every pixel first, then copy ONLY non-world vanilla pixels
-			uniforms.set("iris_KeepSky", 0.0F);
-			uniforms.set("iris_DirectScene", 0.0F);
+			uniforms.setKeepSky(0.0F);
+			uniforms.setDirectScene(2.0F);
 			GlStateManager._colorMaskAll(false, false, false, false);
 			this.draw(this.prep, mainColor, mainDepth, uniforms, w, h);
 			GlStateManager._colorMaskAll(true, true, true, true);
 			GlStateManager._depthMask(false);
 			boolean keepSky = this.sceneTargetPrepared || this.skyBasicRanThisFrame || this.packedSceneTarget;
-			uniforms.set("iris_KeepSky", keepSky ? 1.0F : 0.0F);
-			uniforms.set("iris_DirectScene", 1.0F);
+			uniforms.setKeepSky(keepSky ? 1.0F : 0.0F);
+			uniforms.setDirectScene(1.0F);
 			this.draw(this.prep, mainColor, mainDepth, uniforms, w, h);
-			uniforms.set("iris_DirectScene", 0.0F);
+			uniforms.setDirectScene(0.0F);
 		} else {
-			uniforms.set("iris_KeepSky", this.sceneTargetPrepared ? 1.0F : 0.0F);
-			uniforms.set("iris_DirectScene", 0.0F);
+			uniforms.setKeepSky(this.sceneTargetPrepared ? 1.0F : 0.0F);
+			uniforms.setDirectScene(0.0F);
 			this.draw(this.prep, mainColor, mainDepth, uniforms, w, h);
 		}
 		GlStateManager._disableDepthTest();
 		GlStateManager._depthMask(false);
 
 		if (t0.mipmap && filterable(t0)) {
-			this.staleMips.add(sceneTex);
+			this.markColorMipStale(t0, sceneTex);
 		}
 
 		for (int i = 0, n = this.passes.size(); i < n; i++) {
@@ -4120,7 +4274,7 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		this.worldFrame = false;
 		ShaderPacks.atlasSampler = 0;
 		int bound = GlStateManager.getFrameBuffer(DRAW_FRAMEBUFFER);
-		if (this.ourWorldFbos.contains(bound)) {
+		if (this.isOurWorldFbo(bound)) {
 			int ret = this.midDeferred && this.midFbo != 0 ? this.midFbo : this.savedFbo;
 			GlStateManager._glBindFramebuffer(FRAMEBUFFER, ret);
 			GlApi.glDrawBuffers(DRAW_BUF_0);
@@ -4231,7 +4385,7 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		}
 
 		int bound = GlStateManager.getFrameBuffer(DRAW_FRAMEBUFFER);
-		Pass current = this.worldPassByFbo.get(bound);
+		Pass current = this.getWorldFboPass(bound);
 
 		Pass want = null;
 		com.mojang.renderpearl.frontend.FrontendRenderPipeline frontend = null;
@@ -4418,7 +4572,7 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 					boolean wantMip = (pass.mipmapMask & (1 << smp[2])) != 0;
 					samplerObj = this.colorSamplerFor(t, wantMip);
 					if (t != null && t.mipmap && wantMip && filterable(t)) {
-						needMips = this.staleMips.remove(tex);
+						needMips = this.consumeColorMipStale(t, tex);
 					}
 					break;
 				}
@@ -4430,7 +4584,7 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 					samplerObj = this.shadowColorSamplerFor(sIdx);
 					if (sIdx >= 0 && sIdx < this.shadowColorFmts.length
 						&& this.directives.shadowColorMipmap[sIdx] && filterableFormat(this.shadowColorFmts[sIdx])) {
-						needMips = this.staleMips.remove(tex);
+						needMips = this.consumeShadowColorMipStale(sIdx);
 					}
 					break;
 				}
@@ -4483,7 +4637,7 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 				return false;
 			}
 			int bound = GlStateManager.getFrameBuffer(DRAW_FRAMEBUFFER);
-			boolean ours = this.ourWorldFbos.contains(bound);
+			boolean ours = this.isOurWorldFbo(bound);
 			int ret = ours ? this.savedFbo : bound;
 			int w = this.worldWidth;
 			int h = this.worldHeight;
@@ -4494,8 +4648,8 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 				GlStateManager._disablePolygonOffset();
 				GlStateManager._glBindVertexArray(this.vao);
 				Target t0 = this.target(this.sceneTarget);
-				this.worldUniforms.set("iris_KeepSky", 0.0F);
-				this.worldUniforms.set("iris_DirectScene", 0.0F);
+				this.worldUniforms.setKeepSky(0.0F);
+				this.worldUniforms.setDirectScene(2.0F);
 				GlStateManager._colorMaskAll(false, false, false, false);
 				GlStateManager._enableDepthTest();
 				GlStateManager._depthFunc(ALWAYS);
@@ -4504,6 +4658,7 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 				this.attach(this.prep, this.scratchColors, 1, this.depthTexOpaque);
 				GlApi.glClearBufferfv(DEPTH, 0, DEPTH_ONE);
 				this.draw(this.prep, this.worldMainColor, this.worldMainDepth, this.worldUniforms, w, h);
+				this.worldUniforms.setDirectScene(0.0F);
 				GlStateManager._disableDepthTest();
 				GlStateManager._depthMask(false);
 				GlStateManager._colorMaskAll(true, true, true, true);
@@ -4523,7 +4678,7 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 			return true;
 		}
 		int bound = GlStateManager.getFrameBuffer(DRAW_FRAMEBUFFER);
-		boolean ours = this.ourWorldFbos.contains(bound);
+		boolean ours = this.isOurWorldFbo(bound);
 		int ret = ours ? this.savedFbo : bound;
 		int w = this.worldWidth;
 		int h = this.worldHeight;
@@ -4540,20 +4695,23 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 			GlApi.glVertexAttrib4f(3, 0.0F, 0.0F, 1.0F, 0.0F);
 			GlApi.glVertexAttrib4f(4, 240.0F, 240.0F, 0.0F, 1.0F);
 			this.clearsAndDeferred(this.worldMainColor, this.worldMainDepth, w, h, this.worldUniforms);
-			for (int idx : this.translucentReadWrite) {
+			for (int m = this.translucentReadWriteMask; m != 0; ) {
+				int idx = Integer.numberOfTrailingZeros(m);
+				m &= m - 1;
 				Target t = this.targets[idx];
 				boolean side = this.flipped[idx];
 				int src = side ? t.alt : t.main;
 				int dst = side ? t.main : t.alt;
 				this.blit(src, dst, t.width, t.height);
 				if (t.mipmap && filterable(t)) {
-					this.staleMips.add(dst);
+					this.markColorMipStale(t, dst);
 				}
 			}
 			this.midDeferred = true;
 			this.midFbo = ret;
 			if (this.midFrames++ == 0) {
-				System.out.println("[shaderpack] deferred runs before translucent terrain; translucent copies " + this.translucentReadWrite);
+				System.out.println("[shaderpack] deferred runs before translucent terrain; translucent copies mask=0x"
+					+ Integer.toHexString(this.translucentReadWriteMask));
 			}
 		} catch (RuntimeException e) {
 			this.fail("deferred before translucents failed: " + e);
@@ -4645,7 +4803,7 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		}
 		try {
 			int bound = GlStateManager.getFrameBuffer(DRAW_FRAMEBUFFER);
-			boolean ours = this.ourWorldFbos.contains(bound);
+			boolean ours = this.isOurWorldFbo(bound);
 			this.shadowReturnFbo = ours ? this.savedFbo : bound;
 			GlStateManager._scissorBox(0, 0, this.shadowRes, this.shadowRes);
 			GlStateManager._glBindFramebuffer(FRAMEBUFFER, this.shadowFbo);
@@ -4696,7 +4854,7 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		for (int i = 0; i < this.shadowColorTex.length; i++) {
 			int stex = this.shadowColorTex[i];
 			if (stex != 0 && this.directives.shadowColorMipmap[i] && filterableFormat(this.shadowColorFmts[i])) {
-				this.staleMips.add(stex);
+				this.markShadowColorMipStale(i);
 			}
 		}
 		if (this.worldUniforms != null) {
@@ -4767,7 +4925,7 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 					// Reflect post-prepare* flip polarity so world programs read prepare* LUTs!
 					return side ? t.alt : t.main;
 				}
-				return this.translucentReadWrite.contains(t.index) == side ? t.main : t.alt;
+				return ((this.translucentReadWriteMask & (1 << t.index)) != 0) == side ? t.main : t.alt;
 			}
 			case K_NOISE:
 				return this.noiseTex;
@@ -4918,19 +5076,17 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 				continue;
 			}
 			int writtenTex = this.scratchColors[i];
-			Boolean force = p.flips.get(idx);
-			if (force == null || force) {
+			int bit = 1 << idx;
+			if ((p.flipMask & bit) == 0 || (p.flipValue & bit) != 0) {
 				this.flipped[idx] = !this.flipped[idx];
 			}
 			Target t = this.targets[idx];
 			// Mark the ACTUALLY WRITTEN texture stale (correct even when flip == false!)
 			if (t.mipmap && filterable(t) && writtenTex != 0) {
-				this.staleMips.add(writtenTex);
+				this.markColorMipStale(t, writtenTex);
 			}
 		}
 	}
-
-	private final Set<Integer> staleMips = new HashSet<>();
 
 	public String describe(final String passName, final ShaderUniforms uniforms) {
 		List<Pass> all = new ArrayList<>(this.passes);
@@ -5005,8 +5161,7 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		// Formats were probed once at pack load (prepareWarmupQueue); skip synchronous glCheckFramebufferStatus IPC stalls.
 		cache.add(new FboEntry(fbo, depth, copyColors));
 		if (p.isWorldPass) {
-			this.ourWorldFbos.add(fbo);
-			this.worldPassByFbo.put(fbo, p);
+			this.putWorldFbo(fbo, p);
 		}
 		return fbo;
 	}
@@ -5027,7 +5182,7 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 					boolean wantMip = p != this.copy && (p.mipmapMask & (1 << t.index)) != 0;
 					samplerObj = this.colorSamplerFor(t, wantMip);
 					if (t.mipmap && wantMip && filterable(t)) {
-						mips = this.staleMips.remove(tex);
+						mips = this.consumeColorMipStale(t, tex);
 					}
 					break;
 				}
@@ -5058,7 +5213,7 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 					samplerObj = this.shadowColorSamplerFor(idx);
 					if (stex != 0 && idx >= 0 && idx < this.shadowColorFmts.length
 						&& this.directives.shadowColorMipmap[idx] && filterableFormat(this.shadowColorFmts[idx])) {
-						mips = this.staleMips.remove(stex);
+						mips = this.consumeShadowColorMipStale(idx);
 					}
 					break;
 				}
@@ -5117,7 +5272,13 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 		GlStateManager._depthFunc(LEQUAL);
 	}
 
+	private boolean closed;
+
 	public void close() {
+		if (this.closed) {
+			return;
+		}
+		this.closed = true;
 		this.cleanupWarmup();
 		for (Pending p : this.pendings()) {
 			this.discardPending(p);
@@ -5208,6 +5369,8 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 			deleteTexture(tex);
 		}
 		this.customTextures.clear();
+		this.customBySampler.clear();
+		this.clearCustomFlags();
 		ShaderPacks.atlasSampler = 0;
 
 		for (int s : new int[] {
@@ -5218,6 +5381,15 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 				GlApi.glDeleteSamplers(s);
 			}
 		}
+		this.samplerLinear = 0;
+		this.samplerNearest = 0;
+		this.samplerRepeat = 0;
+		this.samplerRepeatNearest = 0;
+		this.samplerMip = 0;
+		this.samplerNearestMip = 0;
+		this.samplerShadowLinear = 0;
+		this.samplerShadowNearest = 0;
+		this.samplerAtlas = 0;
 		if (this.clearFbo != 0) {
 			deleteFramebuffer(this.clearFbo);
 			this.clearFbo = 0;
@@ -5244,10 +5416,17 @@ public final class ShaderPackRuntime implements ShaderPackBackend {
 			this.vao = 0;
 			this.vbo = 0;
 		}
-		this.ourWorldFbos.clear();
-		this.worldPassByFbo.clear();
+		this.clearWorldFbos();
 		this.worldPipelineBindings.clear();
 		this.pipelineInterfaceCache.clear();
+		this.clearStaleMips();
+		this.translucentReadWriteMask = 0;
+		this.buildSteps.clear();
+		if (this.repairList != null) {
+			this.repairList.clear();
+			this.repairList = null;
+		}
+		this.buildPrograms = null;
 		this.cachedPassSources = null;
 	}
 

@@ -25,31 +25,34 @@ import java.util.function.LongConsumer;
 
 public class TSpliterators {
 
+    private static final TSpliterator<Object> EMPTY_SPLITERATOR = new TSpliterator<Object>() {
+        @Override
+        public boolean tryAdvance(Consumer<? super Object> action) {
+            return false;
+        }
+
+        @Override
+        public TSpliterator<Object> trySplit() {
+            return null;
+        }
+
+        @Override
+        public long estimateSize() {
+            return 0;
+        }
+
+        @Override
+        public int characteristics() {
+            return TSpliterator.SIZED | TSpliterator.SUBSIZED;
+        }
+    };
+
     private TSpliterators() {
     }
 
+    @SuppressWarnings("unchecked")
     public static <T> TSpliterator<T> emptySpliterator() {
-        return new TSpliterator<T>() {
-            @Override
-            public boolean tryAdvance(Consumer<? super T> action) {
-                return false;
-            }
-
-            @Override
-            public TSpliterator<T> trySplit() {
-                return null;
-            }
-
-            @Override
-            public long estimateSize() {
-                return 0;
-            }
-
-            @Override
-            public int characteristics() {
-                return TSpliterator.SIZED | TSpliterator.SUBSIZED;
-            }
-        };
+        return (TSpliterator<T>) EMPTY_SPLITERATOR;
     }
 
     public static TSpliterator.OfDouble spliterator(double[] array, int fromIndex, int toIndex,
@@ -393,56 +396,80 @@ public class TSpliterators {
         };
     }
 
+    private static final class SpliteratorIterator<T> implements Iterator<T>, Consumer<T> {
+        private final TSpliterator<? extends T> spliterator;
+        private boolean valueReady;
+        private T next;
+
+        SpliteratorIterator(TSpliterator<? extends T> spliterator) {
+            this.spliterator = spliterator;
+        }
+
+        @Override
+        public void accept(T value) {
+            next = value;
+        }
+
+        @Override
+        public boolean hasNext() {
+            if (!valueReady) {
+                valueReady = spliterator.tryAdvance(this);
+            }
+            return valueReady;
+        }
+
+        @Override
+        public T next() {
+            if (!hasNext()) {
+                throw new java.util.NoSuchElementException();
+            }
+            valueReady = false;
+            T result = next;
+            next = null;
+            return result;
+        }
+    }
+
+    private static final class IntSpliteratorIterator implements PrimitiveIterator.OfInt, IntConsumer {
+        private final TSpliterator.OfInt spliterator;
+        private boolean valueReady;
+        private int next;
+
+        IntSpliteratorIterator(TSpliterator.OfInt spliterator) {
+            this.spliterator = spliterator;
+        }
+
+        @Override
+        public void accept(int value) {
+            next = value;
+        }
+
+        @Override
+        public boolean hasNext() {
+            if (!valueReady) {
+                valueReady = spliterator.tryAdvance((IntConsumer) this);
+            }
+            return valueReady;
+        }
+
+        @Override
+        public int nextInt() {
+            if (!hasNext()) {
+                throw new java.util.NoSuchElementException();
+            }
+            valueReady = false;
+            return next;
+        }
+    }
+
     // Added for the browser port: Guava's Streams.mapWithIndex pulls an Iterator
     // back out of a Spliterator.
     public static <T> Iterator<T> iterator(TSpliterator<? extends T> spliterator) {
-        return new Iterator<T>() {
-            private boolean valueReady;
-            private T next;
-
-            @Override
-            public boolean hasNext() {
-                if (!valueReady) {
-                    valueReady = spliterator.tryAdvance(value -> next = value);
-                }
-                return valueReady;
-            }
-
-            @Override
-            public T next() {
-                if (!hasNext()) {
-                    throw new java.util.NoSuchElementException();
-                }
-                valueReady = false;
-                T result = next;
-                next = null;
-                return result;
-            }
-        };
+        return new SpliteratorIterator<>(spliterator);
     }
 
     public static PrimitiveIterator.OfInt iterator(TSpliterator.OfInt spliterator) {
-        return new PrimitiveIterator.OfInt() {
-            private boolean valueReady;
-            private int next;
-
-            @Override
-            public boolean hasNext() {
-                if (!valueReady) {
-                    valueReady = spliterator.tryAdvance((IntConsumer) value -> next = value);
-                }
-                return valueReady;
-            }
-
-            @Override
-            public int nextInt() {
-                if (!hasNext()) {
-                    throw new java.util.NoSuchElementException();
-                }
-                valueReady = false;
-                return next;
-            }
-        };
+        return new IntSpliteratorIterator(spliterator);
     }
 
     /**

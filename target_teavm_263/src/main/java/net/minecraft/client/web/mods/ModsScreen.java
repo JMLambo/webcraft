@@ -1088,65 +1088,55 @@ public class ModsScreen extends Screen {
 		return Component.literal(runtimeNote + " | " + profileNote).withColor(COLOR_MUTED);
 	}
 
-	private static String resolveBadge(final WebMods.InstalledMod mod) {
-		if (!mod.canRunViaTranslator()) {
-			return mod.info.kind.badge();
+	private static final class BadgeStyle {
+		final String text;
+		final int color;
+
+		BadgeStyle(final String text, final int color) {
+			this.text = text;
+			this.color = color;
 		}
-		String st = WebMods.modBuildState(mod.file);
-		if ("building".equals(st)) {
-			return "[Building...]";
-		}
-		if ("ready".equals(st)) {
-			return "[Ready - Reload]";
-		}
-		if (!mod.enabled) {
-			return "[Java - Off]";
-		}
-		if (WebMods.isModInBootedProfile(mod.file, mod.info.id)) {
-			return "[Baked / Active]";
-		}
-		if (mod.jvmTranslated) {
-			return mod.jvmHasUnsupportedMixins ? "[Java - Partial]" : "[Java - Live]";
-		}
-		if ("blocked".equals(st)) {
-			return "[Blocked]";
-		}
-		if ("conflict".equals(st)) {
-			return "[Conflict]";
-		}
-		if ("failed".equals(st)) {
-			return "[Build Failed]";
-		}
-		if (!mod.runtimeError.isEmpty()) {
-			return "[Java - Error]";
-		}
-		return "[Java - Staged]";
 	}
 
-	private static int resolveBadgeColor(final WebMods.InstalledMod mod) {
+	private static String resolveBadge(final WebMods.InstalledMod mod) {
+		return resolveBadgeStyle(mod).text;
+	}
+
+	private static BadgeStyle resolveBadgeStyle(final WebMods.InstalledMod mod) {
 		if (!mod.canRunViaTranslator()) {
-			return mod.info.kind.badgeColor();
+			return new BadgeStyle(mod.info.kind.badge(), mod.info.kind.badgeColor());
 		}
 		String st = WebMods.modBuildState(mod.file);
 		if ("building".equals(st)) {
-			return COLOR_AMBER;
+			return new BadgeStyle("[Building...]", COLOR_AMBER);
 		}
 		if ("ready".equals(st)) {
-			return COLOR_SKY;
+			return new BadgeStyle("[Ready - Reload]", COLOR_SKY);
 		}
 		if (!mod.enabled) {
-			return COLOR_DISABLED;
+			return new BadgeStyle("[Java - Off]", COLOR_DISABLED);
 		}
 		if (WebMods.isModInBootedProfile(mod.file, mod.info.id)) {
-			return COLOR_SUCCESS;
+			return new BadgeStyle("[Baked / Active]", COLOR_SUCCESS);
 		}
 		if (mod.jvmTranslated) {
-			return mod.jvmHasUnsupportedMixins ? COLOR_AMBER : COLOR_SUCCESS;
+			return mod.jvmHasUnsupportedMixins
+				? new BadgeStyle("[Java - Partial]", COLOR_AMBER)
+				: new BadgeStyle("[Java - Live]", COLOR_SUCCESS);
 		}
-		if ("blocked".equals(st) || "conflict".equals(st) || "failed".equals(st) || !mod.runtimeError.isEmpty()) {
-			return COLOR_ERROR;
+		if ("blocked".equals(st)) {
+			return new BadgeStyle("[Blocked]", COLOR_ERROR);
 		}
-		return COLOR_AMBER;
+		if ("conflict".equals(st)) {
+			return new BadgeStyle("[Conflict]", COLOR_ERROR);
+		}
+		if ("failed".equals(st)) {
+			return new BadgeStyle("[Build Failed]", COLOR_ERROR);
+		}
+		if (!mod.runtimeError.isEmpty()) {
+			return new BadgeStyle("[Java - Error]", COLOR_ERROR);
+		}
+		return new BadgeStyle("[Java - Staged]", COLOR_AMBER);
 	}
 
 	private static String categorySummary(final ModrinthClient.ProjectHit hit) {
@@ -1296,12 +1286,26 @@ public class ModsScreen extends Screen {
 			final @Nullable String message;
 			final int messageColor;
 			final boolean isLoadMore;
+			private boolean cachedInstalled;
+			private int cachedInstallRev = Integer.MIN_VALUE;
 
 			Entry(final ModrinthClient.@Nullable ProjectHit hit, final @Nullable String message, final int messageColor, final boolean isLoadMore) {
 				this.hit = hit;
 				this.message = message;
 				this.messageColor = messageColor;
 				this.isLoadMore = isLoadMore;
+			}
+
+			private boolean isInstalledCached() {
+				if (this.hit == null) {
+					return false;
+				}
+				int rev = ModrinthClient.installRevision();
+				if (this.cachedInstallRev != rev) {
+					this.cachedInstallRev = rev;
+					this.cachedInstalled = ModrinthClient.isInstalled(this.hit);
+				}
+				return this.cachedInstalled;
 			}
 
 			@Override
@@ -1358,8 +1362,7 @@ public class ModsScreen extends Screen {
 				}
 
 				int rx = rightEdge;
-				boolean installed = ModrinthClient.isInstalled(this.hit);
-				if (installed) {
+				if (this.isInstalledCached()) {
 					String inst = ModsScreen.this.fitText("[Installed]", Math.max(0, rx - tx));
 					int iw = ModsScreen.this.font.width(inst);
 					if (iw > 0 && rx - iw >= tx) {
@@ -1603,8 +1606,9 @@ public class ModsScreen extends Screen {
 				graphics.text(ModsScreen.this.font, stateTag, contentLeft, y + 2, stateColor);
 
 				int maxBadgeW = Math.max(0, Math.min(availW / 2, availW - stateW - 8));
-				String badge = ModsScreen.this.fitText(resolveBadge(this.mod), maxBadgeW);
-				int badgeColor = resolveBadgeColor(this.mod);
+				BadgeStyle badgeStyle = resolveBadgeStyle(this.mod);
+				String badge = ModsScreen.this.fitText(badgeStyle.text, maxBadgeW);
+				int badgeColor = badgeStyle.color;
 				int badgeW = ModsScreen.this.font.width(badge);
 				int badgeX = contentRight - badgeW;
 

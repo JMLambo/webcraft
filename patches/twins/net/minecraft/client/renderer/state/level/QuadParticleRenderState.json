@@ -1,0 +1,441 @@
+[
+  {
+    "start": 1117,
+    "delete": 0,
+    "insert": [
+      {
+        "copy": 1656,
+        "length": 42
+      }
+    ]
+  },
+  {
+    "start": 1131,
+    "delete": 10,
+    "insert": ""
+  },
+  {
+    "start": 1142,
+    "delete": 15,
+    "insert": "get"
+  },
+  {
+    "start": 1163,
+    "delete": 1,
+    "insert": ");\n      if"
+  },
+  {
+    "start": 1165,
+    "delete": 7,
+    "insert": "(storage"
+  },
+  {
+    "start": 1173,
+    "delete": 2,
+    "insert": "== null) {\n         storage ="
+  },
+  {
+    "start": 1213,
+    "delete": 0,
+    "insert": ";\n         this.particles.put(layer, storage"
+  },
+  {
+    "start": 1214,
+    "delete": 10,
+    "insert": ";\n      }\n      storage"
+  },
+  {
+    "start": 1384,
+    "delete": 0,
+    "insert": [
+      "for (",
+      {
+        "copy": 1656,
+        "length": 40
+      },
+      ": "
+    ]
+  },
+  {
+    "start": 1407,
+    "delete": 0,
+    "insert": ") {\n         storage"
+  },
+  {
+    "start": 1408,
+    "delete": 7,
+    "insert": "clear"
+  },
+  {
+    "start": 1416,
+    "delete": 38,
+    "insert": ""
+  },
+  {
+    "start": 1456,
+    "delete": 0,
+    "insert": "\n      }"
+  },
+  {
+    "start": 1763,
+    "delete": 0,
+    "insert": "int count = "
+  },
+  {
+    "start": 1771,
+    "delete": 15,
+    "insert": "currentParticleIndex;\n         float[] fv = storage.floatValues;\n         int[] iv = storage.intValues;\n         for "
+  },
+  {
+    "start": 1787,
+    "delete": 16,
+    "insert": "int"
+  },
+  {
+    "start": 1804,
+    "delete": 2,
+    "insert": "i"
+  },
+  {
+    "start": 1807,
+    "delete": 2,
+    "insert": "="
+  },
+  {
+    "start": 1810,
+    "delete": 5,
+    "insert": "0;"
+  },
+  {
+    "start": 1816,
+    "delete": 5,
+    "insert": "i"
+  },
+  {
+    "start": 1822,
+    "delete": 5,
+    "insert": "<"
+  },
+  {
+    "start": 1828,
+    "delete": 5,
+    "insert": "count;"
+  },
+  {
+    "start": 1834,
+    "delete": 41,
+    "insert": "i++"
+  },
+  {
+    "start": 1877,
+    "delete": 2,
+    "insert": "{\n            int"
+  },
+  {
+    "start": 1880,
+    "delete": 0,
+    "insert": "fi = i * 12;\n            int ii = i * 2;\n            "
+  },
+  {
+    "start": 1933,
+    "delete": 0,
+    "insert": "\n               fv[fi],\n               fv[fi"
+  },
+  {
+    "start": 1934,
+    "delete": 1,
+    "insert": "+ 1]"
+  },
+  {
+    "start": 1936,
+    "delete": 0,
+    "insert": "\n               fv[fi"
+  },
+  {
+    "start": 1937,
+    "delete": 1,
+    "insert": "+ 2]"
+  },
+  {
+    "start": 1939,
+    "delete": 0,
+    "insert": "\n               fv[fi"
+  },
+  {
+    "start": 1940,
+    "delete": 1,
+    "insert": "+ 3]"
+  },
+  {
+    "start": 1942,
+    "delete": 0,
+    "insert": "\n               fv[fi"
+  },
+  {
+    "start": 1943,
+    "delete": 4,
+    "insert": "+ 4]"
+  },
+  {
+    "start": 1948,
+    "delete": 0,
+    "insert": "\n               fv[fi"
+  },
+  {
+    "start": 1949,
+    "delete": 4,
+    "insert": "+ 5]"
+  },
+  {
+    "start": 1954,
+    "delete": 0,
+    "insert": "\n               fv[fi"
+  },
+  {
+    "start": 1955,
+    "delete": 4,
+    "insert": "+ 6]"
+  },
+  {
+    "start": 1960,
+    "delete": 0,
+    "insert": "\n               fv[fi"
+  },
+  {
+    "start": 1961,
+    "delete": 4,
+    "insert": "+ 7]"
+  },
+  {
+    "start": 1966,
+    "delete": 0,
+    "insert": "\n               fv[fi"
+  },
+  {
+    "start": 1967,
+    "delete": 5,
+    "insert": "+ 8]"
+  },
+  {
+    "start": 1973,
+    "delete": 0,
+    "insert": "\n               fv[fi"
+  },
+  {
+    "start": 1974,
+    "delete": 2,
+    "insert": "+ 9]"
+  },
+  {
+    "start": 1977,
+    "delete": 0,
+    "insert": "\n               fv[fi"
+  },
+  {
+    "start": 1978,
+    "delete": 2,
+    "insert": "+ 10]"
+  },
+  {
+    "start": 1981,
+    "delete": 0,
+    "insert": "\n               fv[fi"
+  },
+  {
+    "start": 1982,
+    "delete": 2,
+    "insert": "+ 11]"
+  },
+  {
+    "start": 1985,
+    "delete": 0,
+    "insert": "\n               iv[ii],\n               iv[ii"
+  },
+  {
+    "start": 1986,
+    "delete": 3,
+    "insert": "+"
+  },
+  {
+    "start": 1990,
+    "delete": 18,
+    "insert": "1]"
+  },
+  {
+    "start": 2022,
+    "delete": 0,
+    "insert": ";"
+  },
+  {
+    "start": 2032,
+    "delete": 2,
+    "insert": "}"
+  },
+  {
+    "start": 2534,
+    "delete": 11,
+    "insert": "float"
+  },
+  {
+    "start": 2546,
+    "delete": 8,
+    "insert": "xx"
+  },
+  {
+    "start": 2557,
+    "delete": 3,
+    "insert": "xRot"
+  },
+  {
+    "start": 2561,
+    "delete": 12,
+    "insert": "* "
+  },
+  {
+    "start": 2577,
+    "delete": 1,
+    "insert": ";\n      float yy ="
+  },
+  {
+    "start": 2583,
+    "delete": 1,
+    "insert": " * yRot;\n      float zz ="
+  },
+  {
+    "start": 2589,
+    "delete": 1,
+    "insert": " * zRot;\n      float ww ="
+  },
+  {
+    "start": 2595,
+    "delete": 0,
+    "insert": " * wRot;\n      float xy = xRot * yRot;\n      float xz = xRot * zRot;\n      float yz = yRot * zRot;\n      float xw = xRot * wRot;\n      float yw = yRot * wRot;\n      float zw = zRot * wRot;\n      float ks = scale / (xx + yy + zz + ww"
+  },
+  {
+    "start": 2604,
+    "delete": 4,
+    "insert": "float rx = (xx - yy - zz + ww) * ks;\n      float ry = 2"
+  },
+  {
+    "start": 2609,
+    "delete": 12,
+    "insert": "0F * "
+  },
+  {
+    "start": 2622,
+    "delete": 0,
+    "insert": "xy + zw) * ks;\n      float rz = 2.0F * (xz - yw) * ks;\n      float ux = 2.0F * (xy - zw) * ks;\n      float uy = (yy - xx - zz + ww) * ks;\n      float uz = 2.0F * (yz + xw) * ks;\n      if (builder instanceof com.mojang.blaze3d.vertex.BufferBuilder bb && bb.web263CanWriteParticleFast()) {\n         bb.web263WriteParticleQuad(\n            x + rx - ux, y + ry - uy, z + rz - uz, u1, v1,\n            x + rx + ux, y + ry + uy, z + rz + uz, u1, v0,\n            x - rx + ux, y - ry + uy, z - rz + uz, u0, v0,\n            x - rx - ux, y - ry - uy, z - rz - uz, u0, v1,\n            color, lightCoords\n         );\n         return;\n      }\n      "
+  },
+  {
+    "start": 2629,
+    "delete": 1,
+    "insert": ".addVertex(x"
+  },
+  {
+    "start": 2631,
+    "delete": 9,
+    "insert": "+"
+  },
+  {
+    "start": 2641,
+    "delete": 1,
+    "insert": "rx - ux"
+  },
+  {
+    "start": 2645,
+    "delete": 0,
+    "insert": " + ry - uy"
+  },
+  {
+    "start": 2648,
+    "delete": 1,
+    "insert": ""
+  },
+  {
+    "start": 2650,
+    "delete": 5,
+    "insert": "+ rz"
+  },
+  {
+    "start": 2657,
+    "delete": 1,
+    "insert": " uz)"
+  },
+  {
+    "start": 2659,
+    "delete": 11,
+    "insert": "setUv("
+  },
+  {
+    "start": 2676,
+    "delete": 714,
+    "insert": ""
+  },
+  {
+    "start": 3392,
+    "delete": 6,
+    "insert": "setColor"
+  },
+  {
+    "start": 3399,
+    "delete": 8,
+    "insert": "color"
+  },
+  {
+    "start": 3409,
+    "delete": 3,
+    "insert": "setLight"
+  },
+  {
+    "start": 3413,
+    "delete": 18,
+    "insert": "lightCoords"
+  },
+  {
+    "start": 3458,
+    "delete": 8,
+    "insert": ""
+  },
+  {
+    "start": 3467,
+    "delete": 2,
+    "insert": " + rx + ux"
+  },
+  {
+    "start": 3471,
+    "delete": 8,
+    "insert": ""
+  },
+  {
+    "start": 3480,
+    "delete": 2,
+    "insert": " + ry + uy"
+  },
+  {
+    "start": 3484,
+    "delete": 8,
+    "insert": ""
+  },
+  {
+    "start": 3493,
+    "delete": 2,
+    "insert": " + rz + uz"
+  },
+  {
+    "start": 3503,
+    "delete": 1,
+    "insert": "u1"
+  },
+  {
+    "start": 3506,
+    "delete": 1,
+    "insert": [
+      "v0",
+      {
+        "copy": 3507,
+        "length": 40
+      },
+      "\n      builder.addVertex(x - rx + ux, y - ry + uy, z - rz + uz).setUv(u0, v0).setColor(color).setLight(lightCoords);\n      builder.addVertex(x - rx - ux, y - ry - uy, z - rz - uz).setUv(u0, v1"
+    ]
+  }
+]

@@ -1,1 +1,327 @@
-[{"start":382,"delete":52,"insert":""},{"start":541,"delete":60,"insert":""},{"start":1050,"delete":0,"insert":"BlockPos."},{"start":1083,"delete":0,"insert":"BlockPos."},{"start":2028,"delete":0,"insert":"BlockPos."},{"start":31225,"delete":0,"insert":"private static final int WEB263_SLOTS = 1 << 15;\n      "},{"start":31239,"delete":0,"insert":["long[] web263LightKeys = new long[WEB263_SLOTS];\n      private final int[] web263LightValues = new int[WEB263_SLOTS];\n      private final int[] web263LightStamps = new int[WEB263_SLOTS];\n      private final long[] web263ShadeKeys = new long[WEB263_SLOTS];\n      private final float[] web263ShadeValues = new float[WEB263_SLOTS];\n      private final int[] web263ShadeStamps = new int[WEB263_SLOTS];\n      private int web263Stamp = 1;\n\n      private static int web263Slot(",{"copy":32053,"length":38},"(pos.getX() & 31) << 10 | (pos.getY() & 31) << 5 | pos.getZ() & 31;\n      }\n\n      private final LightCoordsUtil."]},{"start":31346,"delete":6,"insert":"slot"},{"start":31355,"delete":19,"insert":"web263Slot"},{"start":31375,"delete":3,"insert":"pos"},{"start":31394,"delete":6,"insert":"this.web263LightStamps[slot]"},{"start":31401,"delete":1,"insert":"="},{"start":31404,"delete":7,"insert":"this"},{"start":31412,"delete":9,"insert":"web263Stamp && this.web263LightKeys[slot] == key"},{"start":31444,"delete":6,"insert":"this.web263LightValues[slot]"},{"start":31494,"delete":0,"insert":"LightCoordsUtil."},{"start":31561,"delete":4,"insert":""},{"start":31570,"delete":17,"insert":"web263LightKeys[slot]"},{"start":31589,"delete":0,"insert":" key;\n            this.web263LightValues[slot] "},{"start":31591,"delete":22,"insert":"value;\n            "},{"start":31618,"delete":56,"insert":"web263LightStamps[slot] = "},{"start":31679,"delete":26,"insert":"web263Stamp"},{"start":31892,"delete":0,"insert":"if (++"},{"start":31897,"delete":10,"insert":"web263Stamp == 0) {\n            java"},{"start":31908,"delete":5,"insert":"util.Arrays.fill"},{"start":31914,"delete":0,"insert":"this.web263LightStamps, 0"},{"start":31916,"delete":10,"insert":"\n            java.util.Arrays.fill("},{"start":31931,"delete":22,"insert":"web263ShadeStamps, 0"},{"start":31955,"delete":0,"insert":"\n            this.web263Stamp = 1;\n         }"},{"start":32167,"delete":0,"insert":"LightCoordsUtil."},{"start":32347,"delete":0,"insert":["if (!this.enabled) {\n            return",{"copy":32582,"length":48},"}\n\n         "]},{"start":32381,"delete":0,"insert":"int slot = web263Slot(pos);\n         "},{"start":32390,"delete":7,"insert":"web263ShadeStamps[slot] == this.web263Stamp && this.web263ShadeKeys[slot] == key"},{"start":32413,"delete":14,"insert":"return"},{"start":32433,"delete":24,"insert":"web263ShadeValues[slot]"},{"start":32458,"delete":84,"insert":""},{"start":32630,"delete":4,"insert":""},{"start":32639,"delete":8,"insert":"web263ShadeKeys[slot]"},{"start":32648,"delete":16,"insert":"="},{"start":32665,"delete":1,"insert":"key;\n         "},{"start":32671,"delete":22,"insert":"web263ShadeValues[slot]"},{"start":32695,"delete":0,"insert":" brightness;\n         this.web263ShadeStamps[slot] "},{"start":32697,"delete":22,"insert":""},{"start":32724,"delete":34,"insert":"web263Stamp"},{"start":32759,"delete":83,"insert":"\n"}]
+[
+  {
+    "start": 93,
+    "delete": 152,
+    "insert": ""
+  },
+  {
+    "start": 382,
+    "delete": 52,
+    "insert": ""
+  },
+  {
+    "start": 541,
+    "delete": 60,
+    "insert": ""
+  },
+  {
+    "start": 1050,
+    "delete": 0,
+    "insert": "BlockPos."
+  },
+  {
+    "start": 1083,
+    "delete": 0,
+    "insert": "BlockPos."
+  },
+  {
+    "start": 1102,
+    "delete": 0,
+    "insert": "   private final BlockPos.MutableBlockPos scratchBasePos = new BlockPos.MutableBlockPos();\n"
+  },
+  {
+    "start": 1869,
+    "delete": 0,
+    "insert": "this.scratchBasePos.setWithOffset("
+  },
+  {
+    "start": 1883,
+    "delete": 10,
+    "insert": ", "
+  },
+  {
+    "start": 2028,
+    "delete": 0,
+    "insert": "BlockPos."
+  },
+  {
+    "start": 5663,
+    "delete": 81,
+    "insert": ""
+  },
+  {
+    "start": 5858,
+    "delete": 1,
+    "insert": "nt"
+  },
+  {
+    "start": 5860,
+    "delete": 1,
+    "insert": "lightCenter = !"
+  },
+  {
+    "start": 5876,
+    "delete": 2,
+    "insert": "&&"
+  },
+  {
+    "start": 5879,
+    "delete": 1,
+    "insert": ""
+  },
+  {
+    "start": 5905,
+    "delete": 0,
+    "insert": [
+      "\n         ?",
+      {
+        "copy": 5686,
+        "length": 55
+      }
+    ]
+  },
+  {
+    "start": 5906,
+    "delete": 2,
+    "insert": ""
+  },
+  {
+    "start": 5918,
+    "delete": 13,
+    "insert": ":"
+  },
+  {
+    "start": 5981,
+    "delete": 8,
+    "insert": ""
+  },
+  {
+    "start": 6073,
+    "delete": 33,
+    "insert": "nextState"
+  },
+  {
+    "start": 6170,
+    "delete": 35,
+    "insert": "state"
+  },
+  {
+    "start": 30366,
+    "delete": 853,
+    "insert": ""
+  },
+  {
+    "start": 31225,
+    "delete": 0,
+    "insert": "private static final int WEB263_SLOTS = 1 << 15;\n      "
+  },
+  {
+    "start": 31239,
+    "delete": 0,
+    "insert": [
+      "long[] web263LightKeys = new long[WEB263_SLOTS];\n      private final int[] web263LightValues = new int[WEB263_SLOTS];\n      private final int[] web263LightStamps = new int[WEB263_SLOTS];\n      private final long[] web263ShadeKeys = new long[WEB263_SLOTS];\n      private final float[] web263ShadeValues = new float[WEB263_SLOTS];\n      private final int[] web263ShadeStamps = new int[WEB263_SLOTS];\n      private int web263Stamp = 1;\n\n      private static int web263Slot(",
+      {
+        "copy": 32053,
+        "length": 38
+      },
+      "(pos.getX() & 31) << 10 | (pos.getY() & 31) << 5 | pos.getZ() & 31;\n      }\n\n      private final LightCoordsUtil."
+    ]
+  },
+  {
+    "start": 31346,
+    "delete": 6,
+    "insert": "slot"
+  },
+  {
+    "start": 31355,
+    "delete": 19,
+    "insert": "web263Slot"
+  },
+  {
+    "start": 31375,
+    "delete": 3,
+    "insert": "pos"
+  },
+  {
+    "start": 31394,
+    "delete": 6,
+    "insert": "this.web263LightStamps[slot]"
+  },
+  {
+    "start": 31401,
+    "delete": 1,
+    "insert": "="
+  },
+  {
+    "start": 31404,
+    "delete": 7,
+    "insert": "this"
+  },
+  {
+    "start": 31412,
+    "delete": 9,
+    "insert": "web263Stamp && this.web263LightKeys[slot] == key"
+  },
+  {
+    "start": 31444,
+    "delete": 6,
+    "insert": "this.web263LightValues[slot]"
+  },
+  {
+    "start": 31494,
+    "delete": 0,
+    "insert": "LightCoordsUtil."
+  },
+  {
+    "start": 31561,
+    "delete": 4,
+    "insert": ""
+  },
+  {
+    "start": 31570,
+    "delete": 17,
+    "insert": "web263LightKeys[slot]"
+  },
+  {
+    "start": 31589,
+    "delete": 0,
+    "insert": " key;\n            this.web263LightValues[slot] "
+  },
+  {
+    "start": 31591,
+    "delete": 22,
+    "insert": "value;\n            "
+  },
+  {
+    "start": 31618,
+    "delete": 56,
+    "insert": "web263LightStamps[slot] = "
+  },
+  {
+    "start": 31679,
+    "delete": 26,
+    "insert": "web263Stamp"
+  },
+  {
+    "start": 31892,
+    "delete": 0,
+    "insert": "if (++"
+  },
+  {
+    "start": 31897,
+    "delete": 10,
+    "insert": "web263Stamp == 0) {\n            java"
+  },
+  {
+    "start": 31908,
+    "delete": 5,
+    "insert": "util.Arrays.fill"
+  },
+  {
+    "start": 31914,
+    "delete": 0,
+    "insert": "this.web263LightStamps, 0"
+  },
+  {
+    "start": 31916,
+    "delete": 10,
+    "insert": "\n            java.util.Arrays.fill("
+  },
+  {
+    "start": 31931,
+    "delete": 22,
+    "insert": "web263ShadeStamps, 0"
+  },
+  {
+    "start": 31955,
+    "delete": 0,
+    "insert": "\n            this.web263Stamp = 1;\n         }"
+  },
+  {
+    "start": 32167,
+    "delete": 0,
+    "insert": "LightCoordsUtil."
+  },
+  {
+    "start": 32347,
+    "delete": 0,
+    "insert": [
+      "if (!this.enabled) {\n            return",
+      {
+        "copy": 32582,
+        "length": 48
+      },
+      "}\n\n         "
+    ]
+  },
+  {
+    "start": 32381,
+    "delete": 0,
+    "insert": "int slot = web263Slot(pos);\n         "
+  },
+  {
+    "start": 32390,
+    "delete": 7,
+    "insert": "web263ShadeStamps[slot] == this.web263Stamp && this.web263ShadeKeys[slot] == key"
+  },
+  {
+    "start": 32413,
+    "delete": 14,
+    "insert": "return"
+  },
+  {
+    "start": 32433,
+    "delete": 24,
+    "insert": "web263ShadeValues[slot]"
+  },
+  {
+    "start": 32458,
+    "delete": 84,
+    "insert": ""
+  },
+  {
+    "start": 32630,
+    "delete": 4,
+    "insert": ""
+  },
+  {
+    "start": 32639,
+    "delete": 8,
+    "insert": "web263ShadeKeys[slot]"
+  },
+  {
+    "start": 32648,
+    "delete": 16,
+    "insert": "="
+  },
+  {
+    "start": 32665,
+    "delete": 1,
+    "insert": "key;\n         "
+  },
+  {
+    "start": 32671,
+    "delete": 22,
+    "insert": "web263ShadeValues[slot]"
+  },
+  {
+    "start": 32695,
+    "delete": 0,
+    "insert": " brightness;\n         this.web263ShadeStamps[slot] "
+  },
+  {
+    "start": 32697,
+    "delete": 22,
+    "insert": ""
+  },
+  {
+    "start": 32724,
+    "delete": 34,
+    "insert": "web263Stamp"
+  },
+  {
+    "start": 32759,
+    "delete": 83,
+    "insert": "\n"
+  }
+]

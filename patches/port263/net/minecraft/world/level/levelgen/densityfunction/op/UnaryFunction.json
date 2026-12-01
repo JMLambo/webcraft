@@ -1,0 +1,467 @@
+[
+  {
+    "start": 3476,
+    "delete": 0,
+    "insert": "         float[] out = SamplerContext.web263RawValues(outputBuffer);"
+  },
+  {
+    "start": 3500,
+    "delete": 1,
+    "insert": ","
+  },
+  {
+    "start": 3502,
+    "delete": 1,
+    "insert": "n"
+  },
+  {
+    "start": 3504,
+    "delete": 1,
+    "insert": "="
+  },
+  {
+    "start": 3528,
+    "delete": 0,
+    "insert": " < n; i"
+  },
+  {
+    "start": 3546,
+    "delete": 17,
+    "insert": "out["
+  },
+  {
+    "start": 3564,
+    "delete": 1,
+    "insert": "] ="
+  },
+  {
+    "start": 3575,
+    "delete": 17,
+    "insert": "out["
+  },
+  {
+    "start": 3593,
+    "delete": 2,
+    "insert": "]"
+  },
+  {
+    "start": 4133,
+    "delete": 0,
+    "insert": "         float[] out = SamplerContext.web263RawValues(outputBuffer);"
+  },
+  {
+    "start": 4157,
+    "delete": 1,
+    "insert": ","
+  },
+  {
+    "start": 4159,
+    "delete": 1,
+    "insert": "n"
+  },
+  {
+    "start": 4161,
+    "delete": 1,
+    "insert": "="
+  },
+  {
+    "start": 4185,
+    "delete": 0,
+    "insert": " < n; i"
+  },
+  {
+    "start": 4203,
+    "delete": 17,
+    "insert": "float v = out["
+  },
+  {
+    "start": 4221,
+    "delete": 1,
+    "insert": "];\n            out[i]"
+  },
+  {
+    "start": 4223,
+    "delete": 30,
+    "insert": "= v * v * v"
+  },
+  {
+    "start": 4971,
+    "delete": 0,
+    "insert": "         float[] out = SamplerContext.web263RawValues(outputBuffer);\n         float f = this.negativeFactor;"
+  },
+  {
+    "start": 4995,
+    "delete": 1,
+    "insert": ","
+  },
+  {
+    "start": 4997,
+    "delete": 1,
+    "insert": "n"
+  },
+  {
+    "start": 4999,
+    "delete": 1,
+    "insert": "="
+  },
+  {
+    "start": 5023,
+    "delete": 0,
+    "insert": " < n; i"
+  },
+  {
+    "start": 5041,
+    "delete": 12,
+    "insert": "float v = out[i];\n            if (v <= 0"
+  },
+  {
+    "start": 5054,
+    "delete": 4,
+    "insert": "0F) {\n               out["
+  },
+  {
+    "start": 5059,
+    "delete": 1,
+    "insert": "]"
+  },
+  {
+    "start": 5061,
+    "delete": 26,
+    "insert": "="
+  },
+  {
+    "start": 5088,
+    "delete": 21,
+    "insert": "v * f"
+  },
+  {
+    "start": 5110,
+    "delete": 0,
+    "insert": "\n            }"
+  },
+  {
+    "start": 5663,
+    "delete": 0,
+    "insert": "         float[] out = SamplerContext.web263RawValues(outputBuffer);"
+  },
+  {
+    "start": 5687,
+    "delete": 1,
+    "insert": ","
+  },
+  {
+    "start": 5689,
+    "delete": 1,
+    "insert": "n"
+  },
+  {
+    "start": 5691,
+    "delete": 1,
+    "insert": "="
+  },
+  {
+    "start": 5715,
+    "delete": 0,
+    "insert": " < n; i"
+  },
+  {
+    "start": 5733,
+    "delete": 17,
+    "insert": "out["
+  },
+  {
+    "start": 5751,
+    "delete": 1,
+    "insert": "] ="
+  },
+  {
+    "start": 5769,
+    "delete": 17,
+    "insert": "out["
+  },
+  {
+    "start": 5787,
+    "delete": 2,
+    "insert": "]"
+  },
+  {
+    "start": 6336,
+    "delete": 0,
+    "insert": "         float[] out = SamplerContext.web263RawValues(outputBuffer);"
+  },
+  {
+    "start": 6360,
+    "delete": 1,
+    "insert": ","
+  },
+  {
+    "start": 6362,
+    "delete": 1,
+    "insert": "n"
+  },
+  {
+    "start": 6364,
+    "delete": 1,
+    "insert": "="
+  },
+  {
+    "start": 6388,
+    "delete": 0,
+    "insert": " < n; i"
+  },
+  {
+    "start": 6406,
+    "delete": 17,
+    "insert": "out["
+  },
+  {
+    "start": 6424,
+    "delete": 1,
+    "insert": "] ="
+  },
+  {
+    "start": 6427,
+    "delete": 17,
+    "insert": "out["
+  },
+  {
+    "start": 6445,
+    "delete": 2,
+    "insert": "]"
+  },
+  {
+    "start": 6981,
+    "delete": 0,
+    "insert": "         float[] out = SamplerContext.web263RawValues(outputBuffer);"
+  },
+  {
+    "start": 7005,
+    "delete": 1,
+    "insert": ","
+  },
+  {
+    "start": 7007,
+    "delete": 1,
+    "insert": "n"
+  },
+  {
+    "start": 7009,
+    "delete": 1,
+    "insert": "="
+  },
+  {
+    "start": 7033,
+    "delete": 0,
+    "insert": " < n; i"
+  },
+  {
+    "start": 7051,
+    "delete": 17,
+    "insert": "out["
+  },
+  {
+    "start": 7069,
+    "delete": 1,
+    "insert": "] ="
+  },
+  {
+    "start": 7078,
+    "delete": 17,
+    "insert": "out["
+  },
+  {
+    "start": 7096,
+    "delete": 2,
+    "insert": "]"
+  },
+  {
+    "start": 7632,
+    "delete": 0,
+    "insert": "         float[] out = SamplerContext.web263RawValues(outputBuffer);"
+  },
+  {
+    "start": 7656,
+    "delete": 1,
+    "insert": ","
+  },
+  {
+    "start": 7658,
+    "delete": 1,
+    "insert": "n"
+  },
+  {
+    "start": 7660,
+    "delete": 1,
+    "insert": "="
+  },
+  {
+    "start": 7684,
+    "delete": 0,
+    "insert": " < n; i"
+  },
+  {
+    "start": 7702,
+    "delete": 17,
+    "insert": "out["
+  },
+  {
+    "start": 7720,
+    "delete": 1,
+    "insert": "] ="
+  },
+  {
+    "start": 7734,
+    "delete": 17,
+    "insert": "out["
+  },
+  {
+    "start": 7752,
+    "delete": 2,
+    "insert": "]"
+  },
+  {
+    "start": 8295,
+    "delete": 0,
+    "insert": "         float[] out = SamplerContext.web263RawValues(outputBuffer);"
+  },
+  {
+    "start": 8319,
+    "delete": 1,
+    "insert": ","
+  },
+  {
+    "start": 8321,
+    "delete": 1,
+    "insert": "n"
+  },
+  {
+    "start": 8323,
+    "delete": 1,
+    "insert": "="
+  },
+  {
+    "start": 8347,
+    "delete": 0,
+    "insert": " < n; i"
+  },
+  {
+    "start": 8365,
+    "delete": 17,
+    "insert": "out["
+  },
+  {
+    "start": 8383,
+    "delete": 1,
+    "insert": "] ="
+  },
+  {
+    "start": 8394,
+    "delete": 17,
+    "insert": "out["
+  },
+  {
+    "start": 8412,
+    "delete": 2,
+    "insert": "]"
+  },
+  {
+    "start": 8954,
+    "delete": 0,
+    "insert": "         float[] out = SamplerContext.web263RawValues(outputBuffer);"
+  },
+  {
+    "start": 8978,
+    "delete": 1,
+    "insert": ","
+  },
+  {
+    "start": 8980,
+    "delete": 1,
+    "insert": "n"
+  },
+  {
+    "start": 8982,
+    "delete": 1,
+    "insert": "="
+  },
+  {
+    "start": 9006,
+    "delete": 0,
+    "insert": " < n; i"
+  },
+  {
+    "start": 9024,
+    "delete": 17,
+    "insert": "float v = out["
+  },
+  {
+    "start": 9042,
+    "delete": 1,
+    "insert": "];\n            out[i]"
+  },
+  {
+    "start": 9044,
+    "delete": 32,
+    "insert": "= v * v"
+  },
+  {
+    "start": 9812,
+    "delete": 0,
+    "insert": "         float[] out = SamplerContext.web263RawValues(outputBuffer);"
+  },
+  {
+    "start": 9836,
+    "delete": 1,
+    "insert": ","
+  },
+  {
+    "start": 9838,
+    "delete": 1,
+    "insert": "n"
+  },
+  {
+    "start": 9840,
+    "delete": 1,
+    "insert": "="
+  },
+  {
+    "start": 9864,
+    "delete": 0,
+    "insert": " < n; i"
+  },
+  {
+    "start": 9882,
+    "delete": 12,
+    "insert": "float c = out[i];\n            if (c < -1"
+  },
+  {
+    "start": 9895,
+    "delete": 3,
+    "insert": "0F) {\n               c = -1.0F;\n            } else if "
+  },
+  {
+    "start": 9899,
+    "delete": 0,
+    "insert": "c > 1.0F) {\n               c = 1.0F;\n            }\n            out["
+  },
+  {
+    "start": 9900,
+    "delete": 1,
+    "insert": "]"
+  },
+  {
+    "start": 9902,
+    "delete": 5,
+    "insert": "= c / 2.0F - "
+  },
+  {
+    "start": 9908,
+    "delete": 12,
+    "insert": "c * c * c) / 24"
+  },
+  {
+    "start": 9921,
+    "delete": 8,
+    "insert": "0F"
+  }
+]

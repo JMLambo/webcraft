@@ -156,9 +156,34 @@ public final class GlApi {
 	private GlApi() {
 	}
 
+	private static <T extends JSObject> void clearTable(final List<T> table) {
+		table.clear();
+		table.add(null);
+	}
+
 	public static void init(final WebGL2RenderingContext context) {
 		gl = context;
 		bindFilter = !"false".equals(System.getProperty("web263.glBindFilter"));
+		clearTable(buffers);
+		clearTable(textures);
+		clearTable(programs);
+		clearTable(shaders);
+		shaderTypes.clear();
+		clearTable(framebuffers);
+		clearTable(vertexArrays);
+		clearTable(samplers);
+		clearTable(queries);
+		clearTable(fences);
+		clearTable(twinPrograms);
+		uniformLocationList.clear();
+		syncs.clear();
+		nextSync = 1L;
+		for (int i = 0; i < bufferShadows.length; i++) {
+			if (bufferShadows[i] != null) {
+				org.lwjgl.system.MemoryUtil.memFree(bufferShadows[i]);
+				bufferShadows[i] = null;
+			}
+		}
 		resetStateCaches();
 		markEngineStd140(context);
 		JSObject extension = context.getExtension(JSString.valueOf("OES_draw_buffers_indexed"));
@@ -172,12 +197,6 @@ public final class GlApi {
 		sectionTableBinding = -1;
 		sectionTableBuffer = 0;
 		java.util.Arrays.fill(twinState, TWIN_NONE);
-		for (int i = 0; i < twinPrograms.size(); i++) {
-			twinPrograms.set(i, null);
-		}
-		for (int i = 1; i < fences.size(); i++) {
-			fences.set(i, null);
-		}
 		// WebGL has no base vertex: translucent terrain goes up with absolute indices (tune "terrainAbsTranslucent").
 		// Only here, so the WebGPU back end, which has one, keeps the original index data.
 		net.minecraft.client.renderer.chunk.SectionRenderDispatcher.web263AbsoluteTranslucent = true;
@@ -490,6 +509,17 @@ public final class GlApi {
 		unpackImageHeightShadow = -1;
 		java.util.Arrays.fill(bufferSizes, 0);
 		java.util.Arrays.fill(shadowValidEnd, 0);
+		java.util.Arrays.fill(bufferWriteGen, 0);
+		java.util.Arrays.fill(bufferDirtyHi, 0);
+		java.util.Arrays.fill(utbOnlyBuffer, false);
+		java.util.Arrays.fill(nonUtbBuffer, false);
+		java.util.Arrays.fill(texBufSource, 0);
+		java.util.Arrays.fill(texBufGen, 0);
+		java.util.Arrays.fill(texBufFmt, 0);
+		java.util.Arrays.fill(texBufSize, 0);
+		java.util.Arrays.fill(texBufW, 0);
+		java.util.Arrays.fill(texBufH, 0);
+		cachedMaxTextureSize = 0;
 		java.util.Arrays.fill(elementBuffers, false);
 		java.util.Arrays.fill(shaderTerrainVertexSource, null);
 		java.util.Arrays.fill(programVertexShader, 0);
@@ -837,14 +867,28 @@ public final class GlApi {
 		gl.clearDepth((float)depth);
 	}
 	public static void glClearBufferfv(int buffer, int drawbuffer, FloatBuffer value) {
-		float[] v = new float[value.remaining()];
-		for (int i = 0; i < v.length; i++) {
-			v[i] = value.get(value.position() + i);
+		int n = value.remaining();
+		int pos = value.position();
+		if (n == 4) {
+			jsClearBufferfv4(gl, buffer, drawbuffer, value.get(pos), value.get(pos + 1), value.get(pos + 2), value.get(pos + 3));
+		} else if (n == 1) {
+			jsClearBufferfv1(gl, buffer, drawbuffer, value.get(pos));
+		} else {
+			float[] v = new float[n];
+			for (int i = 0; i < v.length; i++) {
+				v[i] = value.get(pos + i);
+			}
+			gl.clearBufferfv(buffer, drawbuffer, v);
 		}
-		gl.clearBufferfv(buffer, drawbuffer, v);
 	}
 	public static void glClearBufferfv(int buffer, int drawbuffer, float[] value) {
-		gl.clearBufferfv(buffer, drawbuffer, value);
+		if (value.length == 4) {
+			jsClearBufferfv4(gl, buffer, drawbuffer, value[0], value[1], value[2], value[3]);
+		} else if (value.length == 1) {
+			jsClearBufferfv1(gl, buffer, drawbuffer, value[0]);
+		} else {
+			gl.clearBufferfv(buffer, drawbuffer, value);
+		}
 		if (DEBUG_GL_ERRORS) probe("glClearBufferfv(buffer=" + buffer + ", drawbuffer=" + drawbuffer + ", n=" + value.length + ")");
 	}
 	public static void glClearBufferiv(int buffer, int drawbuffer, int[] value) {
@@ -864,6 +908,12 @@ public final class GlApi {
 		jsClearBufferuiv4(gl, buffer, drawbuffer, value[0], value[1], value[2], value[3]);
 		if (DEBUG_GL_ERRORS) probe("glClearBufferuiv(buffer=" + buffer + ", drawbuffer=" + drawbuffer + ")");
 	}
+	@JSBody(params = {"gl", "buffer", "drawbuffer", "v0", "v1", "v2", "v3"}, script =
+		"var a = gl.__cbf4 || (gl.__cbf4 = new Float32Array(4)); a[0] = v0; a[1] = v1; a[2] = v2; a[3] = v3; gl.clearBufferfv(buffer, drawbuffer, a);")
+	private static native void jsClearBufferfv4(WebGL2RenderingContext gl, int buffer, int drawbuffer, float v0, float v1, float v2, float v3);
+	@JSBody(params = {"gl", "buffer", "drawbuffer", "v0"}, script =
+		"var a = gl.__cbf1 || (gl.__cbf1 = new Float32Array(1)); a[0] = v0; gl.clearBufferfv(buffer, drawbuffer, a);")
+	private static native void jsClearBufferfv1(WebGL2RenderingContext gl, int buffer, int drawbuffer, float v0);
 	@JSBody(params = {"gl", "buffer", "drawbuffer", "v0", "v1", "v2", "v3"}, script =
 		"var a = gl.__cbi4 || (gl.__cbi4 = new Int32Array(4)); a[0] = v0; a[1] = v1; a[2] = v2; a[3] = v3; gl.clearBufferiv(buffer, drawbuffer, a);")
 	private static native void jsClearBufferiv4(WebGL2RenderingContext gl, int buffer, int drawbuffer, int v0, int v1, int v2, int v3);
@@ -945,6 +995,15 @@ public final class GlApi {
 			if (buffer < bufferSizes.length) {
 				bufferSizes[buffer] = 0;
 			}
+			if (buffer < bufferDirtyHi.length) {
+				bufferDirtyHi[buffer] = 0;
+			}
+			if (buffer < utbOnlyBuffer.length) {
+				utbOnlyBuffer[buffer] = false;
+			}
+			if (buffer < nonUtbBuffer.length) {
+				nonUtbBuffer[buffer] = false;
+			}
 			for (int i = 0; i < targetCount; i++) {
 				if (targetBoundBuffer[i] == buffer) {
 					targetBoundBuffer[i] = 0;
@@ -975,6 +1034,9 @@ public final class GlApi {
 		}
 	}
 	public static void glBindBuffer(int target, int buffer) {
+		if (buffer > 0 && target != 36662 && target != 36663) {
+			markNonUtb(buffer);
+		}
 		int slot = targetSlot(target);
 		if (target == 34963) {
 			if (bindFilter && elementBufferOf(currentVertexArray) == buffer) {
@@ -1009,6 +1071,9 @@ public final class GlApi {
 		}
 	}
 	public static void glBindBufferRange(int target, int index, int buffer, long offset, long size) {
+		if (buffer > 0) {
+			markNonUtb(buffer);
+		}
 		int bindOffset = (int)offset;
 		int bindSize = (int)size;
 		if (target == 35345 && buffer != 0 && bindSize > 0 && (bindSize & 15) != 0) {
@@ -1036,6 +1101,9 @@ public final class GlApi {
 	}
 	public static void glBindBufferBase(int target, int index, int buffer) {
 		if (target != 35345) throw unsupported("glBindBufferBase target 0x" + Integer.toHexString(target));
+		if (buffer > 0) {
+			markNonUtb(buffer);
+		}
 		if (index >= 0 && index < UBO_SLOTS) {
 			uboBuf[index] = -1;
 		}
@@ -1100,6 +1168,83 @@ public final class GlApi {
 
 	private static int[] shadowValidEnd = new int[64];
 	private static int[] bufferSizes = new int[64];
+	private static int[] bufferWriteGen = new int[64];
+	private static int[] bufferDirtyHi = new int[64];
+	private static boolean[] utbOnlyBuffer = new boolean[64];
+	private static boolean[] nonUtbBuffer = new boolean[64];
+	private static int nextBufferWriteGen = 1;
+
+	private static void setBufferDirtyHi(final int buffer, final int end) {
+		if (buffer <= 0) {
+			return;
+		}
+		if (buffer >= bufferDirtyHi.length) {
+			bufferDirtyHi = java.util.Arrays.copyOf(bufferDirtyHi, Math.max(buffer + 1, bufferDirtyHi.length * 2));
+		}
+		bufferDirtyHi[buffer] = end;
+	}
+
+	private static boolean isUtbOnly(final int buffer) {
+		return buffer > 0 && buffer < utbOnlyBuffer.length && utbOnlyBuffer[buffer];
+	}
+
+	private static boolean isNonUtb(final int buffer) {
+		return buffer > 0 && buffer < nonUtbBuffer.length && nonUtbBuffer[buffer];
+	}
+
+	private static void markUtbOnly(final int buffer) {
+		if (buffer <= 0 || isNonUtb(buffer)) {
+			return;
+		}
+		if (buffer >= utbOnlyBuffer.length) {
+			utbOnlyBuffer = java.util.Arrays.copyOf(utbOnlyBuffer, Math.max(buffer + 1, utbOnlyBuffer.length * 2));
+		}
+		utbOnlyBuffer[buffer] = true;
+	}
+
+	private static void flushUtbShadowToGl(final int buffer) {
+		if (!isUtbOnly(buffer)) {
+			return;
+		}
+		utbOnlyBuffer[buffer] = false;
+		ByteBuffer shadow = buffer < bufferShadows.length ? bufferShadows[buffer] : null;
+		int valid = buffer < shadowValidEnd.length ? shadowValidEnd[buffer] : 0;
+		if (shadow != null && valid > 0 && buffer < buffers.size() && buffers.get(buffer) != null) {
+			int restore = boundBuffer(36663);
+			if (restore != buffer) {
+				gl.bindBuffer(36663, buffers.get(buffer));
+			}
+			ByteBuffer slice = shadow.duplicate();
+			slice.position(0).limit(valid);
+			bufferSubData(36663, 0, slice);
+			if (restore != buffer) {
+				gl.bindBuffer(36663, restore == 0 ? null : buffers.get(restore));
+			}
+		}
+	}
+
+	private static void markNonUtb(final int buffer) {
+		if (buffer <= 0) {
+			return;
+		}
+		if (isUtbOnly(buffer)) {
+			flushUtbShadowToGl(buffer);
+		}
+		if (buffer >= nonUtbBuffer.length) {
+			nonUtbBuffer = java.util.Arrays.copyOf(nonUtbBuffer, Math.max(buffer + 1, nonUtbBuffer.length * 2));
+		}
+		nonUtbBuffer[buffer] = true;
+	}
+
+	private static void bumpBufferWriteGen(final int buffer) {
+		if (buffer <= 0) {
+			return;
+		}
+		if (buffer >= bufferWriteGen.length) {
+			bufferWriteGen = java.util.Arrays.copyOf(bufferWriteGen, Math.max(buffer + 1, bufferWriteGen.length * 2));
+		}
+		bufferWriteGen[buffer] = ++nextBufferWriteGen;
+	}
 
 	private static void setBufferSize(final int buffer, final int size) {
 		if (buffer >= bufferSizes.length) {
@@ -1113,6 +1258,13 @@ public final class GlApi {
 		if (buffer >= 0 && buffer < shadowValidEnd.length) {
 			shadowValidEnd[buffer] = 0;
 		}
+		if (buffer >= 0 && buffer < bufferDirtyHi.length) {
+			bufferDirtyHi[buffer] = 0;
+		}
+		if (buffer >= 0 && buffer < utbOnlyBuffer.length) {
+			utbOnlyBuffer[buffer] = false;
+		}
+		bumpBufferWriteGen(buffer);
 	}
 
 	private static void markShadowValid(final int buffer, final long end) {
@@ -1122,6 +1274,8 @@ public final class GlApi {
 		shadowValidEnd[buffer] = (int)end;
 	}
 	public static void glCopyBufferSubData(int readTarget, int writeTarget, long readOffset, long writeOffset, long size) {
+		markNonUtb(boundBuffer(readTarget));
+		markNonUtb(boundBuffer(writeTarget));
 		invalidateShadow(boundBuffer(writeTarget));
 		if (isElementBuffer(boundBuffer(readTarget)) != isElementBuffer(boundBuffer(writeTarget))) {
 			int source = boundBuffer(readTarget);
@@ -1201,8 +1355,12 @@ public final class GlApi {
 
 	public static ByteBuffer glMapBufferRange(int target, long offset, long length, int access) {
 		MappedRange m = rangeFor(target);
-		ByteBuffer shadow = shadowFor(boundBuffer(target), (int)offset, (int)length);
+		int buffer = boundBuffer(target);
+		ByteBuffer shadow = shadowFor(buffer, (int)offset, (int)length);
 		if ((access & 0x1) != 0) {
+			if (isUtbOnly(buffer)) {
+				flushUtbShadowToGl(buffer);
+			}
 			Int8Array tmp = Int8Array.create((int)length);
 			gl.getBufferSubData(target, (int)offset, tmp);
 			copyFromJs(tmp, shadow.duplicate());
@@ -1238,11 +1396,24 @@ public final class GlApi {
 				}
 			}
 			int lo = flush.position(), hi = flush.limit();
-			bufferSubData(target, (int)m.offset + lo, flush);
-			if (m.fakeAddr == 0L) {
-				int buffer = boundBuffer(target);
-				int valid = buffer < shadowValidEnd.length ? shadowValidEnd[buffer] : 0;
-				markShadowValid(buffer, m.offset != 0L ? 0L : lo <= valid ? Math.max(valid, hi) : valid);
+			int buffer = boundBuffer(target);
+			int valid = buffer > 0 && buffer < shadowValidEnd.length ? shadowValidEnd[buffer] : 0;
+			boolean contiguousFromZero = m.fakeAddr == 0L && m.offset == 0L && lo <= valid;
+			if (contiguousFromZero && isUtbOnly(buffer)) {
+				// WebGL2 emulates UTB via 2D R8I texture straight from bufferShadows[buffer].
+				setBufferDirtyHi(buffer, hi);
+				bumpBufferWriteGen(buffer);
+				markShadowValid(buffer, Math.max(valid, hi));
+			} else {
+				if (isUtbOnly(buffer)) {
+					flushUtbShadowToGl(buffer);
+				}
+				bufferSubData(target, (int)m.offset + lo, flush);
+				bumpBufferWriteGen(buffer);
+				if (m.fakeAddr == 0L) {
+					setBufferDirtyHi(buffer, m.offset == 0L ? hi : 0);
+					markShadowValid(buffer, m.offset != 0L ? 0L : lo <= valid ? Math.max(valid, hi) : valid);
+				}
 			}
 		}
 		if (m.fakeAddr != 0L) {
@@ -1260,6 +1431,7 @@ public final class GlApi {
 			ByteBuffer flush = m.shadow.duplicate();
 			flush.position((int)offset).limit((int)(offset + length));
 			bufferSubData(target, (int)(m.offset + offset), flush);
+			bumpBufferWriteGen(boundBuffer(target));
 		}
 	}
 
@@ -1300,6 +1472,7 @@ public final class GlApi {
 	public static int glGenTextures() {
 		int texture = register(textures, gl.createTexture());
 		forgetMipRange(texture);
+		forgetTexBuf(texture);
 		return texture;
 	}
 	public static void glDeleteTextures(int texture) {
@@ -1307,6 +1480,7 @@ public final class GlApi {
 			gl.deleteTexture(textures.get(texture));
 			textures.set(texture, null);
 			forgetMipRange(texture);
+			forgetTexBuf(texture);
 			for (int i = 0; i < boundTexture2D.length; i++) {
 				if (boundTexture2D[i] == texture) {
 					boundTexture2D[i] = 0;
@@ -1433,14 +1607,70 @@ public final class GlApi {
 	private static native void jsTexStorage2D(WebGL2RenderingContext gl, int target, int levels, int internalFormat, int width, int height);
 
 	public static void glTexStorage2D(int target, int levels, int internalFormat, int width, int height) {
+		if (target == 3553 && activeUnit >= 0 && activeUnit < TEXTURE_UNITS) {
+			forgetTexBuf(boundTexture2D[activeUnit]);
+		}
 		jsTexStorage2D(gl, target, levels, internalFormat, width, height);
 		if (DEBUG_GL_ERRORS) probe("glTexStorage2D(" + width + "x" + height + ", levels=" + levels + ", internal=" + internalFormat + ")");
+	}
+
+	@JSBody(params = {"gl", "target", "level", "internalformat", "width", "height", "border", "format", "type", "srcAddress"}, script =
+		"var m = globalThis.__teavmMemory.buffer;"
+		+ " if (gl.__web263U8Buffer !== m) { gl.__web263U8Buffer = m; gl.__web263U8 = new Uint8Array(m); gl.__web263I8 = null; gl.__web263U16 = null; gl.__web263I16 = null; gl.__web263U32 = null; gl.__web263I32 = null; gl.__web263F32 = null; }"
+		+ " var v, off = srcAddress >>> 0;"
+		+ " if (type === 5121) { v = gl.__web263U8; }"
+		+ " else if (type === 5120) { v = gl.__web263I8 || (gl.__web263I8 = new Int8Array(m)); }"
+		+ " else if (type === 5122) { v = gl.__web263I16 || (gl.__web263I16 = new Int16Array(m)); off >>>= 1; }"
+		+ " else if (type === 5123 || type === 5131 || type === 33635 || type === 32819 || type === 32820) { v = gl.__web263U16 || (gl.__web263U16 = new Uint16Array(m)); off >>>= 1; }"
+		+ " else if (type === 5124) { v = gl.__web263I32 || (gl.__web263I32 = new Int32Array(m)); off >>>= 2; }"
+		+ " else if (type === 5125 || type === 33640 || type === 34042 || type === 35899 || type === 35902) { v = gl.__web263U32 || (gl.__web263U32 = new Uint32Array(m)); off >>>= 2; }"
+		+ " else if (type === 5126) { v = gl.__web263F32 || (gl.__web263F32 = new Float32Array(m)); off >>>= 2; }"
+		+ " else { return false; }"
+		+ " gl.texImage2D(target, level, internalformat, width, height, border, format, type, v, off);"
+		+ " return true;")
+	private static native boolean jsTexImage2DLinear(WebGL2RenderingContext gl, int target, int level, int internalformat, int width, int height, int border, int format, int type, int srcAddress);
+
+	@JSBody(params = {"gl", "target", "level", "xoffset", "yoffset", "width", "height", "format", "type", "srcAddress"}, script =
+		"var m = globalThis.__teavmMemory.buffer;"
+		+ " if (gl.__web263U8Buffer !== m) { gl.__web263U8Buffer = m; gl.__web263U8 = new Uint8Array(m); gl.__web263I8 = null; gl.__web263U16 = null; gl.__web263I16 = null; gl.__web263U32 = null; gl.__web263I32 = null; gl.__web263F32 = null; }"
+		+ " var v, off = srcAddress >>> 0;"
+		+ " if (type === 5121) { v = gl.__web263U8; }"
+		+ " else if (type === 5120) { v = gl.__web263I8 || (gl.__web263I8 = new Int8Array(m)); }"
+		+ " else if (type === 5122) { v = gl.__web263I16 || (gl.__web263I16 = new Int16Array(m)); off >>>= 1; }"
+		+ " else if (type === 5123 || type === 5131 || type === 33635 || type === 32819 || type === 32820) { v = gl.__web263U16 || (gl.__web263U16 = new Uint16Array(m)); off >>>= 1; }"
+		+ " else if (type === 5124) { v = gl.__web263I32 || (gl.__web263I32 = new Int32Array(m)); off >>>= 2; }"
+		+ " else if (type === 5125 || type === 33640 || type === 34042 || type === 35899 || type === 35902) { v = gl.__web263U32 || (gl.__web263U32 = new Uint32Array(m)); off >>>= 2; }"
+		+ " else if (type === 5126) { v = gl.__web263F32 || (gl.__web263F32 = new Float32Array(m)); off >>>= 2; }"
+		+ " else { return false; }"
+		+ " gl.texSubImage2D(target, level, xoffset, yoffset, width, height, format, type, v, off);"
+		+ " return true;")
+	private static native boolean jsTexSubImage2DLinear(WebGL2RenderingContext gl, int target, int level, int xoffset, int yoffset, int width, int height, int format, int type, int srcAddress);
+
+	private static boolean isAlignedForGlType(final long address, final int type) {
+		return switch (type) {
+			case 5121, 5120 -> true;
+			case 5122, 5123, 5131, 33635, 32819, 32820 -> (address & 1L) == 0L;
+			case 5124, 5125, 5126, 33640, 34042, 35899, 35902 -> (address & 3L) == 0L;
+			default -> false;
+		};
 	}
 
 	public static void glTexImage2D(int target, int level, int internalformat, int width, int height, int border, int format, int type, ByteBuffer pixels) {
 		if (target == 32868) {
 			proxyProbeWidth = width;
 			return;
+		}
+		if (target == 3553 && activeUnit >= 0 && activeUnit < TEXTURE_UNITS) {
+			forgetTexBuf(boundTexture2D[activeUnit]);
+		}
+		if (pixels != null) {
+			long addr = org.lwjgl.system.MemoryUtil.memLinearAddress(pixels);
+			if (addr >= 0L && isAlignedForGlType(addr, type)
+				&& jsTexImage2DLinear(gl, target, level, internalformat, width, height, border, format, type, (int) addr)) {
+				churnViewUploads++;
+				if (DEBUG_GL_ERRORS) probe("glTexImage2D(" + width + "x" + height + ", internal=" + internalformat + ", format=" + format + ", type=" + type + ")");
+				return;
+			}
 		}
 		gl.texImage2D(target, level, internalformat, width, height, border, format, type, pixels == null ? null : copyToJsPixels(pixels, type));
 		if (DEBUG_GL_ERRORS) probe("glTexImage2D(" + width + "x" + height + ", internal=" + internalformat + ", format=" + format + ", type=" + type + ")");
@@ -1452,6 +1682,15 @@ public final class GlApi {
 		gl.texImage3D(target, level, internalformat, width, height, depth, border, format, type, pixels == null ? null : copyToJsPixels(pixels, type));
 	}
 	public static void glTexSubImage2D(int target, int level, int xoffset, int yoffset, int width, int height, int format, int type, ByteBuffer pixels) {
+		if (pixels != null) {
+			long addr = org.lwjgl.system.MemoryUtil.memLinearAddress(pixels);
+			if (addr >= 0L && isAlignedForGlType(addr, type)
+				&& jsTexSubImage2DLinear(gl, target, level, xoffset, yoffset, width, height, format, type, (int) addr)) {
+				churnViewUploads++;
+				if (DEBUG_GL_ERRORS) probe("glTexSubImage2D(ByteBuffer)");
+				return;
+			}
+		}
 		gl.texSubImage2D(target, level, xoffset, yoffset, width, height, format, type, copyToJsPixels(pixels, type));
 		if (DEBUG_GL_ERRORS) probe("glTexSubImage2D(ByteBuffer)");
 	}
@@ -1465,6 +1704,38 @@ public final class GlApi {
 	public static void glTexSubImage2D(int target, int level, int xoffset, int yoffset, int width, int height, int format, int type, IntBuffer pixels) {
 		throw unsupported("glTexSubImage2D(IntBuffer)");
 	}
+
+	private static int cachedMaxTextureSize;
+	private static int[] texBufSource = new int[64];
+	private static int[] texBufGen = new int[64];
+	private static int[] texBufFmt = new int[64];
+	private static int[] texBufSize = new int[64];
+	private static int[] texBufW = new int[64];
+	private static int[] texBufH = new int[64];
+
+	private static void forgetTexBuf(final int texture) {
+		if (texture > 0 && texture < texBufSource.length) {
+			texBufSource[texture] = 0;
+			texBufW[texture] = 0;
+			texBufH[texture] = 0;
+		}
+	}
+
+	private static void ensureTexBufCap(final int texture) {
+		if (texture >= texBufSource.length) {
+			int cap = Math.max(texture + 1, texBufSource.length * 2);
+			texBufSource = java.util.Arrays.copyOf(texBufSource, cap);
+			texBufGen = java.util.Arrays.copyOf(texBufGen, cap);
+			texBufFmt = java.util.Arrays.copyOf(texBufFmt, cap);
+			texBufSize = java.util.Arrays.copyOf(texBufSize, cap);
+			texBufW = java.util.Arrays.copyOf(texBufW, cap);
+			texBufH = java.util.Arrays.copyOf(texBufH, cap);
+		}
+	}
+
+	@JSBody(params = {"dst", "src"}, script = "dst.set(src, 0);")
+	private static native void jsCopyI8(Int8Array dst, Int8Array src);
+
 	public static void glTexBuffer(int target, int internalformat, int buffer) {
 		if (target != 35882 || internalformat != 33329) {
 			throw unsupported("texture buffer format 0x" + Integer.toHexString(internalformat));
@@ -1473,30 +1744,108 @@ public final class GlApi {
 		if (size <= 0) {
 			throw new IllegalStateException("Texture buffer has no storage");
 		}
-		int maxWidth = glGetInteger(3379);
+		int tex = (activeUnit >= 0 && activeUnit < TEXTURE_UNITS) ? boundTexture2D[activeUnit] : 0;
+		int gen = (buffer > 0 && buffer < bufferWriteGen.length) ? bufferWriteGen[buffer] : 0;
+		if (tex > 0 && tex < texBufSource.length
+			&& texBufSource[tex] == buffer
+			&& texBufGen[tex] == gen
+			&& texBufFmt[tex] == internalformat
+			&& texBufSize[tex] == size) {
+			churnBindSkipped++;
+			return;
+		}
+
+		int maxWidth = cachedMaxTextureSize;
+		if (maxWidth <= 0) {
+			maxWidth = glGetInteger(3379);
+			cachedMaxTextureSize = maxWidth;
+		}
 		int width = Math.min(size, maxWidth);
 		int height = (size + width - 1) / width;
 		if (height > maxWidth) {
 			throw unsupported("texture buffer larger than WebGL2 2D texture capacity");
 		}
 
-		Int8Array source = Int8Array.create(size);
-		int restore = boundBuffer(36662);
-		gl.bindBuffer(36662, buffers.get(buffer));
-		gl.getBufferSubData(36662, 0, source);
-		gl.bindBuffer(36662, restore == 0 ? null : buffers.get(restore));
-		Int8Array pixels = source;
-		if (width * height != size) {
-			pixels = Int8Array.create(width * height);
-			for (int i = 0; i < size; i++) {
-				pixels.set(i, source.get(i));
+		int restorePbo = boundBuffer(35052);
+		if (restorePbo != 0) {
+			gl.bindBuffer(35052, null);
+		}
+		glPixelStorei(3314, 0);
+		glPixelStorei(3315, 0);
+		glPixelStorei(3316, 0);
+		glPixelStorei(3317, 1);
+
+		boolean sameDims = tex > 0 && tex < texBufW.length
+			&& texBufW[tex] == width
+			&& texBufH[tex] == height
+			&& texBufFmt[tex] == internalformat;
+		if (!sameDims) {
+			gl.texParameteri(3553, 10241, 9728);
+			gl.texParameteri(3553, 10240, 9728);
+			gl.texParameteri(3553, 10242, 33071);
+			gl.texParameteri(3553, 10243, 33071);
+		}
+
+		boolean uploaded = false;
+		if (buffer > 0) {
+			markUtbOnly(buffer);
+		}
+		ByteBuffer shadow = buffer < bufferShadows.length ? bufferShadows[buffer] : null;
+		int validEnd = buffer < shadowValidEnd.length ? shadowValidEnd[buffer] : 0;
+		int dirtyHi = (buffer > 0 && buffer < bufferDirtyHi.length) ? bufferDirtyHi[buffer] : 0;
+		int uploadBytes = (dirtyHi > 0 && dirtyHi <= size) ? dirtyHi : size;
+		if (shadow != null && validEnd >= uploadBytes) {
+			long addr = org.lwjgl.system.MemoryUtil.memLinearAddress(shadow);
+			if (addr >= 0L) {
+				int fullRows = uploadBytes / width;
+				int rem = uploadBytes - fullRows * width;
+				if (!sameDims && (uploadBytes < size || rem != 0)) {
+					gl.texImage2D(3553, 0, 33329, width, height, 0, 36244, 5120, (org.teavm.jso.typedarrays.ArrayBufferView) null);
+				}
+				if (uploadBytes == size && rem == 0) {
+					uploaded = sameDims
+						? jsTexSubImage2DLinear(gl, 3553, 0, 0, 0, width, height, 36244, 5120, (int) addr)
+						: jsTexImage2DLinear(gl, 3553, 0, 33329, width, height, 0, 36244, 5120, (int) addr);
+				} else {
+					boolean ok = fullRows == 0 || jsTexSubImage2DLinear(gl, 3553, 0, 0, 0, width, fullRows, 36244, 5120, (int) addr);
+					if (ok && rem != 0) {
+						ok = jsTexSubImage2DLinear(gl, 3553, 0, 0, fullRows, rem, 1, 36244, 5120, (int) (addr + (long) fullRows * width));
+					}
+					uploaded = ok;
+				}
+				if (uploaded) {
+					churnViewUploads++;
+				}
 			}
 		}
-		gl.texParameteri(3553, 10241, 9728);
-		gl.texParameteri(3553, 10240, 9728);
-		gl.texParameteri(3553, 10242, 33071);
-		gl.texParameteri(3553, 10243, 33071);
-		gl.texImage2D(3553, 0, 33329, width, height, 0, 36244, 5120, pixels);
+
+		if (!uploaded) {
+			Int8Array source = Int8Array.create(size);
+			int restore = boundBuffer(36662);
+			gl.bindBuffer(36662, buffers.get(buffer));
+			gl.getBufferSubData(36662, 0, source);
+			gl.bindBuffer(36662, restore == 0 ? null : buffers.get(restore));
+			Int8Array pixels = source;
+			if (width * height != size) {
+				pixels = Int8Array.create(width * height);
+				jsCopyI8(pixels, source);
+			}
+			gl.texImage2D(3553, 0, 33329, width, height, 0, 36244, 5120, pixels);
+		}
+
+		if (restorePbo != 0) {
+			gl.bindBuffer(35052, buffers.get(restorePbo));
+		}
+
+		if (tex > 0) {
+			ensureTexBufCap(tex);
+			texBufSource[tex] = buffer;
+			texBufGen[tex] = gen;
+			texBufFmt[tex] = internalformat;
+			texBufSize[tex] = size;
+			texBufW[tex] = width;
+			texBufH[tex] = height;
+		}
 	}
 	public static void glReadPixels(int x, int y, int width, int height, int format, int type, ByteBuffer pixels) {
 		if (type != 5121) {
@@ -1627,7 +1976,11 @@ public final class GlApi {
 			churnBindSkipped++;
 			return true;
 		}
-		drawBuffersByFramebuffer[fb] = bufs.clone();
+		if (shadow != null && shadow.length == bufs.length) {
+			System.arraycopy(bufs, 0, shadow, 0, bufs.length);
+		} else {
+			drawBuffersByFramebuffer[fb] = bufs.clone();
+		}
 		return false;
 	}
 	public static int glCheckFramebufferStatus(int target) { return gl.checkFramebufferStatus(target); }
@@ -1639,13 +1992,14 @@ public final class GlApi {
 		gl.blitFramebuffer(srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1, mask, filter);
 		if (DEBUG_GL_ERRORS) probe("glBlitFramebuffer(" + srcX0 + "," + srcY0 + "," + srcX1 + "," + srcY1 + " -> " + dstX0 + "," + dstY0 + "," + dstX1 + "," + dstY1 + ")");
 	}
-	private static final int[] oneInvalidateAttachment = new int[1];
+	@JSBody(params = {"gl", "target", "attachment"}, script =
+		"var a = gl.__inv1 || (gl.__inv1 = [0]); a[0] = attachment; gl.invalidateFramebuffer(target, a);")
+	private static native void jsInvalidateFramebuffer1(WebGL2RenderingContext gl, int target, int attachment);
 	public static void glInvalidateFramebuffer(int target, int attachment) {
 		if (!bindFilter) {
 			return;
 		}
-		oneInvalidateAttachment[0] = attachment;
-		gl.invalidateFramebuffer(target, oneInvalidateAttachment);
+		jsInvalidateFramebuffer1(gl, target, attachment);
 	}
 	public static void glInvalidateDrawDepth() {
 		if (bindFilter && drawFramebuffer != 0) {
@@ -1655,10 +2009,33 @@ public final class GlApi {
 	public static boolean canInvalidatePresentedColor() {
 		return bindFilter && !captureMode;
 	}
+	@JSBody(params = {"gl", "b0"}, script =
+		"var a = gl.__db1 || (gl.__db1 = [0]); a[0] = b0; gl.drawBuffers(a);")
+	private static native void jsDrawBuffers1(WebGL2RenderingContext gl, int b0);
+	@JSBody(params = {"gl", "n", "b0", "b1", "b2", "b3", "b4", "b5", "b6", "b7"}, script =
+		"var m = gl.__db || (gl.__db = {}); var a = m[n] || (m[n] = new Array(n));"
+		+ " if (n > 0) a[0] = b0; if (n > 1) a[1] = b1; if (n > 2) a[2] = b2; if (n > 3) a[3] = b3;"
+		+ " if (n > 4) a[4] = b4; if (n > 5) a[5] = b5; if (n > 6) a[6] = b6; if (n > 7) a[7] = b7;"
+		+ " gl.drawBuffers(a);")
+	private static native void jsDrawBuffersN(WebGL2RenderingContext gl, int n, int b0, int b1, int b2, int b3, int b4, int b5, int b6, int b7);
+	private static void submitDrawBuffers(final int[] bufs) {
+		int n = bufs.length;
+		if (n == 1) {
+			jsDrawBuffers1(gl, bufs[0]);
+		} else if (n <= 8) {
+			jsDrawBuffersN(
+				gl, n,
+				n > 0 ? bufs[0] : 0, n > 1 ? bufs[1] : 0, n > 2 ? bufs[2] : 0, n > 3 ? bufs[3] : 0,
+				n > 4 ? bufs[4] : 0, n > 5 ? bufs[5] : 0, n > 6 ? bufs[6] : 0, n > 7 ? bufs[7] : 0
+			);
+		} else {
+			gl.drawBuffers(bufs);
+		}
+	}
 	private static final int[] oneDrawBuffer = new int[1];
-	public static void glDrawBuffer(int buf) { if (legacyChurn) { churnSink = new int[]{buf}; } oneDrawBuffer[0] = buf; if (!sameDrawBuffers(oneDrawBuffer)) { gl.drawBuffers(oneDrawBuffer); } }
-	public static void glDrawBuffers(int[] bufs) { if (!sameDrawBuffers(bufs)) { gl.drawBuffers(bufs); } }
-	public static void glDrawBuffers(int buf) { if (legacyChurn) { churnSink = new int[]{buf}; } oneDrawBuffer[0] = buf; if (!sameDrawBuffers(oneDrawBuffer)) { gl.drawBuffers(oneDrawBuffer); } }
+	public static void glDrawBuffer(int buf) { if (legacyChurn) { churnSink = new int[]{buf}; } oneDrawBuffer[0] = buf; if (!sameDrawBuffers(oneDrawBuffer)) { jsDrawBuffers1(gl, buf); } }
+	public static void glDrawBuffers(int[] bufs) { if (!sameDrawBuffers(bufs)) { submitDrawBuffers(bufs); } }
+	public static void glDrawBuffers(int buf) { if (legacyChurn) { churnSink = new int[]{buf}; } oneDrawBuffer[0] = buf; if (!sameDrawBuffers(oneDrawBuffer)) { jsDrawBuffers1(gl, buf); } }
 
 	public static int glCreateShader(int type) {
 		int shader = register(shaders, gl.createShader(type));
@@ -1868,21 +2245,73 @@ public final class GlApi {
 	private static float[] matrixValues(float[] value, int elements) {
 		return value.length % elements == 0 ? value : java.util.Arrays.copyOf(value, value.length / elements * elements);
 	}
+	@JSBody(params = {"gl", "loc", "m0", "m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8"}, script =
+		"var a = gl.__m3 || (gl.__m3 = new Float32Array(9));"
+		+ " a[0]=m0; a[1]=m1; a[2]=m2; a[3]=m3; a[4]=m4; a[5]=m5; a[6]=m6; a[7]=m7; a[8]=m8;"
+		+ " gl.uniformMatrix3fv(loc, false, a);")
+	private static native void jsUniformMatrix3fv(WebGL2RenderingContext gl, WebGLUniformLocation loc,
+		float m0, float m1, float m2, float m3, float m4, float m5, float m6, float m7, float m8);
+	@JSBody(params = {"gl", "loc", "m0", "m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8", "m9", "m10", "m11", "m12", "m13", "m14", "m15"}, script =
+		"var a = gl.__m4 || (gl.__m4 = new Float32Array(16));"
+		+ " a[0]=m0; a[1]=m1; a[2]=m2; a[3]=m3; a[4]=m4; a[5]=m5; a[6]=m6; a[7]=m7;"
+		+ " a[8]=m8; a[9]=m9; a[10]=m10; a[11]=m11; a[12]=m12; a[13]=m13; a[14]=m14; a[15]=m15;"
+		+ " gl.uniformMatrix4fv(loc, false, a);")
+	private static native void jsUniformMatrix4fv(WebGL2RenderingContext gl, WebGLUniformLocation loc,
+		float m0, float m1, float m2, float m3, float m4, float m5, float m6, float m7,
+		float m8, float m9, float m10, float m11, float m12, float m13, float m14, float m15);
 	public static void glUniformMatrix3fv(int location, boolean transpose, FloatBuffer value) {
 		checkMatrixTranspose(transpose);
-		if (location >= 0 && value.remaining() >= 9) gl.uniformMatrix3fv(uniformLocation(location), false, matrixValues(value, 9));
+		int rem = value.remaining();
+		if (location < 0 || rem < 9) return;
+		if (rem < 18) {
+			int p = value.position();
+			jsUniformMatrix3fv(gl, uniformLocation(location),
+				value.get(p), value.get(p + 1), value.get(p + 2),
+				value.get(p + 3), value.get(p + 4), value.get(p + 5),
+				value.get(p + 6), value.get(p + 7), value.get(p + 8));
+		} else {
+			gl.uniformMatrix3fv(uniformLocation(location), false, matrixValues(value, 9));
+		}
 	}
 	public static void glUniformMatrix3fv(int location, boolean transpose, float[] value) {
 		checkMatrixTranspose(transpose);
-		if (location >= 0 && value.length >= 9) gl.uniformMatrix3fv(uniformLocation(location), false, matrixValues(value, 9));
+		if (location < 0 || value.length < 9) return;
+		if (value.length < 18) {
+			jsUniformMatrix3fv(gl, uniformLocation(location),
+				value[0], value[1], value[2],
+				value[3], value[4], value[5],
+				value[6], value[7], value[8]);
+		} else {
+			gl.uniformMatrix3fv(uniformLocation(location), false, matrixValues(value, 9));
+		}
 	}
 	public static void glUniformMatrix4fv(int location, boolean transpose, FloatBuffer value) {
 		checkMatrixTranspose(transpose);
-		if (location >= 0 && value.remaining() >= 16) gl.uniformMatrix4fv(uniformLocation(location), false, matrixValues(value, 16));
+		int rem = value.remaining();
+		if (location < 0 || rem < 16) return;
+		if (rem < 32) {
+			int p = value.position();
+			jsUniformMatrix4fv(gl, uniformLocation(location),
+				value.get(p), value.get(p + 1), value.get(p + 2), value.get(p + 3),
+				value.get(p + 4), value.get(p + 5), value.get(p + 6), value.get(p + 7),
+				value.get(p + 8), value.get(p + 9), value.get(p + 10), value.get(p + 11),
+				value.get(p + 12), value.get(p + 13), value.get(p + 14), value.get(p + 15));
+		} else {
+			gl.uniformMatrix4fv(uniformLocation(location), false, matrixValues(value, 16));
+		}
 	}
 	public static void glUniformMatrix4fv(int location, boolean transpose, float[] value) {
 		checkMatrixTranspose(transpose);
-		if (location >= 0 && value.length >= 16) gl.uniformMatrix4fv(uniformLocation(location), false, matrixValues(value, 16));
+		if (location < 0 || value.length < 16) return;
+		if (value.length < 32) {
+			jsUniformMatrix4fv(gl, uniformLocation(location),
+				value[0], value[1], value[2], value[3],
+				value[4], value[5], value[6], value[7],
+				value[8], value[9], value[10], value[11],
+				value[12], value[13], value[14], value[15]);
+		} else {
+			gl.uniformMatrix4fv(uniformLocation(location), false, matrixValues(value, 16));
+		}
 	}
 	public static void glUniform1i(int location, int v0) {
 		if (location >= 0) {
@@ -2086,7 +2515,6 @@ public final class GlApi {
 		a.pointer = pointer;
 		a.integer = integer;
 		a.buffer = boundArray;
-		a.divisor = 0;
 		a.appliedBase = 0;
 		a.set = true;
 		appliedBaseVertex[currentVertexArray] = 0;

@@ -71,50 +71,19 @@ public final class ModrinthClient {
 	private static boolean installedMapLoaded;
 
 	private static int searchGeneration;
+	private static int installRevision;
 
 	private ModrinthClient() {
 	}
 
-	public static final class RelayInfo {
-		public final boolean ready;
-		public final int relayCount;
-		public final String relayLabel;
-		public final String transport;
-		public final String routeMode;
+	/** Monotonic revision bumped whenever an install or uninstall mutates tracked Modrinth state. */
+	public static int installRevision() {
+		return installRevision;
+	}
 
-		RelayInfo(final boolean ready, final int relayCount, final String relayLabel, final String transport, final String routeMode) {
-			this.ready = ready;
-			this.relayCount = relayCount;
-			this.relayLabel = relayLabel;
-			this.transport = transport;
-			this.routeMode = routeMode;
-		}
-
-		public boolean isDirect() {
-			return "direct".equals(this.transport) || "direct".equals(this.routeMode);
-		}
-
-		public boolean needsRelaySetup() {
-			return "relay".equals(this.routeMode) && this.relayCount <= 0;
-		}
-
-		public String badgeText() {
-			if ("direct".equals(this.routeMode) || "direct".equals(this.transport) || this.relayCount <= 0) {
-				return "Direct";
-			}
-			String name = this.relayLabel.isEmpty() ? "Relay" : this.relayLabel;
-			if ("webrtc".equals(this.transport)) {
-				return name + " (Method 1)";
-			}
-			if ("websocket".equals(this.transport)) {
-				return name + " (Method 2)";
-			}
-			return name;
-		}
-
-		public String routeButtonLabel() {
-			return "Direct";
-		}
+	/** Notify UI caches that installed mods or packs changed outside ModrinthClient. */
+	public static void bumpInstallRevision() {
+		installRevision++;
 	}
 
 	public static final class ProjectHit {
@@ -420,30 +389,6 @@ public final class ModrinthClient {
 		return jsAvailable();
 	}
 
-	public static RelayInfo relayInfo() {
-		if (!jsAvailable()) {
-			return new RelayInfo(false, 0, "", "", "auto");
-		}
-		try {
-			String raw = jsRelayStatusJson();
-			JsonObject obj = JsonParser.parseString(raw).getAsJsonObject();
-			String route = strOf(obj, "routeMode");
-			return new RelayInfo(
-				boolOf(obj, "ready"),
-				intOf(obj, "relayCount"),
-				strOf(obj, "relayLabel"),
-				strOf(obj, "transport"),
-				route.isEmpty() ? "auto" : route);
-		} catch (Throwable e) {
-			return new RelayInfo(false, 0, "", "", "auto");
-		}
-	}
-
-	public static String cycleRouteMode() {
-		THUMB_FAILED.clear();
-		return jsAvailable() ? jsCycleRouteMode() : "auto";
-	}
-
 	public static void clearFailedThumbnails() {
 		THUMB_FAILED.clear();
 	}
@@ -487,6 +432,46 @@ public final class ModrinthClient {
 
 	private static String normalizeToken(final String s) {
 		return s == null ? "" : s.toLowerCase(Locale.ROOT).replace("-", "").replace("_", "");
+	}
+
+	private static String stripExtension(final String filename) {
+		if (filename == null || filename.isEmpty()) {
+			return "";
+		}
+		String low = filename.toLowerCase(Locale.ROOT);
+		if (low.endsWith(".mcmod.zip")) {
+			return low.substring(0, low.length() - ".mcmod.zip".length());
+		}
+		int dot = low.lastIndexOf('.');
+		return dot > 0 ? low.substring(0, dot) : low;
+	}
+
+	private static boolean fileStemMatchesSlug(final String filename, final String slugFlat) {
+		if (filename == null || filename.isEmpty() || slugFlat.isEmpty()) {
+			return false;
+		}
+		String stem = stripExtension(filename);
+		String stemFlat = normalizeToken(stem);
+		if (stemFlat.equals(slugFlat)) {
+			return true;
+		}
+		// Match "<slug>-<version>" / "<slug>_<version>" / "<slug>+<version>" without false positives like "api" in "fabric-api"
+		int n = stem.length();
+		StringBuilder prefix = new StringBuilder(n);
+		for (int i = 0; i < n; i++) {
+			char c = stem.charAt(i);
+			if (c == '-' || c == '_') {
+				if (prefix.length() == slugFlat.length() && prefix.toString().equals(slugFlat)) {
+					return true;
+				}
+				continue;
+			}
+			if (c == '+' || c == ' ') {
+				break;
+			}
+			prefix.append(c);
+		}
+		return prefix.length() == slugFlat.length() && prefix.toString().equals(slugFlat);
 	}
 
 	private static String stripShaderSuffix(final String slugFlat) {
@@ -581,7 +566,7 @@ public final class ModrinthClient {
 				String s = slugIt.next();
 				String sf = normalizeToken(s);
 				if ((!idFlat.isEmpty() && sf.equals(idFlat))
-						|| (!fileFlat.isEmpty() && sf.length() >= 3 && fileFlat.contains(sf))) {
+						|| (!fileFlat.isEmpty() && sf.length() >= 3 && fileStemMatchesSlug(filename, sf))) {
 					slugIt.remove();
 				}
 			}
@@ -589,6 +574,7 @@ public final class ModrinthClient {
 		if (mapChanged) {
 			saveInstalledMap();
 		}
+		installRevision++;
 	}
 
 	public static void fetchProjectNames(final List<String> ids, final Consumer<List<String>> onDone) {
@@ -704,9 +690,8 @@ public final class ModrinthClient {
 		}
 		for (WebMods.InstalledMod mod : WebMods.listMods()) {
 			String idLow = mod.info.id.toLowerCase(Locale.ROOT);
-			String fileLow = mod.file.toLowerCase(Locale.ROOT);
-			if (idLow.equals(slugLow) || idLow.replace("_", "").equals(slugFlat)
-					|| (!slugFlat.isEmpty() && normalizeToken(fileLow).contains(slugFlat))) {
+			if (idLow.equals(slugLow) || normalizeToken(idLow).equals(slugFlat)
+					|| fileStemMatchesSlug(mod.file, slugFlat)) {
 				return true;
 			}
 		}
@@ -1101,6 +1086,7 @@ public final class ModrinthClient {
 					if (mapDirty) {
 						saveInstalledMap();
 					}
+					installRevision++;
 				} finally {
 					jsClearBatch(batchId);
 					WebMods.endBatch();
@@ -1194,6 +1180,7 @@ public final class ModrinthClient {
 						SESSION_FILE_TO_SLUG.put(item.filename.toLowerCase(Locale.ROOT), slugLow);
 					}
 				}
+				installRevision++;
 				if (item.isDependency) {
 					installedDepNames.add(item.title);
 				}
@@ -1445,93 +1432,144 @@ public final class ModrinthClient {
 	@JSBody(params = {"k", "v"}, script = "try { if (!v) { window.localStorage.removeItem(k); } else { window.localStorage.setItem(k, v); } } catch (e) {}")
 	private static native void jsLsSet(String k, String v);
 
-	@JSBody(script = "return !!(window.MinecraftWebModrinth && typeof window.MinecraftWebModrinth.search === 'function');")
+	@JSBody(script = "return !!(window.MinecraftWebModrinth && typeof window.MinecraftWebModrinth.search === 'function')"
+		+ " || typeof window.__minecraftEnsureModrinth === 'function';")
 	private static native boolean jsAvailable();
 
-	@JSBody(script = "try { return JSON.stringify(window.MinecraftWebModrinth.getRelayStatus()); } catch (e) { return '{}'; }")
-	private static native String jsRelayStatusJson();
-
-	@JSBody(script = "try { return String(window.MinecraftWebModrinth.cycleRouteMode()); } catch (e) { return 'auto'; }")
-	private static native String jsCycleRouteMode();
-
 	@JSBody(params = {"idsJson", "cb"}, script = ""
-		+ "var m = window.MinecraftWebModrinth;"
-		+ "if (!m || typeof m.getProjectNames !== 'function') { cb(false, '[]'); return; }"
 		+ "var ids = []; try { ids = JSON.parse(idsJson || '[]'); } catch (e) {}"
-		+ "m.getProjectNames(ids).then(function(res) { cb(true, JSON.stringify(res || [])); }, function() { cb(false, '[]'); });")
+		+ "var run = function(m) {"
+		+ "  if (!m || typeof m.getProjectNames !== 'function') { cb(false, '[]'); return; }"
+		+ "  m.getProjectNames(ids).then(function(res) { cb(true, JSON.stringify(res || [])); }, function() { cb(false, '[]'); });"
+		+ "};"
+		+ "if (window.MinecraftWebModrinth) { run(window.MinecraftWebModrinth); return; }"
+		+ "if (typeof window.__minecraftEnsureModrinth === 'function') {"
+		+ "  window.__minecraftEnsureModrinth().then(function() { run(window.MinecraftWebModrinth); }, function() { cb(false, '[]'); });"
+		+ "  return;"
+		+ "}"
+		+ "cb(false, '[]');")
 	private static native void jsGetProjectNames(String idsJson, TextCallback cb);
 
 	@JSBody(params = {"query", "projectType", "mcVersion", "sort", "offset", "limit", "cb"}, script = ""
-		+ "var m = window.MinecraftWebModrinth;"
-		+ "if (!m) { cb(false, 'Modrinth wrapper unavailable'); return; }"
-		+ "m.search({ query: query, projectType: projectType, mcVersion: mcVersion, sort: sort, offset: offset, limit: limit })"
-		+ ".then(function(res) { cb(true, JSON.stringify(res)); }, function(err) { cb(false, String(err && err.message ? err.message : err)); });")
+		+ "var run = function(m) {"
+		+ "  if (!m) { cb(false, 'Modrinth wrapper unavailable'); return; }"
+		+ "  m.search({ query: query, projectType: projectType, mcVersion: mcVersion, sort: sort, offset: offset, limit: limit })"
+		+ "  .then(function(res) { cb(true, JSON.stringify(res)); }, function(err) { cb(false, String(err && err.message ? err.message : err)); });"
+		+ "};"
+		+ "if (window.MinecraftWebModrinth) { run(window.MinecraftWebModrinth); return; }"
+		+ "if (typeof window.__minecraftEnsureModrinth === 'function') {"
+		+ "  window.__minecraftEnsureModrinth().then(function() { run(window.MinecraftWebModrinth); }, function() { cb(false, 'Modrinth wrapper unavailable'); });"
+		+ "  return;"
+		+ "}"
+		+ "cb(false, 'Modrinth wrapper unavailable');")
 	private static native void jsSearch(String query, String projectType, String mcVersion, String sort, int offset, int limit, TextCallback cb);
 
 	@JSBody(params = {"idOrSlug", "cb"}, script = ""
-		+ "var m = window.MinecraftWebModrinth;"
-		+ "if (!m) { cb(false, 'Modrinth wrapper unavailable'); return; }"
-		+ "m.getProject(idOrSlug)"
-		+ ".then(function(res) { cb(true, JSON.stringify(res)); }, function(err) { cb(false, String(err && err.message ? err.message : err)); });")
+		+ "var run = function(m) {"
+		+ "  if (!m) { cb(false, 'Modrinth wrapper unavailable'); return; }"
+		+ "  m.getProject(idOrSlug)"
+		+ "  .then(function(res) { cb(true, JSON.stringify(res)); }, function(err) { cb(false, String(err && err.message ? err.message : err)); });"
+		+ "};"
+		+ "if (window.MinecraftWebModrinth) { run(window.MinecraftWebModrinth); return; }"
+		+ "if (typeof window.__minecraftEnsureModrinth === 'function') {"
+		+ "  window.__minecraftEnsureModrinth().then(function() { run(window.MinecraftWebModrinth); }, function() { cb(false, 'Modrinth wrapper unavailable'); });"
+		+ "  return;"
+		+ "}"
+		+ "cb(false, 'Modrinth wrapper unavailable');")
 	private static native void jsGetProject(String idOrSlug, TextCallback cb);
 
 	@JSBody(params = {"idOrSlug", "loader", "cb"}, script = ""
-		+ "var m = window.MinecraftWebModrinth;"
-		+ "if (!m) { cb(false, 'Modrinth wrapper unavailable'); return; }"
-		+ "m.getVersions(idOrSlug, loader ? { loader: loader } : {})"
-		+ ".then(function(res) { cb(true, JSON.stringify(res)); }, function(err) { cb(false, String(err && err.message ? err.message : err)); });")
+		+ "var run = function(m) {"
+		+ "  if (!m) { cb(false, 'Modrinth wrapper unavailable'); return; }"
+		+ "  m.getVersions(idOrSlug, loader ? { loader: loader } : {})"
+		+ "  .then(function(res) { cb(true, JSON.stringify(res)); }, function(err) { cb(false, String(err && err.message ? err.message : err)); });"
+		+ "};"
+		+ "if (window.MinecraftWebModrinth) { run(window.MinecraftWebModrinth); return; }"
+		+ "if (typeof window.__minecraftEnsureModrinth === 'function') {"
+		+ "  window.__minecraftEnsureModrinth().then(function() { run(window.MinecraftWebModrinth); }, function() { cb(false, 'Modrinth wrapper unavailable'); });"
+		+ "  return;"
+		+ "}"
+		+ "cb(false, 'Modrinth wrapper unavailable');")
 	private static native void jsGetVersions(String idOrSlug, String loader, TextCallback cb);
 
 	@JSBody(params = {"projectId", "slug", "title", "projectType", "versionId", "loader", "installedJson", "cb"}, script = ""
-		+ "var m = window.MinecraftWebModrinth;"
-		+ "if (!m || typeof m.resolveInstallPlan !== 'function') { cb(false, 'Modrinth dependency resolver unavailable'); return; }"
 		+ "var inst = []; try { inst = JSON.parse(installedJson || '[]'); } catch (e) {}"
-		+ "m.resolveInstallPlan({ projectId: projectId, slug: slug, title: title, projectType: projectType, versionId: versionId, loader: loader, installed: inst })"
-		+ ".then(function(res) { cb(true, JSON.stringify(res)); }, function(err) { cb(false, String(err && err.message ? err.message : err)); });")
+		+ "var run = function(m) {"
+		+ "  if (!m || typeof m.resolveInstallPlan !== 'function') { cb(false, 'Modrinth dependency resolver unavailable'); return; }"
+		+ "  m.resolveInstallPlan({ projectId: projectId, slug: slug, title: title, projectType: projectType, versionId: versionId, loader: loader, installed: inst })"
+		+ "  .then(function(res) { cb(true, JSON.stringify(res)); }, function(err) { cb(false, String(err && err.message ? err.message : err)); });"
+		+ "};"
+		+ "if (window.MinecraftWebModrinth) { run(window.MinecraftWebModrinth); return; }"
+		+ "if (typeof window.__minecraftEnsureModrinth === 'function') {"
+		+ "  window.__minecraftEnsureModrinth().then(function() { run(window.MinecraftWebModrinth); }, function() { cb(false, 'Modrinth dependency resolver unavailable'); });"
+		+ "  return;"
+		+ "}"
+		+ "cb(false, 'Modrinth dependency resolver unavailable');")
 	private static native void jsResolveInstallPlan(
 		String projectId, String slug, String title, String projectType,
 		String versionId, String loader, String installedJson, TextCallback cb);
 
 	@JSBody(params = {"url", "size", "cb"}, script = ""
-		+ "var m = window.MinecraftWebModrinth;"
-		+ "if (!m) { cb(false, null); return; }"
-		+ "m.fetchThumbnailRgba(url, size)"
-		+ ".then(function(rgba) { cb(true, rgba); }, function() { cb(false, null); });")
+		+ "var run = function(m) {"
+		+ "  if (!m) { cb(false, null); return; }"
+		+ "  m.fetchThumbnailRgba(url, size)"
+		+ "  .then(function(rgba) { cb(true, rgba); }, function() { cb(false, null); });"
+		+ "};"
+		+ "if (window.MinecraftWebModrinth) { run(window.MinecraftWebModrinth); return; }"
+		+ "if (typeof window.__minecraftEnsureModrinth === 'function') {"
+		+ "  window.__minecraftEnsureModrinth().then(function() { run(window.MinecraftWebModrinth); }, function() { cb(false, null); });"
+		+ "  return;"
+		+ "}"
+		+ "cb(false, null);")
 	private static native void jsFetchThumb(String url, int size, BytesCallback cb);
 
 	@JSBody(params = {"url", "sha1", "sha512", "onProg", "cb"}, script = ""
-		+ "var m = window.MinecraftWebModrinth;"
-		+ "if (!m) { cb(false, null, 'Modrinth wrapper unavailable'); return; }"
-		+ "var lastAt = 0;"
-		+ "m.downloadFile(url, function(loaded, total) {"
-		+ "  var now = Date.now();"
-		+ "  if (now - lastAt >= 80 || (total > 0 && loaded >= total)) {"
-		+ "    lastAt = now; onProg(loaded | 0, total | 0);"
-		+ "  }"
-		+ "}, sha1 || '', sha512 || '').then(function(bytes) { cb(true, bytes, ''); }, function(err) { cb(false, null, String(err && err.message ? err.message : err)); });")
+		+ "var run = function(m) {"
+		+ "  if (!m) { cb(false, null, 'Modrinth wrapper unavailable'); return; }"
+		+ "  var lastAt = 0;"
+		+ "  m.downloadFile(url, function(loaded, total) {"
+		+ "    var now = Date.now();"
+		+ "    if (now - lastAt >= 80 || (total > 0 && loaded >= total)) {"
+		+ "      lastAt = now; onProg(loaded | 0, total | 0);"
+		+ "    }"
+		+ "  }, sha1 || '', sha512 || '').then(function(bytes) { cb(true, bytes, ''); }, function(err) { cb(false, null, String(err && err.message ? err.message : err)); });"
+		+ "};"
+		+ "if (window.MinecraftWebModrinth) { run(window.MinecraftWebModrinth); return; }"
+		+ "if (typeof window.__minecraftEnsureModrinth === 'function') {"
+		+ "  window.__minecraftEnsureModrinth().then(function() { run(window.MinecraftWebModrinth); }, function() { cb(false, null, 'Modrinth wrapper unavailable'); });"
+		+ "  return;"
+		+ "}"
+		+ "cb(false, null, 'Modrinth wrapper unavailable');")
 	private static native void jsDownloadFile(String url, String sha1, String sha512, ProgressCallback onProg, DownloadCallback cb);
 
 	@JSBody(params = {"itemsJson", "onProg", "cb"}, script = ""
 		+ "var store = window.__mcModrinthDlBatches || (window.__mcModrinthDlBatches = {});"
 		+ "var seq = (window.__mcModrinthDlSeq || 0) + 1;"
 		+ "window.__mcModrinthDlSeq = seq;"
-		+ "var m = window.MinecraftWebModrinth;"
 		+ "var items = []; try { items = JSON.parse(itemsJson || '[]'); } catch (e) {}"
-		+ "if (!m || typeof m.downloadFiles !== 'function') {"
-		+ "  store[seq] = []; cb(seq); return;"
+		+ "var run = function(m) {"
+		+ "  if (!m || typeof m.downloadFiles !== 'function') {"
+		+ "    store[seq] = []; cb(seq); return;"
+		+ "  }"
+		+ "  m.downloadFiles(items, function(doneCount, totalCount, loaded, total) {"
+		+ "    onProg(doneCount | 0, totalCount | 0, loaded | 0, total | 0);"
+		+ "  }).then(function(results) {"
+		+ "    store[seq] = results || [];"
+		+ "    cb(seq);"
+		+ "  }, function(err) {"
+		+ "    var msg = String(err && err.message ? err.message : err);"
+		+ "    var failArr = [];"
+		+ "    for (var i = 0; i < items.length; i++) { failArr.push({ ok: false, bytes: null, error: msg }); }"
+		+ "    store[seq] = failArr;"
+		+ "    cb(seq);"
+		+ "  });"
+		+ "};"
+		+ "if (window.MinecraftWebModrinth) { run(window.MinecraftWebModrinth); return; }"
+		+ "if (typeof window.__minecraftEnsureModrinth === 'function') {"
+		+ "  window.__minecraftEnsureModrinth().then(function() { run(window.MinecraftWebModrinth); }, function() { store[seq] = []; cb(seq); });"
+		+ "  return;"
 		+ "}"
-		+ "m.downloadFiles(items, function(doneCount, totalCount, loaded, total) {"
-		+ "  onProg(doneCount | 0, totalCount | 0, loaded | 0, total | 0);"
-		+ "}).then(function(results) {"
-		+ "  store[seq] = results || [];"
-		+ "  cb(seq);"
-		+ "}, function(err) {"
-		+ "  var msg = String(err && err.message ? err.message : err);"
-		+ "  var failArr = [];"
-		+ "  for (var i = 0; i < items.length; i++) { failArr.push({ ok: false, bytes: null, error: msg }); }"
-		+ "  store[seq] = failArr;"
-		+ "  cb(seq);"
-		+ "});")
+		+ "store[seq] = []; cb(seq);")
 	private static native void jsDownloadFilesBatch(String itemsJson, BatchProgressCallback onProg, BatchDoneCallback cb);
 
 	@JSBody(params = {"batchId", "index"}, script = "var b = window.__mcModrinthDlBatches && window.__mcModrinthDlBatches[batchId]; return !!(b && b[index] && b[index].ok);")

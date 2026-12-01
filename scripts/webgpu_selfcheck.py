@@ -50,8 +50,11 @@ def find_js_engine() -> tuple[str, Path]:
     if which:
         return ("qjs", Path(which))
     linux_qjs = Path("/root/brel/qjs")
-    if linux_qjs.exists():
-        return ("qjs", linux_qjs)
+    try:
+        if linux_qjs.exists():
+            return ("qjs", linux_qjs)
+    except OSError:
+        pass
     node = shutil.which("node")
     if node:
         return ("node", Path(node))

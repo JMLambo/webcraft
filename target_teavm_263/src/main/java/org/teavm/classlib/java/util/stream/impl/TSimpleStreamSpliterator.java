@@ -17,6 +17,7 @@ package org.teavm.classlib.java.util.stream.impl;
 
 import java.util.Spliterator;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 public class TSimpleStreamSpliterator<T> implements Spliterator<T> {
     private TSimpleStreamImpl<T> stream;
@@ -29,14 +30,12 @@ public class TSimpleStreamSpliterator<T> implements Spliterator<T> {
 
     @Override
     public void forEachRemaining(Consumer<? super T> action) {
-        while (true) {
-            boolean hasMore = stream.next(x -> {
-                action.accept(x);
-                return true;
-            });
-            if (!hasMore) {
-                break;
-            }
+        Predicate<T> consumer = x -> {
+            action.accept(x);
+            return true;
+        };
+        while (stream.next(consumer)) {
+            // go on
         }
     }
 
@@ -46,12 +45,13 @@ public class TSimpleStreamSpliterator<T> implements Spliterator<T> {
             return false;
         }
         foundItems = false;
+        Predicate<T> consumer = x -> {
+            action.accept(x);
+            foundItems = true;
+            return false;
+        };
         while (!foundItems && !done) {
-            done = !stream.next(x -> {
-                action.accept(x);
-                foundItems = true;
-                return false;
-            });
+            done = !stream.next(consumer);
         }
         // Classlib twin: upstream returns an unconditional `true` here, and that is the ONLY
         // change in this file.

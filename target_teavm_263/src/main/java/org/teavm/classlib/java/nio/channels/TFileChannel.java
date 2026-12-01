@@ -90,9 +90,23 @@ public class TFileChannel implements ByteChannel {
 		if (want == 0) {
 			return 0;
 		}
-		byte[] tmp = new byte[want];
 		int previous = accessor.tell();
 		int n;
+		if (dst.hasArray() && !dst.isReadOnly()) {
+			int pos = dst.position();
+			try {
+				accessor.seek(offset);
+				n = accessor.read(dst.array(), dst.arrayOffset() + pos, want);
+			} finally {
+				accessor.seek(previous);
+			}
+			if (n <= 0) {
+				return -1;
+			}
+			dst.position(pos + n);
+			return n;
+		}
+		byte[] tmp = new byte[want];
 		try {
 			accessor.seek(offset);
 			n = accessor.read(tmp, 0, want);
@@ -123,9 +137,21 @@ public class TFileChannel implements ByteChannel {
 		if (n == 0) {
 			return 0;
 		}
+		int previous = accessor.tell();
+		if (src.hasArray()) {
+			int pos = src.position();
+			try {
+				accessor.seek(offset);
+				accessor.write(src.array(), src.arrayOffset() + pos, n);
+				if (autoFlush) accessor.flush();
+			} finally {
+				accessor.seek(previous);
+			}
+			src.position(pos + n);
+			return n;
+		}
 		byte[] tmp = new byte[n];
 		src.get(tmp, 0, n);
-		int previous = accessor.tell();
 		try {
 			accessor.seek(offset);
 			accessor.write(tmp, 0, n);

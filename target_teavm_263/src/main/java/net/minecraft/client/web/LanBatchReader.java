@@ -27,13 +27,19 @@ public final class LanBatchReader {
 	}
 
 	public byte[] feed(final byte[] slice) {
+		return this.feed(slice, 0, slice.length);
+	}
+
+	public byte[] feed(final byte[] data, final int offset, final int length) {
 		if (this.mode == PLAIN) {
-			return slice;
+			return offset == 0 && length == data.length ? data : Arrays.copyOfRange(data, offset, offset + length);
 		}
 		if (this.mode == BATCH) {
-			return this.unwrap(slice, 0);
+			return this.unwrap(data, offset, offset + length);
 		}
-		byte[] seen = this.held.length == 0 ? slice : concat(this.held, slice);
+		byte[] seen = this.held.length == 0
+			? (offset == 0 && length == data.length ? data : Arrays.copyOfRange(data, offset, offset + length))
+			: concat(this.held, data, offset, length);
 		int compare = Math.min(seen.length, 1 + MAGIC_BYTES.length);
 		for (int i = 0; i < compare; i++) {
 			if (seen[i] != (i == 0 ? MAGIC_BYTES.length : MAGIC_BYTES[i - 1])) {
@@ -48,23 +54,23 @@ public final class LanBatchReader {
 		}
 		this.mode = BATCH;
 		this.held = NOTHING;
-		return this.unwrap(seen, 1 + MAGIC_BYTES.length);
+		return this.unwrap(seen, 1 + MAGIC_BYTES.length, seen.length);
 	}
 
-	private byte[] unwrap(final byte[] data, final int from) {
-		int length = data.length - from;
+	private byte[] unwrap(final byte[] data, final int from, final int end) {
+		int length = end - from;
 		if (length <= 0) {
 			return NOTHING;
 		}
 		if (this.remaining >= length) {
 			this.remaining -= length;
-			return from == 0 ? data : Arrays.copyOfRange(data, from, data.length);
+			return from == 0 && end == data.length ? data : Arrays.copyOfRange(data, from, end);
 		}
 		ByteArrayOutputStream out = new ByteArrayOutputStream(length);
 		int at = from;
-		while (at < data.length) {
+		while (at < end) {
 			if (this.remaining > 0) {
-				int n = Math.min(this.remaining, data.length - at);
+				int n = Math.min(this.remaining, end - at);
 				out.write(data, at, n);
 				at += n;
 				this.remaining -= n;
@@ -84,9 +90,9 @@ public final class LanBatchReader {
 		return out.toByteArray();
 	}
 
-	private static byte[] concat(final byte[] a, final byte[] b) {
-		byte[] out = Arrays.copyOf(a, a.length + b.length);
-		System.arraycopy(b, 0, out, a.length, b.length);
+	private static byte[] concat(final byte[] a, final byte[] b, final int bOff, final int bLen) {
+		byte[] out = Arrays.copyOf(a, a.length + bLen);
+		System.arraycopy(b, bOff, out, a.length, bLen);
 		return out;
 	}
 }

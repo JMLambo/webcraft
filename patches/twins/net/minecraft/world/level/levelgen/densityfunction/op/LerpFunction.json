@@ -1,0 +1,632 @@
+[
+  {
+    "start": 165,
+    "delete": 0,
+    "insert": "import java.util.Arrays;\n"
+  },
+  {
+    "start": 3401,
+    "delete": 0,
+    "insert": [
+      "         int size = outputBuffer.size();\n         if (size == 0) {\n            return;\n         }\n\n         int sizeY = volume.sizeY();\n         int cols = volume.sizeX() * volume.sizeZ();\n         float[] out = SamplerContext.web263RawValues(outputBuffer);\n         boolean allOne = true;\n         int minY = sizeY;\n         int maxY = -1;\n         for (int c = 0, base = 0; c < cols; c++, base += sizeY) {\n            for (int y = 0; y < sizeY; y++) {\n               float a = out[base + y];\n               if (a != 0.0F) {\n                  if (y < minY) {\n                     minY = y",
+      {
+        "copy": 7173,
+        "length": 37
+      },
+      "   if (y > maxY) {\n                     maxY = y",
+      {
+        "copy": 7173,
+        "length": 51
+      },
+      "   if (a != 1.0F) {\n                  allOne = false",
+      {
+        "copy": 3990,
+        "length": 32
+      },
+      "\n            if (!allOne && minY == 0 && maxY == sizeY - 1) {\n               break;",
+      {
+        "copy": 4008,
+        "length": 32
+      },
+      "   if (maxY < minY) {\n            outputBuffer.fill(this.first);\n            return;\n         }\n         if (allOne) {\n            this.second",
+      {
+        "copy": 4853,
+        "length": 45
+      },
+      "\n            return;\n         }\n"
+    ]
+  },
+  {
+    "start": 3411,
+    "delete": 0,
+    "insert": "float firstVal = this.first;\n         if (minY == 0 && maxY == sizeY - 1) {\n            "
+  },
+  {
+    "start": 3496,
+    "delete": 0,
+    "insert": "   "
+  },
+  {
+    "start": 3553,
+    "delete": 1,
+    "insert": "               float[] secondArr = SamplerContext.web263RawValues(secondBuffer);\n   "
+  },
+  {
+    "start": 3586,
+    "delete": 13,
+    "insert": ""
+  },
+  {
+    "start": 3603,
+    "delete": 2,
+    "insert": ""
+  },
+  {
+    "start": 3629,
+    "delete": 0,
+    "insert": "   "
+  },
+  {
+    "start": 3636,
+    "delete": 4,
+    "insert": ""
+  },
+  {
+    "start": 3646,
+    "delete": 14,
+    "insert": "["
+  },
+  {
+    "start": 3661,
+    "delete": 1,
+    "insert": "]"
+  },
+  {
+    "start": 3679,
+    "delete": 0,
+    "insert": "   "
+  },
+  {
+    "start": 3686,
+    "delete": 5,
+    "insert": ""
+  },
+  {
+    "start": 3700,
+    "delete": 11,
+    "insert": "Arr["
+  },
+  {
+    "start": 3712,
+    "delete": 1,
+    "insert": "]"
+  },
+  {
+    "start": 3730,
+    "delete": 0,
+    "insert": "   "
+  },
+  {
+    "start": 3735,
+    "delete": 4,
+    "insert": ""
+  },
+  {
+    "start": 3750,
+    "delete": 0,
+    "insert": "\n                     out[i] = firstVal;"
+  },
+  {
+    "start": 3769,
+    "delete": 48,
+    "insert": ""
+  },
+  {
+    "start": 3829,
+    "delete": 4,
+    "insert": ""
+  },
+  {
+    "start": 3844,
+    "delete": 0,
+    "insert": "\n                     out[i] = s;"
+  },
+  {
+    "start": 3863,
+    "delete": 44,
+    "insert": ""
+  },
+  {
+    "start": 3934,
+    "delete": 17,
+    "insert": "   out["
+  },
+  {
+    "start": 3952,
+    "delete": 1,
+    "insert": "] ="
+  },
+  {
+    "start": 3964,
+    "delete": 4,
+    "insert": ""
+  },
+  {
+    "start": 3970,
+    "delete": 0,
+    "insert": [
+      "firstVal, s",
+      {
+        "copy": 7172,
+        "length": 63
+      },
+      "   return;\n         }\n\n         int subSizeY = maxY - minY + 1;\n         DensityVolume subVol = SamplerContext.web263SliceY(volume, minY, subSizeY);\n         ",
+      {
+        "copy": 3411,
+        "length": 62
+      },
+      "subVol)) {\n            "
+    ]
+  },
+  {
+    "start": 3975,
+    "delete": 4,
+    "insert": "second.sampleVolume(contex"
+  },
+  {
+    "start": 3988,
+    "delete": 0,
+    "insert": "Buffer, subVol"
+  },
+  {
+    "start": 3989,
+    "delete": 0,
+    "insert": [
+      ";\n            float[] secondArr = SamplerContext.web263RawValues(secondBuffer);\n            for (int c = 0, base = 0, sBase = 0; c < cols; c++, base += sizeY, sBase += subSizeY) {\n               if (minY > 0) {\n                  Arrays.fill(out, base, base + minY, firstVal",
+      {
+        "copy": 3989,
+        "length": 32
+      },
+      "   for (int y = 0; y < subSizeY; y++) {\n                  int oi = base + minY + y;\n                  float a = out[oi];\n                  float s = secondArr[sBase + y];\n                  if (a",
+      {
+        "copy": 6917,
+        "length": 33
+      },
+      "out[oi] = firstVal",
+      {
+        "copy": 6976,
+        "length": 32
+      },
+      {
+        "copy": 7012,
+        "length": 33
+      },
+      "out[oi] = s",
+      {
+        "copy": 7072,
+        "length": 50
+      },
+      "out[oi] = Mth.lerp(a, firstVal, s",
+      {
+        "copy": 7172,
+        "length": 39
+      },
+      "\n               if (maxY + 1 < sizeY) {\n                  Arrays.fill(out, base + maxY + 1, base + sizeY, firstVal"
+    ]
+  },
+  {
+    "start": 4899,
+    "delete": 0,
+    "insert": [
+      "         int size = outputBuffer.size();\n         if (size == 0) {\n            return;\n         }\n\n         int sizeY = volume.sizeY();\n         int cols = volume.sizeX() * volume.sizeZ();\n         float[] out = SamplerContext.web263RawValues(outputBuffer);\n         boolean allZero = true;\n         int minY = sizeY;\n         int maxY = -1;\n         for (int c = 0, base = 0; c < cols; c++, base += sizeY) {\n            for (int y = 0; y < sizeY; y++) {\n               float a = out[base + y];\n               if (a != 1.0F) {\n                  if (y < minY) {\n                     minY = y",
+      {
+        "copy": 7173,
+        "length": 37
+      },
+      "   if (y > maxY) {\n                     maxY = y",
+      {
+        "copy": 7173,
+        "length": 51
+      },
+      "   if (a != 0.0F) {\n                  allZero = false",
+      {
+        "copy": 5483,
+        "length": 32
+      },
+      "\n            if (!allZero && minY == 0 && maxY == sizeY - 1) {\n               break;",
+      {
+        "copy": 4008,
+        "length": 32
+      },
+      "   if (maxY < minY) {\n            outputBuffer.fill(this.second);\n            return;\n         }\n         if (allZero",
+      {
+        "copy": 4977,
+        "length": 49
+      },
+      "outputBuffer, volume);\n            return;\n         }\n"
+    ]
+  },
+  {
+    "start": 4909,
+    "delete": 0,
+    "insert": "float secondVal = this.second;\n         if (minY == 0 && maxY == sizeY - 1) {\n            "
+  },
+  {
+    "start": 4993,
+    "delete": 0,
+    "insert": "   "
+  },
+  {
+    "start": 5048,
+    "delete": 1,
+    "insert": "               float[] firstArr = SamplerContext.web263RawValues(firstBuffer);\n   "
+  },
+  {
+    "start": 5081,
+    "delete": 13,
+    "insert": ""
+  },
+  {
+    "start": 5098,
+    "delete": 2,
+    "insert": ""
+  },
+  {
+    "start": 5124,
+    "delete": 0,
+    "insert": "   "
+  },
+  {
+    "start": 5131,
+    "delete": 4,
+    "insert": ""
+  },
+  {
+    "start": 5141,
+    "delete": 14,
+    "insert": "["
+  },
+  {
+    "start": 5156,
+    "delete": 1,
+    "insert": "]"
+  },
+  {
+    "start": 5174,
+    "delete": 0,
+    "insert": "   "
+  },
+  {
+    "start": 5181,
+    "delete": 4,
+    "insert": ""
+  },
+  {
+    "start": 5193,
+    "delete": 11,
+    "insert": "Arr["
+  },
+  {
+    "start": 5205,
+    "delete": 1,
+    "insert": "]"
+  },
+  {
+    "start": 5223,
+    "delete": 0,
+    "insert": "   "
+  },
+  {
+    "start": 5228,
+    "delete": 4,
+    "insert": ""
+  },
+  {
+    "start": 5243,
+    "delete": 0,
+    "insert": "\n                     out[i] = f;"
+  },
+  {
+    "start": 5262,
+    "delete": 43,
+    "insert": ""
+  },
+  {
+    "start": 5317,
+    "delete": 4,
+    "insert": ""
+  },
+  {
+    "start": 5332,
+    "delete": 0,
+    "insert": "\n                     out[i] = secondVal;"
+  },
+  {
+    "start": 5351,
+    "delete": 49,
+    "insert": ""
+  },
+  {
+    "start": 5427,
+    "delete": 17,
+    "insert": "   out["
+  },
+  {
+    "start": 5445,
+    "delete": 1,
+    "insert": "] ="
+  },
+  {
+    "start": 5457,
+    "delete": 4,
+    "insert": ""
+  },
+  {
+    "start": 5464,
+    "delete": 4,
+    "insert": ""
+  },
+  {
+    "start": 5470,
+    "delete": 0,
+    "insert": [
+      "secondVal",
+      {
+        "copy": 7172,
+        "length": 63
+      },
+      "   return;\n         }\n\n         int subSizeY = maxY - minY + 1;\n         DensityVolume subVol = SamplerContext.web263SliceY(volume, minY, subSizeY);\n         ",
+      {
+        "copy": 4909,
+        "length": 61
+      },
+      "subVol)) {\n            "
+    ]
+  },
+  {
+    "start": 5475,
+    "delete": 6,
+    "insert": [
+      {
+        "copy": 4998,
+        "length": 41
+      },
+      "subVol"
+    ]
+  },
+  {
+    "start": 5482,
+    "delete": 0,
+    "insert": [
+      ";\n            float[] firstArr = SamplerContext.web263RawValues(firstBuffer);\n            for (int c = 0, base = 0, fBase = 0; c < cols; c++, base += sizeY, fBase += subSizeY) {\n               if (minY > 0) {\n                  Arrays.fill(out, base, base + minY, secondVal",
+      {
+        "copy": 3989,
+        "length": 32
+      },
+      "   for (int y = 0; y < subSizeY; y++) {\n                  int oi = base + minY + y;\n                  float a = out[oi];\n                  float f = firstArr[fBase + y];\n                  if (a",
+      {
+        "copy": 6917,
+        "length": 33
+      },
+      "out[oi] = f",
+      {
+        "copy": 6976,
+        "length": 32
+      },
+      {
+        "copy": 7012,
+        "length": 33
+      },
+      "out[oi] = secondVal",
+      {
+        "copy": 7072,
+        "length": 50
+      },
+      "out[oi] = Mth.lerp(a, f, secondVal",
+      {
+        "copy": 7172,
+        "length": 39
+      },
+      "\n               if (maxY + 1 < sizeY) {\n                  Arrays.fill(out, base + maxY + 1, base + sizeY, secondVal"
+    ]
+  },
+  {
+    "start": 6360,
+    "delete": 0,
+    "insert": [
+      "         int size = outputBuffer.size();\n         if (size == 0) {\n            return;\n         }\n\n         int sizeY = volume.sizeY();\n         int cols = volume.sizeX() * volume.sizeZ();\n         float[] out = SamplerContext.web263RawValues(outputBuffer);\n         int firstMinY = sizeY;\n         int firstMaxY = -1;\n         int secondMinY = sizeY;\n         int secondMaxY = -1;\n         for (int c = 0, base = 0; c < cols; c++, base += sizeY) {\n            for (int y = 0; y < sizeY; y++) {\n               float a = out[base + y];\n               if (a != 1.0F) {\n                  if (y < firstMinY) {\n                     firstMinY = y",
+      {
+        "copy": 7173,
+        "length": 37
+      },
+      "   if (y > firstMaxY) {\n                     firstMaxY = y",
+      {
+        "copy": 7173,
+        "length": 51
+      },
+      "   if (a != 0.0F) {\n                  if (y < secondMinY) {\n                     secondMinY = y",
+      {
+        "copy": 7173,
+        "length": 37
+      },
+      "   if (y > secondMaxY) {\n                     secondMaxY = y",
+      {
+        "copy": 7173,
+        "length": 52
+      },
+      "\n            if (firstMinY == 0 && firstMaxY == sizeY - 1 && secondMinY == 0 && secondMaxY == sizeY - 1) {\n               break;",
+      {
+        "copy": 4008,
+        "length": 32
+      },
+      "   if (secondMaxY < secondMinY",
+      {
+        "copy": 4977,
+        "length": 49
+      },
+      "outputBuffer, volume);\n            return;\n         }\n         if (firstMaxY < firstMinY) {\n            this.second",
+      {
+        "copy": 6314,
+        "length": 45
+      },
+      "\n            return;\n         }\n"
+    ]
+  },
+  {
+    "start": 6370,
+    "delete": 0,
+    "insert": "int firstSubSizeY = firstMaxY - firstMinY + 1;\n         int secondSubSizeY = secondMaxY - secondMinY + 1;\n         DensityVolume firstVol = firstSubSizeY == sizeY ? volume : SamplerContext.web263SliceY(volume, firstMinY, firstSubSizeY);\n         DensityVolume secondVol = secondSubSizeY == sizeY ? volume : SamplerContext.web263SliceY(volume, secondMinY, secondSubSizeY);\n\n         "
+  },
+  {
+    "start": 6431,
+    "delete": 6,
+    "insert": "firstVol"
+  },
+  {
+    "start": 6500,
+    "delete": 6,
+    "insert": "firstVol"
+  },
+  {
+    "start": 6584,
+    "delete": 6,
+    "insert": "secondVol"
+  },
+  {
+    "start": 6658,
+    "delete": 6,
+    "insert": "secondVol"
+  },
+  {
+    "start": 6667,
+    "delete": 1,
+    "insert": "               float[] firstArr = SamplerContext.web263RawValues(firstBuffer);\n               float[] secondArr = SamplerContext.web263RawValues(secondBuffer);\n               if (firstSubSizeY == sizeY && secondSubSizeY == sizeY) {\n   "
+  },
+  {
+    "start": 6703,
+    "delete": 13,
+    "insert": ""
+  },
+  {
+    "start": 6720,
+    "delete": 2,
+    "insert": ""
+  },
+  {
+    "start": 6749,
+    "delete": 0,
+    "insert": "   "
+  },
+  {
+    "start": 6756,
+    "delete": 4,
+    "insert": ""
+  },
+  {
+    "start": 6766,
+    "delete": 14,
+    "insert": "["
+  },
+  {
+    "start": 6781,
+    "delete": 1,
+    "insert": "]"
+  },
+  {
+    "start": 6802,
+    "delete": 103,
+    "insert": ""
+  },
+  {
+    "start": 6913,
+    "delete": 4,
+    "insert": ""
+  },
+  {
+    "start": 6928,
+    "delete": 0,
+    "insert": "\n                        out[i] = firstArr[i];"
+  },
+  {
+    "start": 6950,
+    "delete": 46,
+    "insert": ""
+  },
+  {
+    "start": 7008,
+    "delete": 4,
+    "insert": ""
+  },
+  {
+    "start": 7023,
+    "delete": 0,
+    "insert": "\n                        out[i] = secondArr[i];"
+  },
+  {
+    "start": 7045,
+    "delete": 47,
+    "insert": ""
+  },
+  {
+    "start": 7122,
+    "delete": 17,
+    "insert": "   out["
+  },
+  {
+    "start": 7140,
+    "delete": 1,
+    "insert": "] ="
+  },
+  {
+    "start": 7152,
+    "delete": 4,
+    "insert": ""
+  },
+  {
+    "start": 7163,
+    "delete": 0,
+    "insert": "Arr[i]"
+  },
+  {
+    "start": 7171,
+    "delete": 1,
+    "insert": "Arr[i]"
+  },
+  {
+    "start": 7174,
+    "delete": 0,
+    "insert": [
+      "\n   ",
+      {
+        "copy": 7175,
+        "length": 35
+      },
+      "   }",
+      {
+        "copy": 3891,
+        "length": 43
+      },
+      "for (int c = 0, outBase = 0, fBase = 0, sBase = 0; c < cols; c++, outBase += sizeY, fBase += firstSubSizeY, sBase += secondSubSizeY) {\n                     for (int y = 0; y < sizeY; y++) {\n                        int oi = outBase + y;\n                        float a = out[oi];\n                        if (",
+      {
+        "copy": 6916,
+        "length": 34
+      },
+      "      out[oi] = firstArr[fBase + y - firstMinY];\n                        } else if (",
+      {
+        "copy": 7011,
+        "length": 34
+      },
+      "      out[oi] = secondArr[sBase + y - secondMinY];\n      ",
+      {
+        "copy": 7074,
+        "length": 48
+      },
+      "      out[oi] = Mth.lerp(a, firstArr[fBase + y - firstMinY], secondArr[sBase + y - secondMinY]);\n      ",
+      {
+        "copy": 7175,
+        "length": 35
+      },
+      "      }"
+    ]
+  }
+]

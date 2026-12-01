@@ -1,0 +1,153 @@
+[
+  {
+    "start": 45,
+    "delete": 0,
+    "insert": "import java.util.Arrays;\n"
+  },
+  {
+    "start": 875,
+    "delete": 0,
+    "insert": "   private static final ThreadLocal<int[]> WEB263_IDX_BUF = ThreadLocal.withInitial(() -> new int[4096]);\n   private static final ThreadLocal<Object[]> WEB263_PALETTE_BUF = ThreadLocal.withInitial(() -> new Object[256]);\n"
+  },
+  {
+    "start": 1547,
+    "delete": 0,
+    "insert": [
+      "BlockState air",
+      {
+        "copy": 2219,
+        "length": 34
+      },
+      "\n         BlockState[] topStates = new BlockState[256];\n         Arrays.fill(topStates, air);\n         boolean[] done = new boolean[256];\n         int[] resultY = new int[256];\n         Arrays.fill(resultY, this.minY);\n         int remaining = 256;\n         int[] idxBuf = WEB263_IDX_BUF.get();\n         Object[] paletteBuf = WEB263_PALETTE_BUF.get();\n\n         for (int sectionIndex = maxSectionIndex; sectionIndex >= 0 && remaining > 0; sectionIndex--) {\n            ",
+      {
+        "copy": 2348,
+        "length": 59
+      },
+      "\n            if (section.hasOnlyAir()) {\n               for (int col = 0; col < 256; col++) {\n                  if (!done[col]) {\n                     topStates[col] = air;\n                  }\n               }\n               continue;\n            }\n\n            int sectionMinY = SectionPos.sectionToBlockCoord(",
+      {
+        "copy": 2527,
+        "length": 47
+      },
+      ");\n            int pSize = section.getStates().web263UnpackPalette(idxBuf, paletteBuf);\n            if (pSize == 1) {\n               BlockState single = (BlockState)paletteBuf[0];\n               int topEdgeY = sectionMinY + 16;\n               if (single.getLightDampening() != 0) {\n                  for (int col = 0; col < 256; col++) {\n                     if (!done[col]) {\n                        resultY[col] = topEdgeY;\n                        done[col] = true;\n                     }\n                  }\n                  remaining = 0;\n                  break;\n               }\n               boolean singleEmpty = LightEngine.isEmptyShape(single);\n               for (int col = 0; col < 256; col++) {\n                  if (!done[col]) {\n                     BlockState topState = topStates[col];\n                     if ((!singleEmpty || !LightEngine.isEmptyShape(topState)) && isEdgeOccluded(topState, single)) {\n                        resultY[col] = topEdgeY;\n                        done[col] = true;\n                        remaining--;\n                     } else if (!singleEmpty && isEdgeOccluded(single, single)) {\n                        resultY[col] = sectionMinY + 15;\n                        done[col] = true;\n                        remaining--;\n                     } else {\n                        topStates[col] = single;\n                     }\n                  }\n               }\n            } else if (pSize > 1) {\n               for (int y = 15; y >= 0 && remaining > 0; y--) {\n                  int layerBase = y << 8;\n                  int edgeY = sectionMinY + y + 1;\n                  for (int col = 0; col < 256; col++) {\n                     if (!done[col]) {\n                        BlockState bottomState = (BlockState)paletteBuf[idxBuf[layerBase + col]];\n                        if (isEdgeOccluded(topStates[col], bottomState)) {\n                           resultY[col] = edgeY;\n                           done[col] = true;\n                           if (--remaining == 0) {\n                              break;\n                           }\n                        } else {\n                           topStates[col] = bottomState;\n                        }\n                     }\n                  }\n               }\n            } else {\n               for (int y = 15; y >= 0 && remaining > 0; y--) {\n                  int edgeY = sectionMinY + y + 1;\n                  "
+    ]
+  },
+  {
+    "start": 1577,
+    "delete": 13,
+    "insert": "\n                     int rowBase = z << 4;\n                     "
+  },
+  {
+    "start": 1620,
+    "delete": 16,
+    "insert": "\n                        "
+  },
+  {
+    "start": 1640,
+    "delete": 12,
+    "insert": "col"
+  },
+  {
+    "start": 1654,
+    "delete": 0,
+    "insert": [
+      " rowBase + x;\n                        if (!done[col]) {\n                           ",
+      {
+        "copy": 2767,
+        "length": 56
+      },
+      "\n                           if (isEdgeOccluded(topStates[col], bottomState)) {\n                              resultY[col] = edgeY;\n                              done[col] = true;\n                              if (--remaining == 0) {\n                                 break;\n                              }\n                           } else {\n                              topStates[col] = bottomState;\n                           }\n                        }\n                     }\n                  }\n               }\n            }\n         }\n\n         for (int col = 0; col < 256; col++) {\n            this.set(col,"
+    ]
+  },
+  {
+    "start": 1664,
+    "delete": 52,
+    "insert": "resultY[col]"
+  },
+  {
+    "start": 1728,
+    "delete": 51,
+    "insert": ""
+  },
+  {
+    "start": 1781,
+    "delete": 14,
+    "insert": ""
+  },
+  {
+    "start": 5621,
+    "delete": 0,
+    "insert": "boolean topEmpty = LightEngine.isEmptyShape(topState);\n         boolean bottomEmpty = LightEngine.isEmptyShape(bottomState);\n         if (topEmpty && bottomEmpty) {\n            return false;\n         }\n         "
+  },
+  {
+    "start": 5643,
+    "delete": 11,
+    "insert": "topEmpty ? Shapes"
+  },
+  {
+    "start": 5655,
+    "delete": 17,
+    "insert": "empty"
+  },
+  {
+    "start": 5673,
+    "delete": 0,
+    "insert": ") : "
+  },
+  {
+    "start": 5681,
+    "delete": 2,
+    "insert": ".getFaceOcclusionShape("
+  },
+  {
+    "start": 5734,
+    "delete": 11,
+    "insert": "bottomEmpty ? Shapes"
+  },
+  {
+    "start": 5746,
+    "delete": 17,
+    "insert": "empty"
+  },
+  {
+    "start": 5764,
+    "delete": 0,
+    "insert": ") : "
+  },
+  {
+    "start": 5775,
+    "delete": 2,
+    "insert": ".getFaceOcclusionShape("
+  },
+  {
+    "start": 6421,
+    "delete": 12,
+    "insert": "this.heightmap.fill("
+  },
+  {
+    "start": 6458,
+    "delete": 52,
+    "insert": ""
+  },
+  {
+    "start": 6512,
+    "delete": 54,
+    "insert": ""
+  },
+  {
+    "start": 6908,
+    "delete": 0,
+    "insert": [
+      "   public int web263UnpackAll(final int[] dst) {\n      this.heightmap.unpack(dst);\n      int min = this.minY;\n      int maxRaw = 0;\n      for (int i = 0; i < 256; i++) {\n         int raw = dst[i];\n         if (raw > maxRaw) {\n            maxRaw = raw;\n         }\n         dst[i] = raw == 0 ? Integer.MIN_VALUE : raw + min;\n      }\n      return maxRaw == 0 ? Integer.MIN_VALUE : maxRaw + min;\n   }\n\n   public int web263UnpackBorderRowZ(final int z, final int[] dst) {\n      int start = z << 4;\n      if (this.heightmap instanceof SimpleBitStorage sbs) {\n         sbs.web263UnpackRange(start, 16, dst",
+      {
+        "copy": 1520,
+        "length": 36
+      },
+      "x = 0; x < 16; x++) {\n            dst[x] = this.heightmap.get(start + x);\n         }\n      }\n      int min = this.minY;\n      int maxRaw = 0;\n      for (int x = 0; x < 16; x++) {\n         int raw = dst[x];\n         if (raw > maxRaw) {\n            maxRaw = raw;\n         }\n         dst[x] = raw == 0 ? Integer.MIN_VALUE : raw + min;\n      }\n      return maxRaw == 0 ? Integer.MIN_VALUE : maxRaw + min;\n   }\n\n   public int web263UnpackBorderColX(final int x, final int[] dst) {\n      int min = this.minY;\n      int maxRaw = 0;\n",
+      {
+        "copy": 1541,
+        "length": 36
+      },
+      "\n         int raw = this.heightmap.get(x + (z << 4));\n         if (raw > maxRaw) {\n            maxRaw = raw;\n         }\n         dst[z] = raw == 0 ? Integer.MIN_VALUE : raw + min;\n      }\n      return maxRaw == 0 ? Integer.MIN_VALUE : maxRaw + min;\n   }\n\n"
+    ]
+  }
+]

@@ -157,6 +157,8 @@ public class TDeflater {
 
         flushParm = Z_NO_FLUSH;
         finished = false;
+        inRead = 0;
+        inLength = 0;
         impl.init(compressLevel, 15, nowrap);
         impl.params(compressLevel, strategy);
     }

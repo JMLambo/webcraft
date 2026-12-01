@@ -189,6 +189,8 @@ public final class WebWorkerLifecycle {
 		pending = spec;
 		System.out.println("[26.3-web] ?worker: asking the worker to " + (spec.create ? "create " : "open ") + spec.levelId);
 		post(WebLifecycleMsg.encodeOpen(spec));
+		spec.packData.clear();
+		spec.packNames.clear();
 	}
 
 	public static void updateDistances(final int viewDistance, final int simulationDistance) {

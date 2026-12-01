@@ -318,9 +318,17 @@
 			}
 			if (typeof WebAssembly.compileStreaming === "function") {
 				var fallbackResp = typeof resp.clone === "function" ? resp.clone() : null;
-				return WebAssembly.compileStreaming(resp).catch(function (streamErr) {
+				return WebAssembly.compileStreaming(resp).then(function (mod) {
+					if (fallbackResp && fallbackResp.body && typeof fallbackResp.body.cancel === "function") {
+						try { fallbackResp.body.cancel().catch(function () {}); } catch (eCancel) {}
+					}
+					fallbackResp = null;
+					return mod;
+				}, function (streamErr) {
 					if (!fallbackResp) { throw streamErr; }
-					return fallbackResp.arrayBuffer().then(function (buf) {
+					var fr = fallbackResp;
+					fallbackResp = null;
+					return fr.arrayBuffer().then(function (buf) {
 						return WebAssembly.compile(buf);
 					});
 				});
@@ -399,8 +407,13 @@
 				var alt = pickHealthyWorker();
 				if (alt) {
 					job.slot = alt;
-					alt.w.postMessage({ type: "translate", seq: job.seq, vs: job.vs, fs: job.fs });
-					return;
+					try {
+						alt.w.postMessage({ type: "translate", seq: job.seq, vs: job.vs, fs: job.fs });
+						return;
+					} catch (eAlt) {
+						alt.dead = true;
+						job.slot = null;
+					}
 				}
 			}
 		}

@@ -194,6 +194,26 @@ def instructions(data, i, end):
             n, i = uleb(data, i)
             for _ in range(n):
                 i = skip_valtype(data, i)
+        elif op == 0x1F:
+            # try_table: blocktype + vec(catch)
+            b = data[i]
+            if b in (0x63, 0x64):
+                i = skip_valtype(data, i)
+            elif 0x40 <= b < 0x80:
+                i += 1
+            else:
+                i = sleb(data, i)[1]
+            ncatch, i = uleb(data, i)
+            for _ in range(ncatch):
+                ckind = data[i]
+                i += 1
+                if ckind in (0x00, 0x01):
+                    _, i = uleb(data, i)
+                    _, i = uleb(data, i)
+                elif ckind in (0x02, 0x03):
+                    _, i = uleb(data, i)
+                else:
+                    raise ValueError("unknown try_table catch kind %#x at %d" % (ckind, at))
         elif 0x28 <= op <= 0x3E:
             flags, i = uleb(data, i)
             if flags & 0x40:
@@ -226,6 +246,27 @@ def instructions(data, i, end):
                 raise ValueError("unknown instruction fc %d at %d" % (sub, at))
             for _ in range(MISC_INDEXES[sub]):
                 _, i = uleb(data, i)
+        elif op == 0xFD:
+            sub, i = uleb(data, i)
+            if sub <= 11 or sub in (92, 93):
+                # v128 load/store/splat/zero memarg
+                flags, i = uleb(data, i)
+                if flags & 0x40:
+                    _, i = uleb(data, i)
+                _, i = uleb(data, i)
+            elif 84 <= sub <= 91:
+                # v128.load*_lane / v128.store*_lane: memarg + laneidx byte
+                flags, i = uleb(data, i)
+                if flags & 0x40:
+                    _, i = uleb(data, i)
+                _, i = uleb(data, i)
+                i += 1
+            elif sub in (12, 13):
+                # v128.const / i8x16.shuffle: 16-byte immediate
+                i += 16
+            elif 21 <= sub <= 34:
+                # extract_lane / replace_lane: 1-byte laneidx
+                i += 1
         else:
             raise ValueError("unknown instruction %#x at %d" % (op, at))
         yield at, op, value
@@ -469,10 +510,13 @@ def build_passes(size_mode, closed_world, traps_never_happen):
     if closed_world:
         passes.append("--type-merging")
     if size_mode:
+        passes.append("--remove-unused-module-elements")
         passes.extend(SIZE_PASSES)
         if closed_world:
             passes.append("--reorder-types")
-        passes.extend(SIZE_STRIP_PASSES)
+    else:
+        passes.append("--duplicate-function-elimination")
+    passes.extend(SIZE_STRIP_PASSES)
     passes.extend(COMMON_PASSES)
     return passes
 

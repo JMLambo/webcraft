@@ -26,17 +26,41 @@ public final class TSimplePath implements TPath {
 
 	private List<String> names() {
 		List<String> out = new ArrayList<>();
-		for (String part : path.split("/")) {
-			if (!part.isEmpty()) {
-				out.add(part);
+		int len = path.length();
+		int i = 0;
+		while (i < len) {
+			while (i < len && path.charAt(i) == '/') {
+				i++;
 			}
+			if (i >= len) {
+				break;
+			}
+			int slash = path.indexOf('/', i);
+			if (slash < 0) {
+				out.add(path.substring(i));
+				break;
+			}
+			out.add(path.substring(i, slash));
+			i = slash + 1;
 		}
 		return out;
 	}
 
 	private static TPath fromNames(List<String> names, boolean absolute) {
-		String joined = String.join("/", names);
-		return new TSimplePath(absolute ? "/" + joined : joined);
+		if (names.isEmpty()) {
+			return new TSimplePath(absolute ? "/" : "");
+		}
+		StringBuilder sb = new StringBuilder();
+		if (absolute) {
+			sb.append('/');
+		}
+		for (int i = 0, n = names.size(); i < n; i++) {
+			if (i > 0) {
+				sb.append('/');
+			}
+			sb.append(names.get(i));
+		}
+		return new TSimplePath(sb.toString());
 	}
 
 	@Override
@@ -99,8 +123,38 @@ public final class TSimplePath implements TPath {
 		return fromNames(out, false);
 	}
 
+	private boolean isAlreadyNormalized() {
+		int len = path.length();
+		if (len == 0 || (len == 1 && path.charAt(0) == '/')) {
+			return true;
+		}
+		int i = path.charAt(0) == '/' ? 1 : 0;
+		while (i < len) {
+			int slash = path.indexOf('/', i);
+			int end = slash < 0 ? len : slash;
+			int segLen = end - i;
+			if (segLen == 0) {
+				return false;
+			}
+			if (segLen == 1 && path.charAt(i) == '.') {
+				return false;
+			}
+			if (segLen == 2 && path.charAt(i) == '.' && path.charAt(i + 1) == '.') {
+				return false;
+			}
+			if (slash < 0) {
+				break;
+			}
+			i = slash + 1;
+		}
+		return true;
+	}
+
 	@Override
 	public TPath normalize() {
+		if (isAlreadyNormalized()) {
+			return this;
+		}
 		List<String> out = new ArrayList<>();
 		for (String part : names()) {
 			if (part.equals(".")) {

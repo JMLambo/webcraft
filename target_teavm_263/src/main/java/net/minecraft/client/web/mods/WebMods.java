@@ -6,6 +6,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -38,6 +39,7 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.food.FoodData;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.GameType;
+import net.minecraft.world.phys.Vec3;
 import org.teavm.jso.JSBody;
 import org.teavm.jso.JSFunctor;
 import org.teavm.jso.JSObject;
@@ -67,6 +69,8 @@ public final class WebMods {
 	public static final String LS_MOD_PROFILE = "minecraft.modprofile.selected";
 	/** Optional localStorage override for the local mod-builder base URL. */
 	public static final String LS_MOD_BUILDER_URL = "minecraft.modbuilder.url";
+	/** localStorage hint read by index.html to preload JVM mod translator/bridge only when Java mods are enabled. */
+	public static final String LS_HAS_JAVA_MODS = "minecraft.webmods.hasJavaMods";
 
 	private static final int FALLBACK_RESOURCE_FORMAT = 97;
 	private static final int FALLBACK_DATA_FORMAT = 121;
@@ -78,6 +82,8 @@ public final class WebMods {
 	private static final Set<String> disabledFiles = new HashSet<>();
 	private static final Set<String> runningJsFiles = new HashSet<>();
 	private static final Set<String> runningJvmFiles = new HashSet<>();
+	private static final Map<String, byte[]> pendingJvmLoads = new LinkedHashMap<>();
+	private static boolean jvmScriptsLoading;
 	private static String status = "";
 	private static String bootedProfile = "";
 	private static Runnable onChanged;
@@ -89,8 +95,12 @@ public final class WebMods {
 	private static int batchDepth;
 	private static final Set<String> batchAddedPacks = new LinkedHashSet<>();
 	private static final Set<String> batchRemovedPacks = new LinkedHashSet<>();
+	private static boolean batchPersistDirty;
 	private static boolean batchSavesDirty;
 	private static boolean batchNotifyDirty;
+	private static boolean inModSendChat;
+	private static int lastJvmHookEpoch = -1;
+	private static long lastSyncFrameCounter = -1L;
 
 	// Fast static active-mod & hook flags (zero overhead in Camera / LightmapRenderStateExtractor / onFrame when false)
 	private static boolean hasActiveJsMods;
@@ -138,6 +148,22 @@ public final class WebMods {
 	private static boolean hasJvmEntityLoadHooks;
 	private static boolean hasJvmEntityUnloadHooks;
 	private static boolean hasJvmSoundPlayHooks;
+	private static boolean hasJvmKeyHooks;
+	private static boolean hasJvmOptionsLoadHooks;
+	private static boolean hasJvmFrameStartHooks;
+	private static boolean hasJvmFrameEndHooks;
+	private static boolean hasJvmWorldRenderStartHooks;
+	private static boolean hasJvmWorldRenderEndHooks;
+	private static boolean hasJvmLevelExtractHooks;
+	private static boolean hasJvmCameraUpdateHooks;
+	private static boolean hasJvmMouseGrabHooks;
+	private static boolean hasJvmMouseReleaseHooks;
+	private static boolean hasJvmGameEventHooks;
+	private static boolean hasJvmChunkLoadHooks;
+	private static boolean hasJvmBlockUseHooks;
+	private static boolean hasJvmBlockBreakHooks;
+	private static boolean hasJvmEntityInteractHooks;
+	private static boolean hasJvmItemUseHooks;
 	private static boolean builderActive;
 
 	// Lifecycle tracking for JS/JVM event hooks
@@ -269,8 +295,14 @@ public final class WebMods {
 			WebMods::reloadNow,
 			WebMods::triggerRebuild);
 		loadPersistedState();
-		scanStorage();
-		activateEnabledMods(false);
+		Map<String, byte[]> preloaded = new HashMap<>();
+		try {
+			scanStorage(preloaded);
+			activateEnabledMods(false, preloaded);
+		} finally {
+			preloaded.clear();
+			ModJarInspector.clearUnzipCache();
+		}
 		refreshJvmHookFlags();
 		net.minecraft.client.Camera.webFovModifier = fov -> applyFovModifier((float) fov);
 		jsProbeBuilderStatus();
@@ -320,99 +352,115 @@ public final class WebMods {
 		hasActiveJsMods = !runningJsFiles.isEmpty() || anyJsListeners;
 
 		boolean anyRunningJvm = !runningJvmFiles.isEmpty();
-		hasActiveJvmMods = anyRunningJvm || jsJvmHasTranslatedMods();
-		hasJvmHooks = hasActiveJvmMods && jsJvmHasAnyHooks(anyRunningJvm);
-		if (!hasJvmHooks) {
-			hasFovHooks = false;
-			hasGammaHooks = false;
-			hasHudHooks = false;
-			hasJvmTickStartHooks = false;
-			hasJvmPlayerTickHooks = false;
-			hasJvmTickEndHooks = false;
-			hasJvmScreenHooks = false;
-			hasJvmScreenChangeHooks = false;
-			hasJvmContainerOpenHooks = false;
-			hasJvmContainerCloseHooks = false;
-			hasJvmContainerRenderHooks = false;
-			hasJvmWorldJoinHooks = false;
-			hasJvmWorldLeaveHooks = false;
-			hasJvmServerStartHooks = false;
-			hasJvmRecipesUpdatedHooks = false;
-			hasJvmTagsUpdatedHooks = false;
-			hasJvmDimChangeHooks = false;
-			hasJvmHurtHooks = false;
-			hasJvmDeathHooks = false;
-			hasJvmRespawnHooks = false;
-			hasDebugHudHooks = false;
-			hasJvmMountHooks = false;
-			hasJvmDismountHooks = false;
-			hasJvmChatSendHooks = false;
-			hasJvmChatReceiveHooks = false;
-			hasJvmMouseHooks = false;
-			hasJvmLeftClickHooks = false;
-			hasJvmRightClickHooks = false;
-			hasJvmScrollHooks = false;
-			hasJvmMouseTurnHooks = false;
-			hasJvmTooltipHooks = false;
-			hasJvmOptionsSaveHooks = false;
-			hasJvmFogSetupHooks = false;
-			hasJvmEntityLoadHooks = false;
-			hasJvmEntityUnloadHooks = false;
-			hasJvmSoundPlayHooks = false;
-		} else {
-			hasFovHooks = jsJvmHasHook("fovModifier", anyRunningJvm);
-			hasGammaHooks = jsJvmHasHook("gammaModifier", anyRunningJvm);
-			hasDebugHudHooks = jsJvmHasHook("debugHudRender", anyRunningJvm);
-			hasHudHooks = jsJvmHasHook("hudRender", anyRunningJvm) || hasDebugHudHooks;
-			hasJvmTickStartHooks = jsJvmHasHook("tickStart", anyRunningJvm);
-			hasJvmPlayerTickHooks = jsJvmHasHook("playerTick", anyRunningJvm);
-			hasJvmTickEndHooks = jsJvmHasHook("tickEnd", anyRunningJvm);
-			hasJvmScreenHooks = jsJvmHasHook("screenInit", anyRunningJvm);
-			hasJvmScreenChangeHooks = jsJvmHasHook("screenChange", anyRunningJvm);
-			hasJvmContainerOpenHooks = jsJvmHasHook("containerOpen", anyRunningJvm);
-			hasJvmContainerCloseHooks = jsJvmHasHook("containerClose", anyRunningJvm);
-			hasJvmContainerRenderHooks = jsJvmHasHook("containerRender", anyRunningJvm);
-			hasJvmWorldJoinHooks = jsJvmHasHook("worldJoin", anyRunningJvm);
-			hasJvmWorldLeaveHooks = jsJvmHasHook("worldLeave", anyRunningJvm);
-			hasJvmServerStartHooks = jsJvmHasHook("serverStart", anyRunningJvm);
-			hasJvmRecipesUpdatedHooks = jsJvmHasHook("recipesUpdated", anyRunningJvm);
-			hasJvmTagsUpdatedHooks = jsJvmHasHook("tagsUpdated", anyRunningJvm);
-			hasJvmDimChangeHooks = jsJvmHasHook("playerChangeDimension", anyRunningJvm);
-			hasJvmHurtHooks = jsJvmHasHook("entityHurt", anyRunningJvm);
-			hasJvmDeathHooks = jsJvmHasHook("entityDeath", anyRunningJvm);
-			hasJvmRespawnHooks = jsJvmHasHook("playerRespawn", anyRunningJvm);
-			hasJvmMountHooks = jsJvmHasHook("entityMount", anyRunningJvm);
-			hasJvmDismountHooks = jsJvmHasHook("entityDismount", anyRunningJvm);
-			hasJvmChatSendHooks = jsJvmHasHook("chatSend", anyRunningJvm);
-			hasJvmChatReceiveHooks = jsJvmHasHook("chatReceive", anyRunningJvm);
-			hasJvmMouseHooks = jsJvmHasHook("mouse", anyRunningJvm);
-			hasJvmLeftClickHooks = jsJvmHasHook("clientLeftClick", anyRunningJvm);
-			hasJvmRightClickHooks = jsJvmHasHook("clientRightClick", anyRunningJvm);
-			hasJvmScrollHooks = jsJvmHasHook("scroll", anyRunningJvm);
-			hasJvmMouseTurnHooks = jsJvmHasHook("mouseTurn", anyRunningJvm);
-			hasJvmTooltipHooks = jsJvmHasHook("tooltipRender", anyRunningJvm);
-			hasJvmOptionsSaveHooks = jsJvmHasHook("optionsSave", anyRunningJvm);
-			hasJvmFogSetupHooks = jsJvmHasHook("fogSetup", anyRunningJvm);
-			hasJvmEntityLoadHooks = jsJvmHasHook("entityLoad", anyRunningJvm) || jsJvmHasHook("entityJoin", anyRunningJvm);
-			hasJvmEntityUnloadHooks = jsJvmHasHook("entityUnload", anyRunningJvm);
-			hasJvmSoundPlayHooks = jsJvmHasHook("soundPlay", anyRunningJvm);
-		}
+		lastJvmHookEpoch = jsJvmHookEpoch();
+		boolean realJvmHooks = jsJvmHasRealHooks();
+		hasActiveJvmMods = anyRunningJvm || realJvmHooks;
+		hasJvmHooks = hasActiveJvmMods && realJvmHooks;
+		int maskLo = hasJvmHooks ? jsJvmHookBitmaskLo() : 0;
+		int maskHi = hasJvmHooks ? jsJvmHookBitmaskHi() : 0;
+
+		hasFovHooks = (maskLo & (1 << 0)) != 0;
+		hasGammaHooks = (maskLo & (1 << 1)) != 0;
+		hasDebugHudHooks = (maskLo & (1 << 2)) != 0;
+		hasHudHooks = ((maskLo & (1 << 3)) != 0) || hasDebugHudHooks;
+		hasJvmTickStartHooks = (maskLo & (1 << 4)) != 0;
+		hasJvmPlayerTickHooks = (maskLo & (1 << 5)) != 0;
+		hasJvmTickEndHooks = (maskLo & (1 << 6)) != 0;
+		hasJvmScreenHooks = (maskLo & (1 << 7)) != 0;
+		hasJvmScreenChangeHooks = (maskLo & (1 << 8)) != 0;
+		hasJvmContainerOpenHooks = (maskLo & (1 << 9)) != 0;
+		hasJvmContainerCloseHooks = (maskLo & (1 << 10)) != 0;
+		hasJvmContainerRenderHooks = (maskLo & (1 << 11)) != 0;
+		hasJvmWorldJoinHooks = (maskLo & (1 << 12)) != 0;
+		hasJvmWorldLeaveHooks = (maskLo & (1 << 13)) != 0;
+		hasJvmServerStartHooks = (maskLo & (1 << 14)) != 0;
+		hasJvmRecipesUpdatedHooks = (maskLo & (1 << 15)) != 0;
+		hasJvmTagsUpdatedHooks = (maskLo & (1 << 16)) != 0;
+		hasJvmDimChangeHooks = (maskLo & (1 << 17)) != 0;
+		hasJvmHurtHooks = (maskLo & (1 << 18)) != 0;
+		hasJvmDeathHooks = (maskLo & (1 << 19)) != 0;
+		hasJvmRespawnHooks = (maskLo & (1 << 20)) != 0;
+		hasJvmMountHooks = (maskLo & (1 << 21)) != 0;
+		hasJvmDismountHooks = (maskLo & (1 << 22)) != 0;
+		hasJvmChatSendHooks = (maskLo & (1 << 23)) != 0;
+		hasJvmChatReceiveHooks = (maskLo & (1 << 24)) != 0;
+		hasJvmMouseHooks = (maskLo & (1 << 25)) != 0;
+		hasJvmLeftClickHooks = (maskLo & (1 << 26)) != 0;
+		hasJvmRightClickHooks = (maskLo & (1 << 27)) != 0;
+		hasJvmScrollHooks = (maskLo & (1 << 28)) != 0;
+		hasJvmMouseTurnHooks = (maskLo & (1 << 29)) != 0;
+		hasJvmTooltipHooks = (maskLo & (1 << 30)) != 0;
+		hasJvmOptionsSaveHooks = (maskLo & (1 << 31)) != 0;
+
+		hasJvmFogSetupHooks = (maskHi & (1 << 0)) != 0;
+		hasJvmEntityLoadHooks = (maskHi & ((1 << 1) | (1 << 2))) != 0;
+		hasJvmEntityUnloadHooks = (maskHi & (1 << 3)) != 0;
+		hasJvmSoundPlayHooks = (maskHi & (1 << 4)) != 0;
+		hasJvmKeyHooks = (maskHi & (1 << 5)) != 0;
+		hasJvmOptionsLoadHooks = (maskHi & (1 << 6)) != 0;
+		hasJvmFrameStartHooks = (maskHi & (1 << 7)) != 0;
+		hasJvmFrameEndHooks = (maskHi & (1 << 8)) != 0;
+		hasJvmWorldRenderStartHooks = (maskHi & (1 << 9)) != 0;
+		hasJvmWorldRenderEndHooks = (maskHi & (1 << 10)) != 0;
+		hasJvmLevelExtractHooks = (maskHi & (1 << 11)) != 0;
+		hasJvmCameraUpdateHooks = (maskHi & (1 << 12)) != 0;
+		hasJvmMouseGrabHooks = (maskHi & (1 << 13)) != 0;
+		hasJvmMouseReleaseHooks = (maskHi & (1 << 14)) != 0;
+		hasJvmGameEventHooks = (maskHi & (1 << 15)) != 0;
+		hasJvmChunkLoadHooks = (maskHi & (1 << 16)) != 0;
+		hasJvmBlockUseHooks = (maskHi & (1 << 17)) != 0;
+		hasJvmBlockBreakHooks = (maskHi & (1 << 18)) != 0;
+		hasJvmEntityInteractHooks = (maskHi & (1 << 19)) != 0;
+		hasJvmItemUseHooks = (maskHi & (1 << 20)) != 0;
+
 		hasTickHooks = hasJvmTickStartHooks || hasJvmPlayerTickHooks || hasJvmTickEndHooks;
 		boolean driveMouseBtn = hasJvmMouseHooks || hasJvmLeftClickHooks || hasJvmRightClickHooks;
+		boolean driveScreen = hasJsScreenListeners || hasJvmScreenChangeHooks || hasJvmScreenHooks
+			|| hasJvmContainerOpenHooks || hasJvmContainerCloseHooks;
+
 		net.minecraft.client.Minecraft.webClientTickHook = (hasJsTickListeners || hasTickHooks) ? WebMods::onClientTick : null;
+		net.minecraft.client.KeyboardHandler.webKeyHook = hasJvmKeyHooks ? WebMods::onKeyPress : null;
 		net.minecraft.client.MouseHandler.webMouseButtonHook = driveMouseBtn ? WebMods::onMouseButton : null;
 		net.minecraft.client.MouseHandler.webMouseScrollHook = hasJvmScrollHooks ? WebMods::onMouseScroll : null;
 		net.minecraft.client.MouseHandler.webTurnSensitivityHook = hasJvmMouseTurnHooks ? WebMods::applyMouseTurnSensitivity : null;
+		net.minecraft.client.MouseHandler.webMouseGrabHook = hasJvmMouseGrabHooks ? WebMods::onMouseGrab : null;
+		net.minecraft.client.MouseHandler.webMouseReleaseHook = hasJvmMouseReleaseHooks ? WebMods::onMouseRelease : null;
 		net.minecraft.client.Options.webOptionsSaveHook = hasJvmOptionsSaveHooks ? WebMods::onOptionsSave : null;
+		net.minecraft.client.Options.webOptionsLoadHook = hasJvmOptionsLoadHooks ? WebMods::onOptionsLoad : null;
+		net.minecraft.client.gui.Gui.webScreenChangeHook = driveScreen ? WebMods::onScreenChanged : null;
+		net.minecraft.client.Camera.webCameraUpdateHook = hasJvmCameraUpdateHooks ? WebMods::onCameraUpdate : null;
+		net.minecraft.client.renderer.GameRenderer.webFrameStartHook = hasJvmFrameStartHooks ? WebMods::onFrameStart : null;
+		net.minecraft.client.renderer.GameRenderer.webFrameEndHook = hasJvmFrameEndHooks ? WebMods::onFrameEnd : null;
+		net.minecraft.client.renderer.GameRenderer.webWorldRenderStartHook = hasJvmWorldRenderStartHooks ? WebMods::onWorldRenderStart : null;
+		net.minecraft.client.renderer.GameRenderer.webWorldRenderEndHook = hasJvmWorldRenderEndHooks ? WebMods::onWorldRenderEnd : null;
+		net.minecraft.client.renderer.extract.LevelExtractor.webLevelExtractHook = hasJvmLevelExtractHooks ? WebMods::onLevelExtract : null;
 		ClientPacketListener.webChatSendHook = hasJvmChatSendHooks ? WebMods::onChatSend : null;
 		ClientPacketListener.webChatReceiveHook = hasJvmChatReceiveHooks ? WebMods::onChatReceive : null;
+		ClientPacketListener.webGameEventHook = hasJvmGameEventHooks ? WebMods::onGameEvent : null;
+		ClientPacketListener.webChunkLoadHook = hasJvmChunkLoadHooks ? WebMods::onChunkLoad : null;
+		net.minecraft.client.multiplayer.MultiPlayerGameMode.webBlockUseHook = hasJvmBlockUseHooks ? WebMods::onBlockUse : null;
+		net.minecraft.client.multiplayer.MultiPlayerGameMode.webBlockBreakHook = hasJvmBlockBreakHooks ? WebMods::onBlockBreak : null;
+		net.minecraft.client.multiplayer.MultiPlayerGameMode.webEntityInteractHook = hasJvmEntityInteractHooks ? WebMods::onEntityInteract : null;
+		net.minecraft.client.multiplayer.MultiPlayerGameMode.webItemUseHook = hasJvmItemUseHooks ? WebMods::onItemUse : null;
 		net.minecraft.client.gui.GuiGraphicsExtractor.webTooltipHook = hasJvmTooltipHooks ? WebMods::onTooltipRender : null;
 		FogRenderer.webFogHook = hasJvmFogSetupHooks ? WebMods::onFogSetup : null;
 		ClientLevel.webEntityLoadHook = hasJvmEntityLoadHooks ? WebMods::onEntityLoad : null;
 		ClientLevel.webEntityUnloadHook = hasJvmEntityUnloadHooks ? WebMods::onEntityUnload : null;
 		SoundManager.webSoundPlayHook = hasJvmSoundPlayHooks ? WebMods::onSoundPlay : null;
 		jsSetDrivesMouse(driveMouseBtn || hasJvmScrollHooks);
-		jsSetLiveStateAutoSync(hasActiveJsMods || hasActiveJvmMods);
+		jsSetDrivesKey(hasJvmKeyHooks);
+		boolean anyActiveMods = hasActiveJsMods || hasActiveJvmMods;
+		jsSetLiveStateAutoSync(anyActiveMods);
+		if (!anyActiveMods) {
+			liveStateStringsInit = false;
+			lastPlayer = null;
+			lastScreen = null;
+			lastDimension = null;
+			lastMainItem = null;
+			lastOffItem = null;
+			lastGameType = null;
+			lastUser = null;
+		}
 	}
 
 	/**
@@ -447,6 +495,13 @@ public final class WebMods {
 			}
 		}
 
+		if (hasActiveJvmMods) {
+			int epoch = jsJvmHookEpoch();
+			if (epoch != lastJvmHookEpoch) {
+				refreshJvmHookFlags();
+			}
+		}
+
 		boolean hasActiveMods = hasActiveJsMods || hasActiveJvmMods;
 		if (!hasActiveMods) {
 			return;
@@ -460,38 +515,10 @@ public final class WebMods {
 		// Push live state once per frame using flat WASM primitives (zero JSON / zero allocations)
 		syncLiveState(mc);
 
-		// 1. Screen change & container screen detection (reuses cachedScreenName / cachedScreenTitle from syncLiveState)
-		String screenName = cachedScreenName;
+		// 1. Screen change & container screen detection (deduplicated with synchronous Gui.setScreen hook)
+		dispatchScreenChangeIfNeeded(lastScreen, cachedScreenName, cachedScreenTitle);
 		boolean isContainerScreen = lastScreen instanceof net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
-		if (!screenName.equals(lastScreenName)) {
-			String prev = lastScreenName;
-			boolean wasContainer = lastScreenContainer;
-			lastScreenName = screenName;
-			lastScreenContainer = isContainerScreen;
-			if (hasJsScreenListeners) {
-				jsEmitScreenChange(screenName, prev, cachedScreenTitle);
-			}
-			boolean dispatchedScreen = false;
-			if (hasJvmScreenChangeHooks) {
-				jsDispatchJvmSimpleScreenHook("screenChange", screenName, prev, cachedScreenTitle);
-				dispatchedScreen = true;
-			}
-			if (hasJvmScreenHooks) {
-				jsDispatchJvmScreenInit(screenName, prev, cachedScreenTitle);
-				dispatchedScreen = true;
-			}
-			if (wasContainer && !isContainerScreen && hasJvmContainerCloseHooks) {
-				jsDispatchJvmSimpleHook("containerClose", prev);
-				dispatchedScreen = true;
-			}
-			if (isContainerScreen && !wasContainer && hasJvmContainerOpenHooks) {
-				jsDispatchJvmSimpleScreenHook("containerOpen", screenName, prev, cachedScreenTitle);
-				dispatchedScreen = true;
-			}
-			if (dispatchedScreen) {
-				refreshJvmHookFlags();
-			}
-		}
+		String screenName = cachedScreenName;
 
 		// 2. World join / leave, recipe & tag sync, dimension & player health/death/respawn detection
 		boolean inWorld = mc.level != null;
@@ -534,6 +561,8 @@ public final class WebMods {
 				if (hasJvmWorldLeaveHooks) {
 					jsDispatchJvmWorldLeave();
 					refreshJvmHookFlags();
+				} else if (hasJvmHooks) {
+					jsResetJvmWorldSingletons();
 				}
 			}
 		} else if (inWorld) {
@@ -636,6 +665,53 @@ public final class WebMods {
 		}
 	}
 
+	private static void onScreenChanged(final Screen screen) {
+		if (!installed) {
+			return;
+		}
+		String screenName = screen == null ? "" : screen.getClass().getSimpleName();
+		String screenTitle = screen == null ? "" : screen.getTitle().getString();
+		lastScreen = screen;
+		cachedScreenName = screenName;
+		cachedScreenTitle = screenTitle;
+		jsPushLiveStrings(null, screenName, screenTitle, null, null, null, null, null, null);
+		dispatchScreenChangeIfNeeded(screen, screenName, screenTitle);
+	}
+
+	private static void dispatchScreenChangeIfNeeded(final Screen screen, final String screenName, final String screenTitle) {
+		if (screenName.equals(lastScreenName)) {
+			return;
+		}
+		String prev = lastScreenName;
+		boolean wasContainer = lastScreenContainer;
+		boolean isContainerScreen = screen instanceof net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
+		lastScreenName = screenName;
+		lastScreenContainer = isContainerScreen;
+		if (hasJsScreenListeners) {
+			jsEmitScreenChange(screenName, prev, screenTitle);
+		}
+		boolean dispatchedScreen = false;
+		if (hasJvmScreenChangeHooks) {
+			jsDispatchJvmSimpleScreenHook("screenChange", screenName, prev, screenTitle);
+			dispatchedScreen = true;
+		}
+		if (hasJvmScreenHooks) {
+			jsDispatchJvmScreenInit(screenName, prev, screenTitle);
+			dispatchedScreen = true;
+		}
+		if (wasContainer && !isContainerScreen && hasJvmContainerCloseHooks) {
+			jsDispatchJvmSimpleHook("containerClose", prev);
+			dispatchedScreen = true;
+		}
+		if (isContainerScreen && !wasContainer && hasJvmContainerOpenHooks) {
+			jsDispatchJvmSimpleScreenHook("containerOpen", screenName, prev, screenTitle);
+			dispatchedScreen = true;
+		}
+		if (dispatchedScreen) {
+			refreshJvmHookFlags();
+		}
+	}
+
 	/** Optional direct 20 Hz client tick hook (e.g. from {@code Minecraft.tick()}). */
 	public static void onClientTick() {
 		if (!installed) {
@@ -647,7 +723,7 @@ public final class WebMods {
 			return;
 		}
 		Minecraft mc = Minecraft.getInstance();
-		if (mc != null) {
+		if (mc != null && lastSyncFrameCounter != frameCounter) {
 			syncLiveState(mc);
 		}
 		if (hasJsTickListeners) {
@@ -659,11 +735,11 @@ public final class WebMods {
 		}
 	}
 
-	private static boolean onChatSend(final String message) {
-		if (!installed || !hasJvmChatSendHooks) {
-			return false;
+	private static String onChatSend(final String message) {
+		if (!installed || !hasJvmChatSendHooks || inModSendChat) {
+			return message;
 		}
-		return jsDispatchBridgeChatSend(message != null ? message : "");
+		return jsDispatchBridgeChatSendEx(message != null ? message : "");
 	}
 
 	private static boolean onChatReceive(final Component content) {
@@ -673,11 +749,22 @@ public final class WebMods {
 		return jsDispatchBridgeChatReceive(content != null ? content.getString() : "");
 	}
 
+	private static boolean onKeyPress(final int key, final int scancode, final int action, final int modifiers) {
+		if (!installed || !hasJvmKeyHooks) {
+			return false;
+		}
+		return jsDispatchBridgeKey(key, scancode, action, modifiers);
+	}
+
 	private static boolean onMouseButton(final int sdlButton, final int action, final int modifiers) {
 		if (!installed || !(hasJvmMouseHooks || hasJvmLeftClickHooks || hasJvmRightClickHooks)) {
 			return false;
 		}
-		int glfwBtn = sdlButton == 1 ? 0 : (sdlButton == 3 ? 1 : (sdlButton == 2 ? 2 : sdlButton));
+		int glfwBtn = sdlButton == 1 ? 0
+			: (sdlButton == 3 ? 1
+				: (sdlButton == 2 ? 2
+					: (sdlButton == 4 ? 3
+						: (sdlButton == 5 ? 4 : sdlButton))));
 		return jsDispatchBridgeMouseButton(glfwBtn, action, modifiers);
 	}
 
@@ -696,19 +783,102 @@ public final class WebMods {
 		return Double.isFinite(out) ? out : sensMod;
 	}
 
-	private static void onOptionsSave() {
-		if (!installed || !hasJvmOptionsSaveHooks) {
-			return;
+	private static void onMouseGrab() {
+		if (installed && hasJvmMouseGrabHooks) {
+			jsDispatchBridgeSimpleEvent("mouseGrab");
 		}
-		jsDispatchJvmSimpleHook("optionsSave", "");
+	}
+
+	private static void onMouseRelease() {
+		if (installed && hasJvmMouseReleaseHooks) {
+			jsDispatchBridgeSimpleEvent("mouseRelease");
+		}
+	}
+
+	private static void onOptionsSave() {
+		if (installed && hasJvmOptionsSaveHooks) {
+			jsDispatchJvmSimpleHook("optionsSave", "");
+		}
+	}
+
+	private static void onOptionsLoad() {
+		if (installed && hasJvmOptionsLoadHooks) {
+			jsDispatchJvmSimpleHook("optionsLoad", "");
+		}
+	}
+
+	private static void onFrameStart() {
+		if (installed && hasJvmFrameStartHooks) {
+			jsDispatchBridgeSimpleEvent("frameStart");
+		}
+	}
+
+	private static void onFrameEnd() {
+		if (installed && hasJvmFrameEndHooks) {
+			jsDispatchBridgeSimpleEvent("frameEnd");
+		}
+	}
+
+	private static void onWorldRenderStart() {
+		if (installed && hasJvmWorldRenderStartHooks) {
+			jsDispatchBridgeSimpleEvent("worldRenderStart");
+		}
+	}
+
+	private static void onWorldRenderEnd() {
+		if (installed && hasJvmWorldRenderEndHooks) {
+			jsDispatchBridgeSimpleEvent("worldRenderEnd");
+		}
+	}
+
+	private static void onLevelExtract() {
+		if (installed && hasJvmLevelExtractHooks) {
+			jsDispatchBridgeSimpleEvent("levelExtract");
+		}
+	}
+
+	private static void onCameraUpdate() {
+		if (installed && hasJvmCameraUpdateHooks) {
+			jsDispatchBridgeSimpleEvent("cameraUpdate");
+		}
+	}
+
+	private static void onGameEvent(final int eventId, final float param) {
+		if (installed && hasJvmGameEventHooks) {
+			jsDispatchBridgeGameEvent(eventId, param);
+		}
+	}
+
+	private static void onChunkLoad(final int chunkX, final int chunkZ) {
+		if (installed && hasJvmChunkLoadHooks) {
+			jsDispatchBridgeChunkLoad(chunkX, chunkZ);
+		}
+	}
+
+	private static boolean onBlockUse(final int x, final int y, final int z) {
+		return installed && hasJvmBlockUseHooks && jsDispatchBridgeBlockAction("blockUse", x, y, z);
+	}
+
+	private static boolean onBlockBreak(final int x, final int y, final int z) {
+		return installed && hasJvmBlockBreakHooks && jsDispatchBridgeBlockAction("blockBreak", x, y, z);
+	}
+
+	private static boolean onEntityInteract(final int entityId) {
+		return installed && hasJvmEntityInteractHooks && jsDispatchBridgeEntityInteract(entityId);
+	}
+
+	private static boolean onItemUse() {
+		return installed && hasJvmItemUseHooks && jsDispatchBridgeSimpleEvent("itemUse");
 	}
 
 	private static void onTooltipRender(final ItemStack stack, final List<Component> lines, final int x, final int y) {
 		if (!installed || !hasJvmTooltipHooks || stack == null || lines == null) {
 			return;
 		}
-		String itemId = stack.isEmpty() ? "minecraft:air" : itemIdString(stack);
+		boolean empty = stack.isEmpty();
+		String itemId = empty ? "minecraft:air" : itemIdString(stack);
 		int origSize = lines.size();
+		String[] origTexts = new String[origSize];
 		String joined = null;
 		if (origSize > 0) {
 			StringBuilder sb = new StringBuilder(origSize * 24);
@@ -717,20 +887,24 @@ public final class WebMods {
 					sb.append('\u001F');
 				}
 				Component c = lines.get(i);
-				sb.append(c != null ? c.getString() : "");
+				String txt = c != null ? c.getString() : "";
+				origTexts[i] = txt;
+				sb.append(txt);
 			}
 			joined = sb.toString();
 		}
-		String updated = jsDispatchBridgeTooltip(itemId, stack.getCount(), joined, x, y);
+		String updated = jsDispatchBridgeTooltip(
+			itemId, stack.getCount(), joined, x, y,
+			empty ? 0 : stack.getDamageValue(),
+			empty ? 0 : stack.getMaxDamage());
 		if (updated == null) {
 			return;
 		}
 		String[] parts = updated.isEmpty() ? new String[0] : updated.split("\u001F", -1);
-		if (parts.length > origSize) {
+		if (parts.length >= origSize) {
 			boolean prefixSame = true;
 			for (int i = 0; i < origSize; i++) {
-				Component c = lines.get(i);
-				if (!parts[i].equals(c != null ? c.getString() : "")) {
+				if (!parts[i].equals(origTexts[i])) {
 					prefixSame = false;
 					break;
 				}
@@ -742,9 +916,14 @@ public final class WebMods {
 				return;
 			}
 		}
+		List<Component> origCopy = new ArrayList<>(lines);
 		lines.clear();
 		for (int i = 0; i < parts.length; i++) {
-			lines.add(Component.literal(parts[i]));
+			if (i < origSize && parts[i].equals(origTexts[i])) {
+				lines.add(origCopy.get(i));
+			} else {
+				lines.add(Component.literal(parts[i]));
+			}
 		}
 	}
 
@@ -752,14 +931,32 @@ public final class WebMods {
 		if (!installed || !hasJvmFogSetupHooks || fog == null) {
 			return;
 		}
-		if (jsDispatchBridgeFogSetup(fog.environmentalStart, fog.environmentalEnd, renderDistanceInBlocks)) {
-			float nextStart = jsLastFogStart();
-			float nextEnd = jsLastFogEnd();
-			if (Float.isFinite(nextStart)) {
-				fog.environmentalStart = nextStart;
+		if (jsDispatchBridgeFogSetup(
+				fog.environmentalStart, fog.environmentalEnd, renderDistanceInBlocks,
+				fog.renderDistanceStart, fog.renderDistanceEnd, fog.skyEnd, fog.cloudEnd)) {
+			float f0 = jsLastFogField(0);
+			float f1 = jsLastFogField(1);
+			float f2 = jsLastFogField(2);
+			float f3 = jsLastFogField(3);
+			float f4 = jsLastFogField(4);
+			float f5 = jsLastFogField(5);
+			if (Float.isFinite(f0)) {
+				fog.environmentalStart = f0;
 			}
-			if (Float.isFinite(nextEnd)) {
-				fog.environmentalEnd = nextEnd;
+			if (Float.isFinite(f1)) {
+				fog.environmentalEnd = f1;
+			}
+			if (Float.isFinite(f2)) {
+				fog.renderDistanceStart = f2;
+			}
+			if (Float.isFinite(f3)) {
+				fog.renderDistanceEnd = f3;
+			}
+			if (Float.isFinite(f4)) {
+				fog.skyEnd = f4;
+			}
+			if (Float.isFinite(f5)) {
+				fog.cloudEnd = f5;
 			}
 		}
 	}
@@ -814,15 +1011,19 @@ public final class WebMods {
 
 	/** Quick check for {@code WebPacks} drag-and-drop routing. */
 	public static boolean looksLikeMod(final String filename, final byte[] bytes) {
-		if (ModJarInspector.looksLikeMod(filename, bytes)) {
-			return true;
+		try {
+			if (ModJarInspector.looksLikeMod(filename, bytes)) {
+				return true;
+			}
+			Minecraft mc = Minecraft.getInstance();
+			if (mc != null && mc.gui != null && mc.gui.screen() instanceof ModsScreen) {
+				ModJarInspector.ModInfo info = ModJarInspector.inspect(filename, bytes);
+				return info.kind == ModJarInspector.ModKind.DATA_ASSET_MOD;
+			}
+			return false;
+		} finally {
+			ModJarInspector.clearUnzipCache();
 		}
-		Minecraft mc = Minecraft.getInstance();
-		if (mc != null && mc.gui != null && mc.gui.screen() instanceof ModsScreen) {
-			ModJarInspector.ModInfo info = ModJarInspector.inspect(filename, bytes);
-			return info.kind == ModJarInspector.ModKind.DATA_ASSET_MOD;
-		}
-		return false;
 	}
 
 	/** Open the native file picker for {@code .js}, {@code .mcmod.zip}, and {@code .jar} mods. */
@@ -897,6 +1098,10 @@ public final class WebMods {
 		if (batchDepth > 0) {
 			return;
 		}
+		if (batchPersistDirty) {
+			batchPersistDirty = false;
+			savePersistedState();
+		}
 		if (!batchAddedPacks.isEmpty() || !batchRemovedPacks.isEmpty()) {
 			List<String> added = new ArrayList<>(batchAddedPacks);
 			List<String> removed = new ArrayList<>(batchRemovedPacks);
@@ -904,6 +1109,7 @@ public final class WebMods {
 			batchRemovedPacks.clear();
 			applyBatchResourcePackChanges(added, removed);
 		}
+		ModJarInspector.clearUnzipCache();
 		if (batchSavesDirty) {
 			batchSavesDirty = false;
 			WebSaves.flush();
@@ -927,6 +1133,7 @@ public final class WebMods {
 		}
 		ModJarInspector.ModInfo info = ModJarInspector.inspect(filename, bytes);
 		if (info.kind == ModJarInspector.ModKind.INVALID) {
+			ModJarInspector.clearUnzipCache();
 			status = "Could not add " + filename + ": " + info.compatibilitySummary;
 			toast("Could not add " + filename, info.compatibilitySummary);
 			return info.compatibilitySummary;
@@ -943,6 +1150,7 @@ public final class WebMods {
 			WebSaves.mkdirs(DIR);
 			WebSaves.writeFile(DIR + "/" + storedName, bytes);
 		} catch (Throwable e) {
+			ModJarInspector.clearUnzipCache();
 			status = "Could not store " + storedName + " (out of browser space?)";
 			toast("Could not add " + filename, "The browser refused to store it (out of space?)");
 			return "store failed";
@@ -954,7 +1162,11 @@ public final class WebMods {
 		} else {
 			disabledFiles.add(storedName);
 		}
-		savePersistedState();
+		if (batchDepth > 0) {
+			batchPersistDirty = true;
+		} else {
+			savePersistedState();
+		}
 
 		InstalledMod mod = new InstalledMod(storedName, info, bytes.length, enableNow);
 		mods.put(storedName, mod);
@@ -989,6 +1201,9 @@ public final class WebMods {
 						toast("Loaded Java mod (partial)", info.name + " (" + truncate(mod.jvmSummary, 72) + ")");
 					}
 				}
+			} else if (pendingJvmLoads.containsKey(storedName)) {
+				status = "Loading Java runtime for " + info.name + "...";
+				toast("Loading Java mod", info.name + " (downloading translator runtime...)");
 			} else if (isModInBootedProfile(storedName, info.id)) {
 				status = "Active in WASM profile: " + info.displayTitle();
 				toast("Mod active", info.displayTitle() + " is active in running WASM profile.");
@@ -1002,6 +1217,7 @@ public final class WebMods {
 				status = "Java mod error in " + info.name + ": " + mod.runtimeError;
 				toast("Java mod error: " + info.name, truncate(mod.runtimeError, 80));
 			}
+			syncHasJavaModsFlag();
 		} else if (info.kind == ModJarInspector.ModKind.FORGE_UNSUPPORTED) {
 			status = info.name + ": Forge/NeoForge bytecode is unsupported in browser";
 			toast("Forge mod unsupported", "Stored for inspection; Forge bytecode cannot run in TeaVM WASM.");
@@ -1010,10 +1226,12 @@ public final class WebMods {
 			toast("Stored mod archive", info.compatibilitySummary);
 		}
 
+		ModrinthClient.bumpInstallRevision();
 		if (batchDepth > 0) {
 			batchSavesDirty = true;
 			batchNotifyDirty = true;
 		} else {
+			ModJarInspector.clearUnzipCache();
 			WebSaves.flush();
 			notifyChanged();
 		}
@@ -1052,6 +1270,8 @@ public final class WebMods {
 							status = "Loaded Java mod (partial): " + mod.info.name + " (" + mod.jvmSummary + ")";
 							toast("Loaded Java mod (partial)", mod.info.name + " (" + truncate(mod.jvmSummary, 72) + ")");
 						}
+					} else if (pendingJvmLoads.containsKey(filename)) {
+						status = "Loading Java runtime for " + mod.info.name + "...";
 					} else if (isModInBootedProfile(filename, mod.info.id)) {
 						status = "Enabled " + mod.info.displayTitle() + " (active in WASM profile)";
 					} else if (isBuilderConnected()) {
@@ -1077,10 +1297,13 @@ public final class WebMods {
 					status = "Disabled " + mod.info.name;
 				}
 			}
+			syncHasJavaModsFlag();
 			if (batchDepth > 0) {
+				batchPersistDirty = true;
 				batchSavesDirty = true;
 				batchNotifyDirty = true;
 			} else {
+				ModJarInspector.clearUnzipCache();
 				savePersistedState();
 				WebSaves.flush();
 				notifyChanged();
@@ -1107,9 +1330,11 @@ public final class WebMods {
 			status = "Disabled " + mod.info.name;
 		}
 		if (batchDepth > 0) {
+			batchPersistDirty = true;
 			batchSavesDirty = true;
 			batchNotifyDirty = true;
 		} else {
+			ModJarInspector.clearUnzipCache();
 			savePersistedState();
 			WebSaves.flush();
 			notifyChanged();
@@ -1131,7 +1356,7 @@ public final class WebMods {
 				}
 			}
 			if (changed > 0) {
-				savePersistedState();
+				batchPersistDirty = true;
 				batchSavesDirty = true;
 				batchNotifyDirty = true;
 			}
@@ -1160,7 +1385,7 @@ public final class WebMods {
 				}
 			}
 			if (removed > 0) {
-				savePersistedState();
+				batchPersistDirty = true;
 				batchSavesDirty = true;
 				batchNotifyDirty = true;
 			}
@@ -1176,16 +1401,19 @@ public final class WebMods {
 	/** Delete a stored mod and clean up live JS listeners, extracted packs, and staged Fabric builds. */
 	public static void remove(final String filename) {
 		InstalledMod mod = mods.remove(filename);
+		pendingJvmLoads.remove(filename);
 		boolean wasFabric = mod != null && mod.isFabricBakeable();
 		String modId = mod != null ? mod.info.id : "";
 		boolean syncBuilder = wasFabric && (isBuilderConnected() || isModInBootedProfile(filename, modId));
 		if (mod != null) {
 			unloadModRuntime(mod, true);
 		}
+		syncHasJavaModsFlag();
 		ModrinthClient.forgetInstalled(modId, filename);
 		disabledFiles.remove(filename);
 		new File(DIR + "/" + filename).delete();
 		if (batchDepth > 0) {
+			batchPersistDirty = true;
 			batchSavesDirty = true;
 			batchNotifyDirty = true;
 		} else {
@@ -1224,7 +1452,12 @@ public final class WebMods {
 			status = "Could not read " + filename + " from browser storage.";
 			return status;
 		}
-		String result = extractModPacksInternal(mod, bytes, true);
+		String result;
+		try {
+			result = extractModPacksInternal(mod, bytes, true);
+		} finally {
+			ModJarInspector.clearUnzipCache();
+		}
 		WebSaves.flush();
 		status = mod.info.name + ": " + result;
 		toast("Extracted mod pack", mod.info.name + ": " + result);
@@ -1586,6 +1819,10 @@ public final class WebMods {
 	}
 
 	private static void scanStorage() {
+		scanStorage(null);
+	}
+
+	private static void scanStorage(final Map<String, byte[]> enabledBytesOut) {
 		scanned = true;
 		mods.clear();
 		WebSaves.mkdirs(DIR);
@@ -1594,64 +1831,85 @@ public final class WebMods {
 		if (names == null) {
 			return;
 		}
-		for (String name : names) {
-			if (name.equals("state.txt") || name.equals("datapacks")) {
-				continue;
-			}
-			if (!ModJarInspector.looksLikeModFilename(name) && !name.toLowerCase(Locale.ROOT).endsWith(".zip")) {
-				continue;
-			}
-			byte[] bytes = WebSaves.readFile(DIR + "/" + name);
-			if (bytes == null) {
-				continue;
-			}
-			ModJarInspector.ModInfo info = ModJarInspector.inspect(name, bytes);
-			boolean enabled = (info.canRunInBrowser() || info.kind == ModJarInspector.ModKind.FABRIC_NEEDS_BAKE)
-				&& !disabledFiles.contains(name);
-			InstalledMod mod = new InstalledMod(name, info, bytes.length, enabled);
-			String rpName = resourcePackFileName(name);
-			String legacyRpName = legacyResourcePackFileName(name);
-			File rpFile = new File(RESOURCEPACKS_DIR + "/" + rpName);
-			File legacyRpFile = new File(RESOURCEPACKS_DIR + "/" + legacyRpName);
-			if (rpFile.exists()) {
-				mod.extractedResourcePack = rpName;
-				if (legacyRpFile.exists()) {
-					legacyRpFile.delete();
-					removeResourcePackFromRepo("file/" + legacyRpName);
+		try {
+			for (String name : names) {
+				if (name.equals("state.txt") || name.equals("datapacks")) {
+					continue;
 				}
-			} else if (legacyRpFile.exists()) {
-				// Migrate legacy visible mod_*_assets.zip to hidden __mcweb_mod_*_assets.zip
-				byte[] legacyBytes = WebSaves.readFile(RESOURCEPACKS_DIR + "/" + legacyRpName);
-				if (legacyBytes != null && legacyBytes.length > 0) {
-					try {
-						WebSaves.mkdirs(RESOURCEPACKS_DIR);
-						WebSaves.writeFile(RESOURCEPACKS_DIR + "/" + rpName, legacyBytes);
+				if (!ModJarInspector.looksLikeModFilename(name) && !name.toLowerCase(Locale.ROOT).endsWith(".zip")) {
+					continue;
+				}
+				byte[] bytes = WebSaves.readFile(DIR + "/" + name);
+				if (bytes == null) {
+					continue;
+				}
+				ModJarInspector.ModInfo info = ModJarInspector.inspect(name, bytes);
+				boolean enabled = (info.canRunInBrowser() || info.kind == ModJarInspector.ModKind.FABRIC_NEEDS_BAKE)
+					&& !disabledFiles.contains(name);
+				InstalledMod mod = new InstalledMod(name, info, bytes.length, enabled);
+				String rpName = resourcePackFileName(name);
+				String legacyRpName = legacyResourcePackFileName(name);
+				File rpFile = new File(RESOURCEPACKS_DIR + "/" + rpName);
+				File legacyRpFile = new File(RESOURCEPACKS_DIR + "/" + legacyRpName);
+				if (rpFile.exists()) {
+					mod.extractedResourcePack = rpName;
+					if (legacyRpFile.exists()) {
 						legacyRpFile.delete();
-						mod.extractedResourcePack = rpName;
 						removeResourcePackFromRepo("file/" + legacyRpName);
-					} catch (Throwable ignored) {
+					}
+				} else if (legacyRpFile.exists()) {
+					// Migrate legacy visible mod_*_assets.zip to hidden __mcweb_mod_*_assets.zip
+					byte[] legacyBytes = WebSaves.readFile(RESOURCEPACKS_DIR + "/" + legacyRpName);
+					if (legacyBytes != null && legacyBytes.length > 0) {
+						try {
+							WebSaves.mkdirs(RESOURCEPACKS_DIR);
+							WebSaves.writeFile(RESOURCEPACKS_DIR + "/" + rpName, legacyBytes);
+							legacyRpFile.delete();
+							mod.extractedResourcePack = rpName;
+							removeResourcePackFromRepo("file/" + legacyRpName);
+						} catch (Throwable ignored) {
+							mod.extractedResourcePack = legacyRpName;
+						}
+					} else {
 						mod.extractedResourcePack = legacyRpName;
 					}
-				} else {
-					mod.extractedResourcePack = legacyRpName;
+				}
+				String dpName = dataPackFileName(name);
+				if (new File(DATAPACKS_DIR + "/" + dpName).exists()) {
+					mod.extractedDataPack = dpName;
+				}
+				mod.jsRunning = runningJsFiles.contains(name);
+				mod.jvmTranslated = runningJvmFiles.contains(name);
+				if (mod.jvmTranslated) {
+					mod.jvmClassesLoaded = jsJvmReportClassesLoaded(name);
+					mod.jvmEntrypointsRun = jsJvmReportEntrypointsRun(name);
+					mod.jvmMixinsAttached = jsJvmReportMixinsAttached(name);
+					mod.jvmMixinsUnsupported = jsJvmReportMixinsUnsupported(name);
+					mod.jvmHasUnsupportedMixins = mod.jvmMixinsUnsupported > 0;
+					mod.jvmSummary = jsJvmReportSummary(name);
+				}
+				mods.put(name, mod);
+				if (enabled && enabledBytesOut != null && (info.canRunInBrowser() || mod.canRunViaTranslator())) {
+					enabledBytesOut.put(name, bytes);
 				}
 			}
-			String dpName = dataPackFileName(name);
-			if (new File(DATAPACKS_DIR + "/" + dpName).exists()) {
-				mod.extractedDataPack = dpName;
+			syncHasJavaModsFlag();
+		} finally {
+			if (enabledBytesOut == null) {
+				ModJarInspector.clearUnzipCache();
 			}
-			mod.jsRunning = runningJsFiles.contains(name);
-			mod.jvmTranslated = runningJvmFiles.contains(name);
-			if (mod.jvmTranslated) {
-				mod.jvmClassesLoaded = jsJvmReportClassesLoaded(name);
-				mod.jvmEntrypointsRun = jsJvmReportEntrypointsRun(name);
-				mod.jvmMixinsAttached = jsJvmReportMixinsAttached(name);
-				mod.jvmMixinsUnsupported = jsJvmReportMixinsUnsupported(name);
-				mod.jvmHasUnsupportedMixins = mod.jvmMixinsUnsupported > 0;
-				mod.jvmSummary = jsJvmReportSummary(name);
-			}
-			mods.put(name, mod);
 		}
+	}
+
+	private static void syncHasJavaModsFlag() {
+		boolean any = false;
+		for (InstalledMod mod : mods.values()) {
+			if (mod.enabled && mod.canRunViaTranslator()) {
+				any = true;
+				break;
+			}
+		}
+		jsSetHasJavaModsFlag(any);
 	}
 
 	private static int modActivationPriority(final InstalledMod mod) {
@@ -1708,53 +1966,64 @@ public final class WebMods {
 	}
 
 	private static void activateEnabledMods(final boolean reloadResourcesIfChanged) {
+		activateEnabledMods(reloadResourcesIfChanged, null);
+	}
+
+	private static void activateEnabledMods(final boolean reloadResourcesIfChanged, final Map<String, byte[]> preloadedBytes) {
 		boolean resourcePacksChanged = false;
 		boolean dataPacksRefreshed = false;
 		pruneOrphanedDataPacks();
 		List<InstalledMod> ordered = new ArrayList<>(mods.values());
 		ordered.sort((a, b) -> Integer.compare(modActivationPriority(a), modActivationPriority(b)));
-		for (InstalledMod mod : ordered) {
-			if (!mod.enabled) {
-				continue;
-			}
-			byte[] bytes = WebSaves.readFile(DIR + "/" + mod.file);
-			if (bytes == null) {
-				continue;
-			}
-			if (mod.info.isJavaScript()) {
-				runJsMod(mod, bytes);
-			} else if (mod.info.kind == ModJarInspector.ModKind.DATA_ASSET_MOD) {
-				boolean hadRp = mod.extractedResourcePack != null;
-				boolean needDp = needsDataPackRefresh(mod);
-				if ((mod.info.hasAssets() && !hadRp) || needDp) {
-					extractModPacksInternal(mod, bytes, false);
-					if (mod.extractedResourcePack != null && !hadRp) {
-						resourcePacksChanged = true;
-					}
-					if (needDp) {
-						dataPacksRefreshed = true;
-					}
+		try {
+			for (InstalledMod mod : ordered) {
+				if (!mod.enabled) {
+					continue;
 				}
-			} else if (mod.canRunViaTranslator()) {
-				boolean hadRp = mod.extractedResourcePack != null;
-				boolean needDp = needsDataPackRefresh(mod);
-				if ((mod.info.hasAssets() && !hadRp) || needDp) {
-					extractModPacksInternal(mod, bytes, false);
-					if (mod.extractedResourcePack != null && !hadRp) {
-						resourcePacksChanged = true;
-					}
-					if (needDp) {
-						dataPacksRefreshed = true;
-					}
+				byte[] bytes = preloadedBytes != null ? preloadedBytes.remove(mod.file) : null;
+				if (bytes == null) {
+					bytes = WebSaves.readFile(DIR + "/" + mod.file);
 				}
-				runJavaMod(mod, bytes);
+				if (bytes == null) {
+					continue;
+				}
+				if (mod.info.isJavaScript()) {
+					runJsMod(mod, bytes);
+				} else if (mod.info.kind == ModJarInspector.ModKind.DATA_ASSET_MOD) {
+					boolean hadRp = mod.extractedResourcePack != null;
+					boolean needDp = needsDataPackRefresh(mod);
+					if ((mod.info.hasAssets() && !hadRp) || needDp) {
+						extractModPacksInternal(mod, bytes, false);
+						if (mod.extractedResourcePack != null && !hadRp) {
+							resourcePacksChanged = true;
+						}
+						if (needDp) {
+							dataPacksRefreshed = true;
+						}
+					}
+				} else if (mod.canRunViaTranslator()) {
+					boolean hadRp = mod.extractedResourcePack != null;
+					boolean needDp = needsDataPackRefresh(mod);
+					if ((mod.info.hasAssets() && !hadRp) || needDp) {
+						extractModPacksInternal(mod, bytes, false);
+						if (mod.extractedResourcePack != null && !hadRp) {
+							resourcePacksChanged = true;
+						}
+						if (needDp) {
+							dataPacksRefreshed = true;
+						}
+					}
+					runJavaMod(mod, bytes);
+				}
 			}
-		}
-		if (dataPacksRefreshed) {
-			WebSaves.flush();
-		}
-		if (resourcePacksChanged && reloadResourcesIfChanged) {
-			enableExtractedResourcePacksInRepo();
+			if (dataPacksRefreshed) {
+				WebSaves.flush();
+			}
+			if (resourcePacksChanged && reloadResourcesIfChanged) {
+				enableExtractedResourcePacksInRepo();
+			}
+		} finally {
+			ModJarInspector.clearUnzipCache();
 		}
 	}
 
@@ -1769,11 +2038,23 @@ public final class WebMods {
 		mod.runtimeError = "";
 
 		if (isModInBootedProfile(mod.file, mod.info.id)) {
+			pendingJvmLoads.remove(mod.file);
 			runningJvmFiles.remove(mod.file);
 			refreshJvmHookFlags();
 			return;
 		}
 
+		if (!jsHasJvmTranslator() && jsCanEnsureJvmMods()) {
+			pendingJvmLoads.put(mod.file, bytes);
+			mod.jvmSummary = "Loading Java runtime...";
+			if (!jvmScriptsLoading) {
+				jvmScriptsLoading = true;
+				jsEnsureJvmMods(WebMods::onJvmModsScriptsReady);
+			}
+			return;
+		}
+
+		pendingJvmLoads.remove(mod.file);
 		jsUnloadJavaMod(mod.file);
 		boolean ok = jsRunJavaJar(mod.file, mod.info.id, mod.info.name, mod.info.version, Int8Array.copyFromJavaArray(bytes));
 		mod.jvmClassesLoaded = jsJvmReportClassesLoaded(mod.file);
@@ -1798,6 +2079,50 @@ public final class WebMods {
 			System.out.println("[webmods] Java mod translation error (" + mod.file + "): " + mod.runtimeError);
 		}
 		refreshJvmHookFlags();
+	}
+
+	private static void onJvmModsScriptsReady(final boolean ok) {
+		jvmScriptsLoading = false;
+		if (pendingJvmLoads.isEmpty()) {
+			return;
+		}
+		List<Map.Entry<String, byte[]>> queued = new ArrayList<>(pendingJvmLoads.entrySet());
+		pendingJvmLoads.clear();
+		queued.sort((a, b) -> {
+			InstalledMod ma = mods.get(a.getKey());
+			InstalledMod mb = mods.get(b.getKey());
+			return Integer.compare(
+				ma != null ? modActivationPriority(ma) : 99,
+				mb != null ? modActivationPriority(mb) : 99);
+		});
+		int loadedCount = 0;
+		String lastLoadedName = "";
+		for (Map.Entry<String, byte[]> entry : queued) {
+			InstalledMod mod = mods.get(entry.getKey());
+			if (mod == null || !mod.enabled || !mod.canRunViaTranslator()) {
+				continue;
+			}
+			if (!ok || !jsHasJvmTranslator()) {
+				mod.jvmTranslated = false;
+				mod.jvmSummary = "";
+				mod.runtimeError = "Failed to load offline Java mod runtime";
+				continue;
+			}
+			runJavaMod(mod, entry.getValue());
+			if (mod.jvmTranslated) {
+				loadedCount++;
+				lastLoadedName = mod.info.name;
+			}
+		}
+		if (loadedCount > 0) {
+			status = loadedCount == 1
+				? ("Loaded Java mod: " + lastLoadedName)
+				: ("Loaded " + loadedCount + " Java mods");
+			toast(loadedCount == 1 ? "Loaded Java mod" : "Loaded Java mods",
+				loadedCount == 1 ? lastLoadedName : (loadedCount + " mods active"));
+		}
+		refreshJvmHookFlags();
+		notifyChanged();
 	}
 
 	private static String formatJvmFallbackSummary(final InstalledMod mod) {
@@ -1848,6 +2173,7 @@ public final class WebMods {
 			runtimeChanged = true;
 		}
 		if (mod.canRunViaTranslator()) {
+			pendingJvmLoads.remove(mod.file);
 			jsUnloadJavaMod(mod.file);
 			mod.jvmTranslated = false;
 			mod.jvmSummary = "";
@@ -1863,12 +2189,10 @@ public final class WebMods {
 		if (runtimeChanged) {
 			refreshJvmHookFlags();
 		}
-		boolean removedRp = false;
 		if (mod.extractedResourcePack != null) {
 			String rpId = "file/" + mod.extractedResourcePack;
 			new File(RESOURCEPACKS_DIR + "/" + mod.extractedResourcePack).delete();
 			mod.extractedResourcePack = null;
-			removedRp = true;
 			if (reloadResourcePacks) {
 				removeResourcePackFromRepo(rpId);
 			}
@@ -1884,9 +2208,6 @@ public final class WebMods {
 		if (mod.extractedDataPack != null) {
 			new File(DATAPACKS_DIR + "/" + mod.extractedDataPack).delete();
 			mod.extractedDataPack = null;
-		}
-		if (removedRp && !reloadResourcePacks) {
-			// Caller will reload once after batch operation.
 		}
 	}
 
@@ -2085,7 +2406,11 @@ public final class WebMods {
 		return "mod_" + ModJarInspector.stemForPack(modFile) + "_data.zip";
 	}
 
+	@JSBody(script = "if (typeof window !== 'undefined' && window.EaglerMods) { window.EaglerMods._modListEpoch = (window.EaglerMods._modListEpoch | 0) + 1; }")
+	private static native void jsBumpModListEpoch();
+
 	private static void notifyChanged() {
+		jsBumpModListEpoch();
 		Runnable r = onChanged;
 		if (r != null) {
 			r.run();
@@ -2128,13 +2453,19 @@ public final class WebMods {
 		if (conn == null) {
 			return;
 		}
-		if (text.startsWith("/")) {
-			String cmd = text.substring(1).trim();
-			if (!cmd.isEmpty()) {
-				conn.sendCommand(cmd);
+		boolean prev = inModSendChat;
+		inModSendChat = true;
+		try {
+			if (text.startsWith("/")) {
+				String cmd = text.substring(1).trim();
+				if (!cmd.isEmpty()) {
+					conn.sendCommand(cmd);
+				}
+			} else {
+				conn.sendChat(text);
 			}
-		} else {
-			conn.sendChat(text);
+		} finally {
+			inModSendChat = prev;
 		}
 	}
 
@@ -2196,8 +2527,14 @@ public final class WebMods {
 		}
 		refreshJvmHookFlags();
 		loadPersistedState();
-		scanStorage();
-		activateEnabledMods(true);
+		Map<String, byte[]> preloaded = new HashMap<>();
+		try {
+			scanStorage(preloaded);
+			activateEnabledMods(true, preloaded);
+		} finally {
+			preloaded.clear();
+			ModJarInspector.clearUnzipCache();
+		}
 		refreshJvmHookFlags();
 		notifyChanged();
 	}
@@ -2227,6 +2564,7 @@ public final class WebMods {
 	}
 
 	private static void syncLiveState(final Minecraft mc) {
+		lastSyncFrameCounter = frameCounter;
 		int fps = mc == null ? 0 : mc.getFps();
 		ClientLevel lvl = mc == null ? null : mc.level;
 		boolean inWorld = lvl != null;
@@ -2262,6 +2600,9 @@ public final class WebMods {
 		double x = 0.0;
 		double y = 0.0;
 		double z = 0.0;
+		double vx = 0.0;
+		double vy = 0.0;
+		double vz = 0.0;
 		float yaw = 0.0F;
 		float pitch = 0.0F;
 		float health = 20.0F;
@@ -2297,6 +2638,12 @@ public final class WebMods {
 			x = safeDouble(p.getX());
 			y = safeDouble(p.getY());
 			z = safeDouble(p.getZ());
+			Vec3 vel = p.getDeltaMovement();
+			if (vel != null) {
+				vx = safeDouble(vel.x);
+				vy = safeDouble(vel.y);
+				vz = safeDouble(vel.z);
+			}
 			yaw = safeFloat(p.getYRot());
 			pitch = safeFloat(p.getXRot());
 			health = safeFloat(p.getHealth());
@@ -2456,7 +2803,7 @@ public final class WebMods {
 		}
 		if (hasPlayer) {
 			jsPushLivePlayer(
-				x, y, z,
+				x, y, z, vx, vy, vz,
 				yaw, pitch, health, maxHealth, absorption, saturation, exhaustion, xpProgress,
 				food, armor, xpLevel, flagsBitmask,
 				mainCount, mainDmg, mainMaxDmg, offCount, offDmg, offMaxDmg);
@@ -2686,6 +3033,9 @@ public final class WebMods {
 		+ "var hudItems = {};"
 		+ "var currentOwner = null;"
 		+ "var hudRoot = null;"
+		+ "var hudObserver = null;"
+		+ "var hudObservedEl = null;"
+		+ "var hudLastL = ''; var hudLastT = ''; var hudLastW = ''; var hudLastH = '';"
 		+ "var suppressListenerNotify = false;"
 		+ "var livePlayer = {"
 		+ "  name: '', x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0,"
@@ -2726,6 +3076,16 @@ public final class WebMods {
 		+ "    try { fnOnListenersChanged(); } catch (e) {}"
 		+ "  }"
 		+ "}"
+		+ "function attachHudObserver() {"
+		+ "  var c = document.getElementById('game_frame');"
+		+ "  if (!c || c === hudObservedEl || typeof ResizeObserver !== 'function') { return; }"
+		+ "  try {"
+		+ "    if (!hudObserver) { hudObserver = new ResizeObserver(syncHudBounds); }"
+		+ "    if (hudObservedEl) { hudObserver.unobserve(hudObservedEl); }"
+		+ "    hudObserver.observe(c);"
+		+ "    hudObservedEl = c;"
+		+ "  } catch (e) {}"
+		+ "}"
 		+ "function ensureHudRoot() {"
 		+ "  if (hudRoot && document.body.contains(hudRoot)) { return hudRoot; }"
 		+ "  var el = document.getElementById('eagler-mods-hud');"
@@ -2744,18 +3104,28 @@ public final class WebMods {
 		+ "    document.body.appendChild(el);"
 		+ "  }"
 		+ "  hudRoot = el;"
+		+ "  hudLastL = ''; hudLastT = ''; hudLastW = ''; hudLastH = '';"
+		+ "  attachHudObserver();"
 		+ "  syncHudBounds();"
 		+ "  return hudRoot;"
 		+ "}"
 		+ "function syncHudBounds() {"
 		+ "  if (!hudRoot) { return; }"
 		+ "  var c = document.getElementById('game_frame');"
-		+ "  if (!c) { hudRoot.style.left = '0'; hudRoot.style.top = '0'; hudRoot.style.width = '100%'; hudRoot.style.height = '100%'; return; }"
-		+ "  var r = c.getBoundingClientRect();"
-		+ "  hudRoot.style.left = Math.round(r.left) + 'px';"
-		+ "  hudRoot.style.top = Math.round(r.top) + 'px';"
-		+ "  hudRoot.style.width = Math.round(r.width) + 'px';"
-		+ "  hudRoot.style.height = Math.round(r.height) + 'px';"
+		+ "  var l, t, w, h;"
+		+ "  if (!c) { l = '0'; t = '0'; w = '100%'; h = '100%'; }"
+		+ "  else {"
+		+ "    if (c !== hudObservedEl) { attachHudObserver(); }"
+		+ "    var r = c.getBoundingClientRect();"
+		+ "    l = Math.round(r.left) + 'px';"
+		+ "    t = Math.round(r.top) + 'px';"
+		+ "    w = Math.round(r.width) + 'px';"
+		+ "    h = Math.round(r.height) + 'px';"
+		+ "  }"
+		+ "  if (l !== hudLastL) { hudRoot.style.left = l; hudLastL = l; }"
+		+ "  if (t !== hudLastT) { hudRoot.style.top = t; hudLastT = t; }"
+		+ "  if (w !== hudLastW) { hudRoot.style.width = w; hudLastW = w; }"
+		+ "  if (h !== hudLastH) { hudRoot.style.height = h; hudLastH = h; }"
 		+ "}"
 		+ "window.addEventListener('resize', syncHudBounds);"
 		+ "document.addEventListener('fullscreenchange', syncHudBounds);"
@@ -2790,9 +3160,16 @@ public final class WebMods {
 		+ "  n.style.background = opts.background != null ? opts.background : 'rgba(0,0,0,0.45)';"
 		+ "  n.style.padding = opts.padding != null ? opts.padding : '2px 5px';"
 		+ "  if (opts.fontSize) { n.style.fontSize = typeof opts.fontSize === 'number' ? (opts.fontSize + 'px') : String(opts.fontSize); }"
-		+ "  if (typeof opts.html === 'string') { n.innerHTML = opts.html; }"
-		+ "  else { n.textContent = opts.text == null ? '' : String(opts.text); }"
-		+ "  syncHudBounds();"
+		+ "  if (typeof opts.html === 'string') {"
+		+ "    while (n.firstChild) { n.removeChild(n.firstChild); }"
+		+ "    try {"
+		+ "      var parsed = new DOMParser().parseFromString(opts.html, 'text/html');"
+		+ "      if (parsed && parsed.body) {"
+		+ "        var kids = parsed.body.childNodes;"
+		+ "        for (var hi = 0; hi < kids.length; hi++) { n.appendChild(document.importNode(kids[hi], true)); }"
+		+ "      } else { n.textContent = opts.html; }"
+		+ "    } catch (e) { n.textContent = opts.html; }"
+		+ "  } else { n.textContent = opts.text == null ? '' : String(opts.text); }"
 		+ "  return key;"
 		+ "}"
 		+ "function removeHudItem(id) {"
@@ -2978,6 +3355,7 @@ public final class WebMods {
 		+ "  version: '1.0.0',"
 		+ "  apiVersion: 1,"
 		+ "  minecraftVersion: '26.3',"
+		+ "  _modListEpoch: 0,"
 		+ "  _liveState: liveState,"
 		+ "  _livePlayer: livePlayer,"
 		+ "  _liveWorld: liveWorld,"
@@ -3068,7 +3446,7 @@ public final class WebMods {
 			String profile);
 
 	@JSBody(params = {
-			"x", "y", "z",
+			"x", "y", "z", "vx", "vy", "vz",
 			"yaw", "pitch", "health", "maxHealth", "absorption", "saturation", "exhaustion", "xpProgress",
 			"food", "armor", "xpLevel", "flagsBitmask",
 			"mainCount", "mainDmg", "mainMaxDmg", "offCount", "offDmg", "offMaxDmg"},
@@ -3078,6 +3456,7 @@ public final class WebMods {
 		+ "var s = rt.liveState;"
 		+ "var p = rt.livePlayer;"
 		+ "p.x = x; p.y = y; p.z = z;"
+		+ "p.vx = vx; p.vy = vy; p.vz = vz;"
 		+ "p.yaw = yaw; p.pitch = pitch;"
 		+ "p.health = health; p.maxHealth = maxHealth; p.absorption = absorption;"
 		+ "p.food = food; p.saturation = saturation; p.exhaustion = exhaustion;"
@@ -3098,6 +3477,7 @@ public final class WebMods {
 		+ "p.offHandMaxDamage = offMaxDmg;"
 		+ "s.player = p;"
 		+ "s.x = x; s.y = y; s.z = z;"
+		+ "s.vx = vx; s.vy = vy; s.vz = vz;"
 		+ "s.yaw = yaw; s.pitch = pitch;"
 		+ "s.health = health; s.maxHealth = maxHealth; s.absorption = absorption;"
 		+ "s.food = food; s.saturation = saturation; s.exhaustion = exhaustion;"
@@ -3108,7 +3488,7 @@ public final class WebMods {
 		+ "s.mainHandDamage = mainDmg; s.mainHandMaxDamage = mainMaxDmg;"
 		+ "s.offHand = p.offHand; s.offHandCount = offCount;")
 	private static native void jsPushLivePlayer(
-			double x, double y, double z,
+			double x, double y, double z, double vx, double vy, double vz,
 			float yaw, float pitch, float health, float maxHealth, float absorption, float saturation, float exhaustion, float xpProgress,
 			int food, int armor, int xpLevel, int flagsBitmask,
 			int mainCount, int mainDmg, int mainMaxDmg, int offCount, int offDmg, int offMaxDmg);
@@ -3140,6 +3520,12 @@ public final class WebMods {
 		+ "s.gamma = gamma;"
 		+ "if (!hasPlayer) {"
 		+ "  s.player = null;"
+		+ "  s.x = 0; s.y = 0; s.z = 0; s.vx = 0; s.vy = 0; s.vz = 0;"
+		+ "  s.yaw = 0; s.pitch = 0; s.health = 0; s.food = 0; s.armor = 0;"
+		+ "  s.sprinting = false; s.sneaking = false; s.onGround = false;"
+		+ "  s.inWater = false; s.underWater = false; s.fallFlying = false;"
+		+ "  s.mainHand = 'minecraft:air'; s.mainHandCount = 0; s.mainHandDamage = 0; s.mainHandMaxDamage = 0;"
+		+ "  s.offHand = 'minecraft:air'; s.offHandCount = 0;"
 		+ "}"
 		+ "if (inWorld) {"
 		+ "  w.gameTime = gameTime;"
@@ -3155,6 +3541,7 @@ public final class WebMods {
 		+ "  s.dimension = w.dimension;"
 		+ "} else {"
 		+ "  s.world = null;"
+		+ "  s.gameTime = 0; s.dayTime = 0; s.raining = false; s.thundering = false; s.dimension = '';"
 		+ "}"
 		+ "s.frameSeq++;"
 		+ "rt.liveStatePushed = true;")
@@ -3164,49 +3551,52 @@ public final class WebMods {
 			int renderDistance, int fov, double gamma);
 
 	@JSBody(script = ""
+		+ "var b = window.EaglerJvmBridge;"
+		+ "if (b && typeof b.hasAnyRealHooks === 'function') { return !!b.hasAnyRealHooks(); }"
 		+ "var t = window.EaglerJvmTranslator;"
-		+ "if (!t) { return false; }"
-		+ "if (typeof t.hasAnyHooks === 'function' && t.hasAnyHooks()) { return true; }"
-		+ "if (typeof t.listTranslatedMods === 'function') {"
-		+ "  var list = t.listTranslatedMods();"
-		+ "  if (Array.isArray(list) && list.length > 0) { return true; }"
-		+ "}"
-		+ "return false;")
-	private static native boolean jsJvmHasTranslatedMods();
+		+ "return !!(t && typeof t.hasAnyHooks === 'function' && t.hasAnyHooks());")
+	private static native boolean jsJvmHasRealHooks();
 
-	@JSBody(params = {"anyRunning"}, script = ""
-		+ "var t = window.EaglerJvmTranslator;"
-		+ "if (!t || typeof t.dispatchHook !== 'function') { return false; }"
-		+ "if (typeof t.hasAnyHooks === 'function') { return !!t.hasAnyHooks(); }"
-		+ "if (anyRunning) { return true; }"
-		+ "if (t.hooks && typeof t.hooks === 'object') {"
-		+ "  var keys = Object.keys(t.hooks);"
-		+ "  for (var i = 0; i < keys.length; i++) {"
-		+ "    var a = t.hooks[keys[i]];"
-		+ "    if (Array.isArray(a) && a.length > 0) { return true; }"
-		+ "  }"
-		+ "}"
-		+ "if (typeof t.listTranslatedMods === 'function') {"
-		+ "  var mods = t.listTranslatedMods();"
-		+ "  if (Array.isArray(mods) && mods.length > 0) { return true; }"
-		+ "}"
-		+ "return false;")
-	private static native boolean jsJvmHasAnyHooks(boolean anyRunning);
+	@JSBody(script = ""
+		+ "var b = window.EaglerJvmBridge;"
+		+ "if (b && typeof b.getHookBitmaskLo === 'function') { return b.getHookBitmaskLo() | 0; }"
+		+ "return 0;")
+	private static native int jsJvmHookBitmaskLo();
 
-	@JSBody(params = {"hookName", "anyRunning"}, script = ""
-		+ "var t = window.EaglerJvmTranslator;"
-		+ "if (!t || typeof t.dispatchHook !== 'function') { return false; }"
-		+ "if (typeof t.hasHook === 'function') { return !!t.hasHook(hookName); }"
-		+ "if (t.hooks && typeof t.hooks === 'object') {"
-		+ "  var a = t.hooks[hookName];"
-		+ "  if (Array.isArray(a)) { return a.length > 0; }"
-		+ "}"
-		+ "if (typeof t.listTranslatedMods === 'function') {"
-		+ "  var mods = t.listTranslatedMods();"
-		+ "  if (Array.isArray(mods)) { return mods.length > 0; }"
-		+ "}"
-		+ "return !!anyRunning;")
-	private static native boolean jsJvmHasHook(String hookName, boolean anyRunning);
+	@JSBody(script = ""
+		+ "var b = window.EaglerJvmBridge;"
+		+ "if (b && typeof b.getHookBitmaskHi === 'function') { return b.getHookBitmaskHi() | 0; }"
+		+ "return 0;")
+	private static native int jsJvmHookBitmaskHi();
+
+	@JSBody(script = ""
+		+ "var b = window.EaglerJvmBridge;"
+		+ "if (b && typeof b.getHookEpoch === 'function') { return b.getHookEpoch() | 0; }"
+		+ "return 0;")
+	private static native int jsJvmHookEpoch();
+
+	@JSFunctor
+	private interface BoolCallback extends JSObject {
+		void call(boolean ok);
+	}
+
+	@JSBody(params = {"hasMods"}, script = ""
+		+ "try {"
+		+ "  if (hasMods) { window.localStorage.setItem('minecraft.webmods.hasJavaMods', '1'); }"
+		+ "  else { window.localStorage.removeItem('minecraft.webmods.hasJavaMods'); }"
+		+ "} catch (e) {}")
+	private static native void jsSetHasJavaModsFlag(boolean hasMods);
+
+	@JSBody(script = "return !!(window.EaglerJvmTranslator && typeof window.EaglerJvmTranslator.loadJar === 'function');")
+	private static native boolean jsHasJvmTranslator();
+
+	@JSBody(script = "return typeof window.__minecraftEnsureJvmMods === 'function';")
+	private static native boolean jsCanEnsureJvmMods();
+
+	@JSBody(params = {"cb"}, script = ""
+		+ "if (typeof window.__minecraftEnsureJvmMods !== 'function') { cb(false); return; }"
+		+ "window.__minecraftEnsureJvmMods().then(function(ok) { cb(!!ok); }, function() { cb(false); });")
+	private static native void jsEnsureJvmMods(BoolCallback cb);
 
 	@JSBody(params = {"filename", "id", "name", "version", "int8Data"}, script = ""
 		+ "var reports = window.__eaglerJvmReports || (window.__eaglerJvmReports = {});"
@@ -3216,7 +3606,9 @@ public final class WebMods {
 		+ "  return false;"
 		+ "}"
 		+ "try {"
-		+ "  var u8 = new Uint8Array(int8Data.buffer.slice(int8Data.byteOffset, int8Data.byteOffset + int8Data.byteLength));"
+		+ "  var u8 = (int8Data.byteOffset === 0 && int8Data.byteLength === int8Data.buffer.byteLength)"
+		+ "    ? new Uint8Array(int8Data.buffer)"
+		+ "    : new Uint8Array(int8Data.buffer.slice(int8Data.byteOffset, int8Data.byteOffset + int8Data.byteLength));"
 		+ "  var res = t.loadJar(filename, u8, { id: id || '', name: name || '', version: version || '', filename: filename });"
 		+ "  var ok = !!(res && res.ok);"
 		+ "  var cls = res && res.classesLoaded ? (res.classesLoaded | 0) : 0;"
@@ -3343,20 +3735,6 @@ public final class WebMods {
 		+ "var bridge = window.EaglerJvmBridge;"
 		+ "var t = window.EaglerJvmTranslator;"
 		+ "ctx.rt = (t && typeof t.getSharedRuntime === 'function') ? t.getSharedRuntime() : null;"
-		+ "if (bridge && typeof bridge.renderHudOverlay === 'function' && bridge.renderHudOverlayDispatchesHud) {"
-		+ "  try { bridge.renderHudOverlay(ctx); } catch (e) { console.error('[webmods] renderHudOverlay error:', e); }"
-		+ "  return;"
-		+ "}"
-		+ "if (bridge && typeof bridge.beginHudFrame === 'function') {"
-		+ "  try { bridge.beginHudFrame(ctx); } catch (e) { console.error('[webmods] beginHudFrame error:', e); }"
-		+ "}"
-		+ "if (bridge && typeof bridge.createGuiGraphics === 'function') {"
-		+ "  try { ctx.guiGraphics = bridge.createGuiGraphics(ctx); } catch (e) {}"
-		+ "}"
-		+ "if (t && typeof t.dispatchHook === 'function') {"
-		+ "  try { t.dispatchHook('hudRender', ctx); } catch (e) { console.error('[webmods] JVM hudRender error:', e); }"
-		+ "  if (ctx.containerScreen) { try { t.dispatchHook('containerRender', ctx); } catch (e) {} }"
-		+ "}"
 		+ "if (bridge && typeof bridge.renderHudOverlay === 'function') {"
 		+ "  try { bridge.renderHudOverlay(ctx); } catch (e) { console.error('[webmods] renderHudOverlay error:', e); }"
 		+ "}")
@@ -3382,12 +3760,18 @@ public final class WebMods {
 	@JSBody(params = {"drives"}, script = "window.__mcWebModsDrivesMouse = !!drives;")
 	private static native void jsSetDrivesMouse(boolean drives);
 
+	@JSBody(params = {"drives"}, script = "window.__mcWebModsDrivesKey = !!drives;")
+	private static native void jsSetDrivesKey(boolean drives);
+
 	@JSBody(params = {"msg"}, script = ""
 		+ "var b = window.EaglerJvmBridge;"
-		+ "if (!b || typeof b.dispatchChatSend !== 'function') { return false; }"
-		+ "try { return !!b.dispatchChatSend(msg); }"
-		+ "catch (e) { console.warn('[webmods] JVM chatSend warn:', e); return false; }")
-	private static native boolean jsDispatchBridgeChatSend(String msg);
+		+ "if (!b) { return msg; }"
+		+ "try {"
+		+ "  if (typeof b.dispatchChatSendEx === 'function') { return b.dispatchChatSendEx(msg); }"
+		+ "  if (typeof b.dispatchChatSend === 'function') { return b.dispatchChatSend(msg) ? null : msg; }"
+		+ "} catch (e) { console.warn('[webmods] JVM chatSend warn:', e); }"
+		+ "return msg;")
+	private static native String jsDispatchBridgeChatSendEx(String msg);
 
 	@JSBody(params = {"msg"}, script = ""
 		+ "var b = window.EaglerJvmBridge;"
@@ -3395,6 +3779,13 @@ public final class WebMods {
 		+ "try { return !!b.dispatchChatReceive(msg); }"
 		+ "catch (e) { console.warn('[webmods] JVM chatReceive warn:', e); return false; }")
 	private static native boolean jsDispatchBridgeChatReceive(String msg);
+
+	@JSBody(params = {"key", "scancode", "action", "modifiers"}, script = ""
+		+ "var b = window.EaglerJvmBridge;"
+		+ "if (!b || typeof b.dispatchKey !== 'function') { return false; }"
+		+ "try { return !!b.dispatchKey(key, scancode, action, modifiers); }"
+		+ "catch (e) { console.warn('[webmods] JVM key warn:', e); return false; }")
+	private static native boolean jsDispatchBridgeKey(int key, int scancode, int action, int modifiers);
 
 	@JSBody(params = {"button", "action", "modifiers"}, script = ""
 		+ "var b = window.EaglerJvmBridge;"
@@ -3417,35 +3808,37 @@ public final class WebMods {
 		+ "catch (e) { console.warn('[webmods] JVM mouseTurn warn:', e); return sensMod; }")
 	private static native double jsDispatchBridgeMouseTurn(double sensMod);
 
-	@JSBody(params = {"itemId", "count", "linesJoined", "x", "y"}, script = ""
+	@JSBody(params = {"itemId", "count", "linesJoined", "x", "y", "damage", "maxDamage"}, script = ""
 		+ "var b = window.EaglerJvmBridge;"
 		+ "if (!b || typeof b.dispatchTooltip !== 'function') { return null; }"
 		+ "var arr = (linesJoined !== null && linesJoined !== undefined) ? String(linesJoined).split('\\u001F') : [];"
 		+ "try {"
-		+ "  var out = b.dispatchTooltip(itemId, count, arr, x, y);"
+		+ "  var out = b.dispatchTooltip(itemId, count, arr, x, y, damage, maxDamage);"
 		+ "  if (!out || !Array.isArray(out)) { return null; }"
 		+ "  return out.join('\\u001F');"
 		+ "} catch (e) { console.warn('[webmods] JVM tooltipRender warn:', e); return null; }")
-	private static native String jsDispatchBridgeTooltip(String itemId, int count, String linesJoined, int x, int y);
+	private static native String jsDispatchBridgeTooltip(String itemId, int count, String linesJoined, int x, int y, int damage, int maxDamage);
 
-	@JSBody(params = {"envStart", "envEnd", "renderDistance"}, script = ""
+	@JSBody(params = {"envStart", "envEnd", "renderDistance", "rdStart", "rdEnd", "skyEnd", "cloudEnd"}, script = ""
 		+ "var b = window.EaglerJvmBridge;"
 		+ "if (!b || typeof b.dispatchFogSetup !== 'function') { return false; }"
 		+ "try {"
-		+ "  var out = b.dispatchFogSetup(envStart, envEnd, renderDistance);"
+		+ "  var out = b.dispatchFogSetup(envStart, envEnd, renderDistance, rdStart, rdEnd, skyEnd, cloudEnd);"
 		+ "  if (!out || typeof out !== 'object') { return false; }"
-		+ "  if (out.cancelled) { window.__mcWebLastFogStart = 1000000; window.__mcWebLastFogEnd = 1000000; return true; }"
-		+ "  window.__mcWebLastFogStart = (typeof out.environmentalStart === 'number' && isFinite(out.environmentalStart)) ? out.environmentalStart : envStart;"
-		+ "  window.__mcWebLastFogEnd = (typeof out.environmentalEnd === 'number' && isFinite(out.environmentalEnd)) ? out.environmentalEnd : envEnd;"
+		+ "  var st = window.__mcWebLastFog || (window.__mcWebLastFog = [0, 0, 0, 0, 0, 0]);"
+		+ "  if (out.cancelled) { st[0] = 1000000; st[1] = 1000000; st[2] = 1000000; st[3] = 1000000; st[4] = 1000000; st[5] = 1000000; return true; }"
+		+ "  st[0] = (typeof out.environmentalStart === 'number' && isFinite(out.environmentalStart)) ? out.environmentalStart : envStart;"
+		+ "  st[1] = (typeof out.environmentalEnd === 'number' && isFinite(out.environmentalEnd)) ? out.environmentalEnd : envEnd;"
+		+ "  st[2] = (typeof out.renderDistanceStart === 'number' && isFinite(out.renderDistanceStart)) ? out.renderDistanceStart : rdStart;"
+		+ "  st[3] = (typeof out.renderDistanceEnd === 'number' && isFinite(out.renderDistanceEnd)) ? out.renderDistanceEnd : rdEnd;"
+		+ "  st[4] = (typeof out.skyEnd === 'number' && isFinite(out.skyEnd)) ? out.skyEnd : skyEnd;"
+		+ "  st[5] = (typeof out.cloudEnd === 'number' && isFinite(out.cloudEnd)) ? out.cloudEnd : cloudEnd;"
 		+ "  return true;"
 		+ "} catch (e) { console.warn('[webmods] JVM fogSetup warn:', e); return false; }")
-	private static native boolean jsDispatchBridgeFogSetup(float envStart, float envEnd, float renderDistance);
+	private static native boolean jsDispatchBridgeFogSetup(float envStart, float envEnd, float renderDistance, float rdStart, float rdEnd, float skyEnd, float cloudEnd);
 
-	@JSBody(script = "var v = window.__mcWebLastFogStart; return typeof v === 'number' ? v : 0;")
-	private static native float jsLastFogStart();
-
-	@JSBody(script = "var v = window.__mcWebLastFogEnd; return typeof v === 'number' ? v : 0;")
-	private static native float jsLastFogEnd();
+	@JSBody(params = {"idx"}, script = "var st = window.__mcWebLastFog; return (st && typeof st[idx] === 'number') ? st[idx] : 0;")
+	private static native float jsLastFogField(int idx);
 
 	@JSBody(params = {"entityId", "entityType"}, script = ""
 		+ "var b = window.EaglerJvmBridge;"
@@ -3467,6 +3860,41 @@ public final class WebMods {
 		+ "try { return !!b.dispatchSoundPlay(soundId, volume, pitch); }"
 		+ "catch (e) { console.warn('[webmods] JVM soundPlay warn:', e); return false; }")
 	private static native boolean jsDispatchBridgeSoundPlay(String soundId, float volume, float pitch);
+
+	@JSBody(params = {"hookName"}, script = ""
+		+ "var b = window.EaglerJvmBridge;"
+		+ "if (!b || typeof b.dispatchSimpleEvent !== 'function') { return false; }"
+		+ "try { return !!b.dispatchSimpleEvent(hookName, null); }"
+		+ "catch (e) { console.warn('[webmods] JVM ' + hookName + ' warn:', e); return false; }")
+	private static native boolean jsDispatchBridgeSimpleEvent(String hookName);
+
+	@JSBody(params = {"eventId", "param"}, script = ""
+		+ "var b = window.EaglerJvmBridge;"
+		+ "if (!b || typeof b.dispatchSimpleEvent !== 'function') { return; }"
+		+ "try { b.dispatchSimpleEvent('gameEvent', { eventId: eventId | 0, param: param }); }"
+		+ "catch (e) { console.warn('[webmods] JVM gameEvent warn:', e); }")
+	private static native void jsDispatchBridgeGameEvent(int eventId, float param);
+
+	@JSBody(params = {"chunkX", "chunkZ"}, script = ""
+		+ "var b = window.EaglerJvmBridge;"
+		+ "if (!b || typeof b.dispatchSimpleEvent !== 'function') { return; }"
+		+ "try { b.dispatchSimpleEvent('chunkLoad', { chunkX: chunkX | 0, chunkZ: chunkZ | 0 }); }"
+		+ "catch (e) { console.warn('[webmods] JVM chunkLoad warn:', e); }")
+	private static native void jsDispatchBridgeChunkLoad(int chunkX, int chunkZ);
+
+	@JSBody(params = {"hookName", "x", "y", "z"}, script = ""
+		+ "var b = window.EaglerJvmBridge;"
+		+ "if (!b || typeof b.dispatchBlockAction !== 'function') { return false; }"
+		+ "try { return !!b.dispatchBlockAction(hookName, x, y, z); }"
+		+ "catch (e) { console.warn('[webmods] JVM ' + hookName + ' warn:', e); return false; }")
+	private static native boolean jsDispatchBridgeBlockAction(String hookName, int x, int y, int z);
+
+	@JSBody(params = {"entityId"}, script = ""
+		+ "var b = window.EaglerJvmBridge;"
+		+ "if (!b || typeof b.dispatchSimpleEvent !== 'function') { return false; }"
+		+ "try { return !!b.dispatchSimpleEvent('entityInteract', { entityId: entityId | 0 }); }"
+		+ "catch (e) { console.warn('[webmods] JVM entityInteract warn:', e); return false; }")
+	private static native boolean jsDispatchBridgeEntityInteract(int entityId);
 
 	@JSBody(params = {"screen", "prev", "title"}, script = ""
 		+ "var bridge = window.EaglerJvmBridge;"
@@ -3491,10 +3919,17 @@ public final class WebMods {
 		+ "var bridge = window.EaglerJvmBridge;"
 		+ "if (bridge && typeof bridge.invalidateStateCache === 'function') { try { bridge.invalidateStateCache(); } catch (e) {} }"
 		+ "var t = window.EaglerJvmTranslator;"
-		+ "if (!t || typeof t.dispatchHook !== 'function') { return; }"
-		+ "try { t.dispatchHook('worldLeave', {}); }"
-		+ "catch (e) { console.error('[webmods] JVM worldLeave error:', e); }")
+		+ "if (t && typeof t.dispatchHook === 'function') {"
+		+ "  try { t.dispatchHook('worldLeave', {}); }"
+		+ "  catch (e) { console.error('[webmods] JVM worldLeave error:', e); }"
+		+ "}"
+		+ "if (bridge && typeof bridge.resetWorldSingletons === 'function') { try { bridge.resetWorldSingletons(); } catch (e) {} }")
 	private static native void jsDispatchJvmWorldLeave();
+
+	@JSBody(script = ""
+		+ "var bridge = window.EaglerJvmBridge;"
+		+ "if (bridge && typeof bridge.resetWorldSingletons === 'function') { try { bridge.resetWorldSingletons(); } catch (e) {} }")
+	private static native void jsResetJvmWorldSingletons();
 
 	@JSBody(params = {"ev"}, script = "var rt = window.__eaglerModsInternal; return !!(rt && rt.hasEventListeners(ev));")
 	private static native boolean jsHasEventListeners(String ev);
@@ -3740,7 +4175,12 @@ public final class WebMods {
 		+ "    var keys = Object.keys(profiles);"
 		+ "    for (var ki = 0; ki < keys.length; ki++) {"
 		+ "      var entry = profiles[keys[ki]];"
-		+ "      if (entry && typeof entry === 'object') { list.push(Object.assign({ id: entry.id || entry.name || keys[ki] }, entry)); }"
+		+ "      if (entry && typeof entry === 'object') {"
+		+ "        var copy = { id: entry.id || entry.name || keys[ki] };"
+		+ "        var eKeys = Object.keys(entry);"
+		+ "        for (var eki = 0; eki < eKeys.length; eki++) { copy[eKeys[eki]] = entry[eKeys[eki]]; }"
+		+ "        list.push(copy);"
+		+ "      }"
 		+ "    }"
 		+ "  }"
 		+ "  if (!list.length) { return; }"

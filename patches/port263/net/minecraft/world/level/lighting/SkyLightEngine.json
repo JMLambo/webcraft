@@ -1,0 +1,1113 @@
+[
+  {
+    "start": 2288,
+    "delete": 31,
+    "insert": "getChunk"
+  },
+  {
+    "start": 2628,
+    "delete": 14,
+    "insert": "asLong"
+  },
+  {
+    "start": 2643,
+    "delete": 9,
+    "insert": "x >> 4, y >> 4, z >> 4"
+  },
+  {
+    "start": 2915,
+    "delete": 2,
+    "insert": "DataLayer"
+  },
+  {
+    "start": 2918,
+    "delete": 1,
+    "insert": "layer = "
+  },
+  {
+    "start": 2932,
+    "delete": 22,
+    "insert": "getDataLayer"
+  },
+  {
+    "start": 2966,
+    "delete": 0,
+    "insert": ", true"
+  },
+  {
+    "start": 2967,
+    "delete": 0,
+    "insert": ";\n      if (layer != null"
+  },
+  {
+    "start": 3226,
+    "delete": 4,
+    "insert": "layer"
+  },
+  {
+    "start": 3231,
+    "delete": 22,
+    "insert": "get"
+  },
+  {
+    "start": 3254,
+    "delete": 9,
+    "insert": "x & 15, y & 15, z & 15"
+  },
+  {
+    "start": 3326,
+    "delete": 14,
+    "insert": "web263SetStoredLevel"
+  },
+  {
+    "start": 3341,
+    "delete": 9,
+    "insert": "sectionNode, layer, x, y, z"
+  },
+  {
+    "start": 4166,
+    "delete": 0,
+    "insert": "         int lx = x & 15;\n         int lz = z & 15;\n"
+  },
+  {
+    "start": 4349,
+    "delete": 2,
+    "insert": "long"
+  },
+  {
+    "start": 4352,
+    "delete": 37,
+    "insert": "sectionNode = "
+  },
+  {
+    "start": 4436,
+    "delete": 0,
+    "insert": ";\n            DataLayer layer = this.storage.getDataLayer(sectionNode, true"
+  },
+  {
+    "start": 4437,
+    "delete": 0,
+    "insert": ";\n            if (layer != null"
+  },
+  {
+    "start": 4679,
+    "delete": 61,
+    "insert": ""
+  },
+  {
+    "start": 4759,
+    "delete": 4,
+    "insert": "layer"
+  },
+  {
+    "start": 4764,
+    "delete": 22,
+    "insert": "get"
+  },
+  {
+    "start": 4787,
+    "delete": 9,
+    "insert": "lx, y & 15, lz"
+  },
+  {
+    "start": 4883,
+    "delete": 14,
+    "insert": "web263SetStoredLevel"
+  },
+  {
+    "start": 4898,
+    "delete": 9,
+    "insert": "sectionNode, layer, x, y, z"
+  },
+  {
+    "start": 4952,
+    "delete": 9,
+    "insert": "BlockPos.asLong(x, y, z)"
+  },
+  {
+    "start": 5321,
+    "delete": 0,
+    "insert": "      int lx = x & 15;\n      int lz = z & 15;\n"
+  },
+  {
+    "start": 5923,
+    "delete": 2,
+    "insert": "DataLayer"
+  },
+  {
+    "start": 5926,
+    "delete": 1,
+    "insert": "layer = "
+  },
+  {
+    "start": 5940,
+    "delete": 22,
+    "insert": "getDataLayer"
+  },
+  {
+    "start": 5974,
+    "delete": 0,
+    "insert": ", true"
+  },
+  {
+    "start": 5975,
+    "delete": 0,
+    "insert": ";\n         if (layer != null"
+  },
+  {
+    "start": 6222,
+    "delete": 58,
+    "insert": ""
+  },
+  {
+    "start": 6298,
+    "delete": 4,
+    "insert": "layer"
+  },
+  {
+    "start": 6303,
+    "delete": 22,
+    "insert": "get"
+  },
+  {
+    "start": 6326,
+    "delete": 9,
+    "insert": "lx, y & 15, lz"
+  },
+  {
+    "start": 6413,
+    "delete": 14,
+    "insert": "web263SetStoredLevel"
+  },
+  {
+    "start": 6428,
+    "delete": 9,
+    "insert": "sectionNode, layer, x, y, z"
+  },
+  {
+    "start": 6553,
+    "delete": 9,
+    "insert": "BlockPos.asLong(x, y, z)"
+  },
+  {
+    "start": 6802,
+    "delete": 0,
+    "insert": "int fx = BlockPos.getX(fromNode);\n      int fy = BlockPos.getY(fromNode);\n      int fz = BlockPos.getZ(fromNode);\n      "
+  },
+  {
+    "start": 6866,
+    "delete": 8,
+    "insert": "fx, fy, fz"
+  },
+  {
+    "start": 6876,
+    "delete": 0,
+    "insert": [
+      "\n      long fromSectionNode = SectionPos.asLong(fx >> 4, fy >> 4, fz >> 4);\n      DataLayer fromLayer = this.storage.getDataLayer(fromSectionNode, true);\n      ",
+      {
+        "copy": 7284,
+        "length": 42
+      }
+    ]
+  },
+  {
+    "start": 7050,
+    "delete": 4,
+    "insert": "int"
+  },
+  {
+    "start": 7055,
+    "delete": 6,
+    "insert": "tx"
+  },
+  {
+    "start": 7064,
+    "delete": 8,
+    "insert": "fx + propagationDirection"
+  },
+  {
+    "start": 7073,
+    "delete": 6,
+    "insert": "getStepX"
+  },
+  {
+    "start": 7080,
+    "delete": 8,
+    "insert": ");\n            int ty = fy + propagationDirection.getStepY();\n            int tz = fz + propagationDirection.getStepZ();\n            long toSectionNode = SectionPos.asLong(tx >> 4"
+  },
+  {
+    "start": 7090,
+    "delete": 20,
+    "insert": "ty >> 4, tz >> 4);\n            DataLayer toLayer = toSectionNode == fromSectionNode ? fromLayer : this.storage.getDataLayer(toSectionNode, true"
+  },
+  {
+    "start": 7129,
+    "delete": 70,
+    "insert": "toLayer != null"
+  },
+  {
+    "start": 7232,
+    "delete": 4,
+    "insert": "toLayer"
+  },
+  {
+    "start": 7237,
+    "delete": 22,
+    "insert": "get"
+  },
+  {
+    "start": 7260,
+    "delete": 6,
+    "insert": "tx & 15, ty & 15, tz & 15"
+  },
+  {
+    "start": 7267,
+    "delete": 58,
+    "insert": ""
+  },
+  {
+    "start": 7399,
+    "delete": 47,
+    "insert": ""
+  },
+  {
+    "start": 7481,
+    "delete": 15,
+    "insert": "tx, ty, tz"
+  },
+  {
+    "start": 7791,
+    "delete": 29,
+    "insert": "fx, fy, fz"
+  },
+  {
+    "start": 7961,
+    "delete": 0,
+    "insert": "long toNode = BlockPos.asLong(tx, ty, tz);\n                        "
+  },
+  {
+    "start": 7974,
+    "delete": 14,
+    "insert": "web263SetStoredLevel"
+  },
+  {
+    "start": 7989,
+    "delete": 6,
+    "insert": "toSectionNode, toLayer, tx, ty, tz"
+  },
+  {
+    "start": 8331,
+    "delete": 0,
+    "insert": "if (emptySectionsBelow != 0) {\n                           "
+  },
+  {
+    "start": 8363,
+    "delete": 6,
+    "insert": "tx, ty, tz"
+  },
+  {
+    "start": 8431,
+    "delete": 0,
+    "insert": "\n                        }"
+  },
+  {
+    "start": 8634,
+    "delete": 0,
+    "insert": "int fx = BlockPos.getX(fromNode);\n      int fy = BlockPos.getY(fromNode);\n      int fz = BlockPos.getZ(fromNode);\n      "
+  },
+  {
+    "start": 8698,
+    "delete": 8,
+    "insert": "fx, fy, fz"
+  },
+  {
+    "start": 8772,
+    "delete": 0,
+    "insert": "\n      long fromSectionNode = SectionPos.asLong(fx >> 4, fy >> 4, fz >> 4);\n      DataLayer fromLayer = this.storage.getDataLayer(fromSectionNode, true);"
+  },
+  {
+    "start": 8946,
+    "delete": 4,
+    "insert": "int"
+  },
+  {
+    "start": 8951,
+    "delete": 6,
+    "insert": "tx"
+  },
+  {
+    "start": 8960,
+    "delete": 8,
+    "insert": "fx + propagationDirection"
+  },
+  {
+    "start": 8969,
+    "delete": 6,
+    "insert": "getStepX"
+  },
+  {
+    "start": 8976,
+    "delete": 8,
+    "insert": ");\n            int ty = fy + propagationDirection.getStepY();\n            int tz = fz + propagationDirection.getStepZ();\n            long toSectionNode = SectionPos.asLong(tx >> 4"
+  },
+  {
+    "start": 8986,
+    "delete": 20,
+    "insert": "ty >> 4, tz >> 4);\n            DataLayer toLayer = toSectionNode == fromSectionNode ? fromLayer : this.storage.getDataLayer(toSectionNode, true"
+  },
+  {
+    "start": 9025,
+    "delete": 70,
+    "insert": "toLayer != null"
+  },
+  {
+    "start": 9128,
+    "delete": 4,
+    "insert": "toLayer"
+  },
+  {
+    "start": 9133,
+    "delete": 22,
+    "insert": "get"
+  },
+  {
+    "start": 9156,
+    "delete": 6,
+    "insert": "tx & 15, ty & 15, tz & 15"
+  },
+  {
+    "start": 9199,
+    "delete": 0,
+    "insert": "\n                  long toNode = BlockPos.asLong(tx, ty, tz);"
+  },
+  {
+    "start": 9287,
+    "delete": 14,
+    "insert": "web263SetStoredLevel"
+  },
+  {
+    "start": 9302,
+    "delete": 6,
+    "insert": "toSectionNode, toLayer, tx, ty, tz"
+  },
+  {
+    "start": 9468,
+    "delete": 0,
+    "insert": "if (emptySectionsBelow != 0) {\n                        "
+  },
+  {
+    "start": 9500,
+    "delete": 6,
+    "insert": "tx, ty, tz"
+  },
+  {
+    "start": 9566,
+    "delete": 0,
+    "insert": "\n                     }"
+  },
+  {
+    "start": 9865,
+    "delete": 4,
+    "insert": "int"
+  },
+  {
+    "start": 9870,
+    "delete": 9,
+    "insert": "x, final int y, final int z"
+  },
+  {
+    "start": 9882,
+    "delete": 40,
+    "insert": ""
+  },
+  {
+    "start": 9942,
+    "delete": 27,
+    "insert": ""
+  },
+  {
+    "start": 9970,
+    "delete": 1,
+    "insert": " & 15"
+  },
+  {
+    "start": 10041,
+    "delete": 86,
+    "insert": ""
+  },
+  {
+    "start": 10140,
+    "delete": 27,
+    "insert": ""
+  },
+  {
+    "start": 10168,
+    "delete": 1,
+    "insert": " & 15"
+  },
+  {
+    "start": 10193,
+    "delete": 27,
+    "insert": ""
+  },
+  {
+    "start": 10221,
+    "delete": 1,
+    "insert": " & 15"
+  },
+  {
+    "start": 10366,
+    "delete": 31,
+    "insert": ""
+  },
+  {
+    "start": 10398,
+    "delete": 1,
+    "insert": " >> 4"
+  },
+  {
+    "start": 10428,
+    "delete": 31,
+    "insert": ""
+  },
+  {
+    "start": 10460,
+    "delete": 1,
+    "insert": " >> 4"
+  },
+  {
+    "start": 10490,
+    "delete": 31,
+    "insert": ""
+  },
+  {
+    "start": 10522,
+    "delete": 1,
+    "insert": " >> 4"
+  },
+  {
+    "start": 10991,
+    "delete": 4,
+    "insert": "int"
+  },
+  {
+    "start": 10996,
+    "delete": 6,
+    "insert": "x, final int y, final int z"
+  },
+  {
+    "start": 11131,
+    "delete": 18,
+    "insert": [
+      {
+        "copy": 11251,
+        "length": 40
+      }
+    ]
+  },
+  {
+    "start": 11150,
+    "delete": 2,
+    "insert": "x"
+  },
+  {
+    "start": 11153,
+    "delete": 1,
+    "insert": "& 15, z & 15)"
+  },
+  {
+    "start": 11171,
+    "delete": 245,
+    "insert": ""
+  },
+  {
+    "start": 11427,
+    "delete": 31,
+    "insert": ""
+  },
+  {
+    "start": 11459,
+    "delete": 1,
+    "insert": " >> 4"
+  },
+  {
+    "start": 11461,
+    "delete": 13,
+    "insert": "\n         "
+  },
+  {
+    "start": 11489,
+    "delete": 31,
+    "insert": ""
+  },
+  {
+    "start": 11521,
+    "delete": 1,
+    "insert": " >> 4"
+  },
+  {
+    "start": 11523,
+    "delete": 13,
+    "insert": "\n         "
+  },
+  {
+    "start": 11551,
+    "delete": 30,
+    "insert": ""
+  },
+  {
+    "start": 11583,
+    "delete": 0,
+    "insert": " >> 4"
+  },
+  {
+    "start": 11589,
+    "delete": 13,
+    "insert": "\n         "
+  },
+  {
+    "start": 11657,
+    "delete": 14,
+    "insert": "\n\n         "
+  },
+  {
+    "start": 11707,
+    "delete": 18,
+    "insert": "\n            long"
+  },
+  {
+    "start": 11726,
+    "delete": 38,
+    "insert": "secNode = "
+  },
+  {
+    "start": 11811,
+    "delete": 0,
+    "insert": ";\n            DataLayer layer = this.storage.getDataLayer(secNode, true"
+  },
+  {
+    "start": 11812,
+    "delete": 0,
+    "insert": ";\n            if (layer == null"
+  },
+  {
+    "start": 11815,
+    "delete": 19,
+    "insert": "\n               "
+  },
+  {
+    "start": 11845,
+    "delete": 16,
+    "insert": "\n            "
+  },
+  {
+    "start": 11869,
+    "delete": 19,
+    "insert": "\n               "
+  },
+  {
+    "start": 11947,
+    "delete": 20,
+    "insert": "\n\n               "
+  },
+  {
+    "start": 12013,
+    "delete": 22,
+    "insert": "\n                  int by = sectionMinY + localY;\n                  "
+  },
+  {
+    "start": 12071,
+    "delete": 20,
+    "insert": "by"
+  },
+  {
+    "start": 12096,
+    "delete": 22,
+    "insert": "\n                  "
+  },
+  {
+    "start": 12133,
+    "delete": 25,
+    "insert": "\n                     "
+  },
+  {
+    "start": 12171,
+    "delete": 14,
+    "insert": "web263SetStoredLevel"
+  },
+  {
+    "start": 12186,
+    "delete": 9,
+    "insert": "secNode, layer, x, by, z"
+  },
+  {
+    "start": 12206,
+    "delete": 25,
+    "insert": "\n                     "
+  },
+  {
+    "start": 12249,
+    "delete": 28,
+    "insert": "\n                        "
+  },
+  {
+    "start": 12397,
+    "delete": 25,
+    "insert": "\n                     "
+  },
+  {
+    "start": 12423,
+    "delete": 22,
+    "insert": "\n                  "
+  },
+  {
+    "start": 12453,
+    "delete": 25,
+    "insert": "\n                     "
+  },
+  {
+    "start": 12491,
+    "delete": 14,
+    "insert": "web263SetStoredLevel"
+  },
+  {
+    "start": 12506,
+    "delete": 9,
+    "insert": "secNode, layer, x, by, z"
+  },
+  {
+    "start": 12520,
+    "delete": 25,
+    "insert": "\n                     "
+  },
+  {
+    "start": 12659,
+    "delete": 23,
+    "insert": ""
+  },
+  {
+    "start": 12702,
+    "delete": 20,
+    "insert": [
+      {
+        "copy": 6366,
+        "length": 34
+      }
+    ]
+  },
+  {
+    "start": 12733,
+    "delete": 17,
+    "insert": ""
+  },
+  {
+    "start": 14134,
+    "delete": 0,
+    "insert": "   private final int[] web263CenterY = new int[256];\n   private final int[] web263NorthY = new int[16];\n   private final int[] web263SouthY = new int[16];\n   private final int[] web263WestY = new int[16];\n   private final int[] web263EastY = new int[16];\n\n"
+  },
+  {
+    "start": 15001,
+    "delete": 0,
+    "insert": "      int[] centerY = this.web263CenterY;\n      int[] northY = this.web263NorthY;\n      int[] southY = this.web263SouthY;\n      int[] westY = this.web263WestY;\n      int[] eastY = this.web263EastY;\n      int centerMax = sources.web263UnpackAll(centerY);\n      int borderMax = Math.max(\n         Math.max(northSources.web263UnpackBorderRowZ(15, northY), southSources.web263UnpackBorderRowZ(0, southY)),\n         Math.max(westSources.web263UnpackBorderColX(15, westY), eastSources.web263UnpackBorderColX(0, eastY))\n      );\n"
+  },
+  {
+    "start": 15600,
+    "delete": 0,
+    "insert": [
+      "            if (sectionMinY > centerMax && sectionMinY >= borderMax",
+      {
+        "copy": 14056,
+        "length": 38
+      },
+      "\n               continue;\n            }\n"
+    ]
+  },
+  {
+    "start": 15648,
+    "delete": 0,
+    "insert": [
+      "            if (sectionMinY >= centerMax) {\n               // Entire section is at or above centerMax: all 4096 cells are sky-source 15 -> keep 0-byte homogenous!",
+      {
+        "copy": 14059,
+        "length": 35
+      },
+      "\n   ",
+      {
+        "copy": 15648,
+        "length": 35
+      },
+      "sectionMinY > centerMax;\n               if (!sourcesBelow && sectionMinY >= borderMax) {\n                  // Only y == sectionMinY == lowestSourceY needs downward enqueue (no neighbor exceeds sectionMinY)\n      ",
+      {
+        "copy": 15691,
+        "length": 58
+      },
+      "      int rowBase = z << 4;\n      ",
+      {
+        "copy": 15734,
+        "length": 64
+      },
+      "      int lowestSourceY = centerY[rowBase + x];\n   ",
+      {
+        "copy": 17352,
+        "length": 39
+      },
+      "==",
+      {
+        "copy": 17392,
+        "length": 40
+      },
+      {
+        "copy": 16858,
+        "length": 53
+      },
+      "sectionMinY",
+      {
+        "copy": 16912,
+        "length": 68
+      },
+      {
+        "copy": 12298,
+        "length": 32
+      },
+      "ySourceInDirections(true, false, false, false, false));\n      ",
+      {
+        "copy": 9567,
+        "length": 48
+      },
+      {
+        "copy": 17426,
+        "length": 48
+      },
+      "   }",
+      {
+        "copy": 8431,
+        "length": 60
+      },
+      " else if (sectionMinY > centerMax) {\n                  // Only border columns (x==0, x==15, z==0, z==15) can have neighborLowestSourceY > sectionMinY\n      ",
+      {
+        "copy": 15691,
+        "length": 58
+      },
+      "      boolean zEdge = z == 0 || z == 15;\n      ",
+      {
+        "copy": 15734,
+        "length": 64
+      },
+      "      if (!zEdge && x != 0 && x != 15) {\n                           x = 14;\n                           continue",
+      {
+        "copy": 17300,
+        "length": 49
+      },
+      "   ",
+      {
+        "copy": 15925,
+        "length": 34
+      },
+      "northY[x] : Integer.MIN_VALUE;\n                        ",
+      {
+        "copy": 16055,
+        "length": 35
+      },
+      "southY[x] : Integer.MIN_VALUE;\n                        ",
+      {
+        "copy": 16185,
+        "length": 33
+      },
+      "westY[z] : Integer.MIN_VALUE;\n                        ",
+      {
+        "copy": 16313,
+        "length": 34
+      },
+      "eastY[z] : Integer.MIN_VALUE;\n                        ",
+      {
+        "copy": 16441,
+        "length": 135
+      },
+      "\n                        if (neighborLowestSourceY >",
+      {
+        "copy": 17392,
+        "length": 40
+      },
+      "   int topY = Math.min(sectionMaxY, neighborLowestSourceY - 1);\n      ",
+      {
+        "copy": 16578,
+        "length": 34
+      },
+      "topY; y >= sectionMinY",
+      {
+        "copy": 16666,
+        "length": 33
+      },
+      "      ",
+      {
+        "copy": 16861,
+        "length": 70
+      },
+      {
+        "copy": 8104,
+        "length": 32
+      },
+      {
+        "copy": 8084,
+        "length": 51
+      },
+      {
+        "copy": 17008,
+        "length": 44
+      },
+      "   ",
+      {
+        "copy": 17052,
+        "length": 75
+      },
+      "   false",
+      {
+        "copy": 17145,
+        "length": 94
+      },
+      {
+        "copy": 17093,
+        "length": 34
+      },
+      ")",
+      {
+        "copy": 17239,
+        "length": 32
+      },
+      ";\n   ",
+      {
+        "copy": 17302,
+        "length": 47
+      },
+      "   }",
+      {
+        "copy": 8431,
+        "length": 60
+      },
+      " else {\n                  // sectionMinY == centerMax && sectionMinY < borderMax\n      ",
+      {
+        "copy": 15691,
+        "length": 58
+      },
+      "      int rowBase = z << 4;\n      ",
+      {
+        "copy": 15734,
+        "length": 64
+      },
+      "      int lowestSourceY = centerY[rowBase + x];\n   ",
+      {
+        "copy": 15904,
+        "length": 60
+      },
+      "Y[x] : centerY[rowBase - 16 + x];\n   ",
+      {
+        "copy": 16034,
+        "length": 61
+      },
+      "Y[x] : centerY[rowBase + 16 + x];\n   ",
+      {
+        "copy": 16164,
+        "length": 58
+      },
+      "Y[z] : centerY[rowBase + x - 1];\n   ",
+      {
+        "copy": 16292,
+        "length": 59
+      },
+      "Y[z] : centerY[rowBase + x + 1];\n   ",
+      {
+        "copy": 16420,
+        "length": 157
+      },
+      "                        int topEnqueueY = Math.min(sectionMaxY, neighborLowestSourceY - 1);\n                        if (topEnqueueY >=",
+      {
+        "copy": 17392,
+        "length": 40
+      },
+      "   for (int y = topEnqueueY; y >= sectionMinY",
+      {
+        "copy": 16666,
+        "length": 33
+      },
+      {
+        "copy": 16855,
+        "length": 104
+      },
+      {
+        "copy": 8080,
+        "length": 55
+      },
+      {
+        "copy": 17008,
+        "length": 44
+      },
+      {
+        "copy": 17049,
+        "length": 78
+      },
+      "   ",
+      {
+        "copy": 17127,
+        "length": 112
+      },
+      {
+        "copy": 17093,
+        "length": 34
+      },
+      ")",
+      {
+        "copy": 17239,
+        "length": 32
+      },
+      ";\n   ",
+      {
+        "copy": 17302,
+        "length": 47
+      },
+      "   } else if (lowestSourceY ==",
+      {
+        "copy": 17392,
+        "length": 40
+      },
+      {
+        "copy": 16858,
+        "length": 53
+      },
+      "sectionMinY",
+      {
+        "copy": 16912,
+        "length": 68
+      },
+      {
+        "copy": 12298,
+        "length": 32
+      },
+      "ySourceInDirections(true, false, false, false, false)",
+      {
+        "copy": 17299,
+        "length": 50
+      },
+      "   ",
+      {
+        "copy": 17373,
+        "length": 34
+      },
+      "\n   ",
+      {
+        "copy": 17408,
+        "length": 66
+      },
+      "   }",
+      {
+        "copy": 17452,
+        "length": 60
+      },
+      "\n   ",
+      {
+        "copy": 17528,
+        "length": 48
+      },
+      "   break;\n",
+      {
+        "copy": 8438,
+        "length": 32
+      },
+      "continue;\n            }\n"
+    ]
+  },
+  {
+    "start": 15749,
+    "delete": 0,
+    "insert": "int rowBase = z << 4;\n               "
+  },
+  {
+    "start": 15818,
+    "delete": 25,
+    "insert": "centerY[rowBase + "
+  },
+  {
+    "start": 15844,
+    "delete": 4,
+    "insert": "]"
+  },
+  {
+    "start": 15964,
+    "delete": 25,
+    "insert": "Y["
+  },
+  {
+    "start": 15990,
+    "delete": 5,
+    "insert": "]"
+  },
+  {
+    "start": 15998,
+    "delete": 29,
+    "insert": "centerY[rowBase"
+  },
+  {
+    "start": 16031,
+    "delete": 1,
+    "insert": "6 + x]"
+  },
+  {
+    "start": 16095,
+    "delete": 25,
+    "insert": "Y["
+  },
+  {
+    "start": 16121,
+    "delete": 4,
+    "insert": "]"
+  },
+  {
+    "start": 16128,
+    "delete": 29,
+    "insert": "centerY[rowBase"
+  },
+  {
+    "start": 16161,
+    "delete": 1,
+    "insert": "6 + x]"
+  },
+  {
+    "start": 16222,
+    "delete": 29,
+    "insert": "Y["
+  },
+  {
+    "start": 16252,
+    "delete": 1,
+    "insert": "]"
+  },
+  {
+    "start": 16256,
+    "delete": 25,
+    "insert": "centerY[rowBase + "
+  },
+  {
+    "start": 16286,
+    "delete": 4,
+    "insert": "]"
+  },
+  {
+    "start": 16351,
+    "delete": 28,
+    "insert": "Y["
+  },
+  {
+    "start": 16380,
+    "delete": 1,
+    "insert": "]"
+  },
+  {
+    "start": 16384,
+    "delete": 25,
+    "insert": "centerY[rowBase + "
+  },
+  {
+    "start": 16414,
+    "delete": 4,
+    "insert": "]"
+  }
+]

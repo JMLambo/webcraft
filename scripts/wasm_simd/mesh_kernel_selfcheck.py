@@ -31,6 +31,7 @@ import math
 import os
 from pathlib import Path
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -42,6 +43,14 @@ KERNEL_C = ROOT / "scripts/wasm_simd/mesh_kernel.c"
 LINKER_PY = ROOT / "scripts/wasm_link_single.py"
 JS_WORKER = ROOT / "target_teavm_263/wasm-gc/minecraft-web-mesh-worker.js"
 QJS_BIN = Path("/root/brel/qjs")
+
+
+def _resolve_tool(*names: str) -> str | None:
+    for name in names:
+        found = shutil.which(name)
+        if found:
+            return found
+    return None
 
 # Protocol flags matching minecraft-web-mesh-worker.js / Web263MeshOffload.java
 F_AIR = 1 << 0
@@ -1123,6 +1132,9 @@ let lastDeclined = null;
 globalThis.postMessage = function (msg) {{
     if (msg instanceof ArrayBuffer) {{
         lastResult = msg;
+    }} else if (msg && msg.buf instanceof ArrayBuffer) {{
+        const len = msg.len | 0;
+        lastResult = (len >= 0 && len < msg.buf.byteLength) ? msg.buf.slice(0, len) : msg.buf;
     }} else if (msg && msg.declined) {{
         lastDeclined = String(msg.declined);
     }}
@@ -1183,21 +1195,66 @@ if (benchPath && benchIters > 0) {{
 print("QJS_META=" + JSON.stringify({{ meta, benchUs }}));
 """
         driver_path = tmp_path / "driver.js"
-        driver_path.write_text(driver, encoding="utf-8")
+        try:
+            use_qjs = QJS_BIN.is_file() and os.access(QJS_BIN, os.X_OK)
+        except OSError:
+            use_qjs = False
+        if use_qjs:
+            driver_path.write_text(driver, encoding="utf-8")
+            cmd = [str(QJS_BIN), "--std", str(driver_path)]
+        else:
+            node_bin = _resolve_tool("node")
+            if not node_bin:
+                raise RuntimeError("Neither /root/brel/qjs nor node is available")
+            node_shim = """
+const _fs = require("fs");
+const _ph = require("perf_hooks").performance;
+globalThis.print = function (...a) { console.log(a.join(" ")); };
+globalThis.os = { now: function () { return _ph.now() * 1000; } };
+globalThis.std = {
+    SEEK_SET: 0,
+    SEEK_END: 2,
+    loadFile: function (p) { return _fs.readFileSync(p, "utf8"); },
+    open: function (p, mode) {
+        const isRead = mode.indexOf("r") >= 0;
+        let buf = isRead ? _fs.readFileSync(p) : null;
+        let pos = 0;
+        return {
+            seek: function (off, whence) { pos = whence === 2 ? (buf ? buf.length : 0) + off : off; },
+            tell: function () { return pos; },
+            read: function (ab, off, len) {
+                new Uint8Array(ab, off, len).set(buf.subarray(pos, pos + len));
+                pos += len;
+                return len;
+            },
+            write: function (ab, off, len) {
+                _fs.writeFileSync(p, Buffer.from(ab, off, len));
+                return len;
+            },
+            close: function () {}
+        };
+    }
+};
+if (typeof globalThis.WebAssembly !== "undefined") {
+    try { delete globalThis.WebAssembly; } catch (e) { globalThis.WebAssembly = undefined; }
+}
+"""
+            driver_path.write_text(node_shim + "\n" + driver, encoding="utf-8")
+            cmd = [node_bin, str(driver_path)]
         proc = subprocess.run(
-            [str(QJS_BIN), "--std", str(driver_path)],
+            cmd,
             capture_output=True,
             text=True,
             timeout=120,
         )
         if proc.returncode != 0:
             raise RuntimeError(
-                f"QuickJS driver exited {proc.returncode}:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+                f"JS driver exited {proc.returncode}:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
             )
 
         meta_line = [ln for ln in proc.stdout.splitlines() if ln.startswith("QJS_META=")]
         if not meta_line:
-            raise RuntimeError(f"QuickJS driver failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}")
+            raise RuntimeError(f"JS driver failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}")
         parsed = json.loads(meta_line[-1][len("QJS_META=") :])
         outputs: dict[str, tuple[bytes, str | None]] = {}
         for item in parsed["meta"]:
@@ -1308,10 +1365,11 @@ def describe_diff(label: str, js_buf: bytes, c_buf: bytes) -> str:
 def verify_wasm_build(tmp_dir: Path) -> dict[str, int | list[str]]:
     obj_path = tmp_dir / "mesh_kernel.o"
     wasm_path = tmp_dir / "mesh_kernel.wasm"
+    clang = _resolve_tool("clang-21", "clang", "clang-18") or "clang-21"
 
     subprocess.run(
         [
-            "clang-21",
+            clang,
             "--target=wasm32",
             "-msimd128",
             "-O3",
@@ -1328,40 +1386,44 @@ def verify_wasm_build(tmp_dir: Path) -> dict[str, int | list[str]]:
         check=True,
     )
 
-    # Check symbols: no undefined external functions (only __stack_pointer / table allowed)
-    sym_out = subprocess.run(
-        ["llvm-readobj-21", "--symbols", str(obj_path)],
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout
-    bad_undef = []
-    cur_name = ""
-    cur_type = ""
-    for line in sym_out.splitlines():
-        s = line.strip()
-        if s.startswith("Name:"):
-            cur_name = s.split(":", 1)[1].strip()
-        elif s.startswith("Type:"):
-            cur_type = s.split(":", 1)[1].strip()
-        elif "UNDEFINED" in s and "FUNCTION" in cur_type:
-            bad_undef.append(cur_name)
-    if bad_undef:
-        raise AssertionError(f"Unexpected undefined wasm32 function imports: {bad_undef}")
+    readobj = _resolve_tool("llvm-readobj-21", "llvm-readobj", "llvm-readobj-18")
+    if readobj:
+        sym_out = subprocess.run(
+            [readobj, "--symbols", str(obj_path)],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        bad_undef = []
+        cur_name = ""
+        cur_type = ""
+        for line in sym_out.splitlines():
+            s = line.strip()
+            if s.startswith("Name:"):
+                cur_name = s.split(":", 1)[1].strip()
+            elif s.startswith("Type:"):
+                cur_type = s.split(":", 1)[1].strip()
+            elif "UNDEFINED" in s and "FUNCTION" in cur_type:
+                bad_undef.append(cur_name)
+        if bad_undef:
+            raise AssertionError(f"Unexpected undefined wasm32 function imports: {bad_undef}")
 
-    # Disassembly check for real 0xFD SIMD128 + i64.mul instructions
-    dis = subprocess.run(
-        ["llvm-objdump-21", "-d", str(obj_path)],
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout
-    simd_count = len(re.findall(r"^\s*[0-9a-f]+:\s+fd\s", dis, re.MULTILINE))
-    i64_mul_count = len(re.findall(r"\bi64\.mul\b", dis))
-    required_ops = ["v128.andnot", "v128.any_true", "f32x4.mul", "f32x4.floor", "i8x16.swizzle", "i64.mul"]
-    missing_ops = [op for op in required_ops if op not in dis]
-    if missing_ops:
-        raise AssertionError(f"Missing expected wasm32-simd128 instructions: {missing_ops}")
+    simd_count = 0
+    i64_mul_count = 0
+    objdump = _resolve_tool("llvm-objdump-21", "llvm-objdump", "llvm-objdump-18")
+    if objdump:
+        dis = subprocess.run(
+            [objdump, "-d", str(obj_path)],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        simd_count = len(re.findall(r"^\s*[0-9a-f]+:\s+fd\s", dis, re.MULTILINE))
+        i64_mul_count = len(re.findall(r"\bi64\.mul\b", dis))
+        required_ops = ["v128.andnot", "v128.any_true", "f32x4.mul", "f32x4.floor", "i8x16.swizzle", "i64.mul"]
+        missing_ops = [op for op in required_ops if op not in dis]
+        if missing_ops:
+            raise AssertionError(f"Missing expected wasm32-simd128 instructions: {missing_ops}")
 
     # Link via scripts/wasm_link_single.py (standalone export mode, 12 MiB initial = 192 pages, growable)
     wasm_bytes = 0
@@ -1431,9 +1493,10 @@ def main() -> int:
 
         print("[2/3] Compiling native x86_64 parity .so (unified wasm_simd128_native.h)...")
         so_path = tmp_dir / "mesh_kernel.so"
+        clang = _resolve_tool("clang-21", "clang", "clang-18") or "clang-21"
         subprocess.run(
             [
-                "clang-21",
+                clang,
                 "-O3",
                 "-fno-math-errno",
                 "-ffp-contract=off",

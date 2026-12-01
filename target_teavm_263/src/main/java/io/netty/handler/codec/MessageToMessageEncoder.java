@@ -9,6 +9,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 public abstract class MessageToMessageEncoder<I> extends ChannelOutboundHandlerAdapter {
+	private ArrayList<Object> reusableOut;
+
 	protected abstract void encode(ChannelHandlerContext ctx, I msg, List<Object> out) throws Exception;
 
 	public boolean acceptOutboundMessage(final Object msg) throws Exception {
@@ -22,23 +24,37 @@ public abstract class MessageToMessageEncoder<I> extends ChannelOutboundHandlerA
 			ctx.write(msg, promise);
 			return;
 		}
-		List<Object> out = new ArrayList<>(1);
+		ArrayList<Object> out = this.reusableOut;
+		if (out != null) {
+			this.reusableOut = null;
+		} else {
+			out = new ArrayList<>(4);
+		}
 		try {
-			this.encode(ctx, (I)msg, out);
-		} catch (ClassCastException var6) {
-			if (!out.isEmpty()) {
-				throw var6;
+			try {
+				this.encode(ctx, (I)msg, out);
+			} catch (ClassCastException var6) {
+				if (!out.isEmpty()) {
+					throw var6;
+				}
+				ctx.write(msg, promise);
+				return;
 			}
-			ctx.write(msg, promise);
-			return;
+			int size = out.size();
+			if (size == 0) {
+				promise.trySuccess();
+				return;
+			}
+			int last = size - 1;
+			for (int i = 0; i < last; i++) {
+				ctx.write(out.get(i), ctx.newPromise());
+			}
+			ctx.write(out.get(last), promise);
+		} finally {
+			out.clear();
+			if (this.reusableOut == null) {
+				this.reusableOut = out;
+			}
 		}
-		if (out.isEmpty()) {
-			promise.trySuccess();
-			return;
-		}
-		for (int i = 0; i < out.size() - 1; i++) {
-			ctx.write(out.get(i), ctx.newPromise());
-		}
-		ctx.write(out.get(out.size() - 1), promise);
 	}
 }

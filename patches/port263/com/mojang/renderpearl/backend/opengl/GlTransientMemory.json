@@ -1,1 +1,347 @@
-[{"start":1087,"delete":73,"insert":""},{"start":6922,"delete":5,"insert":"GlApi"},{"start":7331,"delete":5,"insert":"GlApi"},{"start":8945,"delete":5,"insert":"GlApi"},{"start":9147,"delete":5,"insert":"GlApi"},{"start":9732,"delete":5,"insert":"GlApi"},{"start":9928,"delete":5,"insert":"GlApi"},{"start":11673,"delete":5,"insert":"GlApi"},{"start":12886,"delete":16,"insert":"GlApi"},{"start":13013,"delete":5,"insert":"GlApi"}]
+[
+  {
+    "start": 1087,
+    "delete": 73,
+    "insert": ""
+  },
+  {
+    "start": 3248,
+    "delete": 0,
+    "insert": "         super.rotate();\n"
+  },
+  {
+    "start": 4732,
+    "delete": 0,
+    "insert": "{\n               hostBuffer.clear();\n               "
+  },
+  {
+    "start": 4740,
+    "delete": 16,
+    "insert": ""
+  },
+  {
+    "start": 4771,
+    "delete": 19,
+    "insert": ""
+  },
+  {
+    "start": 4815,
+    "delete": 18,
+    "insert": ""
+  },
+  {
+    "start": 4849,
+    "delete": 63,
+    "insert": " "
+  },
+  {
+    "start": 4922,
+    "delete": 22,
+    "insert": ""
+  },
+  {
+    "start": 4946,
+    "delete": 4,
+    "insert": "usage"
+  },
+  {
+    "start": 4951,
+    "delete": 60,
+    "insert": ";\n            }"
+  },
+  {
+    "start": 6471,
+    "delete": 0,
+    "insert": [
+      "int count = data.size();\n         if (count == 1) {\n            ByteBuffer only = data.get(0);\n            int rem = only.remaining();\n            long totalSize = Mth.roundToward((long)rem, alignment);\n            ",
+      {
+        "copy": 6676,
+        "length": 75
+      },
+      "\n            if (rem > 0) {\n               this.dsa.bufferSubData(",
+      {
+        "copy": 6858,
+        "length": 41
+      },
+      ", bufferSlice.offset(), only, usage);\n            }\n   ",
+      {
+        "copy": 7410,
+        "length": 35
+      },
+      "   }\n\n         "
+    ]
+  },
+  {
+    "start": 6492,
+    "delete": 1,
+    "insert": ""
+  },
+  {
+    "start": 6522,
+    "delete": 11,
+    "insert": "count"
+  },
+  {
+    "start": 6666,
+    "delete": 24,
+    "insert": "         if"
+  },
+  {
+    "start": 6691,
+    "delete": 10,
+    "insert": "(totalSiz"
+  },
+  {
+    "start": 6704,
+    "delete": 0,
+    "insert": "= 0L) {\n            return"
+  },
+  {
+    "start": 6722,
+    "delete": 9,
+    "insert": "0L"
+  },
+  {
+    "start": 6751,
+    "delete": 558,
+    "insert": ""
+  },
+  {
+    "start": 7331,
+    "delete": 5,
+    "insert": "try (MappedView mapped = this"
+  },
+  {
+    "start": 7337,
+    "delete": 13,
+    "insert": "allocateStaging"
+  },
+  {
+    "start": 7352,
+    "delete": 5,
+    "insert": [
+      "otalSize",
+      {
+        "copy": 19335,
+        "length": 35
+      },
+      "long ptr",
+      {
+        "copy": 17074,
+        "length": 70
+      },
+      "\n            for (int i = 0; i < count; i++) {\n   ",
+      {
+        "copy": 7069,
+        "length": 57
+      },
+      "   int rem ",
+      {
+        "copy": 17370,
+        "length": 37
+      },
+      "if (rem > 0) {\n                  ",
+      {
+        "copy": 17206,
+        "length": 50
+      },
+      "ptr + offset, rem",
+      {
+        "copy": 20021,
+        "length": 32
+      },
+      "   offset += rem",
+      {
+        "copy": 17390,
+        "length": 61
+      },
+      "\n            }\n            return mapped.slice("
+    ]
+  },
+  {
+    "start": 7369,
+    "delete": 69,
+    "insert": "}"
+  },
+  {
+    "start": 7815,
+    "delete": 0,
+    "insert": "int count = data.size();\n         "
+  },
+  {
+    "start": 7893,
+    "delete": 0,
+    "insert": "count"
+  },
+  {
+    "start": 7926,
+    "delete": 0,
+    "insert": [
+      "count);\n         if (count == 0) {\n   ",
+      {
+        "copy": 10033,
+        "length": 39
+      },
+      "   }\n         if (count == 1) {\n            ByteBuffer only = "
+    ]
+  },
+  {
+    "start": 7931,
+    "delete": 4,
+    "insert": [
+      "get(0);\n   ",
+      {
+        "copy": 4394,
+        "length": 32
+      },
+      "this.allocateGpu(only",
+      {
+        "copy": 8719,
+        "length": 32
+      },
+      "\n            if (only.remaining() > 0) {\n               this.dsa.bufferSubData(((GlBuffer)slice.buffer"
+    ]
+  },
+  {
+    "start": 7938,
+    "delete": 0,
+    "insert": [
+      ".handle(), slice.offset(), only, usage);\n            }\n",
+      {
+        "copy": 8758,
+        "length": 32
+      },
+      "0, slice);\n            return uploadedBuffers"
+    ]
+  },
+  {
+    "start": 7949,
+    "delete": 0,
+    "insert": "}\n\n         "
+  },
+  {
+    "start": 7982,
+    "delete": 0,
+    "insert": "new "
+  },
+  {
+    "start": 7994,
+    "delete": 7,
+    "insert": ""
+  },
+  {
+    "start": 8002,
+    "delete": 31,
+    "insert": "count"
+  },
+  {
+    "start": 8035,
+    "delete": 0,
+    "insert": "\n         for (int i = 0; i < count; i++) {\n            sortedDataIndices.add(i);\n         }"
+  },
+  {
+    "start": 8131,
+    "delete": 60,
+    "insert": ""
+  },
+  {
+    "start": 8835,
+    "delete": 12,
+    "insert": "if (currentBuff"
+  },
+  {
+    "start": 8850,
+    "delete": 13,
+    "insert": "remaining"
+  },
+  {
+    "start": 8864,
+    "delete": 7,
+    "insert": ")"
+  },
+  {
+    "start": 8872,
+    "delete": 0,
+    "insert": "> 0) {\n                     this.dsa.bufferSubData("
+  },
+  {
+    "start": 8913,
+    "delete": 62,
+    "insert": ""
+  },
+  {
+    "start": 8999,
+    "delete": 20,
+    "insert": "currentBuffer"
+  },
+  {
+    "start": 9021,
+    "delete": 2,
+    "insert": "usage"
+  },
+  {
+    "start": 9044,
+    "delete": 131,
+    "insert": "}"
+  },
+  {
+    "start": 9625,
+    "delete": 12,
+    "insert": "if (currentBuff"
+  },
+  {
+    "start": 9640,
+    "delete": 13,
+    "insert": "remaining"
+  },
+  {
+    "start": 9654,
+    "delete": 7,
+    "insert": ")"
+  },
+  {
+    "start": 9662,
+    "delete": 0,
+    "insert": "> 0) {\n                  this.dsa.bufferSubData("
+  },
+  {
+    "start": 9703,
+    "delete": 59,
+    "insert": ""
+  },
+  {
+    "start": 9786,
+    "delete": 20,
+    "insert": "currentBuffer"
+  },
+  {
+    "start": 9808,
+    "delete": 2,
+    "insert": "usage"
+  },
+  {
+    "start": 9828,
+    "delete": 128,
+    "insert": "}"
+  },
+  {
+    "start": 9983,
+    "delete": 50,
+    "insert": ""
+  },
+  {
+    "start": 11673,
+    "delete": 5,
+    "insert": "GlApi"
+  },
+  {
+    "start": 12886,
+    "delete": 16,
+    "insert": "GlApi"
+  },
+  {
+    "start": 13013,
+    "delete": 5,
+    "insert": "GlApi"
+  }
+]

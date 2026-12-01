@@ -49,6 +49,7 @@ EXPECTED_WORLDGEN_EXPORTS = (
     "simd_mat4_mul_batch",
     "simd_perlin_add_to_volume",
     "simd_smeared_perlin_add_to_volume",
+    "simd_perlin_shifted_xz_volume",
     "wasm_xxhash32",
     "wasm_lz4_compress_block",
     "wasm_lz4_decompress_block",

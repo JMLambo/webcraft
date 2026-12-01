@@ -20,20 +20,26 @@ import org.teavm.classlib.impl.Base64Impl;
 public final class TBase64 {
     private static final byte[] MIME_CRLF = { (byte) '\r', (byte) '\n' };
     private static final int MIME_DEFAULT_LINE_LENGTH = 76;
+    private static final Encoder RFC4648 = new Encoder(Base64Impl.alphabet, true, -1, null);
+    private static final Encoder RFC4648_URL = new Encoder(Base64Impl.urlAlphabet, false, -1, null);
+    private static final Encoder RFC2045 = new Encoder(Base64Impl.alphabet, true, MIME_DEFAULT_LINE_LENGTH, MIME_CRLF);
+    private static final Decoder RFC4648_DECODER = new Decoder(Base64Impl.reverse, false);
+    private static final Decoder RFC4648_URL_DECODER = new Decoder(Base64Impl.urlReverse, false);
+    private static final Decoder RFC2045_DECODER = new Decoder(Base64Impl.reverse, true);
 
     private TBase64() {
     }
 
     public static Encoder getEncoder() {
-        return new Encoder(Base64Impl.alphabet, true, -1, null);
+        return RFC4648;
     }
 
     public static Encoder getUrlEncoder() {
-        return new Encoder(Base64Impl.urlAlphabet, false, -1, null);
+        return RFC4648_URL;
     }
 
     public static Encoder getMimeEncoder() {
-        return new Encoder(Base64Impl.alphabet, true, MIME_DEFAULT_LINE_LENGTH, MIME_CRLF);
+        return RFC2045;
     }
 
     public static Encoder getMimeEncoder(int lineLength, byte[] lineSeparator) {
@@ -90,20 +96,20 @@ public final class TBase64 {
         }
 
         public Encoder withoutPadding() {
-            return new Encoder(mapping, false, lineLength, lineSeparator);
+            return !padding ? this : new Encoder(mapping, false, lineLength, lineSeparator);
         }
     }
 
     public static Decoder getDecoder() {
-        return new Decoder(Base64Impl.reverse, false);
+        return RFC4648_DECODER;
     }
 
     public static Decoder getUrlDecoder() {
-        return new Decoder(Base64Impl.urlReverse, false);
+        return RFC4648_URL_DECODER;
     }
 
     public static Decoder getMimeDecoder() {
-        return new Decoder(Base64Impl.reverse, true);
+        return RFC2045_DECODER;
     }
 
     public static class Decoder {

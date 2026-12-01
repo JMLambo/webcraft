@@ -11,6 +11,7 @@ import java.util.List;
 
 public abstract class ByteToMessageDecoder extends ChannelInboundHandlerAdapter {
 	private ByteBuf cumulation;
+	private ArrayList<Object> reusableOut;
 
 	protected abstract void decode(ChannelHandlerContext ctx, ByteBuf in, List<Object> out) throws Exception;
 
@@ -23,6 +24,7 @@ public abstract class ByteToMessageDecoder extends ChannelInboundHandlerAdapter 
 			this.cumulation.release();
 			this.cumulation = null;
 		}
+		this.reusableOut = null;
 		this.handlerRemoved0(ctx);
 	}
 
@@ -32,7 +34,12 @@ public abstract class ByteToMessageDecoder extends ChannelInboundHandlerAdapter 
 			ctx.fireChannelRead(msg);
 			return;
 		}
-		List<Object> out = new ArrayList<>(1);
+		ArrayList<Object> out = this.reusableOut;
+		if (out != null) {
+			this.reusableOut = null;
+		} else {
+			out = new ArrayList<>(4);
+		}
 		final ByteBuf buf;
 		final boolean decodingIn;
 		if (this.cumulation == null) {
@@ -68,8 +75,15 @@ public abstract class ByteToMessageDecoder extends ChannelInboundHandlerAdapter 
 			if (decodingIn) {
 				in.release();
 			}
-			for (Object decoded : out) {
-				ctx.fireChannelRead(decoded);
+			try {
+				for (int i = 0, n = out.size(); i < n; i++) {
+					ctx.fireChannelRead(out.get(i));
+				}
+			} finally {
+				out.clear();
+				if (this.reusableOut == null && out.size() == 0) {
+					this.reusableOut = out;
+				}
 			}
 		}
 	}

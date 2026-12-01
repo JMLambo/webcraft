@@ -8,6 +8,10 @@
 	<meta name="theme-color" content="#ef323d" />
 	<meta name="description" content="webcraft — Minecraft: Java Edition 26.3 in your browser." />
 	<meta name="author" content="chiikabu (github.com/chiikabu)" />
+	<meta name="webcraft-version" content="26.3.1" />
+	<meta name="webcraft-update-feed" content="https://raw.githubusercontent.com/chiikabu/webcraft/main/webcraft-version.json" />
+	<meta name="webcraft-download-url" content="https://github.com/chiikabu/webcraft/releases/latest" />
+	<meta name="webcraft-offline-url" content="https://github.com/chiikabu/webcraft/releases/latest/download/webcraft-26.3.html" />
 	<link rel="icon" href="favicon.png" />
 	<script>
 		(function () {
@@ -207,15 +211,60 @@
 				});
 				return window.__minecraftEarlyWebGpu;
 			};
+			if (location.protocol !== "file:") {
+				if (typeof WebAssembly === "object" && typeof WebAssembly.compileStreaming === "function"
+					&& !/[?&]deobf=1(?:[&]|$)/.test(location.search || "")) {
+					var earlyQueryProf = (/[?&]modprofile=([^&]*)/.exec(location.search || "") || [])[1];
+					var earlyProf = "";
+					if (earlyQueryProf !== undefined) {
+						try { earlyProf = decodeURIComponent(earlyQueryProf).trim().toLowerCase(); } catch (e) { earlyProf = String(earlyQueryProf).trim().toLowerCase(); }
+					} else {
+						try { earlyProf = String(window.localStorage.getItem("minecraft.modprofile.selected") || "").trim().toLowerCase(); } catch (e) {}
+					}
+					if (!earlyProf || earlyProf === "vanilla") {
+						window.__minecraftEarlyWasmPromise = WebAssembly.compileStreaming(
+							fetch("wasm-gc/classes263.wasm"), { builtins: ["js-string"] }
+						).then(function (m) {
+							if (!window.__minecraftWebSharedModule) { window.__minecraftWebSharedModule = m; }
+							return m;
+						}, function () { return null; });
+					}
+				}
+				window.__minecraftEarlyMetaPromise = fetch("shard_meta.json", { cache: "no-store" }).then(function (r) {
+					if (!r.ok) { throw new Error("asset list HTTP " + r.status); }
+					return r.json();
+				});
+				if (earlyGpuWanted) {
+					setTimeout(function () {
+						if (window.__minecraftWebGpuState !== "no wgsl") {
+							window.__minecraftStartEarlyWebGpu(window.__minecraftStartShaderWarm);
+						}
+					}, 0);
+				}
+				window.__minecraftEarlyMetaPromise.then(function (m) {
+					if (m && m.hasWgsl === false) {
+						if (window.__minecraftWebGpuDevice) {
+							try { window.__minecraftWebGpuDevice.destroy(); } catch (e) {}
+							window.__minecraftWebGpuDevice = null;
+						}
+						window.__minecraftWebGpuState = "no wgsl";
+						window.__minecraftEarlyWebGpu = null;
+						window.__minecraftStartShaderWarm();
+					}
+				}, function () {});
+				window.__minecraftEarlyIndexesPromise = fetch("lang_index.json").then(function (r) { return r.ok ? r.text() : null; }).then(function (t) {
+					if (typeof t === "string") { window.__minecraftLangIndexText = t; }
+				}).catch(function () {});
+			}
 		})();
 	</script>
 	<link rel="stylesheet" href="minecraft-web.css" />
 	<script src="minecraft_blobstore.js"></script>
 	<script src="wasm-gc/classes263.wasm-runtime.js"></script>
-	<script src="minecraft-web-net.js"></script>
+	<script defer src="minecraft-web-net.js"></script>
 	<script src="minecraft-web-shell.js"></script>
-	<script src="minecraft-web-mesh.js"></script>
-	<script src="minecraft-web-simd-kernels.js"></script>
+	<script defer src="minecraft-web-mesh.js"></script>
+	<script defer src="minecraft-web-simd-kernels.js"></script>
 </head>
 <body>
 	<canvas id="game_frame" width="854" height="480"></canvas>
@@ -369,23 +418,114 @@
 				if (window.__minecraftStartShaderWarm) { window.__minecraftStartShaderWarm(); }
 			}
 
+			var PANO_PREFIX = "assets/minecraft/textures/gui/title/background/panorama_";
+			var WGSL_MANIFEST_KEY = "assets/minecraft/shaders/wgsl/manifest.json";
+			function buildParsedAssetsIndex(indexVal) {
+				var obj = typeof indexVal === "string" ? JSON.parse(indexVal) : indexVal;
+				if (!obj || typeof obj !== "object") { return null; }
+				var keys = Object.keys(obj);
+				var n = keys.length;
+				var offs = new Int32Array(n);
+				var lens = new Int32Array(n);
+				var sorted = true;
+				var cur = 0;
+				var serverTotal = 0;
+				var structBytes = 0;
+				var clientTotal = 0;
+				var hasWgsl = false;
+				var panoSpans = {};
+				var panoCount = 0;
+				for (var i = 0; i < n; i++) {
+					var k = keys[i];
+					if (i > 0 && keys[i - 1] > k) { sorted = false; }
+					var e = obj[k], o0, l0;
+					if (Array.isArray(e)) { o0 = e[0] | 0; l0 = e[1] | 0; }
+					else { o0 = cur; l0 = e | 0; cur += l0; }
+					offs[i] = o0;
+					lens[i] = l0;
+					if (k.indexOf("assets/minecraft/") !== 0) {
+						serverTotal += l0;
+						if (k.indexOf("data/minecraft/structure/") === 0) { structBytes += l0; }
+						else { clientTotal += l0; }
+					} else {
+						clientTotal += l0;
+						if (k.indexOf("assets/minecraft/lang/") === 0) { serverTotal += l0; }
+						else if (k === WGSL_MANIFEST_KEY) { hasWgsl = true; }
+						else if (panoCount < 6 && k.length === PANO_PREFIX.length + 5 && k.indexOf(PANO_PREFIX) === 0 && k.indexOf(".png", PANO_PREFIX.length + 1) === PANO_PREFIX.length + 1) {
+							var ch = k.charCodeAt(PANO_PREFIX.length);
+							if (ch >= 48 && ch <= 53 && !panoSpans[k]) {
+								panoSpans[k] = [o0, l0];
+								panoCount++;
+							}
+						}
+					}
+				}
+				var sortedKeys = keys, sortedOffs = offs, sortedLens = lens;
+				if (!sorted) {
+					var ord = new Array(n);
+					for (var j = 0; j < n; j++) { ord[j] = j; }
+					ord.sort(function (a, b) { return keys[a] < keys[b] ? -1 : (keys[a] > keys[b] ? 1 : 0); });
+					sortedKeys = new Array(n);
+					sortedOffs = new Int32Array(n);
+					sortedLens = new Int32Array(n);
+					for (var m = 0; m < n; m++) {
+						var p = ord[m];
+						sortedKeys[m] = keys[p];
+						sortedOffs[m] = offs[p];
+						sortedLens[m] = lens[p];
+					}
+				}
+				return {
+					obj: obj,
+					keys: keys,
+					offs: offs,
+					lens: lens,
+					sortedOffs: sortedOffs,
+					sortedLens: sortedLens,
+					joinedPaths: sortedKeys.join("\n"),
+					hasWgsl: hasWgsl,
+					panoramaSpans: panoSpans,
+					panoramaCount: panoCount,
+					structBytes: structBytes,
+					clientTotal: clientTotal,
+					serverTotal: serverTotal
+				};
+			}
+
 			// Parallel native C++ createImageBitmap pre-decode for the 6 title panorama faces while WASM
 			// compiles/instantiates. Face order matches CubeMapTexture.SUFFIXES (_1, _3, _5, _4, _0, _2),
 			// vertically flipped (imageOrientation: "flipY") to match vanilla CubeMapTexture copyRect(swapY=true).
-			function predecodePanorama(indexText, assetsBin) {
-				if (typeof createImageBitmap !== "function" || !indexText || !assetsBin || !assetsBin.byteLength) { return; }
+			function predecodePanorama(indexInput, assetsBin) {
+				if (typeof createImageBitmap !== "function" || !indexInput || !assetsBin || !assetsBin.byteLength) { return; }
 				if (/[?&]nopanoramabitmap(?:[=&]|$)/.test(location.search)) { return; }
 				var suffixOrder = [1, 3, 5, 4, 0, 2];
-				var prefix = '"assets/minecraft/textures/gui/title/background/panorama_';
+				var spans;
+				if (typeof indexInput === "object" && indexInput.panoramaSpans) {
+					if (indexInput.panoramaCount < 6) { return; }
+					spans = indexInput.panoramaSpans;
+				} else {
+					var idxObj = typeof indexInput === "string" ? JSON.parse(indexInput) : indexInput;
+					if (!idxObj || typeof idxObj !== "object") { return; }
+					spans = {};
+					var wanted = {};
+					var remaining = 6;
+					for (var wi = 0; wi < 6; wi++) { wanted[PANO_PREFIX + suffixOrder[wi] + ".png"] = true; }
+					var keys = Object.keys(idxObj);
+					var cur = 0;
+					for (var ki = 0; ki < keys.length && remaining > 0; ki++) {
+						var k = keys[ki], e = idxObj[k], o0, l0;
+						if (Array.isArray(e)) { o0 = e[0] | 0; l0 = e[1] | 0; }
+						else { o0 = cur; l0 = e | 0; cur += l0; }
+						if (wanted[k]) { spans[k] = [o0, l0]; remaining--; }
+					}
+					if (remaining > 0) { return; }
+				}
 				var promises = new Array(6);
 				var opts = { imageOrientation: "flipY", premultiplyAlpha: "none", colorSpaceConversion: "none" };
 				for (var i = 0; i < 6; i++) {
-					var key = prefix + suffixOrder[i] + '.png"';
-					var at = indexText.indexOf(key);
-					if (at < 0) { return; }
-					var m = /^\s*:\s*\[\s*(\d+)\s*,\s*(\d+)\s*\]/.exec(indexText.slice(at + key.length, at + key.length + 48));
-					if (!m) { return; }
-					var off = parseInt(m[1], 10), len = parseInt(m[2], 10);
+					var sp = spans[PANO_PREFIX + suffixOrder[i] + ".png"];
+					if (!sp) { return; }
+					var off = sp[0], len = sp[1];
 					if (!(off >= 0 && len > 0 && off + len <= assetsBin.byteLength)) { return; }
 					var slice = assetsBin.subarray(off, off + len);
 					promises[i] = createImageBitmap(new Blob([slice], { type: "image/png" }), opts);
@@ -420,12 +560,25 @@
 				window.__minecraftPanoramaBitmaps = state;
 			}
 
+			function bytesToBinaryString(bytes) {
+				var len = bytes.length;
+				if (!len) { return ""; }
+				var parts = [];
+				for (var i = 0; i < len; i += 8192) {
+					parts.push(String.fromCharCode.apply(null, bytes.subarray(i, Math.min(i + 8192, len))));
+				}
+				return parts.length === 1 ? parts[0] : parts.join("");
+			}
 			function installObjectShim(bin, map) {
 				var files = null;
 				var objectUrls = {};
+				var objectUrlOrder = [];
+				var MAX_OBJECT_URLS = 8;
 				var textFor = function (url) {
 					if (files === null) {
-						try { files = JSON.parse(window.__minecraftFiles || "{}"); } catch (e) { files = {}; }
+						var rawFiles = window.__minecraftFiles;
+						if (rawFiles && typeof rawFiles === "object") { files = rawFiles; }
+						else { try { files = JSON.parse(rawFiles || "{}"); } catch (e) { files = {}; } }
 					}
 					var name = String(url || "").replace(/^.*\//, "").replace(/[?#].*$/, "");
 					return Object.prototype.hasOwnProperty.call(files, name) ? files[name] : null;
@@ -440,20 +593,42 @@
 					var m = /objects\/[0-9a-f]{2}\/([0-9a-f]{40})/.exec(url || "");
 					if (!m) { return url; }
 					var sha = m[1];
-					if (objectUrls[sha]) { return objectUrls[sha]; }
+					if (objectUrls[sha]) {
+						var idx = objectUrlOrder.indexOf(sha);
+						if (idx >= 0 && idx !== objectUrlOrder.length - 1) {
+							objectUrlOrder.splice(idx, 1);
+							objectUrlOrder.push(sha);
+						}
+						return objectUrls[sha];
+					}
 					var slice = sliceFor(url);
 					if (!slice) { return url; }
 					var blobUrl = URL.createObjectURL(new Blob([slice], { type: "audio/ogg" }));
 					objectUrls[sha] = blobUrl;
+					objectUrlOrder.push(sha);
+					while (objectUrlOrder.length > MAX_OBJECT_URLS) {
+						var oldSha = objectUrlOrder.shift();
+						var oldUrl = objectUrls[oldSha];
+						delete objectUrls[oldSha];
+						if (oldUrl) { try { URL.revokeObjectURL(oldUrl); } catch (e) {} }
+					}
 					return blobUrl;
 				};
-				var P = XMLHttpRequest.prototype, open = P.open, send = P.send;
+				var P = XMLHttpRequest.prototype, open = P.open, send = P.send, overrideMime = P.overrideMimeType;
 				P.open = function (method, url, async) {
 					this.__eagText = textFor(url);
 					this.__eagHit = this.__eagText === null ? sliceFor(url) : null;
 					this.__eagAsync = async !== false;
+					this.__eagBinaryText = false;
 					if (this.__eagText !== null || this.__eagHit) { return; }
 					return open.apply(this, arguments);
+				};
+				P.overrideMimeType = function (mime) {
+					if (this.__eagText !== null || this.__eagHit) {
+						this.__eagBinaryText = typeof mime === "string" && mime.indexOf("x-user-defined") >= 0;
+						return;
+					}
+					return overrideMime.apply(this, arguments);
 				};
 				P.send = function () {
 					var self = this, hit = this.__eagHit, text = this.__eagText;
@@ -463,11 +638,15 @@
 					};
 					var isArrayBuffer = this.responseType === "arraybuffer" && hit;
 					var body = "";
-					if (text !== null) { body = text; }
+					if (text !== null) {
+						if (this.__eagBinaryText && /[^\x00-\x7f]/.test(text) && typeof TextEncoder === "function") {
+							body = bytesToBinaryString(new TextEncoder().encode(text));
+						} else {
+							body = text;
+						}
+					}
 					else if (!isArrayBuffer) {
-						var chars = new Array(hit.length);
-						for (var i = 0; i < hit.length; i++) { chars[i] = String.fromCharCode(hit[i] & 255); }
-						body = chars.join("");
+						body = bytesToBinaryString(hit);
 					}
 					define("status", 200); define("readyState", 4); define("statusText", "OK");
 					if (!isArrayBuffer) { define("responseText", body); }
@@ -487,13 +666,41 @@
 						var s = document.createElement("script");
 						s.src = url;
 						s.async = false;
-						try { s.fetchPriority = "low"; } catch (e) {}
 						s.onload = function () { resolve(true); };
 						s.onerror = function () { console.warn("[minecraft-web] failed to load script:", url); resolve(false); };
 						head.appendChild(s);
 					});
 				}));
 			}
+			var jvmModsPromise = null;
+			window.__minecraftEnsureJvmMods = function () {
+				if (window.EaglerJvmTranslator && window.EaglerJvmBridge) { return Promise.resolve(true); }
+				if (!jvmModsPromise) {
+					jvmModsPromise = loadScriptsOrdered([
+						"minecraft-web-jvm-translator.js",
+						"minecraft-web-jvm-bridge.js"
+					]).then(function (ok) {
+						var loaded = !!(ok && ok[0] && ok[1] && window.EaglerJvmTranslator);
+						if (!loaded) { jvmModsPromise = null; }
+						return loaded;
+					});
+				}
+				return jvmModsPromise;
+			};
+			var modrinthPromise = null;
+			window.__minecraftEnsureModrinth = function () {
+				if (window.MinecraftWebModrinth) { return Promise.resolve(true); }
+				if (!modrinthPromise) {
+					modrinthPromise = loadScriptsOrdered([
+						"minecraft-web-modrinth.js"
+					]).then(function (ok) {
+						var loaded = !!(ok && ok[0] && window.MinecraftWebModrinth);
+						if (!loaded) { modrinthPromise = null; }
+						return loaded;
+					});
+				}
+				return modrinthPromise;
+			};
 
 			async function boot() {
 				try {
@@ -511,10 +718,37 @@
 					}
 					stage("Loading", 2);
 					var metaName = "shard_meta.json";
-					var metaPromise = fetch(metaName, { cache: "no-store" }).then(function (r) {
+					var metaPromise = window.__minecraftEarlyMetaPromise || fetch(metaName, { cache: "no-store" }).then(function (r) {
 						if (!r.ok) throw new Error("asset list HTTP " + r.status);
 						return r.json();
 					});
+					var store = window.__minecraftInstallWebStore();
+					if (window.__minecraftSetCacheWritesDeferred) {
+						window.__minecraftSetCacheWritesDeferred(true);
+					}
+					var td = new TextDecoder();
+					// Start asset shard fetches immediately when shard_meta resolves without blocking on wasm-profiles.json.
+					var shardsReady = metaPromise.then(function (meta) {
+						window.__minecraftHasSounds = meta.hasSounds !== false;
+						var indexShard = get(store, meta.indexSha256, "assets_index.json.gz", true);
+						var parsedIndexPromise = indexShard.then(function (bytes) {
+							try { return buildParsedAssetsIndex(td.decode(bytes)); } catch (e) { return null; }
+						});
+						var assetsShard = get(store, meta.assetsSha256, "assets.bin.gz", true);
+						Promise.all([parsedIndexPromise, assetsShard]).then(function (pair) {
+							try {
+								if (pair[0]) { predecodePanorama(pair[0], pair[1]); }
+							} catch (e) {}
+						}, function () {});
+						var emptyObjects = meta.objectsEmpty === true;
+						var objectsShard = emptyObjects ? Promise.resolve(new Uint8Array(0)) : get(store, meta.objectsSha256, "objects.bin.gz", true);
+						var objectsMapShard = emptyObjects ? Promise.resolve(null) : get(store, meta.objectsMapSha256, "objects_sha.json", false);
+						return Promise.all([indexShard, assetsShard, objectsShard, objectsMapShard, parsedIndexPromise]).then(function (arr) {
+							shell.mark("assets");
+							return { meta: meta, arr: arr, parsedIndex: arr[4], emptyObjects: emptyObjects };
+						});
+					});
+					var earlyIndexes = window.__minecraftEarlyIndexesPromise || Promise.resolve();
 					if (!window.__minecraftEarlyWebGpuWanted) {
 						startShaderWarm();
 					}
@@ -532,6 +766,10 @@
 						}
 						var origC = WebAssembly.compile;
 						WebAssembly.compile = function (bytes, opts) {
+							if (bytes instanceof WebAssembly.Module) {
+								if (!window.__minecraftWebSharedModule) { window.__minecraftWebSharedModule = bytes; }
+								return Promise.resolve(bytes);
+							}
 							return origC.call(WebAssembly, bytes, opts).then(function (m) {
 								if (!window.__minecraftWebSharedModule) { window.__minecraftWebSharedModule = m; }
 								return m;
@@ -546,7 +784,7 @@
 						if (!trimmed || trimmed.toLowerCase() === "vanilla") { return ""; }
 						return trimmed.replace(/[^A-Za-z0-9._-]/g, "").slice(0, 48);
 					}
-					var queryModProfile = (/[?&]modprofile=([^&]*)/.exec(location.search) || [])[1];
+					var queryModProfile = (/[?&]modprofile=([^&]*)/.exec(location.search || "") || [])[1];
 					var decodedQueryProfile = "";
 					if (queryModProfile !== undefined) {
 						try { decodedQueryProfile = decodeURIComponent(queryModProfile); } catch (e) { decodedQueryProfile = queryModProfile; }
@@ -588,12 +826,17 @@
 						window.__eaglerModProfiles = list;
 						return doc;
 					}
+					var profilesManifestPromise = null;
 					function fetchProfilesManifest() {
-						return fetch("wasm-profiles.json", { cache: "no-store" })
-							.then(function (r) { return r.ok ? r.json() : null; })
-							.catch(function () { return null; })
-							.then(applyProfilesManifest);
+						if (!profilesManifestPromise) {
+							profilesManifestPromise = fetch("wasm-profiles.json", { cache: "no-store" })
+								.then(function (r) { return r.ok ? r.json() : null; })
+								.catch(function () { return null; })
+								.then(applyProfilesManifest);
+						}
+						return profilesManifestPromise;
 					}
+					window.__minecraftEnsureProfiles = fetchProfilesManifest;
 					var wasmUrl = VANILLA_WASM;
 					if (requestedProfile) {
 						var profilesDoc = await fetchProfilesManifest();
@@ -638,14 +881,19 @@
 						}
 					}
 					function loadEngine(url, allowFallback) {
-						return TeaVM.wasmGC.load(url, loadOpts).then(function (teavmInstance) {
+						var startLoad;
+						if (url === VANILLA_WASM && !wantDeobf && window.__minecraftEarlyWasmPromise) {
+							var earlyWasmP = window.__minecraftEarlyWasmPromise;
+							window.__minecraftEarlyWasmPromise = null;
+							startLoad = earlyWasmP.then(function (mod) {
+								return TeaVM.wasmGC.load(mod || url, loadOpts);
+							});
+						} else {
+							startLoad = TeaVM.wasmGC.load(url, loadOpts);
+						}
+						return startLoad.then(function (teavmInstance) {
 							if (!teavmInstance || !teavmInstance.exports || typeof teavmInstance.exports.main !== "function") {
 								throw new Error("TeaVM WASM-GC module did not export main");
-							}
-							var simd = window.__mcWebSimd || window.__twitSimd;
-							if (simd) {
-								var simdMem = window.__teavmMemory || teavmInstance.exports["teavm.memory"];
-								if (simdMem) { simd.bind(simdMem); }
 							}
 							return teavmInstance;
 						}).catch(function (err) {
@@ -656,47 +904,43 @@
 					}
 					window.__eaglerBootedModProfile = requestedProfile || "vanilla";
 					var engine = loadEngine(wasmUrl, !!requestedProfile);
-					if (!requestedProfile) {
-						fetchProfilesManifest();
-					}
 					var before = Promise.resolve(shell.beforeMain ? shell.beforeMain() : null).catch(function () {});
-					var store = window.__minecraftInstallWebStore();
-					var meta = await metaPromise;
-					var td = new TextDecoder();
-					var indexShard = get(store, meta.indexSha256, "assets_index.json.gz", true);
-					var assetsShard = get(store, meta.assetsSha256, "assets.bin.gz", true);
-					var decodedAssetsIndexText = null;
-					Promise.all([indexShard, assetsShard]).then(function (pair) {
-						try {
-							decodedAssetsIndexText = td.decode(pair[0]);
-							predecodePanorama(decodedAssetsIndexText, pair[1]);
-						} catch (e) {}
-					}, function () {});
-					var shards = Promise.all([
-						indexShard,
-						assetsShard,
-						get(store, meta.objectsSha256, "objects.bin.gz", true),
-						get(store, meta.objectsMapSha256, "objects_sha.json", false)
-					]);
-					// Load mod runtime & Modrinth scripts asynchronously after WASM + shard fetches start,
-					// preserving translator -> bridge -> modrinth execution order before WebMods.install().
-					var modScripts = loadScriptsOrdered([
-						"minecraft-web-jvm-translator.js",
-						"minecraft-web-jvm-bridge.js",
-						"minecraft-web-modrinth.js"
-					]);
-					// Load WebGPU shader-pack GLSL->WGSL compiler asynchronously (non-blocking) when WebGPU is wanted.
-					if (window.__minecraftEarlyWebGpuWanted && !window.__minecraftWgslScript) {
-						var wgslScript = document.createElement("script");
-						wgslScript.src = "minecraft-web-wgsl.js";
-						wgslScript.async = true;
-						try { wgslScript.fetchPriority = "low"; } catch (e) {}
-						window.__minecraftWgslScript = new Promise(function (resolve) {
-							wgslScript.onload = function () { resolve(true); };
-							wgslScript.onerror = function () { resolve(false); };
-						});
-						(document.head || document.documentElement).appendChild(wgslScript);
+					// Only preload JVM mod runtime during boot when the player has enabled Java mods;
+					// otherwise translator/bridge & Modrinth load lazily on first use.
+					var hasSavedJavaMods = false;
+					try { hasSavedJavaMods = window.localStorage.getItem("minecraft.webmods.hasJavaMods") === "1"; } catch (e) {}
+					var modScripts = hasSavedJavaMods ? window.__minecraftEnsureJvmMods() : Promise.resolve(true);
+					// Load WebGPU shader-pack GLSL->WGSL compiler lazily on first shader-pack compile
+					// (only prefetch during boot when a shader pack is already selected).
+					window.__minecraftEnsureWgsl = function () {
+						if (window.__mcwgsl) { return Promise.resolve(true); }
+						if (!window.__minecraftWgslScript) {
+							var wgslScript = document.createElement("script");
+							wgslScript.src = "minecraft-web-wgsl.js";
+							wgslScript.async = true;
+							try { wgslScript.fetchPriority = "low"; } catch (e) {}
+							window.__minecraftWgslScript = new Promise(function (resolve) {
+								wgslScript.onload = function () { resolve(!!window.__mcwgsl); };
+								wgslScript.onerror = function () { window.__minecraftWgslScript = null; resolve(false); };
+							});
+							(document.head || document.documentElement).appendChild(wgslScript);
+						}
+						return window.__minecraftWgslScript;
+					};
+					if (window.__minecraftEarlyWebGpuWanted && shaderPackSelected()) {
+						window.__minecraftEnsureWgsl();
 					}
+					engine.then(function () { shell.mark("engine"); });
+					// Wait for deferred <head> scripts (net, mesh, simd-kernels) before starting main()
+					var domReady = document.readyState === "loading"
+						? new Promise(function (resolve) { document.addEventListener("DOMContentLoaded", resolve, { once: true }); })
+						: Promise.resolve();
+					var joined = await Promise.all([shardsReady, engine, before, modScripts, earlyIndexes, domReady]);
+					var shardPack = joined[0];
+					var meta = shardPack.meta;
+					var shardArr = shardPack.arr;
+					var parsedIndex = shardPack.parsedIndex;
+					var teavm = joined[1];
 					var siteHasWgsl = meta.hasWgsl !== false;
 					if (!siteHasWgsl) {
 						if (window.__minecraftWebGpuDevice) {
@@ -706,22 +950,16 @@
 						window.__minecraftWebGpuState = "no wgsl";
 						window.__minecraftEarlyWebGpu = null;
 						startShaderWarm();
-					} else if (window.__minecraftEarlyWebGpuWanted) {
-						setTimeout(function () {
-							if (window.__minecraftWebGpuState !== "no wgsl" && window.__minecraftStartEarlyWebGpu) {
-								window.__minecraftStartEarlyWebGpu(window.__minecraftStartShaderWarm);
-							}
-						}, 0);
-					} else {
-						startShaderWarm();
 					}
-					shards.then(function () { shell.mark("assets"); });
-					engine.then(function () { shell.mark("engine"); });
-					var results = await Promise.all([shards, engine, before, modScripts]);
-					results = results[0].concat([results[1]]);
-					window.__minecraftAssetsIndex = decodedAssetsIndexText !== null ? decodedAssetsIndexText : td.decode(results[0]);
-					decodedAssetsIndexText = null;
-					if (meta.hasWgsl === undefined && window.__minecraftAssetsIndex.indexOf("assets/minecraft/shaders/wgsl/manifest.json") < 0) {
+					if (!parsedIndex) {
+						try { parsedIndex = buildParsedAssetsIndex(td.decode(shardArr[0])); } catch (e) { parsedIndex = null; }
+					}
+					window.__minecraftAssetsIndex = parsedIndex ? parsedIndex.obj : td.decode(shardArr[0]);
+					window.__minecraftParsedAssetsIndex = parsedIndex;
+					var indexHasWgsl = parsedIndex
+						? parsedIndex.hasWgsl
+						: (typeof window.__minecraftAssetsIndex === "string" && window.__minecraftAssetsIndex.indexOf(WGSL_MANIFEST_KEY) >= 0);
+					if (meta.hasWgsl === undefined && !indexHasWgsl) {
 						if (window.__minecraftWebGpuDevice) {
 							try { window.__minecraftWebGpuDevice.destroy(); } catch (e) {}
 							window.__minecraftWebGpuDevice = null;
@@ -732,21 +970,103 @@
 					} else if (siteHasWgsl && window.__minecraftEarlyWebGpuWanted && !window.__minecraftWebGpuState && window.__minecraftStartEarlyWebGpu) {
 						window.__minecraftStartEarlyWebGpu(window.__minecraftStartShaderWarm);
 					}
-					window.__minecraftAssetsBinRaw = results[1];
-					window.__minecraftWorkerAssetsRaw = results[1];
+					window.__minecraftAssetsBinRaw = shardArr[1];
+					window.__minecraftWorkerAssetsRaw = shardArr[1];
 					window.__minecraftWorkerAssetsIndex = window.__minecraftAssetsIndex;
-					installObjectShim(results[2], JSON.parse(td.decode(results[3])));
-					window.__minecraftPruneStore(store, [
-						meta.indexSha256, meta.assetsSha256, meta.objectsSha256, meta.objectsMapSha256
-					]);
-					var teavm = results[4];
-					var savedAssetsIndex = window.__minecraftAssetsIndex;
-					var savedAssetsRaw = results[1];
+					installObjectShim(shardArr[2], shardPack.emptyObjects ? {} : JSON.parse(td.decode(shardArr[3])));
+					var keepShards = [meta.indexSha256, meta.assetsSha256];
+					if (!shardPack.emptyObjects) {
+						keepShards.push(meta.objectsSha256, meta.objectsMapSha256);
+					}
+					var structuresReleased = false;
+					if (meta.structuresIndexSha256 && meta.structuresSha256) {
+						keepShards.push(meta.structuresIndexSha256, meta.structuresSha256);
+						var structuresPromise = null;
+						window.__minecraftStructuresReady = null;
+						window.__minecraftEnsureStructures = function () {
+							if (window.__minecraftStructuresReady) {
+								return Promise.resolve(window.__minecraftStructuresReady);
+							}
+							if (!structuresPromise) {
+								structuresPromise = Promise.all([
+									get(store, meta.structuresIndexSha256, "structures_index.json.gz", true),
+									get(store, meta.structuresSha256, "structures.bin.gz", true)
+								]).then(function (sp) {
+									var res = { index: td.decode(sp[0]), bin: sp[1] };
+									window.__minecraftStructuresReady = res;
+									return res;
+								}, function (err) {
+									structuresPromise = null;
+									console.warn("[26.3-web] lazy structures shard fetch failed", err);
+									return null;
+								});
+							}
+							return structuresPromise;
+						};
+						window.__minecraftReleaseStructures = function () {
+							structuresReleased = true;
+							window.__minecraftStructuresReady = null;
+							structuresPromise = null;
+						};
+					}
+					var titleNotified = false;
+					function notifyTitleReached() {
+						if (titleNotified) { return; }
+						titleNotified = true;
+						if (typeof window.__minecraftNotifyWorkerTitle === "function") {
+							window.__minecraftNotifyWorkerTitle();
+						}
+						if (typeof window.__minecraftDeliverWorkerStructures === "function") {
+							window.__minecraftDeliverWorkerStructures();
+						}
+						loadScriptsOrdered(["minecraft-web-updater.js"]).then(function () {
+							if (window.WebcraftUpdater && typeof window.WebcraftUpdater.checkNow === "function") {
+								window.WebcraftUpdater.checkNow(false);
+							}
+						}).catch(function () {});
+					}
+					var idbMaintenanceDone = false;
+					function runPostBootIdbMaintenance() {
+						if (idbMaintenanceDone) { return; }
+						idbMaintenanceDone = true;
+						notifyTitleReached();
+						if (window.__minecraftFlushCacheWrites) {
+							window.__minecraftFlushCacheWrites();
+						}
+						window.__minecraftPruneStore(store, keepShards);
+						if (!structuresReleased && typeof window.__minecraftEnsureStructures === "function" && typeof window.__minecraftDeliverWorkerStructures !== "function") {
+							window.__minecraftEnsureStructures();
+						}
+						if (window.__minecraftHasSounds !== false && typeof window.__minecraftSoundsIndexText === "undefined") {
+							fetch("sounds_index.json").then(function (r) { return r.ok ? r.text() : null; }).then(function (t) {
+								if (typeof t === "string" && typeof window.__minecraftSoundsIndexText === "undefined") {
+									window.__minecraftSoundsIndexText = t;
+								}
+							}).catch(function () {});
+						}
+						if (!requestedProfile) {
+							fetchProfilesManifest();
+						}
+					}
 					if (shell && typeof shell.on === "function") {
+						shell.on("title", function () {
+							notifyTitleReached();
+							setTimeout(runPostBootIdbMaintenance, 250);
+						});
+						shell.on("reloaded", function () {
+							notifyTitleReached();
+							setTimeout(runPostBootIdbMaintenance, 500);
+						});
+					}
+					setTimeout(runPostBootIdbMaintenance, 15000);
+					var savedAssetsIndex = requestedProfile ? window.__minecraftAssetsIndex : null;
+					var savedAssetsRaw = requestedProfile ? shardArr[1] : null;
+					if (requestedProfile && shell && typeof shell.on === "function") {
 						shell.on("ready", function () { savedAssetsIndex = null; savedAssetsRaw = null; });
 					}
 					async function recoverFromMainCrash(err) {
 						fallbackToVanilla(err);
+						window.__minecraftParsedAssetsIndex = undefined;
 						if (savedAssetsIndex != null) {
 							window.__minecraftAssetsIndex = savedAssetsIndex;
 							window.__minecraftWorkerAssetsIndex = savedAssetsIndex;
@@ -761,6 +1081,11 @@
 					async function launchEngine(teavmInstance, allowFallback) {
 						if (!teavmInstance || !teavmInstance.exports || typeof teavmInstance.exports.main !== "function") {
 							throw new Error("TeaVM WASM-GC module did not export main");
+						}
+						var simd = window.__mcWebSimd || window.__twitSimd;
+						if (simd) {
+							var simdMem = window.__teavmMemory || teavmInstance.exports["teavm.memory"];
+							if (simdMem) { simd.bind(simdMem); }
 						}
 						stage("Starting", 100);
 						glProbeReady = true;

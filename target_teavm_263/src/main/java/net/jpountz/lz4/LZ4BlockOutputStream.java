@@ -44,14 +44,19 @@ public class LZ4BlockOutputStream extends FilterOutputStream {
 	private static final int LZ4_MF_LIMIT = 12;
 	private static final int LZ4_MAX_DISTANCE = 65535;
 
+	private static byte[] pooledBuffer;
+	private static byte[] pooledCompressedBuffer;
+	private static int[] pooledHashTable;
+
 	private final int blockSize;
 	private final int compressionLevel;
-	private final byte[] buffer;
-	private final byte[] compressedBuffer;
+	private byte[] buffer;
+	private byte[] compressedBuffer;
 	private final boolean syncFlush;
 	private final int[] hashScratch = new int[1];
 	private int[] javaHashTable;
 	private boolean finished;
+	private boolean released;
 	private int o;
 
 	public LZ4BlockOutputStream(final OutputStream out) {
@@ -66,12 +71,22 @@ public class LZ4BlockOutputStream extends FilterOutputStream {
 		super(out);
 		this.blockSize = blockSize;
 		this.compressionLevel = compressionLevel(blockSize);
-		this.buffer = new byte[blockSize];
-		this.compressedBuffer = new byte[HEADER_LENGTH + blockSize];
+		if (blockSize == DEFAULT_BLOCK_SIZE && pooledBuffer != null) {
+			this.buffer = pooledBuffer;
+			pooledBuffer = null;
+		} else {
+			this.buffer = new byte[blockSize];
+		}
+		if (blockSize == DEFAULT_BLOCK_SIZE && pooledCompressedBuffer != null) {
+			this.compressedBuffer = pooledCompressedBuffer;
+			pooledCompressedBuffer = null;
+		} else {
+			this.compressedBuffer = new byte[HEADER_LENGTH + blockSize];
+			System.arraycopy(MAGIC, 0, this.compressedBuffer, 0, MAGIC_LENGTH);
+		}
 		this.syncFlush = syncFlush;
 		this.o = 0;
 		this.finished = false;
-		System.arraycopy(MAGIC, 0, this.compressedBuffer, 0, MAGIC_LENGTH);
 	}
 
 	private static int compressionLevel(final int blockSize) {
@@ -142,7 +157,12 @@ public class LZ4BlockOutputStream extends FilterOutputStream {
 			check = xxHash32Java(this.buffer, 0, origLen, DEFAULT_SEED) & CHECKSUM_MASK;
 			if (origLen > 1) {
 				if (this.javaHashTable == null) {
-					this.javaHashTable = new int[LZ4_HASH_SIZE];
+					if (pooledHashTable != null) {
+						this.javaHashTable = pooledHashTable;
+						pooledHashTable = null;
+					} else {
+						this.javaHashTable = new int[LZ4_HASH_SIZE];
+					}
 				}
 				compLen = compressBlockJava(
 					this.buffer, 0, origLen,
@@ -195,15 +215,40 @@ public class LZ4BlockOutputStream extends FilterOutputStream {
 		this.out.flush();
 	}
 
+	private void releaseBuffers() {
+		if (this.released) {
+			return;
+		}
+		this.released = true;
+		if (this.blockSize == DEFAULT_BLOCK_SIZE) {
+			if (this.buffer != null && pooledBuffer == null) {
+				pooledBuffer = this.buffer;
+			}
+			if (this.compressedBuffer != null && pooledCompressedBuffer == null) {
+				pooledCompressedBuffer = this.compressedBuffer;
+			}
+		}
+		if (this.javaHashTable != null && pooledHashTable == null) {
+			pooledHashTable = this.javaHashTable;
+		}
+		this.buffer = null;
+		this.compressedBuffer = null;
+		this.javaHashTable = null;
+	}
+
 	@Override
 	public void close() throws IOException {
-		if (!this.finished) {
-			finish();
-		}
-		if (this.out != null) {
-			OutputStream target = this.out;
-			this.out = null;
-			target.close();
+		try {
+			if (!this.finished) {
+				finish();
+			}
+		} finally {
+			releaseBuffers();
+			if (this.out != null) {
+				OutputStream target = this.out;
+				this.out = null;
+				target.close();
+			}
 		}
 	}
 

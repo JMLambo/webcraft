@@ -1,0 +1,127 @@
+[
+  {
+    "start": 104,
+    "delete": 6,
+    "insert": "core"
+  },
+  {
+    "start": 111,
+    "delete": 7,
+    "insert": "Registry;\nimport net"
+  },
+  {
+    "start": 119,
+    "delete": 3,
+    "insert": "minecraft"
+  },
+  {
+    "start": 123,
+    "delete": 9,
+    "insert": "core.registries.BuiltInRegistries;\nimport net.minecraft.resources.Identifier"
+  },
+  {
+    "start": 174,
+    "delete": 6,
+    "insert": "MethodInfo"
+  },
+  {
+    "start": 182,
+    "delete": 368,
+    "insert": ""
+  },
+  {
+    "start": 666,
+    "delete": 17,
+    "insert": "Registry"
+  },
+  {
+    "start": 684,
+    "delete": 12,
+    "insert": "registerForHolder"
+  },
+  {
+    "start": 697,
+    "delete": 1,
+    "insert": ""
+  },
+  {
+    "start": 705,
+    "delete": 0,
+    "insert": "BuiltInRegistries"
+  },
+  {
+    "start": 706,
+    "delete": 11,
+    "insert": "OUTGOING_RPC_METHOD,\n      Identifier.withDefaultNamespace"
+  },
+  {
+    "start": 719,
+    "delete": 34,
+    "insert": "notification/"
+  },
+  {
+    "start": 769,
+    "delete": 11,
+    "insert": ",\n      new"
+  },
+  {
+    "start": 781,
+    "delete": 23,
+    "insert": ""
+  },
+  {
+    "start": 833,
+    "delete": 55,
+    "insert": ""
+  },
+  {
+    "start": 890,
+    "delete": 27,
+    "insert": ""
+  },
+  {
+    "start": 918,
+    "delete": 55,
+    "insert": "{\n         @Override\n         "
+  },
+  {
+    "start": 980,
+    "delete": 40,
+    "insert": "MethodInfo"
+  },
+  {
+    "start": 1032,
+    "delete": 1,
+    "insert": ""
+  },
+  {
+    "start": 1034,
+    "delete": 19,
+    "insert": "info()"
+  },
+  {
+    "start": 1054,
+    "delete": 1,
+    "insert": "{\n            return null;\n         }\n\n         @Override\n         public"
+  },
+  {
+    "start": 1074,
+    "delete": 12,
+    "insert": "Attributes attributes"
+  },
+  {
+    "start": 1088,
+    "delete": 0,
+    "insert": " {\n            return null;\n         }"
+  },
+  {
+    "start": 1095,
+    "delete": 69,
+    "insert": "}"
+  },
+  {
+    "start": 1168,
+    "delete": 4977,
+    "insert": ""
+  }
+]
