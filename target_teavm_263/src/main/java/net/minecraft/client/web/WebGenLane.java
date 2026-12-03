@@ -146,13 +146,14 @@ public final class WebGenLane implements Web263GenOffload.Handler {
 	// Low-end machines (2 cores, 4 GB, small Chromebooks) get one gen worker instead of none.
 	// In a 2-core throttled test, 0 workers made the server pause ticks while it generated chunks
 	// itself (~5 chunks/s, TPS dips to 4-12); 1 worker gave ~13 chunks/s at a steady 20 TPS for
-	// ~230 MB more memory. Measured in a desktop browser throttled to 2 cores and 2 GB;
-	// not yet verified on real low-end hardware.
-	// Only devices reporting under 4 GB (navigator.deviceMemory 2 or less) stay at 0.
+	// ~230 MB more memory (measured in a desktop browser throttled to 2 cores and 2 GB).
+	// Devices reporting under 4 GB stay at 0, except ChromeOS: navigator.deviceMemory is a coarse,
+	// rounded hint, and a 4 GB Chromebook (Celeron N4500) reports 2. At 0 workers it loaded chunks
+	// very slowly; with one worker it was much faster. ChromeOS only goes to 0 at 1 GB or less.
 	@JSBody(script = "var n = typeof navigator !== 'undefined' ? navigator : {};"
 		+ "var cores = n.hardwareConcurrency || 2, memory = n.deviceMemory || 8;"
 		+ "var isCrOS = /\\bCrOS\\b/.test(n.userAgent || '');"
-		+ "if (memory < 4) return 0;"
+		+ "if (memory < 4 && !(isCrOS && memory >= 2)) return 0;"
 		+ "if (cores <= 2 || memory <= 4 || (isCrOS && cores <= 4)) return 1;"
 		+ "if (cores <= 4 || memory < 6) return 1;"
 		+ "if (isCrOS) return 2;"
