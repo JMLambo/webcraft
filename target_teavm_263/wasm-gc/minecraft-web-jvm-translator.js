@@ -13393,6 +13393,10 @@
 
 			_canCastThroughStub(obj, targetName) {
 				if (obj == null) return true;
+				if (obj.__anySam === true) {
+					const ifc = this._resolveClassNoInit(this.resolveClassName(targetName));
+					return !!(ifc && ifc.isInterface);
+				}
 				const srcName = this._getClassName(obj);
 				const tgt = this.resolveClassName(targetName);
 				if (!srcName || !tgt) return false;
