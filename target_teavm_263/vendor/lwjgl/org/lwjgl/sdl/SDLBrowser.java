@@ -524,6 +524,20 @@ public final class SDLBrowser {
 			return;
 		}
 		int scancode = SDLKeymap.scancode(event.getCode());
+		if (scancode == SDLKeymap.SC_ESCAPE && now() - syntheticEscapeAt < 400) {
+			// Already handed the game an Esc when the browser released the pointer lock.
+			event.preventDefault();
+			return;
+		}
+		if (scancode == SDLKeymap.SC_ESCAPE) {
+			realEscapeAt = now();
+		}
+		if (relativeMode && !pointerLocked && canvas != null && scancode != SDLKeymap.SC_ESCAPE) {
+			// Entering a world asks for the lock long after the click that started it, so the
+			// browser refuses. A key press is a fresh user gesture: grab the cursor on it
+			// (e.g. the first W press), not only on a click.
+			requestPointerLock(canvas);
+		}
 		boolean shift = event.isShiftKey();
 		boolean ctrl = event.isCtrlKey();
 		boolean alt = event.isAltKey();
@@ -704,7 +718,13 @@ public final class SDLBrowser {
 		}
 		if (enabled) {
 			if (!pointerLocked) {
-				requestPointerLock(canvas);
+				double sinceEscape = now() - realEscapeAt;
+				if (sinceEscape < ESC_RELOCK_DELAY_MS) {
+					// Esc is probably still held: a lock now would be cancelled at once. Grab after it.
+					deferJs(() -> retryLockAfterEscape(), (int) (ESC_RELOCK_DELAY_MS - sinceEscape));
+				} else {
+					requestPointerLock(canvas);
+				}
 			}
 		} else if (pointerLocked) {
 			exitPointerLock();
@@ -833,8 +853,45 @@ public final class SDLBrowser {
 			skipLockedMoves = 1;
 			recentMotion = 0f;
 			droppedLast = false;
+		} else if (wasLocked && !pointerLocked && relativeMode && active && now() - realEscapeAt > ESC_GRACE_MS) {
+			// The browser dropped the lock while the game still wants it captured: almost always
+			// the user pressing Esc, which the browser keeps for itself and never sends to the page.
+			// Hand the game that Esc so it opens the pause menu now, instead of needing a second press.
+			pushSyntheticEscape();
 		}
 	}
+
+	// Time of the last synthetic Esc, so a browser that also delivers the real Esc keydown
+	// doesn't open and immediately close the pause menu.
+	private static double syntheticEscapeAt = -1e9;
+
+	// Time of the last real Esc the game received (e.g. closing chat or the pause menu). The game
+	// re-grabs the cursor right away, while Esc is still held, and Chrome cancels that lock as a
+	// user exit. That loss is not a new Esc: the game already got this one. So a lock lost within
+	// ESC_GRACE_MS of a real Esc is ignored, and re-grabbing waits ESC_RELOCK_DELAY_MS after it.
+	private static double realEscapeAt = -1e9;
+	private static final double ESC_GRACE_MS = 600;
+	private static final double ESC_RELOCK_DELAY_MS = 350;
+
+	@JSBody(params = {"cb", "ms"}, script = "setTimeout(function () { cb(); }, ms);")
+	private static native void deferJs(Callback cb, int ms);
+
+	private static void retryLockAfterEscape() {
+		if (active && relativeMode && !pointerLocked && canvas != null) {
+			requestPointerLock(canvas);
+		}
+	}
+
+	private static void pushSyntheticEscape() {
+		syntheticEscapeAt = now();
+		int id = canvasWindowId();
+		int keycode = SDLKeymap.keycode(SDLKeymap.SC_ESCAPE);
+		SDLEventQueue.pushKey(true, id, SDLKeymap.SC_ESCAPE, keycode, modState(), false);
+		SDLEventQueue.pushKey(false, id, SDLKeymap.SC_ESCAPE, keycode, modState(), false);
+	}
+
+	@JSBody(script = "return performance.now();")
+	private static native double now();
 
 	private static void onTouchInput(int kind, double x, double y) {
 		if (!active) {
