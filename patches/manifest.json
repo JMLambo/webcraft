@@ -1715,7 +1715,7 @@
         {
           "path": "target_teavm_263/src/main/java/net/minecraft/client/resources/language/ClientLanguage.java",
           "edits": "twins/net/minecraft/client/resources/language/ClientLanguage.json",
-          "sha256": "31ff6e351a4bd00d958083ac74cf79ecae6e2552c0e1d0f315727587fbe14451"
+          "sha256": "4dbf4f728f1792e42d012a5af5be1146f9d3a3a6e3d02e248352838a93d1af28"
         }
       ]
     },
