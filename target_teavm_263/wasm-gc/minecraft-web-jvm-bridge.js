@@ -8798,7 +8798,12 @@
 			}
 		});
 
-		function createFabricEvent(onReg, invokerFactory) {
+		// Fabric invoker factories cast the listener array to T[]; an Object[] fails that checkcast.
+		function eventArrayElemDesc(type) {
+			var n = type && (type._internalName || type._name);
+			return n ? "L" + String(n).replace(/\./g, "/") + ";" : "Ljava/lang/Object;";
+		}
+		function createFabricEvent(onReg, invokerFactory, eventType) {
 			var ev = ctx.makeObj("net/fabricmc/fabric/api/event/Event", {
 				_listeners: [],
 				_fastListeners: [],
@@ -8806,6 +8811,7 @@
 				_cachedInvoker: null,
 				_onRegister: onReg || null,
 				_invokerFactory: invokerFactory || null,
+				_eventType: eventType || null,
 				_ownerModId: (rt && rt.currentModId) ? String(rt.currentModId) : ""
 			});
 			if (!ctx._fabricEvents) { ctx._fabricEvents = []; }
@@ -8838,19 +8844,50 @@
 				}
 				if (this._invokerFactory && typeof this._invokerFactory === "object") {
 					this._cachedInvoker = invokeJavaCallback(rt, this._invokerFactory, "apply", "(Ljava/lang/Object;)Ljava/lang/Object;",
-						[makeObjectArray(rt, "Ljava/lang/Object;", listeners.slice())]);
+						[makeObjectArray(rt, eventArrayElemDesc(this._eventType), listeners.slice())]);
 					return this._cachedInvoker;
 				}
 				var fast = this._fastListeners || [];
-				var inv = {
-					__listeners: listeners,
-					invoke: function () {
-						var res;
-						for (var i = 0, n = fast.length; i < n; i++) {
-							res = fast[i].apply(null, arguments);
-						}
-						return res;
+				var invokeAll = function () {
+					var res;
+					for (var i = 0, n = fast.length; i < n; i++) {
+						res = fast[i].apply(null, arguments);
 					}
+					return res;
+				};
+				// Boolean events (ALLOW_CHAT, ALLOW_COMMAND, ...) follow Fabric's array-backed invokers:
+				// true unless a listener says false. Returning undefined with no listeners made fabric-api's
+				// ClientPacketListener mixin cancel every chat message and command.
+				var invokeModify = function (value) {
+					var args = Array.prototype.slice.call(arguments);
+					for (var i = 0, n = fast.length; i < n; i++) {
+						var r = fast[i].apply(null, args);
+						if (r !== undefined && r !== null) { args[0] = r; }
+					}
+					return args[0];
+				};
+				var invokeAllow = function () {
+					for (var i = 0, n = fast.length; i < n; i++) {
+						var r = fast[i].apply(null, arguments);
+						if (r === false || r === 0) { return 0; }
+					}
+					return 1;
+				};
+				// Java callers (fabric-api mixins) checkcast invoker() to the event's interface and call its
+				// single method, so this stand-in passes any interface cast and answers every SAM lookup.
+				var inv = {
+					__cls: "java/lang/Object",
+					__anySam: true,
+					__samMethodMap: new Proxy({}, { get: function (_t, k) {
+						if (typeof k !== "string") { return undefined; }
+						if (k.slice(-2) === ")Z") { return invokeAllow; }
+						// MODIFY_* events return their (possibly edited) first argument: chain it through.
+						var mDesc = /\((L[^;]+;)[^)]*\)(L[^;]+;)$/.exec(k);
+						if (mDesc && mDesc[1] === mDesc[2]) { return invokeModify; }
+						return invokeAll;
+					} }),
+					__listeners: listeners,
+					invoke: invokeAll
 				};
 				this._cachedInvoker = inv;
 				return inv;
@@ -8861,13 +8898,13 @@
 		ctx.regClass("net/fabricmc/fabric/api/event/EventFactory", {
 			staticMethods: {
 				createArrayBacked: function (type, invokerFactory) {
-					return createFabricEvent(null, invokerFactory);
+					return createFabricEvent(null, invokerFactory, type);
 				},
 				"createArrayBacked(Ljava/lang/Class;Ljava/util/function/Function;)Lnet/fabricmc/fabric/api/event/Event;": function (t, f) {
-					return createFabricEvent(null, f);
+					return createFabricEvent(null, f, t);
 				},
 				"createArrayBacked(Ljava/lang/Class;Ljava/lang/Object;Ljava/util/function/Function;)Lnet/fabricmc/fabric/api/event/Event;": function (t, _empty, f) {
-					return createFabricEvent(null, f);
+					return createFabricEvent(null, f, t);
 				}
 			}
 		});
@@ -17388,7 +17425,7 @@
 						wiredAny = true;
 						attachedAnyMember = true;
 
-						(function (mxCls, cTarget, mxMethod, mxDesc, mxStatic, hkName, aKind, shList, rcvBox) {
+						(function (mxCls, cTarget, mxMethod, mxDesc, mxStatic, hkName, aKind, shList, rcvBox, tgtMethod) {
 							var plan = compileMixinParamPlan(mxDesc, hkName, aKind);
 							var isRetMod = (aKind === "ModifyReturnValue" || aKind === "ModifyExpressionValue" || aKind === "ModifyConstant" || aKind === "Overwrite" || aKind === "Redirect" || aKind === "WrapOperation" || aKind === "WrapMethod");
 							var receiver = null;
@@ -17507,10 +17544,37 @@
 								if (!ctx._clientStartedFns) { ctx._clientStartedFns = []; }
 								ctx._clientStartedFns.push({ modId: modId, fn: function () { hookFn({}); } });
 								if (typeof ctx._ensureClientStartedDrainHook === "function") { ctx._ensureClientStartedDrainHook(); }
+							} else if (hkName === "chatSend" && (tgtMethod === "sendCommand" || tgtMethod === "method_45730"
+								|| tgtMethod === "sendChat" || tgtMethod === "method_45729")) {
+								// sendChat and sendCommand share the chatSend hook, which sees every line typed.
+								// Run each mixin only for its own method, with sendCommand's argument as vanilla
+								// passes it (no leading "/"); otherwise fabric-api's client-command mixin
+								// cancelled every chat message.
+								var forCommand = tgtMethod === "sendCommand" || tgtMethod === "method_45730";
+								registerHookOn(ctx, modId, hkName, function (ev) {
+									var msg = String((ev && ev.message) || "");
+									var isCommand = msg.charAt(0) === "/";
+									if (isCommand !== forCommand) { return undefined; }
+									if (!forCommand) { return hookFn(ev); }
+									// Only commands a mod registered on the client belong to client-side handlers;
+									// the stand-in dispatcher can't raise brigadier's "unknown command", which is how
+									// fabric-api tells a server command apart, so server commands skip these mixins.
+									var root = msg.slice(1).trim().split(/\s+/)[0];
+									var roots = (ctx.commandDispatcher && ctx.commandDispatcher._roots) || [];
+									var clientCommand = false;
+									for (var ri = 0; ri < roots.length; ri++) {
+										if (roots[ri] && roots[ri]._literal === root) { clientCommand = true; break; }
+									}
+									if (!clientCommand) { return undefined; }
+									var sub = { message: msg.slice(1), cancelled: false };
+									var r = hookFn(sub);
+									if (sub.cancelled) { ev.cancelled = true; }
+									return r;
+								});
 							} else {
 								registerHookOn(ctx, modId, hkName, hookFn);
 							}
-						})(mixinName, canonTarget, mName, mDesc, isStatic, hookName, annKind, shadowEntries, mixinReceiverBox);
+						})(mixinName, canonTarget, mName, mDesc, isStatic, hookName, annKind, shadowEntries, mixinReceiverBox, stripMethodSpec(resolvedSpec));
 
 						attached.push({
 							mixin: mixinName, target: canonTarget,
