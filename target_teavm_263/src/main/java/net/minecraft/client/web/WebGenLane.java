@@ -42,7 +42,9 @@ import org.teavm.jso.typedarrays.Int8Array;
 public final class WebGenLane implements Web263GenOffload.Handler {
 	private static final long IDLE_SCALE_DOWN_MILLIS = 90_000L;
 	private static final long RESPAWN_COOLDOWN_MILLIS = 1_000L;
-	private static final int MAX_INFLIGHT_PER_WORKER = 8;
+	// Jobs beyond this ran on the server thread; with one worker (2-core devices) 8 filled while flying
+	// and about a third of stages landed on the server thread. Queuing more keeps that thread free.
+	private static final int MAX_INFLIGHT_PER_WORKER = 24;
 	private static WebGenLane instance;
 
 	private final List<GenWorker> workers = new ArrayList<>();
@@ -68,6 +70,13 @@ public final class WebGenLane implements Web263GenOffload.Handler {
 		this.minWarmWorkers = Math.max(1, Math.min(maxWorkers, defaultMinWarmWorkers()));
 	}
 
+	private static final int MAX_FAILURE_RESPAWNS = 3;
+	private int failureRespawns;
+
+	private static void notice(final String message) {
+		System.out.println("[26.3-server] gen lane: " + message);
+	}
+
 	public static boolean preSpawn() {
 		if (instance != null && !instance.disabled) {
 			return false;
@@ -75,7 +84,7 @@ public final class WebGenLane implements Web263GenOffload.Handler {
 		Web263GenOffload.debugState = () -> stats() + " deferred=" + org.teavm.classlib.impl.Trampoline.hasDeferred();
 		int n = requestedWorkers();
 		if (n <= 0) {
-			System.out.println("[26.3-server] gen lane off (genworkers=" + n + ")");
+			notice("no worker threads (genworkers=" + n + "); chunks generate on the server thread");
 			return false;
 		}
 		WebGenLane lane = new WebGenLane(n);
@@ -85,6 +94,7 @@ public final class WebGenLane implements Web263GenOffload.Handler {
 			}
 		}
 		if (lane.workers.isEmpty()) {
+			notice("worker thread could not start; chunks generate on the server thread");
 			return false;
 		}
 		if (instance != null) {
@@ -209,7 +219,7 @@ public final class WebGenLane implements Web263GenOffload.Handler {
 			try {
 				init = encodeInit(level);
 			} catch (Throwable e) {
-				System.out.println("[26.3-server] gen lane: cannot describe " + level.dimension().identifier() + " (" + e + "); inline");
+				notice("worker can't generate " + level.dimension().identifier() + " (" + e + "); using the server thread");
 				dimensionsDeclined.add(level.dimension());
 				return null;
 			}
@@ -282,13 +292,51 @@ public final class WebGenLane implements Web263GenOffload.Handler {
 		return best != null && best.inflight < MAX_INFLIGHT_PER_WORKER ? best : null;
 	}
 
-	private static byte[] encodeInit(final ServerLevel level) {
+	// The worker loads only built-in packs. A file data pack that changes world generation would make
+	// its terrain differ, so it still keeps generation on the server thread; packs without worldgen data
+	// (tags, recipes, loot: e.g. a mod's extracted data) are left out of what the worker loads.
+	// The worker's biome-registry fingerprint check stays as the safety net.
+	private static WorldDataConfiguration workerDataConfiguration(final ServerLevel level) {
 		WorldDataConfiguration config = level.getServer().getWorldData().getDataConfiguration();
-		for (String pack : config.dataPacks().getEnabled()) {
-			if (pack.startsWith("file/")) {
-				throw new IllegalStateException("world uses file data pack " + pack);
+		List<String> enabled = config.dataPacks().getEnabled();
+		List<String> kept = new ArrayList<>(enabled.size());
+		for (String pack : enabled) {
+			if (!pack.startsWith("file/")) {
+				kept.add(pack);
+			} else if (packChangesWorldgen(level, pack)) {
+				throw new IllegalStateException("data pack " + pack + " changes world generation");
 			}
 		}
+		if (kept.size() == enabled.size()) {
+			return config;
+		}
+		return new WorldDataConfiguration(
+			new net.minecraft.world.level.DataPackConfig(kept, config.dataPacks().getDisabled()), config.enabledFeatures());
+	}
+
+	private static final String[] WORLDGEN_DIRS = {"worldgen", "dimension", "dimension_type"};
+
+	private static boolean packChangesWorldgen(final ServerLevel level, final String packId) {
+		java.util.Optional<net.minecraft.server.packs.PackResources> found = level.getServer().getResourceManager().listPacks()
+			.filter(p -> p.packId().equals(packId)).findFirst();
+		if (found.isEmpty()) {
+			return true;
+		}
+		net.minecraft.server.packs.PackResources pack = found.get();
+		boolean[] hit = new boolean[1];
+		for (String namespace : pack.getNamespaces(net.minecraft.server.packs.PackType.SERVER_DATA)) {
+			for (String dir : WORLDGEN_DIRS) {
+				pack.listResources(net.minecraft.server.packs.PackType.SERVER_DATA, namespace, dir, (id, stream) -> hit[0] = true);
+				if (hit[0]) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	private static byte[] encodeInit(final ServerLevel level) {
+		WorldDataConfiguration config = workerDataConfiguration(level);
 		ChunkGenerator generator = level.getChunkSource().getGenerator();
 		DynamicOps<Tag> ops = RegistryOps.create(NbtOps.INSTANCE, level.registryAccess());
 		Tag generatorTag = ChunkGenerator.CODEC.encodeStart(ops, generator).getOrThrow();
@@ -312,7 +360,7 @@ public final class WebGenLane implements Web263GenOffload.Handler {
 			try {
 				handleResult(msg);
 			} catch (Throwable e) {
-				System.out.println("[26.3-server] gen lane: bad result (" + e + "); disabling");
+				notice("bad worker result (" + e + "); worker threads off for this session");
 				disable();
 				break;
 			}
@@ -454,9 +502,41 @@ public final class WebGenLane implements Web263GenOffload.Handler {
 		}
 	}
 
+	// A crashed worker (often low memory on small devices) is replaced a few times before the lane
+	// gives up; previously one failure sent every chunk to the server thread until a page reload.
 	private void onWorkerFailed(final GenWorker w, final String reason) {
 		System.out.println("[26.3-server] gen worker " + w.index + " failed: " + reason);
-		disable();
+		if (disabled) {
+			return;
+		}
+		w.terminated = true;
+		w.terminate();
+		workers.remove(w);
+		List<Pending> orphans = new ArrayList<>();
+		for (Map.Entry<Integer, GenWorker> e : new ArrayList<>(owed.entrySet())) {
+			if (e.getValue() == w) {
+				owed.remove(e.getKey());
+				Pending p = pending.remove(e.getKey());
+				if (p != null) {
+					orphans.add(p);
+				}
+			}
+		}
+		for (Pending p : orphans) {
+			fallbacks++;
+			runInline(p);
+		}
+		if (failureRespawns < MAX_FAILURE_RESPAWNS) {
+			failureRespawns++;
+			if (spawnOne()) {
+				System.out.println("[26.3-server] gen lane: replaced failed worker (" + failureRespawns + "/" + MAX_FAILURE_RESPAWNS + ")");
+				return;
+			}
+		}
+		if (workers.isEmpty()) {
+			notice("worker thread failed (" + reason + "); chunks generate on the server thread until reload");
+			disable();
+		}
 	}
 
 	private record Pending(
