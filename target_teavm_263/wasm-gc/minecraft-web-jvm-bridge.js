@@ -8873,6 +8873,37 @@
 					}
 					return 1;
 				};
+				// Not every boolean event is allow-style: for cancel-style ones (ClientPreAttackCallback,
+				// "return true to cancel") the empty answer is false. Answering true there made fabric-api
+				// cancel every punch and block break.
+				// Result-style events (AttackBlockCallback, UseItemCallback: InteractionResult; TriState events)
+				// return the first answer that isn't the neutral one, else the neutral one, like Fabric's
+				// array-backed invokers. Answering undefined made fabric-api cancel every attack.
+				// Look the neutral value up with the descriptor compiled mixins use for the same getstatic:
+				// without one the runtime returns undefined instead of the (stable) stand-in object, and
+				// the mixin's "result != PASS" check then cancels.
+				var neutralOf = function (cls, field, desc) {
+					try { return rt.getStatic(cls, field, desc); } catch (e) { return null; }
+				};
+				var makeInvokeResult = function (cls, field, desc) {
+					return function () {
+						var neutral = neutralOf(cls, field, desc);
+						for (var i = 0, n = fast.length; i < n; i++) {
+							var r = fast[i].apply(null, arguments);
+							if (r != null && r !== neutral) { return r; }
+						}
+						return neutral;
+					};
+				};
+				var invokeInteraction = makeInvokeResult("net/minecraft/world/InteractionResult", "PASS", "Lnet/minecraft/world/InteractionResult$Pass;");
+				var invokeTriState = makeInvokeResult("net/fabricmc/fabric/api/util/TriState", "DEFAULT", "Lnet/fabricmc/fabric/api/util/TriState;");
+				var invokeCancel = function () {
+					for (var i = 0, n = fast.length; i < n; i++) {
+						var r = fast[i].apply(null, arguments);
+						if (r === true || r === 1) { return 1; }
+					}
+					return 0;
+				};
 				// Java callers (fabric-api mixins) checkcast invoker() to the event's interface and call its
 				// single method, so this stand-in passes any interface cast and answers every SAM lookup.
 				var inv = {
@@ -8880,7 +8911,9 @@
 					__anySam: true,
 					__samMethodMap: new Proxy({}, { get: function (_t, k) {
 						if (typeof k !== "string") { return undefined; }
-						if (k.slice(-2) === ")Z") { return invokeAllow; }
+						if (k.slice(-2) === ")Z") { return /^(allow|before|onAllow)/.test(k) ? invokeAllow : invokeCancel; }
+						if (k.endsWith(")Lnet/minecraft/world/InteractionResult;")) { return invokeInteraction; }
+						if (k.endsWith(")Lnet/fabricmc/fabric/api/util/TriState;")) { return invokeTriState; }
 						// MODIFY_* events return their (possibly edited) first argument: chain it through.
 						var mDesc = /\((L[^;]+;)[^)]*\)(L[^;]+;)$/.exec(k);
 						if (mDesc && mDesc[1] === mDesc[2]) { return invokeModify; }
