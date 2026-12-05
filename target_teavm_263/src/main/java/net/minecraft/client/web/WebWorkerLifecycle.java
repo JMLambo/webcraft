@@ -111,7 +111,7 @@ public final class WebWorkerLifecycle {
 		if (minecraft != null) {
 			spec.playerName = minecraft.getUser().getName();
 			spec.playerId = minecraft.getUser().getProfileId();
-			spec.viewDistance = minecraft.options.renderDistance().get();
+			spec.viewDistance = minecraft.options.getEffectiveClientRenderDistance();
 			spec.simulationDistance = minecraft.options.simulationDistance().get();
 		}
 		return spec;
@@ -237,6 +237,10 @@ public final class WebWorkerLifecycle {
 
 	public static String currentWorldName() {
 		return current == null || current.levelName == null ? "" : current.levelName;
+	}
+
+	public static String currentWorldId() {
+		return current == null || current.levelId == null ? "" : current.levelId;
 	}
 
 	public static String currentWorldType() {

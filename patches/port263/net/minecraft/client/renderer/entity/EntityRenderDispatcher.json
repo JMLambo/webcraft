@@ -2,7 +2,7 @@
   {
     "start": 4225,
     "delete": 0,
-    "insert": "private static final boolean WEB263_LAZY = \"true\".equals(System.getProperty(\"web263.lazyModels\"));\n   private @Nullable ResourceManager web263DeferredManager;\n\n   public void web263EnsureLoaded() {\n      ResourceManager manager = this.web263DeferredManager;\n      if (manager != null) {\n         this.web263DeferredManager = null;\n         this.web263LoadRenderers(manager);\n      }\n   }\n\n   public void web263Cancel() {\n      this.web263DeferredManager = null;\n   }\n\n   "
+    "insert": "private static final boolean WEB263_LAZY = \"true\".equals(System.getProperty(\"web263.lazyModels\"));\n   public static boolean web263SkipBlobShadows;\n   private @Nullable ResourceManager web263DeferredManager;\n\n   public void web263EnsureLoaded() {\n      ResourceManager manager = this.web263DeferredManager;\n      if (manager != null) {\n         this.web263DeferredManager = null;\n         this.web263LoadRenderers(manager);\n      }\n   }\n\n   public void web263Cancel() {\n      this.web263DeferredManager = null;\n   }\n\n   "
   },
   {
     "start": 4309,
@@ -65,6 +65,11 @@
       },
       "return this.getRenderer(entity).getBoundingBoxForCulling(entity, partialTicks);\n"
     ]
+  },
+  {
+    "start": 8106,
+    "delete": 0,
+    "insert": "!web263SkipBlobShadows && "
   },
   {
     "start": 9190,

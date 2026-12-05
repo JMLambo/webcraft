@@ -5,9 +5,51 @@
     "insert": "import org.lwjgl.system.MemoryUtil;\n"
   },
   {
+    "start": 1609,
+    "delete": 0,
+    "insert": "   private final ArrayList<StagedVertexBuffer.Draw> web263DrawPool = new ArrayList<>(32);\n"
+  },
+  {
     "start": 1964,
     "delete": 0,
     "insert": "   private @Nullable ByteBuffer directUploadScratch;\n   private boolean retainedAcrossFrames;\n"
+  },
+  {
+    "start": 3140,
+    "delete": 0,
+    "insert": [
+      "draw;\n         int poolSize = this.web263DrawPool.size();\n         if (poolSize > 0) {\n            draw = this.web263DrawPool.remove(poolSize - 1);\n            draw.reset",
+      {
+        "copy": 3174,
+        "length": 51
+      },
+      "} else {\n            "
+    ]
+  },
+  {
+    "start": 3215,
+    "delete": 0,
+    "insert": "\n         }"
+  },
+  {
+    "start": 4511,
+    "delete": 0,
+    "insert": "int di = 0, dn = this.draws.size(); di < dn; di++) {\n            "
+  },
+  {
+    "start": 4540,
+    "delete": 1,
+    "insert": "="
+  },
+  {
+    "start": 4552,
+    "delete": 0,
+    "insert": ".get(di"
+  },
+  {
+    "start": 4553,
+    "delete": 2,
+    "insert": ";"
   },
   {
     "start": 4606,
@@ -38,37 +80,127 @@
     "start": 6117,
     "delete": 0,
     "insert": [
-      "      if (!device.getDeviceInfo().features().persistentMapping()) {\n         ByteBuffer scratch = this.ensureDirectScratch(Math.max(vertexBufferSize, indexBufferSize));\n         ",
+      "      int drawCount = draws.size();\n      if (!device.getDeviceInfo().features().persistentMapping()) {\n         ByteBuffer scratch = this.ensureDirectScratch(Math.max",
+      {
+        "copy": 7434,
+        "length": 35
+      },
+      ");\n         ",
       {
         "copy": 6422,
-        "length": 95
+        "length": 5
       },
-      "scratch.position(draw.vertexOffset);\n               ",
+      "int di = 0; di < drawCount; di++) {\n            ",
       {
-        "copy": 6569,
-        "length": 65
+        "copy": 6427,
+        "length": 29
       },
-      "ByteBuffer source = slice.byteBuffer();\n                  MemoryUtil.memCopy(source, scratch);\n                  scratch.position(scratch.position() + source.remaining",
+      "=",
+      {
+        "copy": 6457,
+        "length": 6
+      },
+      ".get(di",
+      {
+        "copy": 6463,
+        "length": 1
+      },
+      ";",
+      {
+        "copy": 6466,
+        "length": 51
+      },
+      "scratch.position(draw.vertexOffset);\n               List<Result>",
+      {
+        "copy": 6572,
+        "length": 1
+      },
+      "slices",
+      {
+        "copy": 6580,
+        "length": 1
+      },
+      "=",
+      {
+        "copy": 6588,
+        "length": 24
+      },
+      ";\n               for (int si = 0, sn = slices.size(); si < sn; si++",
+      {
+        "copy": 6612,
+        "length": 22
+      },
+      "ByteBuffer source = slices.get(si).byteBuffer();\n                  MemoryUtil.memCopy(source, scratch);\n                  scratch.position(scratch.position() + source.remaining",
       {
         "copy": 6661,
         "length": 46
       },
-      "\n         scratch.position(0).limit(vertexBufferSize);\n         commandEncoder.writeToBuffer(vertexGpuBuffer.slice(0L, vertexBufferSize), scratch);\n\n         if (indexGpuBuffer != null && indexBufferSize > 0) {\n            scratch.clear();\n            ",
+      "\n         scratch.position(0).limit(vertexBufferSize);\n         commandEncoder.writeToBuffer(",
+      {
+        "copy": 7296,
+        "length": 43
+      },
+      ", scratch);\n\n",
+      {
+        "copy": 6806,
+        "length": 39
+      },
+      "indexBufferSize > 0) {\n            scratch.clear();\n            ",
       {
         "copy": 6718,
-        "length": 45
+        "length": 5
       },
-      "\n               if (!drawx.isEmpty()) {\n                  if (drawx.quadSorting != null) {\n                     ",
+      "int di = 0; di < drawCount; di++) {\n               ",
+      {
+        "copy": 6723,
+        "length": 30
+      },
+      "=",
+      {
+        "copy": 6754,
+        "length": 6
+      },
+      ".get(di",
+      {
+        "copy": 6760,
+        "length": 1
+      },
+      ";\n   ",
+      {
+        "copy": 6764,
+        "length": 51
+      },
+      "   if (",
+      {
+        "copy": 6845,
+        "length": 47
+      },
+      "   ",
       {
         "copy": 6892,
         "length": 83
       },
-      "\n                     scratch.position(drawx.indexOffset);\n                     ",
+      "\n                     scratch.position(",
+      {
+        "copy": 7029,
+        "length": 38
+      },
+      "   ",
       {
         "copy": 7067,
         "length": 33
       },
-      "scratch, drawx.quadSorting);\n                  }\n                  drawx.freeVertexData();\n               }\n            }\n            scratch.position(0).limit(indexBufferSize);\n            commandEncoder.writeToBuffer(",
+      "scratch",
+      {
+        "copy": 7106,
+        "length": 37
+      },
+      "   }\n   ",
+      {
+        "copy": 7146,
+        "length": 51
+      },
+      "   }\n            }\n            scratch.position(0).limit(indexBufferSize);\n            commandEncoder.writeToBuffer(",
       {
         "copy": 7471,
         "length": 41
@@ -78,8 +210,47 @@
         "copy": 8848,
         "length": 33
       },
-      "for (StagedVertexBuffer.Draw drawx : draws) {\n               if (!drawx.isEmpty()) {\n                  drawx.freeVertexData();\n               }\n            }\n         }\n         return;\n      }\n\n"
+      "for (int di = 0; di < drawCount; di++) {\n      ",
+      {
+        "copy": 3107,
+        "length": 37
+      },
+      "x = draws.get(di);\n   ",
+      {
+        "copy": 6764,
+        "length": 51
+      },
+      {
+        "copy": 7158,
+        "length": 39
+      },
+      "   }",
+      {
+        "copy": 7184,
+        "length": 32
+      },
+      "   return;\n      }\n\n"
     ]
+  },
+  {
+    "start": 6427,
+    "delete": 0,
+    "insert": "int di = 0; di < drawCount; di++) {\n            "
+  },
+  {
+    "start": 6456,
+    "delete": 1,
+    "insert": "="
+  },
+  {
+    "start": 6463,
+    "delete": 0,
+    "insert": ".get(di"
+  },
+  {
+    "start": 6464,
+    "delete": 2,
+    "insert": ";"
   },
   {
     "start": 6502,
@@ -88,13 +259,28 @@
   },
   {
     "start": 6552,
-    "delete": 17,
-    "insert": "\n\n\t\t\t\t"
+    "delete": 20,
+    "insert": "\n\n\t\t\t\tList<Result>"
   },
   {
-    "start": 6615,
-    "delete": 30,
-    "insert": "\n\t\t\t\t\tByteBuffer source = "
+    "start": 6573,
+    "delete": 7,
+    "insert": "slices"
+  },
+  {
+    "start": 6581,
+    "delete": 7,
+    "insert": "="
+  },
+  {
+    "start": 6612,
+    "delete": 0,
+    "insert": ";\n\t\t\t\tfor (int si = 0, sn = slices.size(); si < sn; si++"
+  },
+  {
+    "start": 6616,
+    "delete": 34,
+    "insert": "\t\t\t\t\tByteBuffer source = slices.get(si)"
   },
   {
     "start": 6663,
@@ -105,6 +291,26 @@
     "start": 6665,
     "delete": 16,
     "insert": "\n\t\t\t\t\tbuffer.position(buffer.position() + source.remaining());\n\t\t\t\t"
+  },
+  {
+    "start": 6723,
+    "delete": 0,
+    "insert": "int di = 0; di < drawCount; di++) {\n            "
+  },
+  {
+    "start": 6753,
+    "delete": 1,
+    "insert": "="
+  },
+  {
+    "start": 6760,
+    "delete": 0,
+    "insert": ".get(di"
+  },
+  {
+    "start": 6761,
+    "delete": 2,
+    "insert": ";"
   },
   {
     "start": 8079,
@@ -159,12 +365,36 @@
     "start": 9575,
     "delete": 0,
     "insert": [
-      "public boolean hasRetainedDraws() {\n      return this.retainedAcrossFrames && this.currentVertexBuffer != null && !this.draws.isEmpty();\n   }\n\n   public void releaseRetained() {\n      if (this.retainedAcrossFrames) {\n         this.retainedAcrossFrames = false;\n         ",
+      "public boolean hasRetainedDraws() {\n      return this.retainedAcrossFrames && ",
+      {
+        "copy": 2800,
+        "length": 32
+      },
+      " && !this.draws.isEmpty();\n   }\n\n   private void web263RecycleDraws() {\n      int n = this.draws.size();\n      if (n == 0) {\n         return;\n      }\n      int cap = 256;\n      for (int i = 0; i < n; i++)",
+      {
+        "copy": 3104,
+        "length": 37
+      },
+      " = this.draws.get(i);\n         d.releaseRefs();\n         if (this.web263DrawPool.size() < cap) {\n            this.web263DrawPool.add(d);\n         }\n      }\n      this.draws.clear();\n   }\n\n   public void releaseRetained() {\n      if (this.retainedAcrossFrames) {\n         this.retainedAcrossFrames = false;\n         ",
       {
         "copy": 2796,
         "length": 39
       },
-      "\n            this.vertexBufferPool.releaseHeld(this.currentVertexBuffer);\n         }\n         if (this.currentIndexBuffer != null) {\n            this.indexBufferPool.releaseHeld(this.currentIndexBuffer);\n         }\n         this.draws.clear();\n         this.currentVertexBuffer = null;\n         this.currentIndexBuffer",
+      "\n            this.vertexBufferPool.releaseHeld(this.currentVertexBuffer);\n         }",
+      {
+        "copy": 8446,
+        "length": 45
+      },
+      ") {\n            this.indexBufferPool.releaseHeld(this.currentIndexBuffer);\n         }\n         this.web263RecycleDraws();\n         ",
+      {
+        "copy": 9631,
+        "length": 32
+      },
+      "\n",
+      {
+        "copy": 5482,
+        "length": 32
+      },
       {
         "copy": 4187,
         "length": 38
@@ -197,9 +427,86 @@
     "insert": "\n      if (this.retainedAcrossFrames) {\n         this.releaseRetained();\n         return;\n      }"
   },
   {
+    "start": 9610,
+    "delete": 11,
+    "insert": "web263RecycleDraws"
+  },
+  {
     "start": 9994,
     "delete": 0,
     "insert": "      this.releaseRetained();\n      if (this.directUploadScratch != null) {\n         MemoryUtil.memFree(this.directUploadScratch);\n         this.directUploadScratch = null;\n      }\n"
+  },
+  {
+    "start": 10191,
+    "delete": 6,
+    "insert": ""
+  },
+  {
+    "start": 10233,
+    "delete": 6,
+    "insert": ""
+  },
+  {
+    "start": 10289,
+    "delete": 6,
+    "insert": ""
+  },
+  {
+    "start": 10826,
+    "delete": 0,
+    "insert": [
+      "      }\n\n      private void reset",
+      {
+        "copy": 10585,
+        "length": 240
+      },
+      {
+        "copy": 11439,
+        "length": 42
+      },
+      {
+        "copy": 10992,
+        "length": 34
+      },
+      "0;\n         this.vertexCount = 0;\n         this.indexCount = 0;\n         this.vertexOffset = 0;\n         this.indexOffset = 0;\n      }\n\n      private void releaseRefs() {\n         this.freeVertexData();\n         this.format = null",
+      {
+        "copy": 10730,
+        "length": 36
+      },
+      "null;\n         this.quadSorting = null",
+      {
+        "copy": 10991,
+        "length": 35
+      },
+      "0;\n         this.vertexCount = 0;\n         this.indexCount = 0;\n         this.vertexOffset = 0;\n         this.indexOffset = 0;\n"
+    ]
+  },
+  {
+    "start": 11392,
+    "delete": 0,
+    "insert": "int n = "
+  },
+  {
+    "start": 11416,
+    "delete": 7,
+    "insert": "size"
+  },
+  {
+    "start": 11424,
+    "delete": 13,
+    "insert": ""
+  },
+  {
+    "start": 11439,
+    "delete": 0,
+    "insert": [
+      "\n         for (int i = 0; i < n; i++) {\n   ",
+      {
+        "copy": 10929,
+        "length": 33
+      },
+      "get(i).close();\n         }"
+    ]
   },
   {
     "start": 12315,

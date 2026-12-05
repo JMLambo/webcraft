@@ -67,6 +67,7 @@ public final class GlslPreprocessor {
 	private final Set<String> pragmaOnce = new HashSet<>();
 	private Map<String, List<SourceLine>> splitCache;
 	private int maxShadowResolution; // 0 = uncapped
+	private float maxShadowDistance; // 0 = uncapped
 	private Result result;
 
 	private void putMacro(final String name, final Macro macro) {
@@ -88,6 +89,11 @@ public final class GlslPreprocessor {
 
 	GlslPreprocessor withMaxShadowResolution(final int cap) {
 		this.maxShadowResolution = cap;
+		return this;
+	}
+
+	GlslPreprocessor withMaxShadowDistance(final float cap) {
+		this.maxShadowDistance = cap;
 		return this;
 	}
 
@@ -190,10 +196,13 @@ public final class GlslPreprocessor {
 			if (!active) {
 				continue;
 			}
+			boolean hasConstOverrides = !this.optionOverrides.isEmpty()
+				|| this.maxShadowResolution > 0 || this.maxShadowDistance > 0.0F;
 			if (!sl.blockComments.isEmpty()) {
 				for (String bc : sl.blockComments) {
-					this.result.blockComments.add(bc);
-					this.result.comments.add(bc);
+					String outBc = (hasConstOverrides && bc.indexOf("const") >= 0) ? this.overrideConst(bc) : bc;
+					this.result.blockComments.add(outBc);
+					this.result.comments.add(outBc);
 				}
 			}
 			if (!sl.lineComment.isEmpty()) {
@@ -214,15 +223,16 @@ public final class GlslPreprocessor {
 					linesJoined++;
 					code = code + " " + nextLine.code;
 					for (String bc : nextLine.blockComments) {
-						this.result.blockComments.add(bc);
-						this.result.comments.add(bc);
+						String outBc = (hasConstOverrides && bc.indexOf("const") >= 0) ? this.overrideConst(bc) : bc;
+						this.result.blockComments.add(outBc);
+						this.result.comments.add(outBc);
 					}
 					if (!nextLine.lineComment.isEmpty()) {
 						this.result.comments.add(nextLine.lineComment);
 					}
 				}
 				String expanded = this.expand(code, Collections.emptySet(), 0);
-				if ((!this.optionOverrides.isEmpty() || this.maxShadowResolution > 0) && expanded.indexOf("const") >= 0) {
+				if (hasConstOverrides && expanded.indexOf("const") >= 0) {
 					expanded = this.overrideConst(expanded);
 				}
 				this.result.code.append(expanded).append('\n');
@@ -365,16 +375,22 @@ public final class GlslPreprocessor {
 		StringBuilder out = null;
 		int last = 0;
 		while (m.find()) {
+			String type = m.group(1);
 			String name = m.group(2);
 			String value = this.optionOverrides.get(name);
 			if (value == null && this.maxShadowResolution > 0 && name.equals("shadowMapResolution")) {
-				try {
-					double cur = parseNumber(m.group(3).trim());
-					if (cur > this.maxShadowResolution) {
-						value = Integer.toString(this.maxShadowResolution);
-					}
-				} catch (RuntimeException ignored) {
-					// non-numeric expression; runtime setupShadowFramebuffer still caps it
+				double cur = evalPureConstNumber(m.group(3));
+				if (Double.isFinite(cur) && cur > this.maxShadowResolution) {
+					value = "float".equals(type)
+						? Float.toString((float) this.maxShadowResolution)
+						: Integer.toString(this.maxShadowResolution);
+				}
+			} else if (value == null && this.maxShadowDistance > 0.0F && name.equals("shadowDistance")) {
+				double cur = evalPureConstNumber(m.group(3));
+				if (Double.isFinite(cur) && cur > this.maxShadowDistance) {
+					value = "int".equals(type)
+						? Integer.toString((int) Math.floor(this.maxShadowDistance))
+						: Float.toString(this.maxShadowDistance);
 				}
 			}
 			if (value == null) {
@@ -546,6 +562,23 @@ public final class GlslPreprocessor {
 			}
 			if (!"true".equals(override) && !body.isEmpty()) {
 				body = override;
+			}
+		} else if (override == null && params == null && !this.propertiesMode && !body.isEmpty()) {
+			if (this.maxShadowResolution > 0 && "shadowMapResolution".equals(name)) {
+				String expanded = this.expand(body, Collections.emptySet(), 0);
+				double cur = evalPureConstNumber(expanded);
+				if (Double.isFinite(cur) && cur > this.maxShadowResolution) {
+					body = Integer.toString(this.maxShadowResolution);
+				}
+			} else if (this.maxShadowDistance > 0.0F && ("shadowDistance".equals(name) || "SHADOW_DISTANCE".equals(name))) {
+				String expanded = this.expand(body, Collections.emptySet(), 0);
+				double cur = evalPureConstNumber(expanded);
+				if (Double.isFinite(cur) && cur > this.maxShadowDistance) {
+					boolean isFloat = expanded.indexOf('.') >= 0 || expanded.indexOf('e') >= 0
+						|| expanded.indexOf('E') >= 0 || expanded.indexOf('f') >= 0 || expanded.indexOf('F') >= 0;
+					body = isFloat ? Float.toString(this.maxShadowDistance)
+						: Integer.toString((int) Math.floor(this.maxShadowDistance));
+				}
 			}
 		}
 		this.putMacro(name, new Macro(params, body));
@@ -1168,6 +1201,39 @@ public final class GlslPreprocessor {
 				return t.equals("true") ? 1 : 0; // undefined identifiers are 0
 			}
 			return parseNumber(t);
+		}
+	}
+
+	/**
+	 * Evaluates a pure numeric constant expression (literals + arithmetic/parentheses, zero unresolved identifiers).
+	 * Returns {@link Double#NaN} for any expression containing variables, uniforms, or syntax errors.
+	 */
+	static double evalPureConstNumber(final String expr) {
+		if (expr == null) {
+			return Double.NaN;
+		}
+		String t = expr.trim();
+		if (t.isEmpty()) {
+			return Double.NaN;
+		}
+		try {
+			double v = parseNumber(t);
+			return Double.isFinite(v) ? v : Double.NaN;
+		} catch (RuntimeException ignored) {
+		}
+		List<String> raw = tokenize(t);
+		for (int i = 0, n = raw.size(); i < n; i++) {
+			String tok = raw.get(i);
+			if (!tok.trim().isEmpty() && isIdentStart(tok.charAt(0))) {
+				return Double.NaN;
+			}
+		}
+		try {
+			ExprParser p = new ExprParser(raw);
+			double val = p.parseTernary();
+			return p.pos == p.tokens.size() && Double.isFinite(val) ? val : Double.NaN;
+		} catch (RuntimeException ignored) {
+			return Double.NaN;
 		}
 	}
 

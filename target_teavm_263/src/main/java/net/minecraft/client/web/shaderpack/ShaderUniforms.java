@@ -22,6 +22,7 @@ import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.client.renderer.state.level.SkyRenderState;
 import net.minecraft.client.renderer.texture.AbstractTexture;
 import net.minecraft.client.renderer.texture.TextureAtlas;
+import net.minecraft.client.web.lod.WebLodEngine;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.effect.MobEffects;
@@ -192,6 +193,7 @@ public final class ShaderUniforms {
 	private final PackExpression.Context context = new PackExpression.Context();
 	private final float sunPathRotation;
 	private final float shadowDistance;
+	private final float shadowCullHalfWidth;
 	private final float shadowHalfDepth;
 	private final float shadowInterval;
 	private final float eyeBrightnessHalflife;
@@ -378,6 +380,7 @@ public final class ShaderUniforms {
 	private int cachedBiomeY = Integer.MIN_VALUE;
 	private int cachedBiomeZ = Integer.MIN_VALUE;
 	private float cachedBiomeId = -1.0F;
+	private float cachedBiomeCategory = 0.0F;
 	private float cachedTemperature = 0.8F;
 	private float cachedPrecipitation;
 	private float cachedRainfall = 0.4F;
@@ -389,17 +392,45 @@ public final class ShaderUniforms {
 	private double freshCamX;
 	private double freshCamY;
 	private double freshCamZ;
+	private float freshSkyAngle;
 	private double heldCamX;
 	private double heldCamY;
 	private double heldCamZ;
+	private float heldSkyAngle;
 	private boolean heldShadow;
+
+	// Precomputed light-space shadow frustum SAT culling state (updated every frame before LevelRenderer.render)
+	private static int nextShadowFrustumVersion;
+	private boolean shadowFrustumReady;
+	private int shadowFrustumVersion;
+	private int lastQuantCamX = Integer.MIN_VALUE;
+	private int lastQuantCamY = Integer.MIN_VALUE;
+	private int lastQuantCamZ = Integer.MIN_VALUE;
+	private float lastQuantSkyAngle = Float.NaN;
+	private boolean lastQuantLowEnd;
+	private double shCullCamX;
+	private double shCullCamY;
+	private double shCullCamZ;
+	private float shR0x, shR0y, shR0z, shT0;
+	private float shR1x, shR1y, shR1z, shT1;
+	private float shR2x, shR2y, shR2z, shT2;
+	private float shLimitX;
+	private float shLimitY;
+	private float shLzMin;
+	private float shLzMax;
+	private int shMinSecX, shMinSecY, shMinSecZ;
+	private int shMaxSecX, shMaxSecY, shMaxSecZ;
 
 	public ShaderUniforms(final PackPrograms programs) {
 		ShaderPack.Directives d = programs.directives;
 		this.sunPathRotation = d.constFloat("sunPathRotation", 0.0F);
-		this.shadowDistance = d.constFloat("shadowDistance", 160.0F);
+		this.shadowDistance = Math.max(16.0F, d.constFloat("shadowDistance", 160.0F));
+		float renderMul = d.constFloat("shadowDistanceRenderMul", -1.0F);
+		this.shadowCullHalfWidth = (renderMul > 0.0F && renderMul < 1.0F)
+			? Math.max(16.0F, this.shadowDistance * Math.max(0.5F, renderMul))
+			: this.shadowDistance;
 		this.shadowHalfDepth = Math.max(128.0F, this.shadowDistance * 1.25F);
-		this.shadowInterval = d.constFloat("shadowIntervalSize", 2.0F);
+		this.shadowInterval = Math.max(0.0F, d.constFloat("shadowIntervalSize", 2.0F));
 		this.eyeBrightnessHalflife = d.constFloat("eyeBrightnessHalflife", 10.0F);
 		this.centerDepthHalflife = d.constFloat("centerDepthHalflife", 1.0F);
 		this.wetnessHalflife = d.constFloat("wetnessHalflife", 600.0F);
@@ -917,7 +948,58 @@ public final class ShaderUniforms {
 		this.heldCamX = this.freshCamX;
 		this.heldCamY = this.freshCamY;
 		this.heldCamZ = this.freshCamZ;
+		this.heldSkyAngle = this.freshSkyAngle;
 		this.heldShadow = true;
+	}
+
+	void recordFreshShadow(final Matrix4f mv, final double camX, final double camY, final double camZ, final float skyAngle) {
+		this.freshShadowMV.set(mv);
+		this.freshCamX = camX;
+		this.freshCamY = camY;
+		this.freshCamZ = camZ;
+		this.freshSkyAngle = skyAngle;
+	}
+
+	/** Normalizes vanilla's {@code SkyRenderState} sun angle to OptiFine/Iris {@code skyAngle} in {@code [0, 1)}. */
+	static float computeSkyAngle(final SkyRenderState sky) {
+		boolean hasSun = sky != null && sky.skybox == DimensionType.Skybox.OVERWORLD;
+		float celestial = hasSun ? (float) (sky.sunAngle / (2.0 * Math.PI)) : 0.0F;
+		celestial -= (float) Math.floor(celestial);
+		float sunAngle = celestial < 0.75F ? celestial + 0.25F : celestial - 0.75F;
+		float shadowAngle = sunAngle <= 0.5F ? sunAngle : sunAngle - 0.5F;
+		float skyAngle = shadowAngle - 0.25F;
+		return skyAngle < 0.0F ? skyAngle + 1.0F : skyAngle;
+	}
+
+	/**
+	 * Adaptive shadow redraw interval for low-end / Chromebook GPUs. Reusing the shadow map is
+	 * mathematically locked to world space via {@code heldShadowMV.translate(cam - heldCam)}, so
+	 * shadows never swim or pop while rotating/walking, while forcing immediate 1-frame redraws
+	 * on block/mesh edits, fast travel (>= 6 blocks), or noticeable sun rotation (>= 0.54 deg).
+	 */
+	int computeAdaptiveShadowInterval(final double camX, final double camY, final double camZ,
+		final float skyAngle, final boolean geometryDirty) {
+		if (!this.heldShadow || geometryDirty) {
+			return 1;
+		}
+		double dx = camX - this.heldCamX;
+		double dy = camY - this.heldCamY;
+		double dz = camZ - this.heldCamZ;
+		double distSq = dx * dx + dy * dy + dz * dz;
+		float dAng = Math.abs(skyAngle - this.heldSkyAngle);
+		if (dAng > 0.5F) {
+			dAng = 1.0F - dAng;
+		}
+		if (distSq >= 36.0 || dAng >= 0.0015F) {
+			return 1;
+		}
+		if (distSq >= 4.0) {
+			return 2;
+		}
+		if (distSq >= 0.04) {
+			return 3;
+		}
+		return 4;
 	}
 
 	/** Halflife in seconds (Iris/OptiFine units are already seconds). */
@@ -1100,28 +1182,19 @@ public final class ShaderUniforms {
 			if (skyAngle < 0.0F) {
 				skyAngle += 1.0F;
 			}
-			this.scratchShadowMV.identity()
-				.translate(0.0F, 0.0F, -this.shadowHalfDepth)
-				.rotateX((float) (Math.PI / 2.0))
-				.rotateZ((float) (-skyAngle * 2.0 * Math.PI))
-				.rotateX((float) Math.toRadians(this.sunPathRotation));
-			float iv = this.shadowInterval;
-			if (iv > 0.0F) {
-				double div = iv;
-				float mx = (float) (camX - Math.floor(camX / div) * div) - iv * 0.5F;
-				float my = (float) (camY - Math.floor(camY / div) * div) - iv * 0.5F;
-				float mz = (float) (camZ - Math.floor(camZ / div) * div) - iv * 0.5F;
-				this.scratchShadowMV.translate(mx, my, mz);
-			}
-			this.freshShadowMV.set(this.scratchShadowMV);
-			this.freshCamX = camX;
-			this.freshCamY = camY;
-			this.freshCamZ = camZ;
-			if (this.reuseShadow && this.heldShadow) {
+			boolean reusing = this.reuseShadow && this.heldShadow;
+			if (reusing) {
 				this.scratchShadowMV.set(this.heldShadowMV).translate(
 					(float) (camX - this.heldCamX),
 					(float) (camY - this.heldCamY),
 					(float) (camZ - this.heldCamZ));
+			} else {
+				this.computeShadowModelViewInto(this.scratchShadowMV, skyAngle, camX, camY, camZ);
+				this.freshShadowMV.set(this.scratchShadowMV);
+				this.freshCamX = camX;
+				this.freshCamY = camY;
+				this.freshCamZ = camZ;
+				this.freshSkyAngle = skyAngle;
 			}
 			this.writeMat4(this.s_shadowModelView, this.scratchShadowMV);
 			if (this.needsShadowMVInv) {
@@ -1130,12 +1203,16 @@ public final class ShaderUniforms {
 			}
 			this.scratchShadowMvp.set(this.shadowProj).mul(this.scratchShadowMV);
 			this.writeMat4(this.s_iris_shModelViewProjection, this.scratchShadowMvp);
-			if (this.needsShadowNormalMat) {
+			if (!reusing && this.needsShadowNormalMat) {
 				this.scratchMat3.set(this.scratchShadowMV);
 				if (Math.abs(this.scratchMat3.determinant()) > 1.0E-8F) {
 					this.scratchMat3.invert().transpose();
 				}
 				this.writeMat3(this.s_iris_shNormalMatrix, this.scratchMat3);
+			}
+			if (!reusing || !this.shadowFrustumReady) {
+				this.updateShadowFrustum(reusing ? this.heldShadowMV : this.freshShadowMV,
+					camX, camY, camZ, skyAngle, ShaderPacks.isLowEndGpu());
 			}
 		}
 
@@ -1150,7 +1227,8 @@ public final class ShaderUniforms {
 		write1(this.s_viewHeight, (float) height);
 		write1(this.s_aspectRatio, (float) width / Math.max(1, height));
 		float near = 0.05F;
-		float far = mc.options.getEffectiveRenderDistance() * 16.0F;
+		float vanillaFar = mc.options.getEffectiveRenderDistance() * 16.0F;
+		float far = computeEffectiveFar(vanillaFar, WebLodEngine.isEnabled(), WebLodEngine.getLodDistanceChunks());
 		write1(this.s_near, near);
 		write1(this.s_far, far);
 
@@ -1279,16 +1357,19 @@ public final class ShaderUniforms {
 						net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> holder = level.getBiome(camera.blockPos);
 						net.minecraft.world.level.biome.Biome biome = holder.value();
 						this.cachedBiomeId = level.registryAccess().lookupOrThrow(net.minecraft.core.registries.Registries.BIOME).getId(biome);
+						int cat = classifyBiomeCategory(holder);
+						this.cachedBiomeCategory = (float) cat;
 						this.cachedTemperature = biome.getBaseTemperature();
 						this.cachedPrecipitation = biome.getPrecipitationAt(camera.blockPos, level.getSeaLevel()).ordinal();
-						this.cachedRainfall = biome.hasPrecipitation() ? 0.5F : 0.0F;
+						this.cachedRainfall = estimateBiomeRainfall(cat, biome.hasPrecipitation());
 					} catch (RuntimeException e) {
 						this.cachedBiomeId = -1.0F;
+						this.cachedBiomeCategory = 0.0F;
 					}
 				}
 			}
 			write1(this.s_biome, this.cachedBiomeId);
-			write1(this.s_biome_category, -1.0F);
+			write1(this.s_biome_category, this.cachedBiomeCategory);
 			write1(this.s_biome_precipitation, this.cachedPrecipitation);
 			write1(this.s_temperature, this.cachedTemperature);
 			write1(this.s_rainfall, this.cachedRainfall);
@@ -1326,7 +1407,7 @@ public final class ShaderUniforms {
 
 		// Distant Horizons uniforms (dhProjection/Inverse/Previous are aliased above)
 		write1(this.s_dhNearPlane, near);
-		write1(this.s_dhFarPlane, far);
+		write1(this.s_dhFarPlane, computeDhFarPlane(far, camera.depthFar, near));
 		write1(this.s_dhRenderDistance, far);
 
 		// centerDepthSmooth: skip 128-block level.clip raycast when unused; otherwise throttle to 20 Hz (50 ms)
@@ -1334,7 +1415,7 @@ public final class ShaderUniforms {
 			if (this.first || now - this.lastCenterDepthNanos >= 50_000_000L) {
 				this.lastCenterDepthNanos = now;
 				float depthFar = camera.depthFar > near ? camera.depthFar
-					: Math.max(far * 4.0F, mc.options.cloudRange().get() * 16.0F);
+					: Math.max(vanillaFar * 4.0F, mc.options.cloudRange().get() * 16.0F);
 				float target = 1.0F;
 				HitResult hit = mc.hitResult;
 				if ((hit == null || hit.getType() == HitResult.Type.MISS) && level != null && camera.pos != null) {
@@ -1346,7 +1427,8 @@ public final class ShaderUniforms {
 					float rlenSq = rx * rx + ry * ry + rz * rz;
 					if (rlenSq > 1.0E-8F) {
 						float invLen = (float) (1.0 / Math.sqrt(rlenSq));
-						double rayDist = Math.min(depthFar, Math.max(far, 128.0F));
+						// Keep level.clip strictly bounded by vanillaFar (never raymarch 4096 blocks into unloaded LODs)
+						double rayDist = Math.min(depthFar, Math.max(vanillaFar, 128.0F));
 						Vec3 end = camera.pos.add(rx * invLen * rayDist, ry * invLen * rayDist, rz * invLen * rayDist);
 						ClipContext clip = player != null
 							? new ClipContext(camera.pos, end, ClipContext.Block.VISUAL, ClipContext.Fluid.ANY, player)
@@ -1412,6 +1494,16 @@ public final class ShaderUniforms {
 			}
 		}
 		this.first = false;
+	}
+
+	/** Computes effective shader {@code far} horizon, extending to WebLOD distance when Distant Horizons is active. */
+	static float computeEffectiveFar(final float vanillaFar, final boolean lodEnabled, final int lodDistChunks) {
+		return lodEnabled && lodDistChunks > 0 ? Math.max(vanillaFar, lodDistChunks * 16.0F) : vanillaFar;
+	}
+
+	/** Computes {@code dhFarPlane} aligned with both effective LOD horizon and extended camera {@code depthFar}. */
+	static float computeDhFarPlane(final float effectiveFar, final float cameraDepthFar, final float near) {
+		return cameraDepthFar > near ? Math.max(effectiveFar, cameraDepthFar) : effectiveFar;
 	}
 
 	/** Evaluates a dynamic {@code program.<name>.enabled} expression against current uniforms. */
@@ -1836,6 +1928,324 @@ public final class ShaderUniforms {
 				break;
 			default:
 				break;
+		}
+	}
+
+	/**
+	 * Builds the light-space {@code shadowModelView} matrix for a given normalized {@code skyAngle}
+	 * ({@code [0, 1)}, 0 = noon/midnight) and camera world position, applying world-grid texel snapping
+	 * via {@code shadowIntervalSize}.
+	 */
+	void computeShadowModelViewInto(final Matrix4f dst, final float skyAngle,
+		final double camX, final double camY, final double camZ) {
+		dst.identity()
+			.translate(0.0F, 0.0F, -this.shadowHalfDepth)
+			.rotateX((float) (Math.PI / 2.0))
+			.rotateZ((float) (-skyAngle * 2.0 * Math.PI))
+			.rotateX((float) Math.toRadians(this.sunPathRotation));
+		float iv = this.shadowInterval;
+		if (iv > 0.0F) {
+			double div = iv;
+			float mx = (float) (camX - Math.floor(camX / div) * div) - iv * 0.5F;
+			float my = (float) (camY - Math.floor(camY / div) * div) - iv * 0.5F;
+			float mz = (float) (camZ - Math.floor(camZ / div) * div) - iv * 0.5F;
+			dst.translate(mx, my, mz);
+		}
+	}
+
+	/** Desktop default overload for tests & callers without an explicit low-end flag. */
+	void updateShadowFrustum(final Matrix4f mv, final double camX, final double camY, final double camZ, final float skyAngle) {
+		this.updateShadowFrustum(mv, camX, camY, camZ, skyAngle, false);
+	}
+
+	/**
+	 * Precomputes cell-centered light-space 3D SAT culling planes and tight world-space section bounds
+	 * from the active {@code shadowModelView}. Fast-paths (~5 ns) whenever the camera remains inside its
+	 * quantized cell (8x8x8 on Chromebooks/low-end GPUs, 4x4x4 on desktop) and sun angle has not moved
+	 * past the hysteresis threshold, keeping {@code LevelRenderer}'s shadow draw cache warm.
+	 */
+	void updateShadowFrustum(final Matrix4f mv, final double camX, final double camY, final double camZ,
+		final float skyAngle, final boolean lowEnd) {
+		double cellSize = lowEnd ? 8.0 : 4.0;
+		double invCell = lowEnd ? 0.125 : 0.25;
+		float angStep = lowEnd ? 0.002F : 0.001F;
+		int qx = (int) Math.floor(camX * invCell);
+		int qy = (int) Math.floor(camY * invCell);
+		int qz = (int) Math.floor(camZ * invCell);
+		float dAng = Float.isNaN(this.lastQuantSkyAngle) ? 1.0F : Math.abs(skyAngle - this.lastQuantSkyAngle);
+		if (dAng > 0.5F) {
+			dAng = 1.0F - dAng;
+		}
+		if (this.shadowFrustumReady
+			&& qx == this.lastQuantCamX
+			&& qy == this.lastQuantCamY
+			&& qz == this.lastQuantCamZ
+			&& dAng < angStep
+			&& lowEnd == this.lastQuantLowEnd) {
+			return;
+		}
+
+		float r0x = mv.m00();
+		float r0y = mv.m10();
+		float r0z = mv.m20();
+		float r1x = mv.m01();
+		float r1y = mv.m11();
+		float r1z = mv.m21();
+		float r2x = mv.m02();
+		float r2y = mv.m12();
+		float r2z = mv.m22();
+
+		// Center SAT frustum on the quantized cell center so worst-case camera shift inside the cell
+		// is bounded by (cellSize * 0.5) * sqrt(3) in every direction (zero false negatives across the cell).
+		double ccX = qx * cellSize + cellSize * 0.5;
+		double ccY = qy * cellSize + cellSize * 0.5;
+		double ccZ = qz * cellSize + cellSize * 0.5;
+
+		this.shCullCamX = ccX;
+		this.shCullCamY = ccY;
+		this.shCullCamZ = ccZ;
+		this.shR0x = r0x;
+		this.shR0y = r0y;
+		this.shR0z = r0z;
+		this.shT0 = 0.0F;
+		this.shR1x = r1x;
+		this.shR1y = r1y;
+		this.shR1z = r1z;
+		this.shT1 = 0.0F;
+		this.shR2x = r2x;
+		this.shR2y = r2y;
+		this.shR2z = r2z;
+		this.shT2 = -this.shadowHalfDepth;
+
+		// Conservative XY padding covers cell-center offset + shadowIntervalSize snap + sun hysteresis
+		float padXY = lowEnd ? Math.max(12.0F, this.shadowInterval + 9.0F) : Math.max(8.0F, this.shadowInterval + 6.0F);
+		float halfXY = this.shadowCullHalfWidth + padXY;
+		float extX = 8.0F * (Math.abs(r0x) + Math.abs(r0y) + Math.abs(r0z));
+		float extY = 8.0F * (Math.abs(r1x) + Math.abs(r1y) + Math.abs(r1z));
+		float extZ = 8.0F * (Math.abs(r2x) + Math.abs(r2y) + Math.abs(r2z));
+		this.shLimitX = halfXY + extX;
+		this.shLimitY = halfXY + extY;
+
+		// Tight light-space depth bounds: geometry at lz < -shadowCullHalfWidth (behind the player away from the sun)
+		// can never cast a shadow onto any receiver inside the [-shadowCullHalfWidth, +shadowCullHalfWidth] map box,
+		// while frontRange retains generous sun-ward headroom for mountains/trees at low sun angles.
+		float padZ = lowEnd ? 10.0F : 6.0F;
+		float frontRange = (lowEnd ? Math.max(192.0F, this.shadowHalfDepth * 1.25F) : Math.max(256.0F, this.shadowHalfDepth * 1.5F)) + padZ;
+		float backRange = this.shadowCullHalfWidth + 16.0F + padZ;
+		this.shLzMin = -this.shadowHalfDepth - backRange - extZ;
+		this.shLzMax = -this.shadowHalfDepth + frontRange + extZ;
+
+		// Tight world-space AABB enclosing the accepted light-space frustum box (R is orthonormal -> R^-1 = R^T)
+		float czOff = (frontRange - backRange) * 0.5F;
+		float hz = (frontRange + backRange) * 0.5F;
+		double wx = ccX + (double) (r2x * czOff);
+		double wy = ccY + (double) (r2y * czOff);
+		double wz = ccZ + (double) (r2z * czOff);
+		double ex = (double) (halfXY * (Math.abs(r0x) + Math.abs(r1x)) + hz * Math.abs(r2x));
+		double ey = (double) (halfXY * (Math.abs(r0y) + Math.abs(r1y)) + hz * Math.abs(r2y));
+		double ez = (double) (halfXY * (Math.abs(r0z) + Math.abs(r1z)) + hz * Math.abs(r2z));
+
+		this.shMinSecX = (int) Math.floor((wx - ex) / 16.0);
+		this.shMinSecY = (int) Math.floor((wy - ey) / 16.0);
+		this.shMinSecZ = (int) Math.floor((wz - ez) / 16.0);
+		this.shMaxSecX = (int) Math.floor((wx + ex) / 16.0);
+		this.shMaxSecY = (int) Math.floor((wy + ey) / 16.0);
+		this.shMaxSecZ = (int) Math.floor((wz + ez) / 16.0);
+
+		this.lastQuantCamX = qx;
+		this.lastQuantCamY = qy;
+		this.lastQuantCamZ = qz;
+		this.lastQuantSkyAngle = skyAngle;
+		this.lastQuantLowEnd = lowEnd;
+		this.shadowFrustumVersion = ++nextShadowFrustumVersion;
+		this.shadowFrustumReady = true;
+	}
+
+	public float shadowDistance() {
+		return this.shadowDistance;
+	}
+
+	public float shadowCullHalfWidth() {
+		return this.shadowCullHalfWidth;
+	}
+
+	public float shadowHalfDepth() {
+		return this.shadowHalfDepth;
+	}
+
+	Matrix4f shadowProjection() {
+		return this.shadowProj;
+	}
+
+	Matrix4f shadowProjectionInverse() {
+		return this.shadowProjInv;
+	}
+
+	public int shadowFrustumVersion() {
+		return this.shadowFrustumVersion;
+	}
+
+	public boolean shadowFrustumSectionBounds(final int[] out6) {
+		if (!this.shadowFrustumReady || out6 == null || out6.length < 6) {
+			return false;
+		}
+		out6[0] = this.shMinSecX;
+		out6[1] = this.shMinSecY;
+		out6[2] = this.shMinSecZ;
+		out6[3] = this.shMaxSecX;
+		out6[4] = this.shMaxSecY;
+		out6[5] = this.shMaxSecZ;
+		return true;
+	}
+
+	/**
+	 * Zero-allocation 3D light-space SAT AABB test for a 16x16x16 chunk section at block origin {@code (ox, oy, oz)}.
+	 * Returns {@code true} before the first shadow frustum update (fail-open).
+	 */
+	public boolean isSectionInShadowFrustum(final int ox, final int oy, final int oz) {
+		if (!this.shadowFrustumReady) {
+			return true;
+		}
+		float dx = (float) ((ox + 8.0) - this.shCullCamX);
+		float dy = (float) ((oy + 8.0) - this.shCullCamY);
+		float dz = (float) ((oz + 8.0) - this.shCullCamZ);
+		float lx = this.shR0x * dx + this.shR0y * dy + this.shR0z * dz + this.shT0;
+		if (lx < -this.shLimitX || lx > this.shLimitX) {
+			return false;
+		}
+		float ly = this.shR1x * dx + this.shR1y * dy + this.shR1z * dz + this.shT1;
+		if (ly < -this.shLimitY || ly > this.shLimitY) {
+			return false;
+		}
+		float lz = this.shR2x * dx + this.shR2y * dy + this.shR2z * dz + this.shT2;
+		return lz >= this.shLzMin && lz <= this.shLzMax;
+	}
+
+	// Matches PackPrograms.standardMacros CAT_* indices:
+	// 0=NONE, 1=TAIGA, 2=EXTREME_HILLS, 3=JUNGLE, 4=MESA, 5=PLAINS, 6=SAVANNA, 7=ICY,
+	// 8=THE_END, 9=BEACH, 10=FOREST, 11=OCEAN, 12=DESERT, 13=RIVER, 14=SWAMP, 15=MUSHROOM,
+	// 16=NETHER, 17=UNDERGROUND, 18=MOUNTAIN
+	static int classifyBiomeCategory(final net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> holder) {
+		if (holder == null) {
+			return 0;
+		}
+		if (holder.is(net.minecraft.tags.BiomeTags.IS_NETHER)) {
+			return 16;
+		}
+		if (holder.is(net.minecraft.tags.BiomeTags.IS_END)) {
+			return 8;
+		}
+		if (holder.is(net.minecraft.tags.BiomeTags.IS_OCEAN)) {
+			return 11;
+		}
+		if (holder.is(net.minecraft.tags.BiomeTags.IS_RIVER)) {
+			return 13;
+		}
+		if (holder.is(net.minecraft.tags.BiomeTags.IS_BEACH)) {
+			return 9;
+		}
+		if (holder.is(net.minecraft.tags.BiomeTags.IS_BADLANDS)) {
+			return 4;
+		}
+		if (holder.is(net.minecraft.tags.BiomeTags.IS_JUNGLE)) {
+			return 3;
+		}
+		if (holder.is(net.minecraft.tags.BiomeTags.IS_TAIGA)) {
+			return 1;
+		}
+		if (holder.is(net.minecraft.tags.BiomeTags.IS_FOREST)) {
+			return 10;
+		}
+		if (holder.is(net.minecraft.tags.BiomeTags.IS_SAVANNA)) {
+			return 6;
+		}
+		if (holder.is(net.minecraft.tags.BiomeTags.IS_MOUNTAIN)) {
+			return 18;
+		}
+		if (holder.is(net.minecraft.tags.BiomeTags.IS_HILL)) {
+			return 2;
+		}
+		String path = holder.unwrapKey().map(k -> k.identifier().getPath()).orElse("");
+		return classifyBiomeCategoryByPath(path);
+	}
+
+	static int classifyBiomeCategoryByPath(final String path) {
+		if (path == null || path.isEmpty()) {
+			return 0;
+		}
+		if (path.contains("nether") || path.contains("soul_sand") || path.contains("crimson") || path.contains("warped") || path.contains("basalt")) {
+			return 16;
+		}
+		if (path.contains("end")) {
+			return 8;
+		}
+		if (path.contains("ocean")) {
+			return 11;
+		}
+		if (path.contains("river")) {
+			return 13;
+		}
+		if (path.contains("beach") || path.contains("stony_shore")) {
+			return 9;
+		}
+		if (path.contains("badlands")) {
+			return 4;
+		}
+		if (path.contains("desert")) {
+			return 12;
+		}
+		if (path.contains("swamp")) {
+			return 14;
+		}
+		if (path.contains("mushroom")) {
+			return 15;
+		}
+		if (path.contains("cave") || path.contains("deep_dark")) {
+			return 17;
+		}
+		if (path.contains("ice") || path.contains("frozen") || path.contains("snowy")) {
+			return 7;
+		}
+		if (path.contains("jungle")) {
+			return 3;
+		}
+		if (path.contains("taiga")) {
+			return 1;
+		}
+		if (path.contains("savanna")) {
+			return 6;
+		}
+		if (path.contains("forest") || path.contains("grove") || path.contains("pale_garden")) {
+			return 10;
+		}
+		if (path.contains("peaks") || path.contains("slopes") || path.contains("meadow") || path.contains("windswept")) {
+			return 18;
+		}
+		if (path.contains("plains")) {
+			return 5;
+		}
+		return 0;
+	}
+
+	static float estimateBiomeRainfall(final int cat, final boolean hasPrecipitation) {
+		if (!hasPrecipitation) {
+			return 0.0F;
+		}
+		switch (cat) {
+			case 3:  // JUNGLE
+			case 14: // SWAMP
+			case 15: // MUSHROOM
+				return 0.9F;
+			case 1:  // TAIGA
+			case 10: // FOREST
+				return 0.8F;
+			case 11: // OCEAN
+			case 13: // RIVER
+			case 9:  // BEACH
+			case 7:  // ICY
+				return 0.5F;
+			default:
+				return 0.4F;
 		}
 	}
 }

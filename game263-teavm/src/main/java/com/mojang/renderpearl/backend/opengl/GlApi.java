@@ -48,16 +48,45 @@ public final class GlApi {
 	private static boolean parallelCompile;
 	public static boolean captureMode;
 
+	private static final class IntFreeList {
+		int[] ids = new int[32];
+		int size;
+
+		void push(final int id) {
+			if (size == ids.length) {
+				ids = java.util.Arrays.copyOf(ids, ids.length * 2);
+			}
+			ids[size++] = id;
+		}
+
+		int pop() {
+			return ids[--size];
+		}
+
+		void clear() {
+			size = 0;
+		}
+	}
+
 	private static final List<WebGLBuffer> buffers = newTable();
+	private static final IntFreeList freeBuffers = new IntFreeList();
 	private static final List<WebGLTexture> textures = newTable();
+	private static final IntFreeList freeTextures = new IntFreeList();
 	private static final List<WebGLProgram> programs = newTable();
+	private static final IntFreeList freePrograms = new IntFreeList();
 	private static final List<WebGLShader> shaders = newTable();
+	private static final IntFreeList freeShaders = new IntFreeList();
 	private static final Map<Integer, Integer> shaderTypes = new HashMap<>();
 	private static final List<WebGLFramebuffer> framebuffers = newTable();
+	private static final IntFreeList freeFramebuffers = new IntFreeList();
 	private static final List<WebGLVertexArrayObject> vertexArrays = newTable();
+	private static final IntFreeList freeVertexArrays = new IntFreeList();
 	private static final List<WebGLSampler> samplers = newTable();
+	private static final IntFreeList freeSamplers = new IntFreeList();
 	private static final List<WebGLQueryObject> queries = newTable();
+	private static final IntFreeList freeQueries = new IntFreeList();
 	private static final List<JSObject> fences = newTable();
+	private static final IntFreeList freeFences = new IntFreeList();
 	private static final Map<Long, WebGLSync> syncs = new HashMap<>();
 	private static long nextSync = 1L;
 
@@ -113,7 +142,50 @@ public final class GlApi {
 	private static int unpackAlignmentShadow = -1;
 	private static int packAlignmentShadow = -1;
 	private static int unpackImageHeightShadow = -1;
+	private static int depthFuncShadow = -1;
+	private static int depthMaskShadow = -1;
+	private static int colorMaskShadow = -1;
+	private static int blendSrcRgbShadow = -1;
+	private static int blendDstRgbShadow = -1;
+	private static int blendSrcAlphaShadow = -1;
+	private static int blendDstAlphaShadow = -1;
+	private static int blendEqRgbShadow = -1;
+	private static int blendEqAlphaShadow = -1;
+	private static boolean polygonOffsetKnown;
+	private static int polygonOffsetFactorBits;
+	private static int polygonOffsetUnitsBits;
+	private static int capKnownMask;
+	private static int capEnabledMask;
 	private static boolean loggedMissingDrawBuffersIndexed;
+
+	private static int capBit(final int cap) {
+		switch (cap) {
+			case 3042: return 1;  // GL_BLEND
+			case 2884: return 2;  // GL_CULL_FACE
+			case 2929: return 4;  // GL_DEPTH_TEST
+			case 3089: return 8;  // GL_SCISSOR_TEST
+			case 32823: return 16; // GL_POLYGON_OFFSET_FILL
+			default: return 0;
+		}
+	}
+
+	/** Invalidates shadowed raster/blend/depth/cap state (e.g. after external FBO or shaderpack resets). */
+	public static void invalidateDrawStateShadow() {
+		depthFuncShadow = -1;
+		depthMaskShadow = -1;
+		colorMaskShadow = -1;
+		blendSrcRgbShadow = -1;
+		blendDstRgbShadow = -1;
+		blendSrcAlphaShadow = -1;
+		blendDstAlphaShadow = -1;
+		blendEqRgbShadow = -1;
+		blendEqAlphaShadow = -1;
+		polygonOffsetKnown = false;
+		polygonOffsetFactorBits = 0;
+		polygonOffsetUnitsBits = 0;
+		capKnownMask = 0;
+		capEnabledMask = 0;
+	}
 
 	private static int[] filledArray(final int n) {
 		int[] a = new int[n];
@@ -165,15 +237,24 @@ public final class GlApi {
 		gl = context;
 		bindFilter = !"false".equals(System.getProperty("web263.glBindFilter"));
 		clearTable(buffers);
+		freeBuffers.clear();
 		clearTable(textures);
+		freeTextures.clear();
 		clearTable(programs);
+		freePrograms.clear();
 		clearTable(shaders);
+		freeShaders.clear();
 		shaderTypes.clear();
 		clearTable(framebuffers);
+		freeFramebuffers.clear();
 		clearTable(vertexArrays);
+		freeVertexArrays.clear();
 		clearTable(samplers);
+		freeSamplers.clear();
 		clearTable(queries);
+		freeQueries.clear();
 		clearTable(fences);
+		freeFences.clear();
 		clearTable(twinPrograms);
 		uniformLocationList.clear();
 		syncs.clear();
@@ -182,6 +263,9 @@ public final class GlApi {
 			if (bufferShadows[i] != null) {
 				org.lwjgl.system.MemoryUtil.memFree(bufferShadows[i]);
 				bufferShadows[i] = null;
+			}
+			if (i < bufferLastViews.length) {
+				bufferLastViews[i] = null;
 			}
 		}
 		resetStateCaches();
@@ -507,6 +591,7 @@ public final class GlApi {
 		unpackAlignmentShadow = -1;
 		packAlignmentShadow = -1;
 		unpackImageHeightShadow = -1;
+		invalidateDrawStateShadow();
 		java.util.Arrays.fill(bufferSizes, 0);
 		java.util.Arrays.fill(shadowValidEnd, 0);
 		java.util.Arrays.fill(bufferWriteGen, 0);
@@ -521,6 +606,7 @@ public final class GlApi {
 		java.util.Arrays.fill(texBufH, 0);
 		cachedMaxTextureSize = 0;
 		java.util.Arrays.fill(elementBuffers, false);
+		java.util.Arrays.fill(bufferUsedInVao, false);
 		java.util.Arrays.fill(shaderTerrainVertexSource, null);
 		java.util.Arrays.fill(programVertexShader, 0);
 		java.util.Arrays.fill(programTerrainVertexSource, null);
@@ -566,15 +652,28 @@ public final class GlApi {
 		return t;
 	}
 
-	private static <T extends JSObject> int register(final List<T> table, final T obj) {
-		for (int i = 1; i < table.size(); i++) {
-			if (table.get(i) == null) {
-				table.set(i, obj);
-				return i;
+	private static <T extends JSObject> int register(final List<T> table, final IntFreeList free, final T obj) {
+		while (free.size > 0) {
+			int id = free.pop();
+			if (id > 0 && id < table.size() && table.get(id) == null) {
+				table.set(id, obj);
+				return id;
 			}
 		}
 		table.add(obj);
 		return table.size() - 1;
+	}
+
+	private static <T extends JSObject> T release(final List<T> table, final IntFreeList free, final int id) {
+		if (id <= 0 || id >= table.size()) {
+			return null;
+		}
+		T obj = table.get(id);
+		if (obj != null) {
+			table.set(id, null);
+			free.push(id);
+		}
+		return obj;
 	}
 
 	private static byte[] toArray(final ByteBuffer data) {
@@ -762,9 +861,29 @@ public final class GlApi {
 		if (cap == 34895 || cap == 34370) {
 			return;
 		}
+		int bit = capBit(cap);
+		if (bit != 0) {
+			if (bindFilter && (capKnownMask & bit) != 0 && (capEnabledMask & bit) != 0) {
+				churnBindSkipped++;
+				return;
+			}
+			capKnownMask |= bit;
+			capEnabledMask |= bit;
+		}
 		gl.enable(cap);
 	}
-	public static void glDisable(int cap) { gl.disable(cap); }
+	public static void glDisable(int cap) {
+		int bit = capBit(cap);
+		if (bit != 0) {
+			if (bindFilter && (capKnownMask & bit) != 0 && (capEnabledMask & bit) == 0) {
+				churnBindSkipped++;
+				return;
+			}
+			capKnownMask |= bit;
+			capEnabledMask &= ~bit;
+		}
+		gl.disable(cap);
+	}
 	public static int glGetError() { return DEBUG_GL_ERRORS ? gl.getError() : 0; }
 	public static float glGetFloat(int pname) { return (float)jsNumber(gl.getParameter(pname)); }
 	public static int glGetInteger(int pname) { return (int)jsNumber(gl.getParameter(pname)); }
@@ -923,9 +1042,32 @@ public final class GlApi {
 	@JSBody(params = {"gl", "buffer", "drawbuffer", "v0", "v1", "v2", "v3"}, script =
 		"var a = gl.__cbu4 || (gl.__cbu4 = new Uint32Array(4)); a[0] = v0 >>> 0; a[1] = v1 >>> 0; a[2] = v2 >>> 0; a[3] = v3 >>> 0; gl.clearBufferuiv(buffer, drawbuffer, a);")
 	private static native void jsClearBufferuiv4(WebGL2RenderingContext gl, int buffer, int drawbuffer, int v0, int v1, int v2, int v3);
-	public static void glDepthFunc(int func) { gl.depthFunc(func); }
-	public static void glDepthMask(boolean flag) { gl.depthMask(flag); }
-	public static void glColorMask(boolean r, boolean g, boolean b, boolean a) { gl.colorMask(r, g, b, a); }
+	public static void glDepthFunc(int func) {
+		if (bindFilter && depthFuncShadow == func) {
+			churnBindSkipped++;
+			return;
+		}
+		depthFuncShadow = func;
+		gl.depthFunc(func);
+	}
+	public static void glDepthMask(boolean flag) {
+		int v = flag ? 1 : 0;
+		if (bindFilter && depthMaskShadow == v) {
+			churnBindSkipped++;
+			return;
+		}
+		depthMaskShadow = v;
+		gl.depthMask(flag);
+	}
+	public static void glColorMask(boolean r, boolean g, boolean b, boolean a) {
+		int mask = (r ? 1 : 0) | (g ? 2 : 0) | (b ? 4 : 0) | (a ? 8 : 0);
+		if (bindFilter && colorMaskShadow == mask) {
+			churnBindSkipped++;
+			return;
+		}
+		colorMaskShadow = mask;
+		gl.colorMask(r, g, b, a);
+	}
 	private static void warnMissingDrawBuffersIndexed(final String op, final int index) {
 		if (!loggedMissingDrawBuffersIndexed) {
 			loggedMissingDrawBuffersIndexed = true;
@@ -933,6 +1075,8 @@ public final class GlApi {
 		}
 	}
 	public static void glColorMaski(int index, boolean r, boolean g, boolean b, boolean a) {
+		// Indexed attachment masks diverge from global glColorMask; invalidate uniform shadow.
+		colorMaskShadow = -1;
 		if (drawBuffersIndexed != null) {
 			drawBuffersIndexed.colorMaskiOES(index, r, g, b, a);
 		} else if (index == 0) {
@@ -942,6 +1086,10 @@ public final class GlApi {
 		}
 	}
 	public static void glEnablei(int cap, int index) {
+		int bit = capBit(cap);
+		if (bit != 0) {
+			capKnownMask &= ~bit;
+		}
 		if (drawBuffersIndexed != null) {
 			drawBuffersIndexed.enableiOES(cap, index);
 		} else if (index == 0) {
@@ -951,6 +1099,10 @@ public final class GlApi {
 		}
 	}
 	public static void glDisablei(int cap, int index) {
+		int bit = capBit(cap);
+		if (bit != 0) {
+			capKnownMask &= ~bit;
+		}
 		if (drawBuffersIndexed != null) {
 			drawBuffersIndexed.disableiOES(cap, index);
 		} else if (index == 0) {
@@ -959,9 +1111,30 @@ public final class GlApi {
 			warnMissingDrawBuffersIndexed("disable", index);
 		}
 	}
-	public static void glBlendEquationSeparate(int modeRGB, int modeAlpha) { gl.blendEquationSeparate(modeRGB, modeAlpha); }
-	public static void glBlendFuncSeparate(int srcRGB, int dstRGB, int srcAlpha, int dstAlpha) { gl.blendFuncSeparate(srcRGB, dstRGB, srcAlpha, dstAlpha); }
+	public static void glBlendEquationSeparate(int modeRGB, int modeAlpha) {
+		if (bindFilter && blendEqRgbShadow == modeRGB && blendEqAlphaShadow == modeAlpha) {
+			churnBindSkipped++;
+			return;
+		}
+		blendEqRgbShadow = modeRGB;
+		blendEqAlphaShadow = modeAlpha;
+		gl.blendEquationSeparate(modeRGB, modeAlpha);
+	}
+	public static void glBlendFuncSeparate(int srcRGB, int dstRGB, int srcAlpha, int dstAlpha) {
+		if (bindFilter && blendSrcRgbShadow == srcRGB && blendDstRgbShadow == dstRGB
+			&& blendSrcAlphaShadow == srcAlpha && blendDstAlphaShadow == dstAlpha) {
+			churnBindSkipped++;
+			return;
+		}
+		blendSrcRgbShadow = srcRGB;
+		blendDstRgbShadow = dstRGB;
+		blendSrcAlphaShadow = srcAlpha;
+		blendDstAlphaShadow = dstAlpha;
+		gl.blendFuncSeparate(srcRGB, dstRGB, srcAlpha, dstAlpha);
+	}
 	public static void glBlendFuncSeparateiARB(int index, int srcRGB, int dstRGB, int srcAlpha, int dstAlpha) {
+		// Indexed attachment blend factors diverge from global glBlendFuncSeparate; invalidate uniform shadow.
+		blendSrcRgbShadow = -1;
 		if (drawBuffersIndexed != null) {
 			drawBuffersIndexed.blendFuncSeparateiOES(index, srcRGB, dstRGB, srcAlpha, dstAlpha);
 		} else if (index == 0) {
@@ -976,17 +1149,33 @@ public final class GlApi {
 			throw unsupported("glPolygonMode(GL_LINE/GL_POINT)");
 		}
 	}
-	public static void glPolygonOffset(float factor, float units) { gl.polygonOffset(factor, units); }
+	public static void glPolygonOffset(float factor, float units) {
+		int fb = Float.floatToRawIntBits(factor);
+		int ub = Float.floatToRawIntBits(units);
+		if (bindFilter && polygonOffsetKnown && polygonOffsetFactorBits == fb && polygonOffsetUnitsBits == ub) {
+			churnBindSkipped++;
+			return;
+		}
+		polygonOffsetKnown = true;
+		polygonOffsetFactorBits = fb;
+		polygonOffsetUnitsBits = ub;
+		gl.polygonOffset(factor, units);
+	}
 
-	public static int glGenBuffers() { return register(buffers, gl.createBuffer()); }
+	public static int glGenBuffers() { return register(buffers, freeBuffers, gl.createBuffer()); }
 
 	public static void glDeleteBuffers(int buffer) {
 		if (buffer != 0) {
-			gl.deleteBuffer(buffers.get(buffer));
-			buffers.set(buffer, null);
+			WebGLBuffer obj = release(buffers, freeBuffers, buffer);
+			if (obj != null) {
+				gl.deleteBuffer(obj);
+			}
 			if (buffer < bufferShadows.length) {
 				org.lwjgl.system.MemoryUtil.memFree(bufferShadows[buffer]);
 				bufferShadows[buffer] = null;
+			}
+			if (buffer < bufferLastViews.length) {
+				bufferLastViews[buffer] = null;
 			}
 			invalidateShadow(buffer);
 			if (buffer < elementBuffers.length) {
@@ -1009,25 +1198,28 @@ public final class GlApi {
 					targetBoundBuffer[i] = 0;
 				}
 			}
-			for (int i = 0; i < elementBufferByVao.length; i++) {
-				if (elementBufferByVao[i] == buffer) {
-					elementBufferByVao[i] = i == currentVertexArray ? 0 : -1;
-				}
-			}
 			for (int i = 0; i < UBO_SLOTS; i++) {
 				if (uboBuf[i] == buffer) {
 					uboBuf[i] = -1;
 				}
 			}
-			for (int v = 0; v < vertexArrayAttribs.length; v++) {
-				Attrib[] attribs = vertexArrayAttribs[v];
-				if (attribs == null) {
-					continue;
+			if (isBufferUsedInVao(buffer)) {
+				bufferUsedInVao[buffer] = false;
+				for (int i = 0; i < elementBufferByVao.length; i++) {
+					if (elementBufferByVao[i] == buffer) {
+						elementBufferByVao[i] = i == currentVertexArray ? 0 : -1;
+					}
 				}
-				for (int j = 0; j < attribs.length; j++) {
-					Attrib a = attribs[j];
-					if (a != null && a.set && a.buffer == buffer) {
-						a.buffer = -1;
+				for (int v = 0; v < vertexArrayAttribs.length; v++) {
+					Attrib[] attribs = vertexArrayAttribs[v];
+					if (attribs == null) {
+						continue;
+					}
+					for (int j = 0; j < attribs.length; j++) {
+						Attrib a = attribs[j];
+						if (a != null && a.set && a.buffer == buffer) {
+							a.buffer = -1;
+						}
 					}
 				}
 			}
@@ -1039,6 +1231,9 @@ public final class GlApi {
 		}
 		int slot = targetSlot(target);
 		if (target == 34963) {
+			if (buffer > 0) {
+				markBufferUsedInVao(buffer);
+			}
 			if (bindFilter && elementBufferOf(currentVertexArray) == buffer) {
 				churnBindSkipped++;
 				targetBoundBuffer[slot] = buffer;
@@ -1295,6 +1490,21 @@ public final class GlApi {
 	}
 
 	private static boolean[] elementBuffers = new boolean[64];
+	private static boolean[] bufferUsedInVao = new boolean[64];
+
+	private static void markBufferUsedInVao(final int buffer) {
+		if (buffer <= 0) {
+			return;
+		}
+		if (buffer >= bufferUsedInVao.length) {
+			bufferUsedInVao = java.util.Arrays.copyOf(bufferUsedInVao, Math.max(buffer + 1, bufferUsedInVao.length * 2));
+		}
+		bufferUsedInVao[buffer] = true;
+	}
+
+	private static boolean isBufferUsedInVao(final int buffer) {
+		return buffer > 0 && buffer < bufferUsedInVao.length && bufferUsedInVao[buffer];
+	}
 
 	private static void markElementBuffer(final int buffer) {
 		if (buffer == 0) {
@@ -1329,13 +1539,20 @@ public final class GlApi {
 	}
 
 	private static ByteBuffer[] bufferShadows = new ByteBuffer[64];
+	private static ByteBuffer[] bufferLastViews = new ByteBuffer[64];
+	private static int[] bufferLastViewOff = new int[64];
+	private static int[] bufferLastViewLen = new int[64];
 
 	private static ByteBuffer shadowFor(final int buffer, final int offset, final int length) {
 		if (legacyChurn) {
 			churnSink = new byte[length];
 		}
 		if (buffer >= bufferShadows.length) {
-			bufferShadows = java.util.Arrays.copyOf(bufferShadows, Math.max(buffer + 1, bufferShadows.length * 2));
+			int cap = Math.max(buffer + 1, bufferShadows.length * 2);
+			bufferShadows = java.util.Arrays.copyOf(bufferShadows, cap);
+			bufferLastViews = java.util.Arrays.copyOf(bufferLastViews, cap);
+			bufferLastViewOff = java.util.Arrays.copyOf(bufferLastViewOff, cap);
+			bufferLastViewLen = java.util.Arrays.copyOf(bufferLastViewLen, cap);
 		}
 		ByteBuffer pool = bufferShadows[buffer];
 		if (pool == null || pool.capacity() < offset + length) {
@@ -1346,11 +1563,21 @@ public final class GlApi {
 			}
 			pool = grown;
 			bufferShadows[buffer] = pool;
+			bufferLastViews[buffer] = null;
 			churnShadowGrown++;
 		} else {
 			churnShadowReused++;
 		}
-		return pool.duplicate().position(offset).limit(offset + length).slice().order(java.nio.ByteOrder.LITTLE_ENDIAN);
+		ByteBuffer cached = bufferLastViews[buffer];
+		if (cached != null && bufferLastViewOff[buffer] == offset && bufferLastViewLen[buffer] == length) {
+			cached.clear();
+			return cached;
+		}
+		ByteBuffer view = pool.duplicate().position(offset).limit(offset + length).slice().order(java.nio.ByteOrder.LITTLE_ENDIAN);
+		bufferLastViews[buffer] = view;
+		bufferLastViewOff[buffer] = offset;
+		bufferLastViewLen[buffer] = length;
+		return view;
 	}
 
 	public static ByteBuffer glMapBufferRange(int target, long offset, long length, int access) {
@@ -1387,7 +1614,9 @@ public final class GlApi {
 		}
 		m.live = false;
 		if ((m.access & 0x2) != 0) {
-			ByteBuffer flush = m.shadow.duplicate();
+			ByteBuffer flush = m.shadow;
+			int prevPos = flush.position();
+			int prevLim = flush.limit();
 			flush.clear();
 			if (org.lwjgl.system.MemoryUtil.sliceWatch == m.shadow) {
 				org.lwjgl.system.MemoryUtil.sliceWatch = null;
@@ -1415,6 +1644,7 @@ public final class GlApi {
 					markShadowValid(buffer, m.offset != 0L ? 0L : lo <= valid ? Math.max(valid, hi) : valid);
 				}
 			}
+			flush.limit(prevLim).position(prevPos);
 		}
 		if (m.fakeAddr != 0L) {
 			org.lwjgl.system.MemoryUtil.nmemFree(m.fakeAddr);
@@ -1470,15 +1700,17 @@ public final class GlApi {
 	public static void glBlitNamedFramebuffer(int readFramebuffer, int drawFramebuffer, int srcX0, int srcY0, int srcX1, int srcY1, int dstX0, int dstY0, int dstX1, int dstY1, int mask, int filter) { throw unsupported("DSA"); }
 
 	public static int glGenTextures() {
-		int texture = register(textures, gl.createTexture());
+		int texture = register(textures, freeTextures, gl.createTexture());
 		forgetMipRange(texture);
 		forgetTexBuf(texture);
 		return texture;
 	}
 	public static void glDeleteTextures(int texture) {
 		if (texture != 0) {
-			gl.deleteTexture(textures.get(texture));
-			textures.set(texture, null);
+			WebGLTexture obj = release(textures, freeTextures, texture);
+			if (obj != null) {
+				gl.deleteTexture(obj);
+			}
 			forgetMipRange(texture);
 			forgetTexBuf(texture);
 			for (int i = 0; i < boundTexture2D.length; i++) {
@@ -1869,11 +2101,13 @@ public final class GlApi {
 		gl.readPixels(x, y, width, height, format, type, (int)pixels);
 		if (DEBUG_GL_ERRORS) probe("glReadPixels(pack buffer offset " + pixels + ")");
 	}
-	public static int glGenSamplers() { return register(samplers, gl.createSampler()); }
+	public static int glGenSamplers() { return register(samplers, freeSamplers, gl.createSampler()); }
 	public static void glDeleteSamplers(int sampler) {
 		if (sampler != 0) {
-			gl.deleteSampler(samplers.get(sampler));
-			samplers.set(sampler, null);
+			WebGLSampler obj = release(samplers, freeSamplers, sampler);
+			if (obj != null) {
+				gl.deleteSampler(obj);
+			}
 			for (int i = 0; i < samplerByUnit.length; i++) {
 				if (samplerByUnit[i] == sampler) {
 					samplerByUnit[i] = -1;
@@ -1900,18 +2134,15 @@ public final class GlApi {
 	public static void glSamplerParameterf(int sampler, int pname, float param) { gl.samplerParameterf(samplers.get(sampler), pname, param); }
 
 	public static int glGenFramebuffers() {
-		int framebuffer = register(framebuffers, gl.createFramebuffer());
+		int framebuffer = register(framebuffers, freeFramebuffers, gl.createFramebuffer());
 		forgetDrawBuffers(framebuffer);
 		return framebuffer;
 	}
 	public static void glDeleteFramebuffers(int framebuffer) {
 		if (framebuffer != 0) {
-			if (framebuffer > 0 && framebuffer < framebuffers.size()) {
-				WebGLFramebuffer fb = framebuffers.get(framebuffer);
-				if (fb != null) {
-					gl.deleteFramebuffer(fb);
-					framebuffers.set(framebuffer, null);
-				}
+			WebGLFramebuffer fb = release(framebuffers, freeFramebuffers, framebuffer);
+			if (fb != null) {
+				gl.deleteFramebuffer(fb);
 			}
 			forgetDrawBuffers(framebuffer);
 			if (drawFramebuffer == framebuffer) {
@@ -1995,11 +2226,33 @@ public final class GlApi {
 	@JSBody(params = {"gl", "target", "attachment"}, script =
 		"var a = gl.__inv1 || (gl.__inv1 = [0]); a[0] = attachment; gl.invalidateFramebuffer(target, a);")
 	private static native void jsInvalidateFramebuffer1(WebGL2RenderingContext gl, int target, int attachment);
+	@JSBody(params = {"gl", "target", "n", "a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7"}, script =
+		"var m = gl.__inv || (gl.__inv = {}); var a = m[n] || (m[n] = new Array(n));"
+		+ " if (n > 0) a[0] = a0; if (n > 1) a[1] = a1; if (n > 2) a[2] = a2; if (n > 3) a[3] = a3;"
+		+ " if (n > 4) a[4] = a4; if (n > 5) a[5] = a5; if (n > 6) a[6] = a6; if (n > 7) a[7] = a7;"
+		+ " gl.invalidateFramebuffer(target, a);")
+	private static native void jsInvalidateFramebufferN(WebGL2RenderingContext gl, int target, int n,
+		int a0, int a1, int a2, int a3, int a4, int a5, int a6, int a7);
 	public static void glInvalidateFramebuffer(int target, int attachment) {
 		if (!bindFilter) {
 			return;
 		}
 		jsInvalidateFramebuffer1(gl, target, attachment);
+	}
+	public static void glInvalidateFramebuffer(int target, int[] attachments, int count) {
+		if (!bindFilter || attachments == null || count <= 0) {
+			return;
+		}
+		int n = Math.min(count, Math.min(attachments.length, 8));
+		if (n == 1) {
+			jsInvalidateFramebuffer1(gl, target, attachments[0]);
+		} else if (n > 1) {
+			jsInvalidateFramebufferN(
+				gl, target, n,
+				attachments[0], attachments[1], n > 2 ? attachments[2] : 0, n > 3 ? attachments[3] : 0,
+				n > 4 ? attachments[4] : 0, n > 5 ? attachments[5] : 0, n > 6 ? attachments[6] : 0, n > 7 ? attachments[7] : 0
+			);
+		}
 	}
 	public static void glInvalidateDrawDepth() {
 		if (bindFilter && drawFramebuffer != 0) {
@@ -2038,15 +2291,17 @@ public final class GlApi {
 	public static void glDrawBuffers(int buf) { if (legacyChurn) { churnSink = new int[]{buf}; } oneDrawBuffer[0] = buf; if (!sameDrawBuffers(oneDrawBuffer)) { jsDrawBuffers1(gl, buf); } }
 
 	public static int glCreateShader(int type) {
-		int shader = register(shaders, gl.createShader(type));
+		int shader = register(shaders, freeShaders, gl.createShader(type));
 		shaderTypes.put(shader, type);
 		setShaderTerrainVertexSource(shader, null);
 		return shader;
 	}
 	public static void glDeleteShader(int shader) {
 		if (shader != 0) {
-			gl.deleteShader(shaders.get(shader));
-			shaders.set(shader, null);
+			WebGLShader obj = release(shaders, freeShaders, shader);
+			if (obj != null) {
+				gl.deleteShader(obj);
+			}
 			shaderTypes.remove(shader);
 			setShaderTerrainVertexSource(shader, null);
 		}
@@ -2096,7 +2351,7 @@ public final class GlApi {
 	public static String glGetShaderInfoLog(int shader) { return gl.getShaderInfoLog(shaders.get(shader)).stringValue(); }
 	public static String glGetShaderInfoLog(int shader, int maxLength) { return glGetShaderInfoLog(shader); }
 	public static int glCreateProgram() {
-		int program = register(programs, gl.createProgram());
+		int program = register(programs, freePrograms, gl.createProgram());
 		setProgramVertexShader(program, 0);
 		setProgramTerrainVertexSource(program, null);
 		return program;
@@ -2106,8 +2361,10 @@ public final class GlApi {
 			if (currentProgram == program) {
 				currentProgram = -1;
 			}
-			gl.deleteProgram(programs.get(program));
-			programs.set(program, null);
+			WebGLProgram obj = release(programs, freePrograms, program);
+			if (obj != null) {
+				gl.deleteProgram(obj);
+			}
 			setProgramVertexShader(program, 0);
 			setProgramTerrainVertexSource(program, null);
 			if (program < twinState.length && twinState[program] != TWIN_NONE) {
@@ -2369,11 +2626,13 @@ public final class GlApi {
 		return a;
 	}
 
-	public static int glGenVertexArrays() { return register(vertexArrays, gl.createVertexArray()); }
+	public static int glGenVertexArrays() { return register(vertexArrays, freeVertexArrays, gl.createVertexArray()); }
 	public static void glDeleteVertexArrays(int array) {
 		if (array != 0) {
-			gl.deleteVertexArray(vertexArrays.get(array));
-			vertexArrays.set(array, null);
+			WebGLVertexArrayObject obj = release(vertexArrays, freeVertexArrays, array);
+			if (obj != null) {
+				gl.deleteVertexArray(obj);
+			}
 			if (currentVertexArray == array) {
 				currentVertexArray = 0;
 			}
@@ -2488,6 +2747,9 @@ public final class GlApi {
 			throw new IllegalStateException("GlApi: attribute index " + index + " exceeds MAX_ATTRIBS " + MAX_ATTRIBS);
 		}
 		int boundArray = boundBuffer(34962);
+		if (boundArray > 0) {
+			markBufferUsedInVao(boundArray);
+		}
 		Attrib[] attribs = attribsFor(currentVertexArray, true);
 		Attrib a = attribs[index];
 		if (a == null) {
@@ -2713,7 +2975,7 @@ public final class GlApi {
 			return 0;
 		}
 		JSObject sync = jsCreateFence(gl);
-		return sync == null ? 0 : register(fences, sync);
+		return sync == null ? 0 : register(fences, freeFences, sync);
 	}
 
 	/**
@@ -2734,17 +2996,12 @@ public final class GlApi {
 
 	/** Deletes a fence created by {@link #glCreateFence()} and releases its table slot. */
 	public static void glDeleteFence(final int fence) {
-		if (fence > 0 && fence < fences.size()) {
-			JSObject sync = fences.get(fence);
-			if (sync != null) {
-				fences.set(fence, null);
-				if (gl != null) {
-					jsDeleteFence(gl, sync);
-				}
-			}
+		JSObject sync = release(fences, freeFences, fence);
+		if (sync != null && gl != null) {
+			jsDeleteFence(gl, sync);
 		}
 	}
-	public static int glGenQueries() { return register(queries, gl.createQuery()); }
+	public static int glGenQueries() { return register(queries, freeQueries, gl.createQuery()); }
 	public static void glGenQueries(int[] out) {
 		for (int i = 0; i < out.length; i++) {
 			out[i] = glGenQueries();
@@ -2752,8 +3009,10 @@ public final class GlApi {
 	}
 	public static void glDeleteQueries(int query) {
 		if (query != 0) {
-			gl.deleteQuery(queries.get(query));
-			queries.set(query, null);
+			WebGLQueryObject obj = release(queries, freeQueries, query);
+			if (obj != null) {
+				gl.deleteQuery(obj);
+			}
 		}
 	}
 	public static void glDeleteQueries(int[] qs) {

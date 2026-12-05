@@ -452,18 +452,6 @@
     "insert": "this.web263SyncUpdateButton();\n      "
   },
   {
-    "start": 13991,
-    "delete": 0,
-    "insert": [
-      "\n      String appVer = net.minecraft.client.web.WebUpdater.currentVersion();\n      if (appVer != null && !appVer.isEmpty",
-      {
-        "copy": 14023,
-        "length": 49
-      },
-      "/ webcraft \" + appVer;\n      }"
-    ]
-  },
-  {
     "start": 14326,
     "delete": 0,
     "insert": [

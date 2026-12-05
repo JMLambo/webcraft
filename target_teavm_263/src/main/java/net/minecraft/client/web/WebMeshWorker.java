@@ -13,6 +13,10 @@ public final class WebMeshWorker implements Web263MeshOffload.Bridge {
 	private float[] sentTagTable;
 	private int cachedCaps;
 	private boolean capsCached;
+	private boolean canTagCached;
+	private boolean canTagValue;
+	private int knownCapacity = -1;
+	private int lastResyncEpoch;
 
 	private WebMeshWorker() {
 	}
@@ -20,7 +24,7 @@ public final class WebMeshWorker implements Web263MeshOffload.Bridge {
 	public static void beginFrame() {
 		WebMeshWorker w = instance;
 		if (w != null) {
-			w.capsCached = false;
+			w.knownCapacity = -1;
 		}
 	}
 
@@ -54,7 +58,14 @@ public final class WebMeshWorker implements Web263MeshOffload.Bridge {
 	public int caps() {
 		boolean active = ShaderBlockIds.active;
 		if (active) {
-			if (!jsCanTag()) {
+			if (!this.canTagCached) {
+				boolean ct = jsCanTag();
+				this.canTagValue = ct;
+				if (ct || (this.capsCached && this.cachedCaps != 0)) {
+					this.canTagCached = true;
+				}
+			}
+			if (!this.canTagValue) {
 				this.cachedCaps = 0;
 				this.capsCached = false;
 				return 0;
@@ -77,12 +88,21 @@ public final class WebMeshWorker implements Web263MeshOffload.Bridge {
 
 	@Override
 	public int capacity() {
-		return jsCapacity();
+		int cap = this.knownCapacity;
+		if (cap > 0) {
+			return cap;
+		}
+		cap = jsCapacity();
+		this.knownCapacity = cap;
+		return cap;
 	}
 
 	@Override
 	public void post(final long address, final int length) {
 		jsPost((int)address, length);
+		if (this.knownCapacity > 0) {
+			this.knownCapacity--;
+		}
 	}
 
 	@Override
@@ -98,6 +118,7 @@ public final class WebMeshWorker implements Web263MeshOffload.Bridge {
 	@Override
 	public void take(final long address) {
 		jsTake((int)address);
+		this.knownCapacity = -1;
 	}
 
 	@Override
@@ -107,12 +128,22 @@ public final class WebMeshWorker implements Web263MeshOffload.Bridge {
 
 	@Override
 	public void onDispose() {
+		this.capsCached = false;
+		this.canTagCached = false;
+		this.knownCapacity = -1;
 		jsDispose();
 	}
 
 	@Override
 	public int resyncEpoch() {
-		return jsResyncEpoch();
+		int epoch = jsResyncEpoch();
+		if (epoch != this.lastResyncEpoch) {
+			this.lastResyncEpoch = epoch;
+			this.capsCached = false;
+			this.canTagCached = false;
+			this.knownCapacity = -1;
+		}
+		return epoch;
 	}
 
 	@JSBody(script = "if (globalThis.__twitMesh && globalThis.__twitMesh.dispose) { globalThis.__twitMesh.dispose(); }")

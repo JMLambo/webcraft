@@ -5,9 +5,102 @@
     "insert": ""
   },
   {
+    "start": 1290,
+    "delete": 0,
+    "insert": [
+      "   private static final java.util.function.Supplier<String> WEB263_GL_TRANSIENT_LABEL =",
+      {
+        "copy": 3487,
+        "length": 32
+      },
+      ";\n"
+    ]
+  },
+  {
     "start": 3248,
     "delete": 0,
     "insert": "         super.rotate();\n"
+  },
+  {
+    "start": 3257,
+    "delete": 0,
+    "insert": "      private final Web263RemainingComparator web263RemainingComparator = new Web263RemainingComparator();\n\n"
+  },
+  {
+    "start": 3488,
+    "delete": 31,
+    "insert": "WEB263_GL_TRANSIENT_LABEL"
+  },
+  {
+    "start": 3752,
+    "delete": 0,
+    "insert": "         allocation.clearCachedWrappers();\n"
+  },
+  {
+    "start": 3843,
+    "delete": 0,
+    "insert": [
+      "      ",
+      {
+        "copy": 3254,
+        "length": 35
+      },
+      "TransientGpuBuffer acquireTransientBuffer",
+      {
+        "copy": 3691,
+        "length": 47
+      },
+      "block",
+      {
+        "copy": 7566,
+        "length": 37
+      },
+      "long submitIdx = ",
+      {
+        "copy": 21218,
+        "length": 44
+      },
+      {
+        "copy": 4189,
+        "length": 37
+      },
+      "cached = block.findCachedWrapper(usage, submitIdx);\n         if (cached != null) {\n            return cached;\n         }",
+      {
+        "copy": 13962,
+        "length": 47
+      },
+      "created",
+      {
+        "copy": 14018,
+        "length": 44
+      },
+      "\n            block.glBuffer.handle(), usage, block.glBuffer.size()\n         );\n         block.storeCachedWrapper(created);\n         return created;\n"
+    ]
+  },
+  {
+    "start": 4244,
+    "delete": 21,
+    "insert": "this"
+  },
+  {
+    "start": 4266,
+    "delete": 12,
+    "insert": "acquireTransient"
+  },
+  {
+    "start": 4285,
+    "delete": 13,
+    "insert": ""
+  },
+  {
+    "start": 4316,
+    "delete": 20,
+    "insert": ""
+  },
+  {
+    "start": 4343,
+    "delete": 48,
+    "insert": ""
   },
   {
     "start": 4732,
@@ -48,6 +141,31 @@
     "start": 4951,
     "delete": 60,
     "insert": ";\n            }"
+  },
+  {
+    "start": 5425,
+    "delete": 21,
+    "insert": "this"
+  },
+  {
+    "start": 5447,
+    "delete": 12,
+    "insert": "acquireTransient"
+  },
+  {
+    "start": 5466,
+    "delete": 13,
+    "insert": ""
+  },
+  {
+    "start": 5497,
+    "delete": 20,
+    "insert": ""
+  },
+  {
+    "start": 5524,
+    "delete": 48,
+    "insert": ""
   },
   {
     "start": 6471,
@@ -240,9 +358,24 @@
     "insert": "\n         for (int i = 0; i < count; i++) {\n            sortedDataIndices.add(i);\n         }"
   },
   {
+    "start": 8045,
+    "delete": 0,
+    "insert": "this.web263RemainingComparator.data = data;\n         try {\n            "
+  },
+  {
+    "start": 8068,
+    "delete": 13,
+    "insert": "this"
+  },
+  {
+    "start": 8082,
+    "delete": 47,
+    "insert": "web263RemainingComparator"
+  },
+  {
     "start": 8131,
     "delete": 60,
-    "insert": ""
+    "insert": "\n         } finally {\n            this.web263RemainingComparator.data = null;\n         }"
   },
   {
     "start": 8835,
@@ -330,6 +463,80 @@
     "insert": ""
   },
   {
+    "start": 10089,
+    "delete": 6,
+    "insert": "static final class"
+  },
+  {
+    "start": 10108,
+    "delete": 0,
+    "insert": [
+      " implements Block {\n         final GlBuffer glBuffer;\n         final long hostBuffer;\n   ",
+      {
+        "copy": 10684,
+        "length": 38
+      },
+      "@Nullable TransientGpuBuffer[] cachedWrappers",
+      {
+        "copy": 4241,
+        "length": 43
+      },
+      "[4];\n         private int nextCacheSlot;\n\n         GlAllocation"
+    ]
+  },
+  {
+    "start": 10109,
+    "delete": 0,
+    "insert": "final "
+  },
+  {
+    "start": 10127,
+    "delete": 0,
+    "insert": " final"
+  },
+  {
+    "start": 10145,
+    "delete": 10,
+    "insert": "{\n            this.glBuffer"
+  },
+  {
+    "start": 10156,
+    "delete": 5,
+    "insert": "= glBuffer;\n            this.hostBuffer = hostBuffer;\n         }\n\n         GlTransientMemory.@Nullable TransientGpuBuffer findCachedWrapper(final int usage, final long submitIndex)"
+  },
+  {
+    "start": 10164,
+    "delete": 0,
+    "insert": [
+      "            for (int i = 0; i < this.cachedWrappers.length; i++) {\n      ",
+      {
+        "copy": 4180,
+        "length": 46
+      },
+      "w = this.cachedWrappers[i];\n               if (w != null && w.usage() == usage && !w.closed && w.bufferSubmitIndex == submitIndex) {\n                  return w",
+      {
+        "copy": 20022,
+        "length": 42
+      },
+      "   return null;\n         }\n\n         void storeCachedWrapper(final",
+      {
+        "copy": 4188,
+        "length": 38
+      },
+      "wrapper) {\n            this.cachedWrappers[this.nextCacheSlot] = wrapper;\n            this.nextCacheSlot = (this.nextCacheSlot + 1) & 3;\n         }\n\n         void clearCachedWrappers() {\n            for (int i = 0; i < this.cachedWrappers.length; i++) {\n               this.cachedWrappers[i] = null;\n            }\n         }\n\n"
+    ]
+  },
+  {
+    "start": 10259,
+    "delete": 0,
+    "insert": "      }\n   }\n\n   private static final class Web263RemainingComparator implements IntComparator {\n      @Nullable List<ByteBuffer> data;\n\n      @Override\n      public int compare(final int a, final int b) {\n         return Integer.compare(this.data.get(a).remaining(), this.data.get(b).remaining());\n"
+  },
+  {
+    "start": 10826,
+    "delete": 0,
+    "insert": "      private final Web263RemainingComparator web263RemainingComparator = new Web263RemainingComparator();\n"
+  },
+  {
     "start": 11673,
     "delete": 5,
     "insert": "GlApi"
@@ -343,5 +550,55 @@
     "start": 13013,
     "delete": 5,
     "insert": "GlApi"
+  },
+  {
+    "start": 18235,
+    "delete": 0,
+    "insert": "int count = data.size();\n         "
+  },
+  {
+    "start": 18313,
+    "delete": 0,
+    "insert": "count"
+  },
+  {
+    "start": 18346,
+    "delete": 11,
+    "insert": "count"
+  },
+  {
+    "start": 18524,
+    "delete": 0,
+    "insert": "new "
+  },
+  {
+    "start": 18536,
+    "delete": 7,
+    "insert": ""
+  },
+  {
+    "start": 18544,
+    "delete": 31,
+    "insert": "count"
+  },
+  {
+    "start": 18587,
+    "delete": 0,
+    "insert": "for (int i = 0; i < count; i++) {\n            sortedDataIndices.add(i);\n         }\n         this.web263RemainingComparator.data = data;\n         try {\n            "
+  },
+  {
+    "start": 18610,
+    "delete": 13,
+    "insert": "this"
+  },
+  {
+    "start": 18624,
+    "delete": 47,
+    "insert": "web263RemainingComparator"
+  },
+  {
+    "start": 18673,
+    "delete": 0,
+    "insert": "\n         } finally {\n            this.web263RemainingComparator.data = null;\n         }"
   }
 ]

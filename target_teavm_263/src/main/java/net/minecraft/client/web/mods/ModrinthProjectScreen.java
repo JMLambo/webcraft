@@ -7,41 +7,59 @@ import java.util.List;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.CycleButton;
 import net.minecraft.client.gui.components.ObjectSelectionList;
-import net.minecraft.client.gui.screens.ConfirmScreen;
+import net.minecraft.client.gui.components.events.GuiEventListener;
+import net.minecraft.client.gui.layouts.HeaderAndFooterLayout;
+import net.minecraft.client.gui.layouts.LinearLayout;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.client.resources.sounds.SimpleSoundInstance;
 import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.util.CommonColors;
 import org.jspecify.annotations.Nullable;
 
 /**
- * Minecraft-styled Modrinth project details &amp; version picker screen.
- * Connects directly over HTTPS with automatic relay fallback, previews required
- * dependencies, warns on outdated MC versions, and auto-installs missing dependencies bottom-up.
+ * Authentic Minecraft 26.3 Modrinth project details &amp; version picker screen built on vanilla
+ * {@link HeaderAndFooterLayout} and {@link ObjectSelectionList}.
  */
 public class ModrinthProjectScreen extends Screen {
-	private static final int COLOR_WHITE = -1;
-	private static final int COLOR_LIGHT = 0xFFD4D4D4;
-	private static final int COLOR_MUTED = 0xFFA0A0A0;
-	private static final int COLOR_DIM = 0xFF7A7A7A;
-	private static final int COLOR_SUCCESS = 0xFF7CE88C;
-	private static final int COLOR_SKY = 0xFF7AD7F0;
-	private static final int COLOR_AMBER = 0xFFF5C156;
-	private static final int COLOR_ERROR = 0xFFFF6B6B;
+	private static final int COLOR_WHITE = CommonColors.WHITE;
+	private static final int COLOR_TEXT_GRAY = CommonColors.TEXT_GRAY;
+	private static final int COLOR_LIGHT_GRAY = CommonColors.LIGHT_GRAY;
+	private static final int COLOR_MUTED = CommonColors.GRAY;
+	private static final int COLOR_SUCCESS = 0xFF55FF55;
+	private static final int COLOR_ACTIVE_SOFT = 0xFF7CE88C;
+	private static final int COLOR_AQUA = 0xFF55FFFF;
+	private static final int COLOR_AMBER = 0xFFFFAA00;
+	private static final int COLOR_ERROR = CommonColors.SOFT_RED;
 
-	private static final int HERO_TOP = 28;
-	private static final int HERO_H = 74;
-	private static final int LIST_TOP = 120;
-	private static final int FOOTER_H = 54;
+	private static final int HEADER_H = 88;
+	private static final int FOOTER_H = 48;
+
+	private enum ViewMode {
+		VERSIONS("Versions"),
+		DESCRIPTION("Description");
+
+		final String label;
+
+		ViewMode(final String label) {
+			this.label = label;
+		}
+	}
 
 	private final Screen lastScreen;
 	private final ModrinthClient.ProjectHit hit;
+	private HeaderAndFooterLayout layout = new HeaderAndFooterLayout(this, HEADER_H, FOOTER_H);
+
 	private ModrinthClient.@Nullable ProjectDetail detail;
 	private List<ModrinthClient.ProjectVersion> versions = new ArrayList<>();
+	private ViewMode viewMode = ViewMode.VERSIONS;
 
 	private boolean loadingVersions;
 	private boolean fabricOnly;
@@ -56,8 +74,11 @@ public class ModrinthProjectScreen extends Screen {
 	private int versionsGeneration;
 
 	private @Nullable VersionList versionList;
+	private @Nullable DescriptionList descriptionList;
 	private @Nullable Button installButton;
-	private @Nullable Button loaderFilterButton;
+	private @Nullable CycleButton<Boolean> loaderFilterButton;
+	private @Nullable CycleButton<ViewMode> viewModeButton;
+	private @Nullable Button backButton;
 
 	public ModrinthProjectScreen(final Screen lastScreen, final ModrinthClient.ProjectHit hit) {
 		super(Component.literal(hit.title.isEmpty() ? hit.slug : hit.title));
@@ -68,63 +89,140 @@ public class ModrinthProjectScreen extends Screen {
 
 	@Override
 	protected void init() {
-		int listH = Math.max(48, this.height - LIST_TOP - FOOTER_H);
-		this.versionList = new VersionList(this.minecraft, this.width, listH, LIST_TOP);
-		this.addRenderableWidget(this.versionList);
+		this.layout = new HeaderAndFooterLayout(this, HEADER_H, FOOTER_H);
+		this.versionList = null;
+		this.descriptionList = null;
+		this.installButton = null;
+		this.loaderFilterButton = null;
+		this.viewModeButton = null;
+		this.backButton = null;
 
-		int btnY = this.height - 26;
-		boolean showLoaderBtn = "mod".equals(this.hit.projectType);
-		if (showLoaderBtn) {
-			int totalW = 114 + 6 + 98 + 6 + 70;
-			int x = (this.width - totalW) / 2;
-			this.installButton = this.addRenderableWidget(
-				Button.builder(Component.literal("Install Version"), b -> this.onInstallButtonClicked())
-					.bounds(x, btnY, 114, 20).build());
-			this.loaderFilterButton = this.addRenderableWidget(
-				Button.builder(Component.literal(this.fabricOnly ? "Loader: Fabric" : "Loader: All"), b -> this.toggleLoaderFilter())
-					.bounds(x + 120, btnY, 98, 20).build());
-			this.addRenderableWidget(
-				Button.builder(CommonComponents.GUI_BACK, b -> this.onClose())
-					.bounds(x + 224, btnY, 70, 20).build());
+		if (this.viewMode == ViewMode.VERSIONS) {
+			this.versionList = this.layout.addToContents(
+				new VersionList(this.minecraft, this.width, this.layout.getContentHeight(), this.layout.getHeaderHeight()));
 		} else {
-			int totalW = 128 + 8 + 80;
-			int x = (this.width - totalW) / 2;
-			this.installButton = this.addRenderableWidget(
-				Button.builder(Component.literal("Install Version"), b -> this.onInstallButtonClicked())
-					.bounds(x, btnY, 128, 20).build());
-			this.loaderFilterButton = null;
-			this.addRenderableWidget(
-				Button.builder(CommonComponents.GUI_BACK, b -> this.onClose())
-					.bounds(x + 136, btnY, 80, 20).build());
+			this.descriptionList = this.layout.addToContents(
+				new DescriptionList(this.minecraft, this.width, this.layout.getContentHeight(), this.layout.getHeaderHeight()));
 		}
+
+		boolean showLoaderBtn = "mod".equals(this.hit.projectType);
+		int btnGap = 8;
+		LinearLayout footer = this.layout.addToFooter(
+			LinearLayout.horizontal().spacing(btnGap),
+			s -> s.paddingTop(18).alignHorizontallyCenter());
+
+		if (showLoaderBtn) {
+			int bw = Math.min(96, Math.max(58, (this.width - 40) / 4));
+			this.installButton = footer.addChild(
+				Button.builder(Component.literal("Install"), b -> this.onInstallButtonClicked())
+					.width(bw).build());
+			this.loaderFilterButton = footer.addChild(
+				CycleButton.<Boolean>builder(v -> Component.literal(v ? "Fabric" : "All"), this.fabricOnly)
+					.withValues(Boolean.TRUE, Boolean.FALSE)
+					.create(0, 0, bw, 20, Component.literal("Loader"), (b, val) -> {
+						if (this.installing) {
+							b.setValue(this.fabricOnly);
+							return;
+						}
+						this.fabricOnly = val;
+						this.loadVersions();
+					}));
+			this.viewModeButton = footer.addChild(
+				CycleButton.<ViewMode>builder(v -> Component.literal(v.label), this.viewMode)
+					.withValues(ViewMode.values())
+					.displayOnlyValue()
+					.create(0, 0, bw, 20, Component.literal("View"), (b, val) -> {
+						this.viewMode = val;
+						this.rebuildWidgets();
+					}));
+			this.backButton = footer.addChild(
+				Button.builder(CommonComponents.GUI_BACK, b -> this.onClose())
+					.width(bw).build());
+		} else {
+			int bw = Math.min(106, Math.max(66, (this.width - 32) / 3));
+			this.installButton = footer.addChild(
+				Button.builder(Component.literal("Install"), b -> this.onInstallButtonClicked())
+					.width(bw).build());
+			this.viewModeButton = footer.addChild(
+				CycleButton.<ViewMode>builder(v -> Component.literal(v.label), this.viewMode)
+					.withValues(ViewMode.values())
+					.displayOnlyValue()
+					.create(0, 0, bw, 20, Component.literal("View"), (b, val) -> {
+						this.viewMode = val;
+						this.rebuildWidgets();
+					}));
+			this.backButton = footer.addChild(
+				Button.builder(CommonComponents.GUI_BACK, b -> this.onClose())
+					.width(bw).build());
+		}
+
+		this.layout.visitWidgets(this::addRenderableWidget);
+		this.repositionElements();
 
 		if (!this.loadedInitial) {
 			this.loadedInitial = true;
 			this.fetchProjectDetails();
 			this.loadVersions();
-		} else {
-			this.versionList.populate(this.versions, null);
+		} else if (this.versionList != null) {
+			if (this.loadingVersions) {
+				this.versionList.showMessage("Loading versions from Modrinth...");
+			} else {
+				this.versionList.populate(this.versions, null);
+			}
 		}
 		this.updateButtons();
+	}
+
+	@Override
+	protected void repositionElements() {
+		boolean showLoaderBtn = this.loaderFilterButton != null;
+		int bw = showLoaderBtn
+			? Math.min(96, Math.max(58, (this.width - 40) / 4))
+			: Math.min(106, Math.max(66, (this.width - 32) / 3));
+		if (this.installButton != null) this.installButton.setWidth(bw);
+		if (this.loaderFilterButton != null) this.loaderFilterButton.setWidth(bw);
+		if (this.viewModeButton != null) this.viewModeButton.setWidth(bw);
+		if (this.backButton != null) this.backButton.setWidth(bw);
+
+		this.layout.arrangeElements();
+		if (this.versionList != null) {
+			this.versionList.updateSize(this.width, this.layout);
+		}
+		if (this.descriptionList != null) {
+			this.descriptionList.updateSize(this.width, this.layout);
+			this.descriptionList.rebuild();
+		}
+	}
+
+	@Override
+	public void setFocused(final @Nullable GuiEventListener focused) {
+		if (focused != null && !this.children().contains(focused)) {
+			return;
+		}
+		super.setFocused(focused);
+	}
+
+	@Override
+	public boolean mouseClicked(final MouseButtonEvent event, final boolean doubleClick) {
+		ViewMode prev = this.viewMode;
+		boolean handled = super.mouseClicked(event, doubleClick);
+		if (this.viewMode != prev) {
+			this.setDragging(false);
+		}
+		return handled;
 	}
 
 	private void fetchProjectDetails() {
 		ModrinthClient.fetchProject(
 			this.hit.id,
-			d -> this.detail = d,
+			d -> {
+				this.detail = d;
+				if (this.descriptionList != null) {
+					this.descriptionList.rebuild();
+				}
+			},
 			err -> {
 			});
-	}
-
-	private void toggleLoaderFilter() {
-		if (this.installing) {
-			return;
-		}
-		this.fabricOnly = !this.fabricOnly;
-		if (this.loaderFilterButton != null) {
-			this.loaderFilterButton.setMessage(Component.literal(this.fabricOnly ? "Loader: Fabric" : "Loader: All"));
-		}
-		this.loadVersions();
 	}
 
 	private void loadVersions() {
@@ -152,7 +250,7 @@ public class ModrinthProjectScreen extends Screen {
 				if (list.isEmpty() && this.fabricOnly) {
 					this.fabricOnly = false;
 					if (this.loaderFilterButton != null) {
-						this.loaderFilterButton.setMessage(Component.literal("Loader: All"));
+						this.loaderFilterButton.setValue(Boolean.FALSE);
 					}
 					this.loadVersions();
 					return;
@@ -162,10 +260,10 @@ public class ModrinthProjectScreen extends Screen {
 					this.versionList.populate(list, null);
 				}
 				if (list.isEmpty()) {
-					this.statusMessage = "No downloadable files found on Modrinth";
+					this.statusMessage = "No downloadable files found";
 					this.statusColor = COLOR_AMBER;
 				} else {
-					this.updateSelectedVersionStatus(list.size());
+					this.updateSelectedVersionStatus();
 				}
 				this.updateDepPreview();
 				this.updateButtons();
@@ -197,18 +295,18 @@ public class ModrinthProjectScreen extends Screen {
 		this.depPreviewVersionId = sel.id;
 		if (sel.requiredDepIds.isEmpty()) {
 			this.depPreviewText = sel.requiredDepCount > 0
-				? (sel.requiredDepCount + " required dep(s) auto-installed")
+				? (sel.requiredDepCount + " required dep(s)")
 				: "";
 			return;
 		}
 		final String expectedId = sel.id;
-		this.depPreviewText = "Checking dependencies...";
+		this.depPreviewText = "";
 		ModrinthClient.fetchProjectNames(sel.requiredDepIds, names -> {
 			if (!expectedId.equals(this.depPreviewVersionId)) {
 				return;
 			}
 			if (names.isEmpty()) {
-				this.depPreviewText = sel.requiredDepCount + " required dep(s) auto-installed";
+				this.depPreviewText = sel.requiredDepCount + " required dep(s)";
 				return;
 			}
 			StringBuilder sb = new StringBuilder("Requires: ");
@@ -221,40 +319,33 @@ public class ModrinthProjectScreen extends Screen {
 			if (names.size() > 3) {
 				sb.append(" +").append(names.size() - 3);
 			}
-			sb.append(" (auto-installed)");
 			this.depPreviewText = sb.toString();
 		});
 	}
 
 	private ModrinthClient.@Nullable ProjectVersion selectedVersion() {
-		if (this.versionList == null || this.versionList.getSelected() == null) {
-			return null;
+		if (this.versionList != null && this.versionList.getSelected() != null) {
+			return this.versionList.getSelected().version;
 		}
-		return this.versionList.getSelected().version;
+		return this.versions.isEmpty() ? null : this.versions.get(0);
 	}
 
-	private void updateSelectedVersionStatus(final int totalVersions) {
+	private void updateSelectedVersionStatus() {
 		if (this.installing) {
 			return;
 		}
-		ModrinthClient.ProjectVersion sel = this.selectedVersion();
-		if (sel != null && sel.isOutdatedMcVersion()) {
-			this.statusMessage = "Warning: targets MC " + sel.mcVersionsShort() + " (outdated for 26.3, may have issues)";
-			this.statusColor = COLOR_AMBER;
-		} else {
-			this.statusMessage = totalVersions + " versions - double-click or press Enter to install";
-			this.statusColor = COLOR_MUTED;
-		}
+		this.statusMessage = "";
+		this.statusColor = COLOR_MUTED;
 	}
 
 	private void onInstallButtonClicked() {
 		if (this.installing) {
 			return;
 		}
-		this.installSelected(false);
+		this.installSelected();
 	}
 
-	private void installSelected(final boolean confirmedOutdated) {
+	private void installSelected() {
 		if (this.installing) {
 			return;
 		}
@@ -263,31 +354,13 @@ public class ModrinthProjectScreen extends Screen {
 			return;
 		}
 		String title = this.hit.title.isEmpty() ? this.hit.slug : this.hit.title;
-		if (!confirmedOutdated && v.isOutdatedMcVersion()) {
-			String kindLabel = "shader".equals(this.hit.projectType) ? "shader pack" : "mod";
-			this.minecraft.gui.setScreen(new ConfirmScreen(
-				accepted -> {
-					this.minecraft.gui.setScreen(this);
-					if (accepted) {
-						this.installSelected(true);
-					}
-				},
-				Component.literal("Outdated MC Version").withColor(COLOR_AMBER),
-				Component.literal(title + " (" + v.versionNumber + ") targets MC " + v.mcVersionsShort()
-					+ " instead of 26.3. This " + kindLabel + " may have compatibility issues. Install anyway?"),
-				Component.literal("Install Anyway"),
-				CommonComponents.GUI_CANCEL));
-			return;
-		}
 		this.installing = true;
 		this.progressLoaded = 0;
 		this.progressTotal = (int) Math.min(Integer.MAX_VALUE, Math.max(0L, v.fileSize));
 		this.statusMessage = "Downloading " + v.filename + "...";
-		this.statusColor = COLOR_SKY;
+		this.statusColor = COLOR_AQUA;
 		this.updateButtons();
 
-		final boolean isOutdated = v.isOutdatedMcVersion();
-		final String targetMc = v.mcVersionsShort();
 		ModrinthClient.downloadAndInstall(
 			this.hit.id,
 			this.hit.slug,
@@ -313,16 +386,11 @@ public class ModrinthProjectScreen extends Screen {
 				this.progressLoaded = 0;
 				this.progressTotal = 0;
 				if (ok && "shader".equals(this.hit.projectType)) {
-					this.statusMessage = isOutdated
-						? ("Installed " + title + " (MC " + targetMc + " - may have issues)")
-						: ("Installed " + title);
-					this.statusColor = isOutdated ? COLOR_AMBER : COLOR_SUCCESS;
-				} else if (ok && isOutdated) {
-					this.statusMessage = msg + " [MC " + targetMc + " - outdated, may have issues]";
-					this.statusColor = COLOR_AMBER;
+					this.statusMessage = "Installed " + title;
+					this.statusColor = COLOR_ACTIVE_SOFT;
 				} else {
 					this.statusMessage = msg;
-					this.statusColor = ok ? COLOR_SUCCESS : COLOR_ERROR;
+					this.statusColor = ok ? COLOR_ACTIVE_SOFT : COLOR_ERROR;
 				}
 				this.updateButtons();
 			});
@@ -334,22 +402,26 @@ public class ModrinthProjectScreen extends Screen {
 			if (this.installing) {
 				this.installButton.setMessage(Component.literal("Installing..."));
 				this.installButton.active = false;
-			} else if (sel != null) {
-				this.installButton.setMessage(Component.literal("Install Version"));
-				this.installButton.active = true;
 			} else {
-				this.installButton.setMessage(Component.literal("Install Version"));
-				this.installButton.active = false;
+				this.installButton.setMessage(Component.literal("Install"));
+				this.installButton.active = sel != null;
 			}
 		}
 		if (this.loaderFilterButton != null) {
-			this.loaderFilterButton.active = !this.installing && !this.loadingVersions;
+			this.loaderFilterButton.active = !this.installing && !this.loadingVersions && this.viewMode == ViewMode.VERSIONS;
+		}
+	}
+
+	private void playClickSound() {
+		if (this.minecraft != null) {
+			this.minecraft.getSoundManager().play(SimpleSoundInstance.forUI(SoundEvents.UI_BUTTON_CLICK, 1.0F));
 		}
 	}
 
 	@Override
 	public boolean keyPressed(final KeyEvent event) {
-		if (event.isConfirmation() && !this.installing && this.selectedVersion() != null) {
+		if (event.isConfirmation() && !this.installing && this.viewMode == ViewMode.VERSIONS && this.selectedVersion() != null) {
+			this.playClickSound();
 			this.onInstallButtonClicked();
 			return true;
 		}
@@ -365,25 +437,15 @@ public class ModrinthProjectScreen extends Screen {
 	public void extractRenderState(final GuiGraphicsExtractor graphics, final int mouseX, final int mouseY, final float a) {
 		super.extractRenderState(graphics, mouseX, mouseY, a);
 
-		int panelW = Math.min(this.width - 20, 444);
+		int panelW = Math.min(Math.max(200, this.width - 36), 380);
 		int panelL = (this.width - panelW) / 2;
 		int panelR = panelL + panelW;
 
-		// Header title
-		graphics.centeredText(this.font, this.title, this.width / 2, 10, COLOR_WHITE);
+		graphics.centeredText(this.font, fitText(this.title.getString(), panelW), this.width / 2, 7, COLOR_WHITE);
 
-		// Hero project summary card
-		int cardTop = HERO_TOP;
-		int cardBot = HERO_TOP + HERO_H;
-		graphics.fill(panelL, cardTop, panelR, cardBot, 0x84000000);
-		graphics.outline(panelL, cardTop, panelW, HERO_H, 0xFF3E3E3E);
-
-		// 48x48 thumbnail
-		int thumbX = panelL + 10;
-		int thumbY = cardTop + 13;
-		int thumbSize = 48;
-		graphics.fill(thumbX - 1, thumbY - 1, thumbX + thumbSize + 1, thumbY + thumbSize + 1, 0xFF525252);
-		graphics.fill(thumbX, thumbY, thumbX + thumbSize, thumbY + thumbSize, 0xFF1A1A1A);
+		int thumbSize = 44;
+		int thumbX = panelL + 2;
+		int thumbY = 23;
 		String iconUrl = (this.detail != null && !this.detail.iconUrl.isEmpty()) ? this.detail.iconUrl : this.hit.iconUrl;
 		Identifier tex = ModrinthClient.getOrRequestThumbnail(iconUrl, null);
 		if (tex != null) {
@@ -400,100 +462,112 @@ public class ModrinthProjectScreen extends Screen {
 		}
 
 		int tx = thumbX + thumbSize + 10;
-		int tw = Math.max(40, panelR - tx - 10);
+		int tw = Math.max(40, panelR - tx - 2);
 
-		// Line 1: title + author + right-aligned badges
-		String typeBadge = this.hit.typeBadge();
-		boolean installed = ModrinthClient.isInstalled(this.hit);
-		int rightX = panelR - 10;
-		if (installed) {
-			String instBadge = "[Installed]";
-			int iw = this.font.width(instBadge);
-			rightX -= iw;
-			graphics.text(this.font, instBadge, rightX, cardTop + 8, COLOR_SUCCESS);
-			rightX -= 5;
-		}
-		int tbw = this.font.width(typeBadge);
-		rightX -= tbw;
-		graphics.text(this.font, typeBadge, rightX, cardTop + 8, this.hit.typeBadgeColor());
-
-		int titleMaxW = Math.max(24, rightX - tx - 6);
-		String titleStr = this.hit.title.isEmpty() ? this.hit.slug : this.hit.title;
-		String authorPart = this.hit.author.isEmpty() ? "" : (" by " + this.hit.author);
-		int titleW = this.font.width(titleStr);
-		if (titleW <= titleMaxW) {
-			graphics.text(this.font, titleStr, tx, cardTop + 8, COLOR_WHITE);
-			if (!authorPart.isEmpty() && titleMaxW - titleW > 24) {
-				graphics.text(this.font, fitText(authorPart, titleMaxW - titleW), tx + titleW, cardTop + 8, COLOR_MUTED);
+		int rightX = panelR - 2;
+		if (ModrinthClient.isInstalled(this.hit)) {
+			String inst = "Installed";
+			int iw = this.font.width(inst);
+			if (rightX - iw > tx + 32) {
+				rightX -= iw;
+				graphics.text(this.font, inst, rightX, thumbY, COLOR_ACTIVE_SOFT);
+				rightX -= 6;
 			}
-		} else {
-			graphics.text(this.font, fitText(titleStr, titleMaxW), tx, cardTop + 8, COLOR_WHITE);
+		}
+		String typeLabel = cleanProjectType(this.hit.projectType);
+		int tlw = this.font.width(typeLabel);
+		if (rightX - tlw > tx + 32) {
+			rightX -= tlw;
+			graphics.text(this.font, typeLabel, rightX, thumbY, this.hit.typeBadgeColor());
+			rightX -= 6;
 		}
 
-		// Line 2: stats
+		String authorLine = this.hit.author.isEmpty() ? this.hit.slug : ("by " + this.hit.author);
+		int authorMaxW = Math.max(20, rightX - tx);
+		graphics.text(this.font, fitText(authorLine, authorMaxW), tx, thumbY, COLOR_LIGHT_GRAY);
+
 		long downloads = this.detail != null ? this.detail.downloads : this.hit.downloads;
 		long followers = this.detail != null ? this.detail.followers : this.hit.follows;
 		StringBuilder stats = new StringBuilder();
 		stats.append(ModrinthClient.formatCount(downloads)).append(" downloads");
 		if (followers > 0L) {
-			stats.append(" | ").append(ModrinthClient.formatCount(followers)).append(" followers");
+			stats.append(" · ").append(ModrinthClient.formatCount(followers)).append(" followers");
 		}
 		if (this.detail != null && !this.detail.license.isEmpty()) {
-			stats.append(" | ").append(this.detail.license);
+			stats.append(" · ").append(this.detail.license);
 		}
-		if (!this.hit.clientSide.isEmpty() && !"unknown".equals(this.hit.clientSide)) {
-			stats.append(" | Client: ").append(this.hit.clientSide);
-		}
-		graphics.text(this.font, fitText(stats.toString(), tw), tx, cardTop + 20, COLOR_SKY);
+		graphics.text(this.font, fitText(stats.toString(), tw), tx, thumbY + 12, COLOR_AQUA);
 
-		// Lines 3..5: wrapped description
 		String desc = (this.detail != null && !this.detail.description.isEmpty())
 			? this.detail.description
 			: this.hit.description;
-		List<String> lines = wrapLines(desc, tw, 3);
+		List<String> lines = wrapLines(desc, tw, 2);
 		for (int i = 0; i < lines.size(); i++) {
-			graphics.text(this.font, lines.get(i), tx, cardTop + 33 + i * 11, COLOR_LIGHT);
+			graphics.text(this.font, lines.get(i), tx, thumbY + 24 + i * 10, COLOR_TEXT_GRAY);
 		}
 
-		// Versions section header + live dependency preview
-		graphics.text(this.font, "Available Versions", panelL + 2, LIST_TOP - 13, COLOR_WHITE);
-		if (!this.depPreviewText.isEmpty()) {
-			int leftEnd = panelL + 2 + this.font.width("Available Versions") + 8;
-			int availW = Math.max(40, panelR - leftEnd - 2);
-			String depStr = fitText(this.depPreviewText, availW);
-			graphics.text(this.font, depStr, panelR - this.font.width(depStr) - 2, LIST_TOP - 13, COLOR_SKY);
-		} else {
-			String vCount = this.loadingVersions
-				? "Fetching..."
-				: (this.versions.size() + (this.fabricOnly ? " Fabric releases" : " files"));
-			int vcw = this.font.width(vCount);
-			graphics.text(this.font, vCount, panelR - vcw - 2, LIST_TOP - 13, COLOR_MUTED);
-		}
-
-		// Footer progress bar + status line
-		int statusY = this.height - 46;
-		if (this.installing) {
-			int barW = Math.min(panelW - 24, 300);
-			int barX = (this.width - barW) / 2;
-			int barY = this.height - 35;
-			graphics.fill(barX, barY, barX + barW, barY + 5, 0xFF202020);
-			graphics.outline(barX, barY, barW, 5, 0xFF555555);
-			int fillW;
-			if (this.progressTotal > 0) {
-				fillW = (int) Math.min(barW - 2, ((long) this.progressLoaded * (barW - 2)) / this.progressTotal);
+		String sectionLabel = this.viewMode == ViewMode.VERSIONS ? "Versions" : "Description";
+		graphics.text(this.font, sectionLabel, panelL + 2, HEADER_H - 12, COLOR_LIGHT_GRAY);
+		if (this.viewMode == ViewMode.VERSIONS) {
+			if (!this.depPreviewText.isEmpty()) {
+				int leftEnd = panelL + 2 + this.font.width(sectionLabel) + 8;
+				int availW = Math.max(40, panelR - leftEnd - 2);
+				String depStr = fitText(this.depPreviewText, availW);
+				graphics.text(this.font, depStr, panelR - this.font.width(depStr) - 2, HEADER_H - 12, COLOR_AQUA);
 			} else {
-				int pulse = (int) ((System.currentTimeMillis() / 12L) % Math.max(1, barW - 40));
-				fillW = Math.min(barW - 2, 36);
-				graphics.fill(barX + 1 + pulse, barY + 1, Math.min(barX + barW - 1, barX + 1 + pulse + fillW), barY + 4, COLOR_SUCCESS);
-				fillW = -1;
+				String vCount = this.loadingVersions
+					? "Loading..."
+					: (this.versions.size() + (this.fabricOnly ? " Fabric" : " files"));
+				int vcw = this.font.width(vCount);
+				graphics.text(this.font, vCount, panelR - vcw - 2, HEADER_H - 12, COLOR_MUTED);
 			}
-			if (fillW > 0) {
-				graphics.fill(barX + 1, barY + 1, barX + 1 + fillW, barY + 4, COLOR_SUCCESS);
-			}
-			graphics.centeredText(this.font, fitText(this.statusMessage, panelW), this.width / 2, statusY - 1, this.statusColor);
-		} else if (!this.statusMessage.isEmpty()) {
-			graphics.centeredText(this.font, fitText(this.statusMessage, panelW), this.width / 2, statusY + 3, this.statusColor);
 		}
+
+		int maxStatusW = Math.max(80, Math.min(this.width - 20, 420));
+		if (this.installing) {
+			int barW = Math.min(maxStatusW - 24, 280);
+			int barX = (this.width - barW) / 2;
+			int barY = this.height - 34;
+			graphics.fill(barX, barY, barX + barW, barY + 4, 0xFF1A1A1A);
+			graphics.outline(barX, barY, barW, 4, 0xFF606060);
+			if (this.progressTotal > 0) {
+				int fillW = (int) Math.min(barW - 2, ((long) this.progressLoaded * (barW - 2)) / this.progressTotal);
+				if (fillW > 0) {
+					graphics.fill(barX + 1, barY + 1, barX + 1 + fillW, barY + 3, COLOR_SUCCESS);
+				}
+			} else {
+				int span = Math.max(1, barW - 38);
+				int pulse = (int) ((System.currentTimeMillis() / 12L) % span);
+				int segW = Math.min(barW - 2, 36);
+				graphics.fill(barX + 1 + pulse, barY + 1, Math.min(barX + barW - 1, barX + 1 + pulse + segW), barY + 3, COLOR_SUCCESS);
+			}
+			graphics.centeredText(this.font, fitText(this.statusMessage, maxStatusW), this.width / 2, this.height - 45, this.statusColor);
+		} else if (!this.statusMessage.isEmpty()) {
+			graphics.centeredText(this.font, fitText(this.statusMessage, maxStatusW), this.width / 2, this.height - 41, this.statusColor);
+		}
+	}
+
+	private static String cleanProjectType(final String projectType) {
+		if ("shader".equals(projectType)) {
+			return "Shader";
+		}
+		if ("resourcepack".equals(projectType)) {
+			return "Resource Pack";
+		}
+		if ("datapack".equals(projectType)) {
+			return "Data Pack";
+		}
+		return "Fabric Mod";
+	}
+
+	private static String cleanChannelName(final String versionType) {
+		if ("beta".equalsIgnoreCase(versionType)) {
+			return "Beta";
+		}
+		if ("alpha".equalsIgnoreCase(versionType)) {
+			return "Alpha";
+		}
+		return "Release";
 	}
 
 	private String fitText(final String text, final int maxWidth) {
@@ -539,6 +613,85 @@ public class ModrinthProjectScreen extends Screen {
 		return out;
 	}
 
+	private List<String> wrapMarkdownBody(final String raw, final int maxWidth) {
+		List<String> out = new ArrayList<>();
+		if (raw == null || raw.isEmpty() || maxWidth <= 24) {
+			return out;
+		}
+		String[] paragraphs = raw.replace("\r\n", "\n").replace('\r', '\n').split("\n");
+		boolean prevBlank = true;
+		for (String para : paragraphs) {
+			String cleaned = stripMarkdownLine(para);
+			if (cleaned.isEmpty()) {
+				if (!prevBlank) {
+					out.add("");
+					prevBlank = true;
+				}
+				continue;
+			}
+			prevBlank = false;
+			String rem = cleaned;
+			while (!rem.isEmpty()) {
+				if (this.font.width(rem) <= maxWidth) {
+					out.add(rem);
+					break;
+				}
+				String chunk = this.font.plainSubstrByWidth(rem, maxWidth);
+				int splitAt = chunk.lastIndexOf(' ');
+				if (splitAt > 4) {
+					chunk = chunk.substring(0, splitAt);
+				}
+				if (chunk.isEmpty()) {
+					chunk = rem.substring(0, 1);
+				}
+				out.add(chunk.trim());
+				rem = rem.substring(chunk.length()).trim();
+			}
+		}
+		return out;
+	}
+
+	private static String stripMarkdownLine(final String line) {
+		String s = line.trim();
+		if (s.isEmpty() || s.startsWith("![") || s.startsWith("<img") || s.startsWith("<iframe") || s.startsWith("---")) {
+			return "";
+		}
+		StringBuilder sb = new StringBuilder(s.length());
+		boolean inTag = false;
+		for (int i = 0; i < s.length(); i++) {
+			char c = s.charAt(i);
+			if (c == '<') {
+				inTag = true;
+				continue;
+			}
+			if (c == '>') {
+				inTag = false;
+				continue;
+			}
+			if (!inTag) {
+				sb.append(c);
+			}
+		}
+		String t = sb.toString().trim();
+		while (t.startsWith("#")) {
+			t = t.substring(1).trim();
+		}
+		int lb;
+		while ((lb = t.indexOf('[')) >= 0) {
+			int rb = t.indexOf("](", lb + 1);
+			if (rb < 0) {
+				break;
+			}
+			int rp = t.indexOf(')', rb + 2);
+			if (rp < 0) {
+				break;
+			}
+			t = t.substring(0, lb) + t.substring(lb + 1, rb) + t.substring(rp + 1);
+		}
+		t = t.replace("**", "").replace("__", "").replace("`", "");
+		return t.trim();
+	}
+
 	private static String formatBytes(final int bytes) {
 		if (bytes >= 1024 * 1024) {
 			int tenths = (int) ((bytes * 10L) / (1024L * 1024L));
@@ -547,9 +700,66 @@ public class ModrinthProjectScreen extends Screen {
 		return Math.max(1, bytes / 1024) + " KB";
 	}
 
+	private final class DescriptionList extends ObjectSelectionList<DescriptionList.LineEntry> {
+		DescriptionList(final Minecraft minecraft, final int width, final int height, final int y) {
+			super(minecraft, width, height, y, 13);
+			this.centerListVertically = false;
+		}
+
+		void rebuild() {
+			this.clearEntries();
+			int maxW = Math.max(60, this.getRowWidth() - 12);
+			String source = "";
+			if (ModrinthProjectScreen.this.detail != null && !ModrinthProjectScreen.this.detail.body.isEmpty()) {
+				source = ModrinthProjectScreen.this.detail.body;
+			} else if (ModrinthProjectScreen.this.detail != null && !ModrinthProjectScreen.this.detail.description.isEmpty()) {
+				source = ModrinthProjectScreen.this.detail.description;
+			} else if (!ModrinthProjectScreen.this.hit.description.isEmpty()) {
+				source = ModrinthProjectScreen.this.hit.description;
+			}
+			List<String> lines = ModrinthProjectScreen.this.wrapMarkdownBody(source, maxW);
+			if (lines.isEmpty()) {
+				this.addEntry(new LineEntry("No description available.", COLOR_MUTED));
+			} else {
+				for (String l : lines) {
+					this.addEntry(new LineEntry(l, COLOR_TEXT_GRAY));
+				}
+			}
+			this.setSelected(null);
+		}
+
+		@Override
+		public int getRowWidth() {
+			return Math.min(Math.max(200, ModrinthProjectScreen.this.width - 36), 380);
+		}
+
+		final class LineEntry extends ObjectSelectionList.Entry<LineEntry> {
+			final String text;
+			final int color;
+
+			LineEntry(final String text, final int color) {
+				this.text = text;
+				this.color = color;
+			}
+
+			@Override
+			public void extractContent(final GuiGraphicsExtractor graphics, final int mouseX, final int mouseY, final boolean hovered, final float a) {
+				if (!this.text.isEmpty()) {
+					graphics.text(ModrinthProjectScreen.this.font, this.text, this.getContentX() + 4, this.getContentY() + 1, this.color);
+				}
+			}
+
+			@Override
+			public Component getNarration() {
+				return Component.literal(this.text);
+			}
+		}
+	}
+
 	private final class VersionList extends ObjectSelectionList<VersionList.Entry> {
 		VersionList(final Minecraft minecraft, final int width, final int height, final int y) {
-			super(minecraft, width, height, y, 30);
+			super(minecraft, width, height, y, 32);
+			this.centerListVertically = false;
 		}
 
 		void showMessage(final String msg) {
@@ -582,17 +792,21 @@ public class ModrinthProjectScreen extends Screen {
 
 		@Override
 		public void setSelected(final @Nullable Entry selected) {
-			super.setSelected(selected);
+			if (selected != null && selected.version == null) {
+				super.setSelected(null);
+			} else {
+				super.setSelected(selected);
+			}
 			ModrinthProjectScreen.this.updateDepPreview();
 			if (!ModrinthProjectScreen.this.loadingVersions && !ModrinthProjectScreen.this.versions.isEmpty()) {
-				ModrinthProjectScreen.this.updateSelectedVersionStatus(ModrinthProjectScreen.this.versions.size());
+				ModrinthProjectScreen.this.updateSelectedVersionStatus();
 			}
 			ModrinthProjectScreen.this.updateButtons();
 		}
 
 		@Override
 		public int getRowWidth() {
-			return Math.min(ModrinthProjectScreen.this.width - 20, 444);
+			return Math.min(Math.max(200, ModrinthProjectScreen.this.width - 36), 380);
 		}
 
 		final class Entry extends ObjectSelectionList.Entry<Entry> {
@@ -620,30 +834,31 @@ public class ModrinthProjectScreen extends Screen {
 					return;
 				}
 
-				if (hovered) {
-					graphics.fill(x, y, x + w, y + this.getContentHeight(), 0x1EFFFFFF);
+				if (hovered && VersionList.this.getSelected() != this) {
+					graphics.fill(x, y, x + w, y + this.getContentHeight(), 0x16FFFFFF);
 				}
 
-				String badge = this.version.channelBadge();
-				int badgeW = ModrinthProjectScreen.this.font.width(badge);
-				graphics.text(ModrinthProjectScreen.this.font, badge, x + 3, y + 3, this.version.channelColor());
+				String channel = cleanChannelName(this.version.versionType);
+				int chW = ModrinthProjectScreen.this.font.width(channel);
+				graphics.text(ModrinthProjectScreen.this.font, channel, x + 4, y + 3, this.version.channelColor());
 
 				String rightInfo = buildRightMeta(this.version);
 				int rightW = ModrinthProjectScreen.this.font.width(rightInfo);
-				int rightX = x + w - rightW - 3;
+				int rightX = x + w - rightW - 4;
 				boolean is263 = this.version.supports263();
 				boolean isOutdated = this.version.isOutdatedMcVersion();
-				int rightColor = is263 ? COLOR_SKY : (isOutdated ? COLOR_AMBER : COLOR_MUTED);
+				int rightColor = is263 ? COLOR_AQUA : (isOutdated ? COLOR_AMBER : COLOR_MUTED);
 				graphics.text(ModrinthProjectScreen.this.font, rightInfo, rightX, y + 3, rightColor);
 
+				int labelX = x + chW + 10;
 				String label = this.version.name.isEmpty() ? this.version.versionNumber : this.version.name;
-				int maxLabelW = Math.max(24, rightX - (x + 3 + badgeW + 5) - 6);
+				int maxLabelW = Math.max(24, rightX - labelX - 6);
 				graphics.text(ModrinthProjectScreen.this.font, ModrinthProjectScreen.this.fitText(label, maxLabelW),
-					x + 3 + badgeW + 5, y + 3, COLOR_WHITE);
+					labelX, y + 3, COLOR_WHITE);
 
 				String sub = buildSubMeta(this.version);
 				graphics.text(ModrinthProjectScreen.this.font, ModrinthProjectScreen.this.fitText(sub, w - 8),
-					x + 3, y + 15, COLOR_DIM);
+					x + 4, y + 16, COLOR_MUTED);
 			}
 
 			@Override
@@ -652,8 +867,10 @@ public class ModrinthProjectScreen extends Screen {
 					return false;
 				}
 				VersionList.this.setSelected(this);
-				if (doubleClick) {
-					ModrinthProjectScreen.this.installSelected(false);
+				if (doubleClick && !ModrinthProjectScreen.this.installing) {
+					ModrinthProjectScreen.this.playClickSound();
+					ModrinthProjectScreen.this.installSelected();
+					return true;
 				}
 				return super.mouseClicked(event, doubleClick);
 			}
@@ -670,9 +887,9 @@ public class ModrinthProjectScreen extends Screen {
 		private String buildRightMeta(final ModrinthClient.ProjectVersion v) {
 			String mc = v.mcVersionsShort();
 			String size = v.formattedSize();
-			String mcTag = mc.isEmpty() ? "" : (v.isOutdatedMcVersion() ? ("! MC " + mc + " (Outdated)") : ("MC " + mc));
+			String mcTag = mc.isEmpty() ? "" : ("MC " + mc);
 			if (!mcTag.isEmpty() && !size.isEmpty()) {
-				return mcTag + " | " + size;
+				return mcTag + " · " + size;
 			}
 			if (!mcTag.isEmpty()) {
 				return mcTag;
@@ -687,7 +904,7 @@ public class ModrinthProjectScreen extends Screen {
 			}
 			if (!v.loaders.isEmpty()) {
 				if (sb.length() > 0) {
-					sb.append(" | ");
+					sb.append(" · ");
 				}
 				for (int i = 0; i < Math.min(4, v.loaders.size()); i++) {
 					if (i > 0) {
@@ -698,13 +915,13 @@ public class ModrinthProjectScreen extends Screen {
 			}
 			if (v.requiredDepCount > 0) {
 				if (sb.length() > 0) {
-					sb.append(" | ");
+					sb.append(" · ");
 				}
 				sb.append(v.requiredDepCount).append(v.requiredDepCount == 1 ? " dep" : " deps");
 			}
 			if (v.datePublished.length() >= 10) {
 				if (sb.length() > 0) {
-					sb.append(" | ");
+					sb.append(" · ");
 				}
 				sb.append(v.datePublished.substring(0, 10));
 			}

@@ -1,1 +1,281 @@
-[{"start":8068,"delete":0,"insert":".forName(\"occlusionGraph\")"}]
+[
+  {
+    "start": 4773,
+    "delete": 0,
+    "insert": [
+      "   private static",
+      {
+        "copy": 12388,
+        "length": 55
+      },
+      "WEB263_NOOP_ADDED = node -> {};\n   private final Web263FrustumVisitor web263FrustumVisitor = new Web263FrustumVisitor();\n   private final java.util.ArrayDeque<SectionOcclusionGraph.Node> web263PartialQueue = new java.util.ArrayDeque<>();\n   private final Frustum web263OffsetFrustum = new Frustum(new org.joml.Matrix4f(), new org.joml.Matrix4f());\n   private @Nullable Frustum web263ActiveOffsetFrustum;\n   private final ",
+      {
+        "copy": 9341,
+        "length": 48
+      },
+      "web263PartialOnAdded = section -> {\n      if (this.web263ActiveOffsetFrustum",
+      {
+        "copy": 9448,
+        "length": 39
+      },
+      "\n         ",
+      {
+        "copy": 9503,
+        "length": 34
+      },
+      "\n      }\n   };\n\n   private static final class Web263FrustumVisitor implements Octree.OctreeVisitor {\n      @Nullable",
+      {
+        "copy": 4850,
+        "length": 60
+      },
+      ";\n      @Nullable",
+      {
+        "copy": 4923,
+        "length": 65
+      },
+      ";\n\n      @Override\n      public void visit(final Octree.Node node, final boolean fullyVisible, final int depth, final boolean isClose)",
+      {
+        "copy": 5152,
+        "length": 135
+      },
+      "this.",
+      {
+        "copy": 5287,
+        "length": 78
+      },
+      "this.",
+      {
+        "copy": 5365,
+        "length": 73
+      },
+      "\n   }\n\n"
+    ]
+  },
+  {
+    "start": 5026,
+    "delete": 0,
+    "insert": "this.web263OffsetFrustum;\n      "
+  },
+  {
+    "start": 5039,
+    "delete": 0,
+    "insert": ".set"
+  },
+  {
+    "start": 5049,
+    "delete": 0,
+    "insert": [
+      "\n      offsetFrustum",
+      {
+        "copy": 17981,
+        "length": 35
+      }
+    ]
+  },
+  {
+    "start": 5056,
+    "delete": 0,
+    "insert": "Web263FrustumVisitor visitor = this.web263FrustumVisitor;\n      visitor.visibleSections = visibleSections;\n      visitor.nearbyVisibleSection = nearbyVisibleSection;\n      try {\n         "
+  },
+  {
+    "start": 5113,
+    "delete": 325,
+    "insert": "visitor"
+  },
+  {
+    "start": 5459,
+    "delete": 0,
+    "insert": "\n      } finally {\n         visitor.visibleSections = null;\n         visitor.nearbyVisibleSection = null;\n      }"
+  },
+  {
+    "start": 7682,
+    "delete": 5,
+    "insert": "for (SectionOcclusionGraph"
+  },
+  {
+    "start": 7688,
+    "delete": 8,
+    "insert": "Node "
+  },
+  {
+    "start": 7701,
+    "delete": 2,
+    "insert": ":"
+  },
+  {
+    "start": 7704,
+    "delete": 0,
+    "insert": "queue) {\n            "
+  },
+  {
+    "start": 7761,
+    "delete": 1,
+    "insert": ""
+  },
+  {
+    "start": 7763,
+    "delete": 0,
+    "insert": "\n         }"
+  },
+  {
+    "start": 7844,
+    "delete": 10,
+    "insert": "WEB263_NOOP_ADDED"
+  },
+  {
+    "start": 8068,
+    "delete": 0,
+    "insert": ".forName(\"occlusionGraph\")"
+  },
+  {
+    "start": 8258,
+    "delete": 0,
+    "insert": "if (!"
+  },
+  {
+    "start": 8279,
+    "delete": 7,
+    "insert": "isEmpty"
+  },
+  {
+    "start": 8287,
+    "delete": 12,
+    "insert": "))"
+  },
+  {
+    "start": 8311,
+    "delete": 0,
+    "insert": "LongIterator chunkIt = loadedExpectedChunks.iterator();\n         while (chunkIt.hasNext()) {\n            long chunkNode = chunkIt.nextLong();\n            "
+  },
+  {
+    "start": 8409,
+    "delete": 0,
+    "insert": "   "
+  },
+  {
+    "start": 8452,
+    "delete": 0,
+    "insert": "   for (int i = 0, n = "
+  },
+  {
+    "start": 8468,
+    "delete": 7,
+    "insert": "size"
+  },
+  {
+    "start": 8476,
+    "delete": 11,
+    "insert": ");"
+  },
+  {
+    "start": 8488,
+    "delete": 2,
+    "insert": "i < n; i++)"
+  },
+  {
+    "start": 8508,
+    "delete": 0,
+    "insert": "   "
+  },
+  {
+    "start": 8587,
+    "delete": 11,
+    "insert": "waitingSections.getLong(i)"
+  },
+  {
+    "start": 8616,
+    "delete": 0,
+    "insert": "   "
+  },
+  {
+    "start": 8657,
+    "delete": 0,
+    "insert": "   "
+  },
+  {
+    "start": 8695,
+    "delete": 0,
+    "insert": "\n                  }"
+  },
+  {
+    "start": 8726,
+    "delete": 2,
+    "insert": ""
+  },
+  {
+    "start": 8747,
+    "delete": 2,
+    "insert": ""
+  },
+  {
+    "start": 8813,
+    "delete": 3,
+    "insert": "java.util.ArrayDeq"
+  },
+  {
+    "start": 8855,
+    "delete": 5,
+    "insert": "thi"
+  },
+  {
+    "start": 8862,
+    "delete": 13,
+    "insert": "web263PartialQueue;\n         queue.clear"
+  },
+  {
+    "start": 9273,
+    "delete": 0,
+    "insert": "if (!queue.isEmpty()) {\n            "
+  },
+  {
+    "start": 9297,
+    "delete": 0,
+    "insert": "this.web263OffsetFrustum;\n            "
+  },
+  {
+    "start": 9310,
+    "delete": 0,
+    "insert": ".set"
+  },
+  {
+    "start": 9341,
+    "delete": 32,
+    "insert": "   offsetFrustum"
+  },
+  {
+    "start": 9374,
+    "delete": 29,
+    "insert": [
+      {
+        "copy": 17982,
+        "length": 34
+      },
+      "\n            this.web263ActiveOffsetFrustum"
+    ]
+  },
+  {
+    "start": 9406,
+    "delete": 12,
+    "insert": "offsetFrustum;"
+  },
+  {
+    "start": 9431,
+    "delete": 54,
+    "insert": "try"
+  },
+  {
+    "start": 9503,
+    "delete": 70,
+    "insert": ""
+  },
+  {
+    "start": 9641,
+    "delete": 8,
+    "insert": "this.web263PartialO"
+  },
+  {
+    "start": 9696,
+    "delete": 0,
+    "insert": "\n            } finally {\n               this.web263ActiveOffsetFrustum = null;\n               queue.clear();\n            }\n         }"
+  }
+]

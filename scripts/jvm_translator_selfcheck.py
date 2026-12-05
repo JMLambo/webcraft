@@ -1858,6 +1858,197 @@ def build_mixin_087_extras_jar() -> tuple:
             zf.writestr(path, raw)
     return jar_buf.getvalue(), parsed
 
+def build_mixin_collision_jar() -> bytes:
+    """Build a minimal 2-mixin JAR reproducing unrelated subclass handler name collision (Player.tick vs LocalPlayer.respawn both named onTickStart)."""
+    cb_desc = "(Lorg/spongepowered/asm/mixin/injection/callback/CallbackInfo;)V"
+    classes = {}
+    for cls_name, target_cls, target_method, counter_name in (
+        ("com/example/sc8/SupMixin", "Lnet/minecraft/world/entity/player/Player;", "tick", "supHits"),
+        ("com/example/sc8/SubMixin", "Lnet/minecraft/client/player/LocalPlayer;", "respawn", "subHits"),
+    ):
+        b = JvmClassBuilder(cls_name)
+        b.add_field(b.ACC_PUBLIC | b.ACC_STATIC, counter_name, "I")
+        b.add_default_init()
+        b.add_class_annotation("Lorg/spongepowered/asm/mixin/Mixin;", [
+            ("value", ("[", [("c", target_cls)]))
+        ])
+        c = CodeBuilder(b)
+        c.getstatic(cls_name, counter_name, "I")
+        c.emit(0x04, 0x60)  # iconst_1; iadd
+        c.putstatic(cls_name, counter_name, "I")
+        c.emit(0xB1)
+        b.add_method(
+            b.ACC_PUBLIC, "onTickStart", cb_desc, c, max_stack=2, max_locals=2,
+            annotations=[("Lorg/spongepowered/asm/mixin/injection/Inject;", [
+                ("method", ("[", [("s", target_method)])),
+                ("at", ("[", [("@", ("Lorg/spongepowered/asm/mixin/injection/At;", [("value", ("s", "HEAD"))]))]))
+            ])]
+        )
+        classes[cls_name + ".class"] = b.to_bytes()
+    fmj = {"schemaVersion": 1, "id": "sc8_coll", "version": "1.0.0", "name": "SC8 Collision", "mixins": ["sc8_coll.mixins.json"]}
+    mcfg = {"required": True, "package": "com.example.sc8", "client": ["SupMixin", "SubMixin"]}
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("fabric.mod.json", json.dumps(fmj))
+        zf.writestr("sc8_coll.mixins.json", json.dumps(mcfg))
+        for p, raw in classes.items():
+            zf.writestr(p, raw)
+    return buf.getvalue()
+
+def build_native3d_shader_jar() -> bytes:
+    """Build a minimal synthetic native-3D-shader Fabric JAR (2 GLSL shaders + @Mixin(LevelRenderer) + throwing entrypoint) to verify early pre-entrypoint unsupported_3d short-circuit."""
+    classes = {}
+    ep_cls = "com/example/sc9/BoomClientMod"
+    ep = JvmClassBuilder(ep_cls, interfaces=["net/fabricmc/api/ClientModInitializer"])
+    ep.add_default_init()
+    c_ep = CodeBuilder(ep)
+    c_ep.new_obj("java/lang/RuntimeException")
+    c_ep.emit(0x59)
+    c_ep.ldc(ep.cp_string("SHOULD_NOT_RUN_3D_ENTRYPOINT"))
+    c_ep.invokespecial("java/lang/RuntimeException", "<init>", "(Ljava/lang/String;)V")
+    c_ep.emit(0xBF)  # athrow
+    ep.add_method(ep.ACC_PUBLIC, "onInitializeClient", "()V", c_ep, max_stack=3, max_locals=1)
+    classes[ep_cls + ".class"] = ep.to_bytes()
+
+    mx_cls = "com/example/sc9/mixin/FakeLevelRendererMixin"
+    mx = JvmClassBuilder(mx_cls)
+    mx.add_default_init()
+    mx.add_class_annotation("Lorg/spongepowered/asm/mixin/Mixin;", [
+        ("value", ("[", [("c", "Lnet/minecraft/client/renderer/LevelRenderer;")]))
+    ])
+    c_mx = CodeBuilder(mx)
+    c_mx.emit(0xB1)
+    mx.add_method(
+        mx.ACC_PUBLIC, "onRenderLevel", "(Lorg/spongepowered/asm/mixin/injection/callback/CallbackInfo;)V",
+        c_mx, max_stack=1, max_locals=2,
+        annotations=[("Lorg/spongepowered/asm/mixin/injection/Inject;", [
+            ("method", ("[", [("s", "renderLevel")])),
+            ("at", ("[", [("@", ("Lorg/spongepowered/asm/mixin/injection/At;", [("value", ("s", "HEAD"))]))]))
+        ])]
+    )
+    classes[mx_cls + ".class"] = mx.to_bytes()
+
+    fmj = {
+        "schemaVersion": 1, "id": "sc9_native3d", "version": "1.0.0", "name": "SC9 Native 3D Shader Test",
+        "entrypoints": {"client": ["com.example.sc9.BoomClientMod"]},
+        "mixins": ["sc9_native3d.mixins.json"],
+    }
+    mcfg = {"required": True, "package": "com.example.sc9.mixin", "client": ["FakeLevelRendererMixin"]}
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("fabric.mod.json", json.dumps(fmj))
+        zf.writestr("sc9_native3d.mixins.json", json.dumps(mcfg))
+        zf.writestr("assets/sc9_native3d/shaders/lod.vert", "#version 330 core\nvoid main(){gl_Position=vec4(0.0);}\n")
+        zf.writestr("assets/sc9_native3d/shaders/lod.frag", "#version 330 core\nout vec4 c;void main(){c=vec4(1.0);}\n")
+        for p, raw in classes.items():
+            zf.writestr(p, raw)
+    return buf.getvalue()
+
+def build_shared_jij_pair() -> tuple:
+    """Build two outer Fabric JARs bundling the same nested JiJ library (shared_lib) to verify cross-mod JiJ entrypoint deduplication and ref-counted unload cleanup."""
+    lib_cls = "com/example/sc9/SharedLibInit"
+    lb = JvmClassBuilder(lib_cls, interfaces=["net/fabricmc/api/ClientModInitializer"])
+    lb.add_field(lb.ACC_PUBLIC | lb.ACC_STATIC, "initCount", "I")
+    lb.add_default_init()
+    lc = CodeBuilder(lb)
+    lc.getstatic(lib_cls, "initCount", "I")
+    lc.emit(0x04, 0x60)
+    lc.putstatic(lib_cls, "initCount", "I")
+    lc.emit(0xB1)
+    lb.add_method(lb.ACC_PUBLIC, "onInitializeClient", "()V", lc, max_stack=2, max_locals=1)
+    lib_fmj = {
+        "schemaVersion": 1, "id": "sc9_shared_lib", "version": "1.0.0", "name": "SC9 Shared Lib",
+        "entrypoints": {"client": ["com.example.sc9.SharedLibInit"]},
+    }
+    lib_buf = io.BytesIO()
+    with zipfile.ZipFile(lib_buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("fabric.mod.json", json.dumps(lib_fmj))
+        zf.writestr(lib_cls + ".class", lb.to_bytes())
+    lib_bytes = lib_buf.getvalue()
+
+    outs = []
+    for suffix in ("a", "b"):
+        outer_fmj = {
+            "schemaVersion": 1, "id": f"sc9_outer_{suffix}", "version": "1.0.0", "name": f"SC9 Outer {suffix.upper()}",
+            "jars": [{"file": "META-INF/jars/sc9_shared_lib-1.0.0.jar"}],
+        }
+        obuf = io.BytesIO()
+        with zipfile.ZipFile(obuf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("fabric.mod.json", json.dumps(outer_fmj))
+            zf.writestr("META-INF/jars/sc9_shared_lib-1.0.0.jar", lib_bytes)
+        outs.append(obuf.getvalue())
+    return outs[0], outs[1]
+
+def build_phase5_fidelity_jar() -> bytes:
+    """Build a compact synthetic Java 21 JAR verifying Phase-5 cooperative BG threads, MethodHandle.invokeExact unboxing, aastore ArrayStoreException, and fallbackOnly override."""
+    w_cls = "com/example/sc12/Phase5Probe"
+    wb = JvmClassBuilder(w_cls, interfaces=["java/lang/Runnable"])
+    wb.add_field(wb.ACC_PUBLIC | wb.ACC_STATIC, "steps", "I")
+    wb.add_default_init()
+    # public void run() { while (steps < 5) { steps++; Thread.sleep(10L); } }
+    rc = CodeBuilder(wb)
+    rc.label("loop")
+    rc.getstatic(w_cls, "steps", "I")
+    rc.emit(0x08)  # iconst_5
+    rc.branch(0xA2, "done")  # if_icmpge done
+    rc.getstatic(w_cls, "steps", "I")
+    rc.emit(0x04, 0x60)  # iconst_1; iadd
+    rc.putstatic(w_cls, "steps", "I")
+    sleep_idx = wb.cp_long(10)
+    rc.emit(0x14, (sleep_idx >> 8) & 0xFF, sleep_idx & 0xFF)  # ldc2_w 10L
+    rc.invokestatic("java/lang/Thread", "sleep", "(J)V")
+    rc.branch(0xA7, "loop")  # goto loop
+    rc.label("done")
+    rc.emit(0xB1)  # return
+    wb.add_method(wb.ACC_PUBLIC, "run", "()V", rc, max_stack=4, max_locals=1)
+
+    # public static void storeElem(Object[] arr, Object val) { arr[0] = val; }
+    sc = CodeBuilder(wb)
+    sc.emit(0x2A, 0x03, 0x2B, 0x53, 0xB1)  # aload_0; iconst_0; aload_1; aastore; return
+    wb.add_method(wb.ACC_PUBLIC | wb.ACC_STATIC, "storeElem", "([Ljava/lang/Object;Ljava/lang/Object;)V", sc, max_stack=3, max_locals=2)
+
+    # public static int callExactSum(MethodHandle mh, int a, int b) throws Throwable { return (int) mh.invokeExact(a, b); }
+    mc = CodeBuilder(wb)
+    mc.emit(0x2A, 0x1B, 0x1C)  # aload_0; iload_1; iload_2
+    mc.invokevirtual("java/lang/invoke/MethodHandle", "invokeExact", "(II)I")
+    mc.emit(0xAC)  # ireturn
+    wb.add_method(wb.ACC_PUBLIC | wb.ACC_STATIC, "callExactSum", "(Ljava/lang/invoke/MethodHandle;II)I", mc, max_stack=3, max_locals=3)
+
+    # Override fallbackOnly stub com/terraformersmc/modmenu/api/UpdateChecker with real bytecode
+    fb_cls = "com/terraformersmc/modmenu/api/UpdateChecker"
+    fb = JvmClassBuilder(fb_cls, access_flags=JvmClassBuilder.ACC_PUBLIC | JvmClassBuilder.ACC_INTERFACE | JvmClassBuilder.ACC_ABSTRACT)
+    fm = CodeBuilder(fb)
+    fm.emit(0x11, (555 >> 8) & 0xFF, 555 & 0xFF)  # sipush 555
+    fm.emit(0xAC)  # ireturn
+    fb.add_method(fb.ACC_PUBLIC | fb.ACC_STATIC, "probeMarker", "()I", fm, max_stack=1, max_locals=0)
+
+    # Phase 6 low-end BG op-cap probe: public class SpinWorker implements Runnable { public static int spinCount; public void run() { while (spinCount < 100000) spinCount++; } }
+    sw_cls = "com/example/sc12/SpinWorker"
+    sw = JvmClassBuilder(sw_cls, interfaces=["java/lang/Runnable"])
+    sw.add_field(sw.ACC_PUBLIC | sw.ACC_STATIC, "spinCount", "I")
+    sw.add_default_init()
+    swc = CodeBuilder(sw)
+    swc.label("loop")
+    swc.getstatic(sw_cls, "spinCount", "I")
+    swc.ldc(sw.cp_int(100000))
+    swc.branch(0xA2, "done")  # if_icmpge done
+    swc.getstatic(sw_cls, "spinCount", "I")
+    swc.emit(0x04, 0x60)  # iconst_1; iadd
+    swc.putstatic(sw_cls, "spinCount", "I")
+    swc.branch(0xA7, "loop")  # goto loop
+    swc.label("done")
+    swc.emit(0xB1)  # return
+    sw.add_method(sw.ACC_PUBLIC, "run", "()V", swc, max_stack=3, max_locals=1)
+
+    fmj = {"schemaVersion": 1, "id": "sc12_phase5", "version": "1.0.0", "name": "SC12 Phase 5 Fidelity"}
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("fabric.mod.json", json.dumps(fmj))
+        zf.writestr(w_cls + ".class", wb.to_bytes())
+        zf.writestr(fb_cls + ".class", fb.to_bytes())
+        zf.writestr(sw_cls + ".class", sw.to_bytes())
+    return buf.getvalue()
+
 def check_wiring_and_packaging() -> list:
     report = []
 
@@ -1932,30 +2123,192 @@ def check_css_and_java_mod_sources() -> list:
         assert selector in css_src, f"{CSS_FILE} missing Minecraft mod UI selector: {selector}"
     report.append(f"{CSS_FILE}: offline-safe with drop overlay, build toast, and HUD canvas rules")
 
-    for jname in ("ModJarInspector.java", "WebMods.java", "ModsScreen.java"):
+    for jname in ("ModJarInspector.java", "WebMods.java", "WebModsWorldBridge.java", "WebMods3DBridge.java", "ModsScreen.java"):
         jp = MODS_JAVA_DIR / jname
         assert jp.is_file(), f"Missing {jp}"
 
+    lod_java_dir = MODS_JAVA_DIR.parent / "lod"
+    lod_files = ("WebLodEngine.java", "WebLodChunkData.java", "WebLodStorage.java", "WebLodMesher.java", "WebLodRenderer.java", "WebLodMaterials.java")
+    lod_srcs = {}
+    for lname in lod_files:
+        lp = lod_java_dir / lname
+        assert lp.is_file(), f"Missing LOD engine source {lp}"
+        lsrc = lp.read_text(encoding="utf-8")
+        assert not re.search(r"</script", lsrc, re.I), f"{lname} contains forbidden '</script'"
+        assert "<!--" not in lsrc, f"{lname} contains forbidden '<!--'"
+        assert "]]>" not in lsrc, f"{lname} contains forbidden ']]>'"
+        lod_srcs[lname] = lsrc
+    for lod_sym in ("isEnabled(", "setEnabled(", "getLodDistanceChunks(", "setLodDistanceChunks(", "prepareFrame(", "render(", "onWorldJoin(", "onWorldLeave(", "onChunkLoad(", "adjustVanillaFog(", "isLowEndDevice(", "DISK_IO_STARVATION_FRAMES", "LevelLoadingScreen", "ProceduralRequestHook", "setProceduralRequestHook(", "acceptProceduralChunk(", "acceptProceduralBilinear3x3(", "acceptProceduralBilinear5x5(", "onChunkUnloadBeforeDrop(", "currentWorldId()", "MAX_LOD_DISTANCE_CHUNKS = 256", "isProceduralGenEnabled(", "setProceduralGenEnabled(", "resetConfigToDefaults(", "syncFromVanillaRenderDistance(", "maxRealChunksForVanilla(", "isSolidTerrainBlock(", "isLikelyTreeLog(", "isLikelyMushroomStem(", "atlasRegionsDrawn", "web263GlobalMeshSeq()", "refreshNearVanillaMasks("):
+        assert lod_sym in lod_srcs["WebLodEngine.java"], f"WebLodEngine.java missing {lod_sym}"
+    for mat_sym in ("classifyBlockState(", "atlasTintFor(", "AtlasUvCache", "MAT_GRASS", "MAT_SAND", "MAT_RED_MUSHROOM", "usesStoneOnSteepCliff(", "water_still"):
+        assert mat_sym in lod_srcs["WebLodMaterials.java"], f"WebLodMaterials.java missing Phase-11/11b symbol: {mat_sym}"
+    assert "ensureMipLevel(" in lod_srcs["WebLodChunkData.java"] and "isProcedural" in lod_srcs["WebLodChunkData.java"] and "fillFromCoarseGrid(" in lod_srcs["WebLodChunkData.java"] and "fillFromBilinear3x3(" in lod_srcs["WebLodChunkData.java"] and "fillFromBilinear5x5(" in lod_srcs["WebLodChunkData.java"] and "l4SolidY" in lod_srcs["WebLodChunkData.java"] and "l4WaterY" in lod_srcs["WebLodChunkData.java"] and "merge4SolidMedian(" in lod_srcs["WebLodChunkData.java"] and "solidMat" in lod_srcs["WebLodChunkData.java"] and "mip1SolidMat" in lod_srcs["WebLodChunkData.java"] and "l4SolidMat" in lod_srcs["WebLodChunkData.java"], "WebLodChunkData.java missing lazy ensureMipLevel / fillFromCoarseGrid / fillFromBilinear3x3 / fillFromBilinear5x5 / L4 scalar fields / merge4SolidMedian / solidMat / mip1SolidMat"
+    assert "maxSY * 3" not in lod_srcs["WebLodChunkData.java"], "WebLodChunkData.java must use median mip downsampling (not maxSY * 3 tower amplification)"
+    assert "hasPendingDiskWork(" in lod_srcs["WebLodStorage.java"] and "isProcedural" in lod_srcs["WebLodStorage.java"] and "FORMAT_VERSION = 4" in lod_srcs["WebLodStorage.java"] and "writeByteRle" in lod_srcs["WebLodStorage.java"] and "readByteRle" in lod_srcs["WebLodStorage.java"], "WebLodStorage.java missing hasPendingDiskWork / isProcedural skip / FORMAT_VERSION = 4 / byte-RLE"
+    assert "!chunk.isEmpty()" in lod_srcs["WebLodMesher.java"] and "GRAIN_UV_SCALE" in lod_srcs["WebLodMesher.java"] and "ATLAS_RING_EXTRA_DESKTOP" in lod_srcs["WebLodMesher.java"] and "MAX_ATLAS_CLIFF_TILES" in lod_srcs["WebLodMesher.java"] and "isVanillaChunkCompiled(" in lod_srcs["WebLodMesher.java"] and "CompiledSectionMesh.UNCOMPILED" in lod_srcs["WebLodMesher.java"] and "EDGE_SKIRT_DEPTH_DRY = 3" in lod_srcs["WebLodMesher.java"] and "VANILLA_BORDER_SKIRT_DEPTH_WATER = 2" in lod_srcs["WebLodMesher.java"] and "VANILLA_BORDER_SKIRT_DEPTH_DRY = 4" in lod_srcs["WebLodMesher.java"], "WebLodMesher.java missing Phase-11b/11c symbols"
+    assert "lastSkippedByShaders" in lod_srcs["WebLodRenderer.java"] and "AddressMode.REPEAT" in lod_srcs["WebLodRenderer.java"] and "AtlasIds.BLOCKS" in lod_srcs["WebLodRenderer.java"], "WebLodRenderer.java missing lastSkippedByShaders / AddressMode.REPEAT / AtlasIds.BLOCKS"
+
+    web_root_dir = MODS_JAVA_DIR.parent
+    w_lifecycle_src = (web_root_dir / "WebWorkerLifecycle.java").read_text(encoding="utf-8")
+    w_lod_bridge_src = (web_root_dir / "WebWorkerLodBridge.java").read_text(encoding="utf-8")
+    w_lod_sampler_src = (web_root_dir / "WebWorkerLodSampler.java").read_text(encoding="utf-8")
+    w_net_src = (web_root_dir / "WebWorkerNet.java").read_text(encoding="utf-8")
+    w_srv_main_src = (web_root_dir / "WebServerMain.java").read_text(encoding="utf-8")
+    assert "currentWorldId()" in w_lifecycle_src, "WebWorkerLifecycle.java missing currentWorldId()"
+    assert "CH_LOD" in w_lod_bridge_src and "acceptProceduralChunk" in w_lod_bridge_src and "acceptProceduralBilinear3x3(" in w_lod_bridge_src and "acceptProceduralBilinear5x5(" in w_lod_bridge_src and "FLAG_HAS_MATERIALS" in w_lod_bridge_src and "FLAG_BILINEAR_3X3" in w_lod_bridge_src and "FLAG_BILINEAR_5X5" in w_lod_bridge_src and "SCRATCH_CORNER_Y_9" in w_lod_bridge_src and "SCRATCH_CORNER_Y_25" in w_lod_bridge_src, "WebWorkerLodBridge.java missing CH_LOD / acceptProceduralBilinear3x3 / acceptProceduralBilinear5x5 / FLAG_BILINEAR_3X3 / FLAG_BILINEAR_5X5"
+    assert "tickIdle(" in w_lod_sampler_src and "getBaseHeight(" in w_lod_sampler_src and "MAX_RADIUS_CHUNKS = 256" in w_lod_sampler_src and "WORLD_SURFACE_WG" in w_lod_sampler_src and "blendRgb256" in w_lod_sampler_src and "FLAG_HAS_MATERIALS" in w_lod_sampler_src and "FLAG_BILINEAR_3X3" in w_lod_sampler_src and "FLAG_BILINEAR_5X5" in w_lod_sampler_src and "sampleChunkBilinear3x3(" in w_lod_sampler_src and "appendBilinear3x3ToPacket(" in w_lod_sampler_src and "sampleChunkBilinear5x5(" in w_lod_sampler_src and "computeStartRing(" in w_lod_sampler_src and "computeInnerSkipRadius(" in w_lod_sampler_src and "computeDetailRing(" in w_lod_sampler_src and "isSurfaceWaterBiome(" in w_lod_sampler_src and "WebLodMaterials" in w_lod_sampler_src, "WebWorkerLodSampler.java missing Phase-8/9/10/11/11b/11c/11d symbols"
+    assert "CH_LOD" in w_net_src, "WebWorkerNet.java missing CH_LOD channel"
+    assert "WebWorkerLodSampler.tickIdle" in w_srv_main_src, "WebServerMain.java missing idle WebWorkerLodSampler.tickIdle"
+
+    mji_src = (MODS_JAVA_DIR / "ModJarInspector.java").read_text(encoding="utf-8")
+    assert "topoSortIndices(" in mji_src and "resolveTransitiveRequiredDepIndices" in mji_src and "canonicalDepAlias" in mji_src, "ModJarInspector.java missing topoSortIndices / resolveTransitiveRequiredDepIndices / canonicalDepAlias"
+    assert not (MODS_JAVA_DIR / "LodConfigScreen.java").exists(), "Phase 10: custom LodConfigScreen.java must stay deleted (normal vanilla Render Distance slider drives LOD)"
+
     wm_src = (MODS_JAVA_DIR / "WebMods.java").read_text(encoding="utf-8")
+    wb_src = (MODS_JAVA_DIR / "WebModsWorldBridge.java").read_text(encoding="utf-8")
+    w3_src = (MODS_JAVA_DIR / "WebMods3DBridge.java").read_text(encoding="utf-8")
+    ms_src = (MODS_JAVA_DIR / "ModsScreen.java").read_text(encoding="utf-8")
+    assert "WebModsWorldBridge.install();" in wm_src, "WebMods.java must install WebModsWorldBridge"
+    assert "WebMods3DBridge.install();" in wm_src, "WebMods.java must install WebMods3DBridge"
+    for wb_sym in (
+        "api.isChunkLoaded", "api.getHeight", "api.getLightAt", "api.getBlockAt",
+        "api.readChunkSurface", "api.getChunkSectionBlockIds", "api.getChunkSectionMapColors",
+        "api.getBlockStateMeta", "api.getChunkHeightmap", "api.getChunkLightSection",
+        "api.getBiomeAt", "api.getChunkBiomes", "api.getChunkSectionBiomes",
+        "api.getNearbyEntities", "api.getWorldMeta", "api.readResourceBytes",
+        "api.getHitResult", "api.getActiveEffects", "api.getInventorySlots", "api.getBlockEntityInfo",
+        "api.playSound", "api.spawnParticle", "api.getPlayerList", "api.getScoreboard",
+        "web263ReadOnlyBytes", "web263SingleBiome", "buildTooltipMeta(",
+    ):
+        assert wb_sym in wb_src, f"WebModsWorldBridge.java missing {wb_sym}"
+    for w3_sym in ("api.get3DCameraMatrices", "api.submit3DQuads", "api.submit3DLines", "enable3DHooksLazily("):
+        assert w3_sym in w3_src, f"WebMods3DBridge.java missing {w3_sym}"
+    for wm_sym in (
+        "windowFocused", "isWindowActive()", "api.setCameraOverride", "api.setVirtualScreenOpen", "api.lod",
+        "webGammaOverride", "hasRegisteredKeyMappings", "WebModsWorldBridge.buildTooltipMeta",
+        "WebLodEngine.adjustVanillaFog", "ModJarInspector.topoSortIndices",
+        "hasModConfigScreen(", "openModConfigScreen(",
+        "dispatchChunkLoad", "dispatchChunkUnload", "batchDeferredJvmMods",
+        "dispatchMidWorldCatchUpIfNeeded", "webGetToolHighlightTimer",
+        "jsPushLiveState(", "lastSyncTickCounter", "applyEnabledChanges(", "isNativeLodMod(",
+        "isNativeLodInfo(", "webChunkPreDropHook", "setAutoEnabled", "WebWorkerLodBridge.install()",
+        "getInstalledRequiredDepKeys(", "setGenEnabled", "isGenEnabled",
+        "web263RenderDistanceChangedHook", "web263SyncLodRenderDistance",
+    ):
+        assert wm_sym in wm_src, f"WebMods.java missing Phase-3/4/5/6/7/8/9/10 symbol: {wm_sym}"
+    for ms_sym in (
+        "WebMods.refreshJvmDiagnostics()", "HeaderAndFooterLayout", "MenuTabBar",
+        "WebMods.hasModConfigScreen", "WebMods.openModConfigScreen", "WebMods.applyEnabledChanges",
+        "getInstalledRequiredDepKeys",
+    ):
+        assert ms_sym in ms_src, f"ModsScreen.java missing vanilla UI / batch-apply / config / Phase-9/10 symbol: {ms_sym}"
+    assert "LodConfigScreen" not in ms_src and "!isLodBacked(" in ms_src, "ModsScreen.java must NOT reference deleted LodConfigScreen and must keep Configure disabled for native LOD mods"
+
+    # Phase 5 vanilla UI & shadow pack runtime source checks
+    shader_java_dir = MODS_JAVA_DIR.parent / "shaderpack"
+    mps_src = (MODS_JAVA_DIR / "ModrinthProjectScreen.java").read_text(encoding="utf-8")
+    mrc_src = (MODS_JAVA_DIR / "ModrinthClient.java").read_text(encoding="utf-8")
+    sps_src = (shader_java_dir / "ShaderPackScreen.java").read_text(encoding="utf-8")
+    sos_src = (shader_java_dir / "ShaderOptionsScreen.java").read_text(encoding="utf-8")
+    sp_src = (shader_java_dir / "ShaderPacks.java").read_text(encoding="utf-8")
+    su_src = (shader_java_dir / "ShaderUniforms.java").read_text(encoding="utf-8")
+    pp_src = (shader_java_dir / "PackPrograms.java").read_text(encoding="utf-8")
+    gt_src = (shader_java_dir / "GlslTranslator.java").read_text(encoding="utf-8")
+    assert "HeaderAndFooterLayout" in mps_src and "repositionElements()" in mps_src, "ModrinthProjectScreen missing vanilla layout"
+    assert "HeaderAndFooterLayout" in sps_src and "MenuTabBar" in sps_src and "icon/checkmark" in sps_src, "ShaderPackScreen missing vanilla layout/sprites"
+    assert "repositionElements()" in sos_src, "ShaderOptionsScreen missing repositionElements()"
+    for sp_sym in (
+        "hasShadowPass(", "willRenderShadowThisFrame(", "shadowResolution(", "shadowCullDistance(",
+        "shadowFrustumVersion(", "shadowFrustumSectionBounds(", "isSectionInShadowFrustum(", "mw-sp-v8",
+        "isLowEndGpu(", "shadowBackgroundCompileBudget(", "notifyShadowGeometryChanged(",
+        "onTagsUpdated(", "0.75F",
+    ):
+        assert sp_sym in sp_src, f"ShaderPacks.java missing Phase-5/6/9 shadow API: {sp_sym}"
+    assert "isSectionInShadowFrustum(" in su_src and "shadowDistanceRenderMul" in su_src and "computeAdaptiveShadowInterval(" in su_src, "ShaderUniforms missing Phase-5/6 SAT/adaptive shadow frustum"
+    assert "shadowCulling" in pp_src and "maxShadowDistance" in pp_src, "PackPrograms missing shadowCulling/maxShadowDistance support"
+    assert "shadow2DGrad" in gt_src and "iris_midTexCoord" in gt_src and "iris_midBlock" in gt_src, "GlslTranslator missing shadow2DGrad / iris_midTexCoord / iris_midBlock"
+    sbids_src = (shader_java_dir / "ShaderBlockIds.java").read_text(encoding="utf-8")
+    assert "pendingTagKeys" in sbids_src and "short_grass" in sbids_src, "ShaderBlockIds.java missing Phase-9 legacy aliases / pendingTagKeys rebuild"
+
+    # Phase 6, 7, 8 & 9 TitleScreen, Chromebook defaults, Shader/WebGPU depth & scissor, Image 4/5 & Touch fixes
+    ts_twin = (REPO / "target_teavm_263" / "src" / "main" / "java" / "net" / "minecraft" / "client" / "gui" / "screens" / "TitleScreen.java").read_text(encoding="utf-8")
+    assert "/ webcraft " not in ts_twin, "TitleScreen.java must NOT display repo version suffix '/ webcraft '"
+    for cs_sym in ("CreditsScreen.authorButton", "CreditsScreen.guard", "CreditsScreen.line"):
+        assert cs_sym in ts_twin, f"TitleScreen.java must preserve {cs_sym}"
+    webmain_src = (MODS_JAVA_DIR.parent / "WebMain.java").read_text(encoding="utf-8")
+    for wmain_sym in ("lowEndDevice()", "gpu.inFlightCount < 3", 'queryInt("maxticks", 4)', "tickDeferredWorldEvict", "animationUploadInterval"):
+        assert wmain_sym in webmain_src, f"WebMain.java missing Phase-6/7/9 symbol: {wmain_sym}"
+    wcbq_src = (MODS_JAVA_DIR.parent / "WebChunkBuildQueue.java").read_text(encoding="utf-8")
+    assert "MAX_BUDGET_MS = 12" in wcbq_src, "WebChunkBuildQueue.java missing restored MAX_BUDGET_MS = 12"
+    cl_twin = (REPO / "target_teavm_263" / "src" / "main" / "java" / "net" / "minecraft" / "client" / "resources" / "language" / "ClientLanguage.java").read_text(encoding="utf-8")
+    assert "web263DefaultDeprecated" in cl_twin and ".renamed()" in cl_twin, "ClientLanguage.java missing guarded deprecated.renamed() handling (selectWorld.allowCommands)"
+    cm_twin = (REPO / "target_teavm_263" / "src" / "main" / "java" / "net" / "minecraft" / "client" / "renderer" / "texture" / "CubeMapTexture.java").read_text(encoding="utf-8")
+    assert "pendingEvictForWorld" in cm_twin and "tickDeferredWorldEvict" in cm_twin, "CubeMapTexture.java missing deferred world panorama eviction"
+    llt_patch = (REPO / "patches" / "port263" / "net" / "minecraft" / "client" / "multiplayer" / "LevelLoadTracker.json").read_text(encoding="utf-8")
+    assert "hasExplicitFocus" in llt_patch, "LevelLoadTracker.json missing explicit chunk-cache center guard"
+    srd_patch = (REPO / "patches" / "port263" / "net" / "minecraft" / "client" / "renderer" / "chunk" / "SectionRenderDispatcher.json").read_text(encoding="utf-8")
+    assert "web263ResetSeq" in srd_patch, "SectionRenderDispatcher.json missing web263ResetSeq()"
+    erd_patch = (REPO / "patches" / "port263" / "net" / "minecraft" / "client" / "renderer" / "entity" / "EntityRenderDispatcher.json").read_text(encoding="utf-8")
+    assert "web263SkipBlobShadows" in erd_patch, "EntityRenderDispatcher.json missing web263SkipBlobShadows"
+    glce_patch = (REPO / "patches" / "twins" / "com" / "mojang" / "renderpearl" / "backend" / "opengl" / "GlCommandEncoder.json").read_text(encoding="utf-8")
+    assert "singleColorScratch" in glce_patch and "drawBufScratch" in glce_patch, "GlCommandEncoder.json missing zero-alloc scratch list/buffers"
+    opt_patch = (REPO / "patches" / "port263" / "net" / "minecraft" / "client" / "Options.json").read_text(encoding="utf-8")
+    for opt_sym in ("DynamicRenderDistanceRange", "web263SyncLodRenderDistance", "web263RenderDistanceChangedHook", "getEffectiveClientRenderDistance"):
+        assert opt_sym in opt_patch, f"Options.json missing Phase-10 dynamic vanilla Render Distance slider symbol: {opt_sym}"
+    isrv_patch = (REPO / "patches" / "port263" / "net" / "minecraft" / "client" / "server" / "IntegratedServer.json").read_text(encoding="utf-8")
+    assert "getEffectiveClientRenderDistance" in isrv_patch, "IntegratedServer.json missing getEffectiveClientRenderDistance real-chunk cap"
+    wgb_src = (REPO / "target_teavm_263" / "src" / "main" / "java" / "com" / "mojang" / "blaze3d" / "webgpu" / "WebGpuPackBridge.java").read_text(encoding="utf-8")
+    for wgb_sym in ("setActivePassScissor(", "clearActivePassScissor(", "pipelineDepthWrite(", "pipelineDepthCompare(", "pipelineDepthBias(", "pipelineDepthSlope("):
+        assert wgb_sym in wgb_src, f"WebGpuPackBridge.java missing Phase-7/9 bridge method: {wgb_sym}"
+    wge_src = (REPO / "target_teavm_263" / "src" / "main" / "java" / "com" / "mojang" / "blaze3d" / "webgpu" / "WebGpuCommandEncoder.java").read_text(encoding="utf-8")
+    assert "hasOverrideScissor" in wge_src, "WebGpuCommandEncoder.java missing hasOverrideScissor"
+    wgs_src = (shader_java_dir / "WebGpuShaderPackRuntime.java").read_text(encoding="utf-8")
+    for wgs_sym in ("WebGpuPackBridge.setActivePassScissor", "pipelineDepthWrite", "needsDepth1", "defaultBlend"):
+        assert wgs_sym in wgs_src, f"WebGpuShaderPackRuntime.java missing Phase-7/9 symbol: {wgs_sym}"
+    gp_src = (shader_java_dir / "GlslPreprocessor.java").read_text(encoding="utf-8")
+    assert "withMaxShadowDistance(" in gp_src and "evalPureConstNumber(" in gp_src, "GlslPreprocessor.java missing post-macro shadow distance capping"
+    idx_html_src = (WASM_GC_DIR / "index.html").read_text(encoding="utf-8")
+    assert "WEAK_GPU_PIXEL_BUDGET" in idx_html_src and "__minecraftWebWeakGpuReady" in idx_html_src, "index.html missing WEAK_GPU_PIXEL_BUDGET or __minecraftWebWeakGpuReady"
+    mo_src = (SCRIPTS_DIR / "make_offline.py").read_text(encoding="utf-8")
+    assert "makeLazyJsSlot" in mo_src and "evalLazyJsSlot" in mo_src, "make_offline.py missing lazy JS slot loader"
+    touch_src = (WASM_GC_DIR / "minecraft-web-touch.js").read_text(encoding="utf-8")
+    assert not re.search(r"</script", touch_src, re.I) and "<!--" not in touch_src and "]]>" not in touch_src, "minecraft-web-touch.js contains HTML/XML hazard"
+    assert 'e.pointerType !== "touch"' in touch_src and 'e.pointerType === "mouse"' in touch_src, "minecraft-web-touch.js missing touch pointerType guard / mouse auto-hide"
+    # Regression guard: WebMods.onClientTick must sync live state on every new tick (never gated by frameCounter)
+    tick_m = re.search(r"public static void onClientTick\(\)\s*\{(.*?)\n\t\}", wm_src, re.S)
+    assert tick_m and "syncLiveState(mc);" in tick_m.group(1) and "lastSyncFrameCounter != frameCounter" not in tick_m.group(1), (
+        "WebMods.onClientTick() must call syncLiveState(mc) per tick (not gated by frameCounter)"
+    )
     if "Camera.webFovModifier" in wm_src:
         cam_patch = (REPO / "patches" / "port263" / "net" / "minecraft" / "client" / "Camera.json").read_text(encoding="utf-8")
         assert "webFovModifier" in cam_patch, "WebMods.java references Camera.webFovModifier without Camera.json patch"
     for patch_rel, hooks in (
         ("net/minecraft/client/Minecraft.json", ("webClientTickHook",)),
         ("net/minecraft/client/KeyboardHandler.json", ("webKeyHook",)),
-        ("net/minecraft/client/MouseHandler.json", ("webMouseButtonHook", "webMouseScrollHook", "webTurnSensitivityHook", "webMouseGrabHook", "webMouseReleaseHook")),
+        ("net/minecraft/client/MouseHandler.json", ("webMouseButtonHook", "webMouseScrollHook", "webTurnSensitivityHook", "webMouseGrabHook", "webMouseReleaseHook", "webMouseMovementHook", "webTurnPlayerHook", "webVirtualScreenOpen")),
         ("net/minecraft/client/Options.json", ("webOptionsSaveHook", "webOptionsLoadHook")),
-        ("net/minecraft/client/Camera.json", ("webFovModifier", "webCameraUpdateHook")),
+        ("net/minecraft/client/Camera.json", ("webFovModifier", "webCameraUpdateHook", "webCameraAlignHook", "webCameraOverrideHook", "webDepthFarHook")),
         ("net/minecraft/client/gui/Gui.json", ("webScreenChangeHook",)),
         ("net/minecraft/client/renderer/GameRenderer.json", ("webFrameStartHook", "webFrameEndHook", "webWorldRenderStartHook", "webWorldRenderEndHook")),
+        ("net/minecraft/client/renderer/LevelRenderer.json", ("webLodPrepareHook", "webLodRenderHook")),
         ("net/minecraft/client/renderer/extract/LevelExtractor.json", ("webLevelExtractHook",)),
-        ("net/minecraft/client/multiplayer/ClientPacketListener.json", ("webChatSendHook", "webChatReceiveHook", "webGameEventHook", "webChunkLoadHook")),
+        ("net/minecraft/client/multiplayer/ClientPacketListener.json", ("webChatSendHook", "webCommandSendHook", "webChatReceiveHook", "webGameEventHook", "webChunkLoadHook", "webChunkUnloadHook", "webChunkPreDropHook")),
         ("net/minecraft/client/multiplayer/MultiPlayerGameMode.json", ("webBlockUseHook", "webBlockBreakHook", "webEntityInteractHook", "webItemUseHook")),
         ("net/minecraft/client/gui/GuiGraphicsExtractor.json", ("webTooltipHook",)),
     ):
         p_txt = (REPO / "patches" / "port263" / patch_rel).read_text(encoding="utf-8")
         for hk in hooks:
             assert hk in wm_src and hk in p_txt, f"Missing {hk} in WebMods.java or patches/port263/{patch_rel}"
+    twin_lr_txt = (REPO / "patches" / "twins" / "net" / "minecraft" / "client" / "renderer" / "LevelRenderer.json").read_text(encoding="utf-8")
+    for hk in ("webLodPrepareHook", "webLodRenderHook", "prepareShadowChunkRenders"):
+        assert hk in twin_lr_txt, f"Missing {hk} in patches/twins/net/minecraft/client/renderer/LevelRenderer.json"
+    twin_cs_txt = (REPO / "patches" / "twins" / "net" / "minecraft" / "client" / "renderer" / "chunk" / "ChunkSectionsToRender.json").read_text(encoding="utf-8")
+    assert "setShadowSections" in twin_cs_txt and "isSectionInShadowFrustum" in twin_cs_txt, "Missing shadow frustum hooks in twins/ChunkSectionsToRender.json"
+    assert "enableScissor" not in twin_cs_txt, "twins/ChunkSectionsToRender.json must NOT call FrontendRenderPass.enableScissor (causes WebGPU/WebGL2 shader crash)"
+    twin_le_txt = (REPO / "patches" / "twins" / "net" / "minecraft" / "client" / "renderer" / "extract" / "LevelExtractor.json").read_text(encoding="utf-8")
+    assert "isSectionInShadowFrustum" in twin_le_txt, "Missing shadow caster compile hook in twins/LevelExtractor.json"
+    hud_p_txt = (REPO / "patches" / "port263" / "net" / "minecraft" / "client" / "gui" / "Hud.json").read_text(encoding="utf-8")
+    assert "webGetToolHighlightTimer" in hud_p_txt, "Missing webGetToolHighlightTimer in port263/Hud.json"
     for sub_patch in (
         "patches/port263/net/minecraft/client/gui/components/SubtitleOverlay.json",
         "patches/port263/net/minecraft/client/sounds/SoundEngine.json",
@@ -1963,32 +2316,59 @@ def check_css_and_java_mod_sources() -> list:
     ):
         assert (REPO / sub_patch).is_file(), f"Missing subtitle/sound patch {sub_patch}"
     assert "WebLifecycleMsg.safePackName" not in wm_src, "WebMods.java must not call package-private WebLifecycleMsg.safePackName"
-    assert not re.search(r"</script", wm_src, re.I), "WebMods.java contains forbidden '</script'"
-    assert "<!--" not in wm_src, "WebMods.java contains forbidden '<!--'"
-    assert "]]>" not in wm_src, "WebMods.java contains forbidden ']]>'"
+    for jname, jsrc in (
+        ("WebMods.java", wm_src), ("WebModsWorldBridge.java", wb_src), ("WebMods3DBridge.java", w3_src),
+        ("ModsScreen.java", ms_src), ("ModrinthProjectScreen.java", mps_src), ("ModrinthClient.java", mrc_src),
+        ("ShaderPackScreen.java", sps_src), ("ShaderOptionsScreen.java", sos_src),
+        ("ShaderPacks.java", sp_src), ("ShaderUniforms.java", su_src),
+        ("WebWorkerLodBridge.java", w_lod_bridge_src), ("WebWorkerLodSampler.java", w_lod_sampler_src),
+    ):
+        assert not re.search(r"</script", jsrc, re.I), f"{jname} contains forbidden '</script'"
+        assert "<!--" not in jsrc, f"{jname} contains forbidden '<!--'"
+        assert "]]>" not in jsrc, f"{jname} contains forbidden ']]>'"
 
-    # Extract every @JSBody script string from WebMods.java and check ES5 + zero statement-position IIFEs + XHTML safety
+    # Extract every @JSBody script string from mod/modrinth/shader UI/LOD/worker Java files and check ES5 + <=31 params + zero statement-position IIFEs + XHTML safety
     jsbody_blocks = []
-    for m in re.finditer(r"@JSBody\s*\((.*?)\)\s*private\s+static\s+native", wm_src, re.S):
-        ann = m.group(1)
-        sm = re.search(r"script\s*=\s*(.*)", ann, re.S)
-        assert sm, "Malformed @JSBody annotation in WebMods.java"
-        literals = re.findall(r'"((?:[^"\\]|\\.)*)"', sm.group(1))
-        decoded = ""
-        for lit in literals:
-            decoded += json.loads('"' + lit + '"')
-        jsbody_blocks.append(decoded)
-        assert not re.search(r"(?:^|[;{}])\s*\(\s*function\s*\(", decoded), (
-            f"Statement-position IIFE in WebMods.java @JSBody: {decoded[:120]}"
-        )
-        assert not re.search(r"\b(?:const|let)\s+[A-Za-z_$]", decoded), (
-            f"Non-ES5 const/let in WebMods.java @JSBody: {decoded[:120]}"
-        )
-        assert "Object.assign(" not in decoded, f"Non-ES5 Object.assign in WebMods.java @JSBody: {decoded[:120]}"
-        assert ".innerHTML" not in decoded, f"XHTML-unsafe .innerHTML in WebMods.java @JSBody: {decoded[:120]}"
-        assert "=>" not in decoded, f"Non-ES5 arrow function in WebMods.java @JSBody: {decoded[:120]}"
-        assert "`" not in decoded, f"Non-ES5 template literal in WebMods.java @JSBody: {decoded[:120]}"
-    assert len(jsbody_blocks) >= 25, f"Expected >=25 @JSBody methods in WebMods.java, got {len(jsbody_blocks)}"
+    for jname, jsrc in (
+        ("WebMods.java", wm_src), ("WebModsWorldBridge.java", wb_src), ("WebMods3DBridge.java", w3_src),
+        ("ModrinthClient.java", mrc_src), ("ShaderPackScreen.java", sps_src), ("ShaderPacks.java", sp_src),
+        ("WebLodEngine.java", lod_srcs["WebLodEngine.java"]),
+        ("WebWorkerLodBridge.java", w_lod_bridge_src), ("WebWorkerNet.java", w_net_src),
+    ):
+        for m in re.finditer(r"@JSBody\s*\((.*?)\)\s*(?:(?:private|public|protected)\s+)?static\s+native", jsrc, re.S):
+            ann = m.group(1)
+            pm = re.search(r"params\s*=\s*\{([^}]*)\}", ann, re.S)
+            if pm:
+                pcount = len([x.strip() for x in pm.group(1).split(",") if x.strip()])
+                assert pcount <= 31, (
+                    f"@JSBody in {jname} has {pcount} params; TeaVM WasmGC WasmGCJSFunctions hard limit is 31"
+                )
+            sm = re.search(r"script\s*=\s*(.*)", ann, re.S)
+            assert sm, f"Malformed @JSBody annotation in {jname}"
+            literals = re.findall(r'"((?:[^"\\]|\\.)*)"', sm.group(1))
+            decoded = ""
+            for lit in literals:
+                decoded += json.loads('"' + lit + '"')
+            jsbody_blocks.append(decoded)
+            assert not re.search(r"(?:^|[;{}])\s*\(\s*function\s*\(", decoded), (
+                f"Statement-position IIFE in {jname} @JSBody: {decoded[:120]}"
+            )
+            assert not re.search(r"\b(?:const|let)\s+[A-Za-z_$]", decoded), (
+                f"Non-ES5 const/let in {jname} @JSBody: {decoded[:120]}"
+            )
+            assert "Object.assign(" not in decoded, f"Non-ES5 Object.assign in {jname} @JSBody: {decoded[:120]}"
+            assert ".innerHTML" not in decoded, f"XHTML-unsafe .innerHTML in {jname} @JSBody: {decoded[:120]}"
+            assert "=>" not in decoded, f"Non-ES5 arrow function in {jname} @JSBody: {decoded[:120]}"
+            assert "`" not in decoded, f"Non-ES5 template literal in {jname} @JSBody: {decoded[:120]}"
+    assert len(jsbody_blocks) >= 126, f"Expected >=126 @JSBody methods across WebMods + WebModsWorldBridge + WebMods3DBridge, got {len(jsbody_blocks)}"
+
+    modrinth_js = WASM_GC_DIR / "minecraft-web-modrinth.js"
+    assert modrinth_js.is_file(), f"Missing {modrinth_js}"
+    mr_src = modrinth_js.read_text(encoding="utf-8")
+    assert not re.search(r"</script", mr_src, re.I), "minecraft-web-modrinth.js contains forbidden '</script'"
+    assert "<!--" not in mr_src and "]]>" not in mr_src and ".innerHTML" not in mr_src, "minecraft-web-modrinth.js contains HTML/XHTML hazard"
+    for mr_sym in ("EaglerModrinth", "inspectJarMetadata", "sortModsTopologically", "resolveInstallPlan", "resolveMissingJarDependencies"):
+        assert mr_sym in mr_src, f"minecraft-web-modrinth.js missing Phase-4 dep symbol: {mr_sym}"
 
     engine = find_native_js_engine()
     if engine is not None:
@@ -2007,7 +2387,7 @@ def check_css_and_java_mod_sources() -> list:
             )
             proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=15)
             assert proc.returncode == 0 and f"JSBODY_ES5_OK:{len(jsbody_blocks)}" in proc.stdout, (
-                f"WebMods.java @JSBody syntax check failed:\n{proc.stdout}"
+                f"WebMods/WebModsWorldBridge @JSBody syntax check failed:\n{proc.stdout}"
             )
         finally:
             try:
@@ -2015,7 +2395,7 @@ def check_css_and_java_mod_sources() -> list:
             except OSError:
                 pass
     report.append(
-        f"Java mod sources verified (ModJarInspector, WebMods with {len(jsbody_blocks)} ES5 @JSBody blocks, ModsScreen)"
+        f"Java mod + LOD sources verified (ModJarInspector, WebMods + WebModsWorldBridge + WebMods3DBridge with {len(jsbody_blocks)} ES5 @JSBody blocks, 5 WebLodEngine classes, ModsScreen diagnostics)"
     )
     return report
 
@@ -2171,8 +2551,15 @@ def build_live_js_harness(translator_path: Path, bridge_path: Path, jar_bytes: b
     j25_b64 = base64.b64encode(j25_jar_bytes).decode("ascii")
     mx_jar_bytes, _ = build_mixin_087_extras_jar()
     mx_b64 = base64.b64encode(mx_jar_bytes).decode("ascii")
+    coll_b64 = base64.b64encode(build_mixin_collision_jar()).decode("ascii")
+    n3d_b64 = base64.b64encode(build_native3d_shader_jar()).decode("ascii")
+    jij_a_bytes, jij_b_bytes = build_shared_jij_pair()
+    jij_a_b64 = base64.b64encode(jij_a_bytes).decode("ascii")
+    jij_b_b64 = base64.b64encode(jij_b_bytes).decode("ascii")
+    p5_b64 = base64.b64encode(build_phase5_fidelity_jar()).decode("ascii")
     t_path_js = json.dumps(str(translator_path))
     b_path_js = json.dumps(str(bridge_path))
+    m_path_js = json.dumps(str(WASM_GC_DIR / "minecraft-web-modrinth.js"))
     return f"""
 // Auto-generated live verification harness for minecraft-web-jvm-translator.js + minecraft-web-jvm-bridge.js
 (function () {{
@@ -2256,9 +2643,48 @@ def build_live_js_harness(translator_path: Path, bridge_path: Path, jar_bytes: b
   }}
 
   var drawnTexts = [];
+  var hudBlitCalls = 0;
+  var hudNonZeroBlits = 0;
+  var lastHudClearRect = null;
+  var lastHudSetTransform = null;
+  function countNonZeroPx(buf) {{
+    if (!buf || !buf.length) return 0;
+    var n = 0;
+    for (var i = 0; i + 3 < buf.length; i += 4) {{
+      if (buf[i] || buf[i + 1] || buf[i + 2] || buf[i + 3]) n++;
+    }}
+    return n;
+  }}
+  if (typeof g.ImageData === "undefined") {{
+    g.ImageData = function ImageData(dataOrW, wOrH, maybeH) {{
+      if (dataOrW && ArrayBuffer.isView(dataOrW)) {{
+        this.data = dataOrW;
+        this.width = wOrH | 0;
+        this.height = (maybeH | 0) || Math.floor(dataOrW.length / (4 * Math.max(1, this.width)));
+      }} else {{
+        this.width = dataOrW | 0;
+        this.height = wOrH | 0;
+        this.data = new Uint8ClampedArray(Math.max(1, this.width * this.height * 4));
+      }}
+    }};
+  }}
+  var enableMockC2dFast = false;
   function makeMockCanvas(id) {{
+    var cListeners = {{}};
+    var self = {{
+      id: id || "",
+      width: 854, height: 480, clientWidth: 854, clientHeight: 480, style: {{}},
+      _nonZeroPx: 0,
+      getBoundingClientRect: function () {{ return {{ left: 0, top: 0, width: self.clientWidth || 854, height: self.clientHeight || 480 }}; }},
+      addEventListener: function (type, fn) {{ if (!cListeners[type]) cListeners[type] = []; cListeners[type].push(fn); }},
+      removeEventListener: function () {{}},
+      _fire: function (type, ev) {{ var list = cListeners[type] || []; for (var i = 0; i < list.length; i++) list[i](ev); }}
+    }};
     var ctx2d = {{
+      canvas: self,
       fillStyle: "#ffffff",
+      strokeStyle: "#ffffff",
+      globalAlpha: 1.0,
       font: "10px monospace",
       textBaseline: "top",
       imageSmoothingEnabled: false,
@@ -2266,18 +2692,49 @@ def build_live_js_harness(translator_path: Path, bridge_path: Path, jar_bytes: b
       restore: function () {{}},
       scale: function () {{}},
       translate: function () {{}},
-      clearRect: function () {{}},
+      rotate: function () {{}},
+      transform: function () {{}},
+      setTransform: function (a, b, c, d, e, f) {{
+        if (self.id === "eagler-mod-hud-canvas") {{
+          lastHudSetTransform = [Number(a) || 0, Number(b) || 0, Number(c) || 0, Number(d) || 0, Number(e) || 0, Number(f) || 0];
+        }}
+      }},
+      beginPath: function () {{}},
+      closePath: function () {{}},
+      moveTo: function () {{}},
+      lineTo: function () {{}},
+      rect: function () {{}},
+      clip: function () {{}},
+      fill: function () {{}},
+      stroke: function () {{}},
+      clearRect: function (x, y, w, h) {{
+        self._nonZeroPx = 0;
+        if (self.id === "eagler-mod-hud-canvas") {{
+          lastHudClearRect = {{ x: Number(x) || 0, y: Number(y) || 0, w: Number(w) || 0, h: Number(h) || 0 }};
+        }}
+      }},
       fillRect: function () {{}},
+      strokeRect: function () {{}},
       fillText: function (txt, x, y) {{ drawnTexts.push({{ text: String(txt), x: x, y: y }}); }},
       measureText: function (txt) {{ return {{ width: String(txt).length * 6 }}; }},
-      createLinearGradient: function () {{ return {{ addColorStop: function () {{}} }}; }}
+      createLinearGradient: function () {{ return {{ addColorStop: function () {{}} }}; }},
+      createImageData: function (w, h) {{ return {{ width: w | 0, height: h | 0, data: new Uint8ClampedArray(Math.max(1, (w | 0) * (h | 0) * 4)) }}; }},
+      putImageData: function (img) {{
+        var nz = img && img.data ? countNonZeroPx(img.data) : 0;
+        if (nz > 0) self._nonZeroPx += nz;
+        if (self.id === "eagler-mod-hud-canvas") {{ hudBlitCalls++; if (nz > 0) hudNonZeroBlits += nz; }}
+      }},
+      drawImage: function (src) {{
+        var nz = (src && src._nonZeroPx) ? src._nonZeroPx : ((src && src.data) ? countNonZeroPx(src.data) : 0);
+        if (nz > 0) self._nonZeroPx += nz;
+        if (self.id === "eagler-mod-hud-canvas") {{ hudBlitCalls++; if (nz > 0) hudNonZeroBlits += nz; }}
+      }}
     }};
-    return {{
-      id: id || "",
-      width: 854, height: 480, clientWidth: 854, clientHeight: 480, style: {{}},
-      getContext: function () {{ return ctx2d; }},
-      getBoundingClientRect: function () {{ return {{ left: 0, top: 0, width: 854, height: 480 }}; }}
-    }};
+    if (enableMockC2dFast) {{
+      ctx2d.getImageData = function (x, y, w, h) {{ return {{ width: w | 0, height: h | 0, data: new Uint8ClampedArray(Math.max(1, (w | 0) * (h | 0) * 4)) }}; }};
+    }}
+    self.getContext = function () {{ return ctx2d; }};
+    return self;
   }}
 
   var domById = {{ game_frame: makeMockCanvas("game_frame") }};
@@ -2300,7 +2757,7 @@ def build_live_js_harness(translator_path: Path, bridge_path: Path, jar_bytes: b
   var currentFov = 70;
   var currentGamma = 0.5;
   var mockState = {{
-    frameSeq: 1, inWorld: true, tick: 1, fov: 70, gamma: 0.5, renderDistance: 8, fps: 60,
+    frameSeq: 1, inWorld: true, windowFocused: true, tick: 1, fov: 70, gamma: 0.5, renderDistance: 8, fps: 60,
     player: {{
       name: "SelfCheckPlayer", x: 123.5, y: 64.0, z: -42.25,
       vx: 0, vy: 0, vz: 0, yaw: 90.0, pitch: 0.0,
@@ -2312,6 +2769,20 @@ def build_live_js_harness(translator_path: Path, bridge_path: Path, jar_bytes: b
       raining: false, thundering: false
     }}
   }};
+  var scChunkQueries = 0;
+  var scLightAtCalls = 0;
+  var scLightSecCalls = 0;
+  var scChunkLoadedCalls = 0;
+  var scBiomeAtCalls = 0;
+  var scBiomeBatchCalls = 0;
+  var scBlockMeta = [
+    {{ stateId: 0, id: "minecraft:air", blockId: "minecraft:air", mapColor: 0, mapColorId: 0, air: true, isAir: true, fluid: false, isLiquid: false, water: false, isWater: false, isLava: false, isIce: false, solid: false, isSolid: false, opaque: false, canOcclude: false, lightDampening: 0, lightEmission: 0, grass: false, isGrass: false, foliage: false, isFoliage: false, fluidEmpty: true, renderShape: "INVISIBLE" }},
+    {{ stateId: 2, id: "minecraft:grass_block", blockId: "minecraft:grass_block", mapColor: 0x7FB238, mapColorId: 1, air: false, isAir: false, fluid: false, isLiquid: false, water: false, isWater: false, isLava: false, isIce: false, solid: true, isSolid: true, opaque: true, canOcclude: true, lightDampening: 15, lightEmission: 0, grass: true, isGrass: true, foliage: false, isFoliage: false, fluidEmpty: true, renderShape: "MODEL" }}
+  ];
+  var sc3dQuads = 0, sc3dLines = 0, scCamOverrides = 0, scSounds = 0, scParticles = 0;
+  var scVirtScreenOpen = false, scLodEnabled = false, scLodDist = 64;
+  var scViewRot3d = new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]);
+  var scProj3d = new Float32Array([1.4,0,0,0, 0,2.4,0,0, 0,0,0,-1, 0,0,0.05,0]);
   g.EaglerMods = {{
     _liveState: mockState,
     getState: function () {{ return mockState; }},
@@ -2324,9 +2795,126 @@ def build_live_js_harness(translator_path: Path, bridge_path: Path, jar_bytes: b
     onScreenChange: function () {{}},
     onWorldJoin: function () {{}},
     onWorldLeave: function () {{}},
+    onChunkLoad: function () {{}},
+    onChunkUnload: function () {{}},
     chat: function () {{}},
     actionBar: function () {{}},
-    sendChat: function () {{}}
+    sendChat: function () {{}},
+    isChunkLoaded: function (cx, cz) {{ scChunkQueries++; scChunkLoadedCalls++; return cx === 0 && cz === 0; }},
+    getHeight: function (x, z, hm) {{ scChunkQueries++; return 66; }},
+    getLightAt: function (x, y, z) {{ scLightAtCalls++; return (15 << 4) | 7; }},
+    getBlockAt: function (x, y, z) {{
+      if (y === 65) return {{ id: "minecraft:grass_block", blockId: "minecraft:grass_block", stateId: 2, mapColor: 0x7FB238, mapColorId: 1, air: false, isAir: false, fluid: false, isLiquid: false, water: false, isWater: false, solid: true, isSolid: true, lightBlock: 7, lightSky: 15, lightDampening: 15, lightEmission: 0, topY: 65 }};
+      return {{ id: "minecraft:air", blockId: "minecraft:air", stateId: 0, mapColor: 0, mapColorId: 0, air: true, isAir: true, fluid: false, isLiquid: false, water: false, isWater: false, solid: false, isSolid: false, lightBlock: 0, lightSky: 15, lightDampening: 0, lightEmission: 0, topY: 65 }};
+    }},
+    readChunkSurface: function (cx, cz) {{
+      scChunkQueries++;
+      if (cx !== 0 || cz !== 0) return null;
+      var arr = new Int32Array(256 * 3);
+      for (var i = 0; i < 256; i++) {{ arr[i * 3] = 65; arr[i * 3 + 1] = 0x7FB238; arr[i * 3 + 2] = 7 | (15 << 4) | (1 << 8) | (1 << 26); }}
+      return arr;
+    }},
+    getChunkSectionBlockIds: function (cx, sy, cz) {{
+      scChunkQueries++;
+      if (cx !== 0 || cz !== 0 || sy !== 4) return null;
+      var arr = new Int32Array(4096);
+      arr[(1 << 8) | (3 << 4) | 2] = 2; // (lx=2, ly=1 -> y=65, lz=3) = grass_block
+      return arr;
+    }},
+    getChunkSectionMapColors: function (cx, sy, cz) {{
+      scChunkQueries++;
+      if (cx !== 0 || cz !== 0 || sy !== 4) return null;
+      var arr = new Int32Array(4096);
+      arr[(1 << 8) | (3 << 4) | 2] = (1 << 24) | 0x7FB238;
+      return arr;
+    }},
+    getBlockStateMeta: function (sid) {{ return sid === 2 ? scBlockMeta[1] : scBlockMeta[0]; }},
+    getChunkHeightmap: function (cx, cz, tp) {{
+      scChunkQueries++;
+      if (cx !== 0 || cz !== 0) return null;
+      var arr = new Int32Array(256);
+      arr.fill(66);
+      return arr;
+    }},
+    getChunkLightSection: function (cx, sy, cz, isSky) {{
+      scLightSecCalls++;
+      if (cx !== 0 || cz !== 0 || sy < 0) return null; // null == uniform 0 or unloaded (#39)
+      var arr = new Uint8Array(2048);
+      arr.fill(isSky ? 0xFF : 0x77);
+      return arr;
+    }},
+    getBiomeAt: function (x, y, z) {{
+      scBiomeAtCalls++;
+      return {{ id: "minecraft:plains", grassColor: 0x91BD59, foliageColor: 0x77AB2F, dryFoliageColor: 0x7B8249, waterColor: 0x3F76E4, temperature: 0.8, downfall: 0.4 }};
+    }},
+    getChunkBiomes: function (cx, cz) {{
+      scBiomeBatchCalls++;
+      if (cx !== 0 || cz !== 0) return null;
+      return {{ single: true, palette: ["minecraft:plains"], colors: new Int32Array([0x91BD59, 0x77AB2F, 0x3F76E4, 0x7B8249]), climate: new Int32Array([800, 400]), indices: new Uint8Array(16) }};
+    }},
+    getChunkSectionBiomes: function (cx, sy, cz) {{
+      scBiomeBatchCalls++;
+      if (cx !== 0 || cz !== 0) return null;
+      return {{ single: true, palette: ["minecraft:plains"], colors: new Int32Array([0x91BD59, 0x77AB2F, 0x3F76E4, 0x7B8249]), climate: new Int32Array([800, 400]), indices: null }};
+    }},
+    getHitResult: function () {{
+      return {{ type: "BLOCK", x: 2.5, y: 65.0, z: 2.5, blockX: 2, blockY: 64, blockZ: 2, face: "UP", inside: false, blockId: "minecraft:grass_block", stateId: 2, entityId: -1, entityType: "", entityName: "", entityHealth: 0, entityMaxHealth: 0 }};
+    }},
+    getActiveEffects: function () {{
+      return [{{ id: "minecraft:speed", name: "Speed", descriptionId: "effect.minecraft.speed", amplifier: 0, duration: 600, infinite: false, ambient: false, showParticles: true, showIcon: true, color: 0x33EBFF, category: "BENEFICIAL", beneficial: true, harmful: false }}];
+    }},
+    getInventorySlots: function () {{
+      return {{
+        selectedSlot: 0, carried: null, menuSlots: [],
+        items: [
+          {{ slot: 0, id: "minecraft:cooked_beef", count: 16, maxStack: 64, damage: 0, maxDamage: 0, name: "Steak", enchanted: false, food: true, canAlwaysEat: false, nutrition: 8, saturation: 0.8, containerItems: null, enchantments: null, lore: ["Restores 8 hunger"] }},
+          {{ slot: 1, id: "minecraft:shulker_box", count: 1, maxStack: 1, damage: 0, maxDamage: 0, name: "Shulker Box", enchanted: false, food: false, canAlwaysEat: false, nutrition: 0, saturation: 0, containerItems: [{{ slot: 0, id: "minecraft:diamond", count: 12 }}], enchantments: null, lore: null }}
+        ]
+      }};
+    }},
+    getBlockEntityInfo: function (x, y, z) {{
+      if ((x | 0) === 3 && (y | 0) === 65 && (z | 0) === 3) {{
+        return {{ type: "minecraft:chest", x: 3, y: 65, z: 3, customName: "Loot Chest", containerSize: 27, items: [{{ slot: 0, id: "minecraft:iron_ingot", count: 32 }}], frontText: null, backText: null }};
+      }}
+      return null;
+    }},
+    getNearbyEntities: function () {{
+      return [{{ id: 777, uuid: "00000000-0000-0000-0000-000000000777", type: "minecraft:zombie", name: "TestZombie", category: "monster", x: 10.5, y: 65.0, z: 6.5, oldX: 10.0, oldY: 65.0, oldZ: 6.5, vx: 0, vy: 0, vz: 0, yaw: 45, pitch: 0, health: 20, maxHealth: 20, teamColor: 0xFFFFFF, isPlayer: false, isLocalPlayer: false, isLiving: true, isHostile: true, isItem: false, isInvisible: false, isAlive: true, isCrouching: false, isGlowing: false }}];
+    }},
+    getWorldMeta: function () {{
+      return {{ inWorld: true, isSingleplayer: true, levelName: "SelfCheckWorld", serverIp: "", serverName: "SelfCheckWorld", dimension: "minecraft:overworld", minY: -64, height: 384, maxY: 319, seaLevel: 63, spawnX: 0, spawnY: 65, spawnZ: 0, minSectionY: -4, sectionsCount: 24, hasSkyLight: true, hasCeiling: false, coordinateScale: 1.0, ambientLight: 0.0, skyDarken: 0, dayTime: 6000, gameTime: 1200, isFlat: false }};
+    }},
+    readResourceBytes: function (ns, p) {{
+      if (ns === "selfcheck" && p === "test.txt") return new Uint8Array([79, 75, 33]); // "OK!"
+      return null;
+    }},
+    get3DCameraMatrices: function () {{
+      return {{ x: mockState.player.x, y: mockState.player.y + 1.62, z: mockState.player.z, yaw: mockState.player.yaw, pitch: mockState.player.pitch, partialTicks: 0.5, depthFar: scLodEnabled ? scLodDist * 24 : 512, viewRotMat: scViewRot3d, projMat: scProj3d, viewportW: 854, viewportH: 480 }};
+    }},
+    submit3DQuads: function (buf, vc, flg) {{ if (buf && (vc | 0) > 0) {{ sc3dQuads += (vc | 0); return true; }} return false; }},
+    submit3DLines: function (buf, vc, flg) {{ if (buf && (vc | 0) > 0) {{ sc3dLines += (vc | 0); return true; }} return false; }},
+    setCameraOverride: function (act, x, y, z, yaw, pitch, roll, det) {{ scCamOverrides++; }},
+    getCameraOverride: function () {{ return {{ active: scCamOverrides > 0, x: 42, y: 80, z: -15, yaw: 0, pitch: 0, roll: 0, detached: true }}; }},
+    setVirtualScreenOpen: function (open, grabs) {{ scVirtScreenOpen = !!open; }},
+    isVirtualScreenOpen: function () {{ return scVirtScreenOpen; }},
+    playSound: function (id, vol, pitch, x, y, z) {{ scSounds++; return true; }},
+    spawnParticle: function (id, x, y, z, vx, vy, vz) {{ scParticles++; return true; }},
+    getPlayerList: function () {{
+      return [
+        {{ uuid: "00000000-0000-0000-0000-000000000001", name: "SelfCheckPlayer", displayName: "SelfCheckPlayer", latency: 10, gameMode: "survival", team: "", listed: true }},
+        {{ uuid: "00000000-0000-0000-0000-000000000103", name: "Alex", displayName: "Alex", latency: 22, gameMode: "survival", team: "green", listed: true }}
+      ];
+    }},
+    getScoreboard: function () {{
+      return {{ objective: "sc_obj", title: "Webcraft", scores: [{{ owner: "SelfCheckPlayer", displayName: "SelfCheckPlayer", value: 100 }}] }};
+    }},
+    lod: {{
+      setEnabled: function (b) {{ scLodEnabled = !!b; }},
+      isEnabled: function () {{ return scLodEnabled; }},
+      setDistance: function (d) {{ scLodDist = Math.max(16, Math.min(128, d | 0)); }},
+      getDistance: function () {{ return scLodDist; }},
+      getStats: function () {{ return {{ enabled: scLodEnabled, distanceChunks: scLodDist }}; }}
+    }}
   }};
 
   function readFileUtf8(p) {{
@@ -2973,6 +3561,1364 @@ def build_live_js_harness(translator_path: Path, bridge_path: Path, jar_bytes: b
     planeLen === 4 && sndSrc && sndSrc.__cls === "net/minecraft/sounds/SoundSource" &&
     dbgGot === "v1" && susIsBrush === true && !!selMapper && regFirstKeyCls === "net/minecraft/resources/ResourceKey",
     "lnlz=" + lnlz + " ibc=" + ibc + " chars=" + strCharsSum + " planeLen=" + planeLen + " dbg=" + dbgGot + " brush=" + susIsBrush + " regKeyCls=" + regFirstKeyCls);
+
+  // --- Suite 6: Systemic Fabric API, Brigadier CommandSyntaxException, SDL3 InputConstants, JOML, SmoothDouble, GameRules & Camera/Mouse Hooks ---
+  // 6a. Brigadier CommandDispatcher throws CommandSyntaxException (BUILT_IN_EXCEPTIONS.dispatcherUnknownCommand) on unknown commands
+  //     and chatSend/commandSend remain cleanly separated when client commands are registered.
+  var disp = rt.newInstance("com/mojang/brigadier/CommandDispatcher");
+  rt.invokeSpecial(disp, "com/mojang/brigadier/CommandDispatcher", "<init>", "()V", []);
+  var brigThrew = false, brigMatchesUnknown = false;
+  try {{
+    rt.invokeVirtual(disp, "execute", "(Ljava/lang/String;Ljava/lang/Object;)I", ["nonexistent_vanilla_cmd", null]);
+  }} catch (eBrig) {{
+    brigThrew = !!(eBrig && (eBrig.__cls === "com/mojang/brigadier/exceptions/CommandSyntaxException" || (eBrig.javaException && eBrig.javaException.__cls === "com/mojang/brigadier/exceptions/CommandSyntaxException")));
+    var jBrig = (eBrig && eBrig.javaException) ? eBrig.javaException : eBrig;
+    var exType = jBrig ? rt.invokeVirtual(jBrig, "getType", "()Lcom/mojang/brigadier/exceptions/CommandExceptionType;", []) : null;
+    var builtIns = rt.getStatic("com/mojang/brigadier/exceptions/CommandSyntaxException", "BUILT_IN_EXCEPTIONS");
+    var unkType = builtIns ? rt.invokeInterface(builtIns, "com/mojang/brigadier/exceptions/BuiltInExceptionProvider", "dispatcherUnknownCommand", "()Lcom/mojang/brigadier/exceptions/SimpleCommandExceptionType;", []) : null;
+    brigMatchesUnknown = !!(exType && unkType && exType === unkType);
+  }}
+  var cmdExecHits = 0;
+  var cmdEvt = rt.getStatic("net/fabricmc/fabric/api/client/command/v2/ClientCommandRegistrationCallback", "EVENT");
+  var scCmdCb = {{
+    __cls: "net/fabricmc/fabric/api/client/command/v2/ClientCommandRegistrationCallback",
+    __interfaces: ["net/fabricmc/fabric/api/client/command/v2/ClientCommandRegistrationCallback"],
+    register: function (d) {{
+      var lit = rt.invokeStatic("net/fabricmc/fabric/api/client/command/v2/ClientCommandManager", "literal", "(Ljava/lang/String;)Lcom/mojang/brigadier/builder/LiteralArgumentBuilder;", ["sc_ping"]);
+      rt.invokeVirtual(lit, "executes", "(Lcom/mojang/brigadier/Command;)Lcom/mojang/brigadier/builder/ArgumentBuilder;", [{{
+        __cls: "com/mojang/brigadier/Command",
+        __interfaces: ["com/mojang/brigadier/Command"],
+        run: function () {{ cmdExecHits++; return 1; }}
+      }}]);
+      rt.invokeVirtual(d, "register", "(Lcom/mojang/brigadier/builder/LiteralArgumentBuilder;)Lcom/mojang/brigadier/tree/LiteralCommandNode;", [lit]);
+    }}
+  }};
+  rt.invokeInterface(cmdEvt, "net/fabricmc/fabric/api/event/Event", "register", "(Ljava/lang/Object;)V", [scCmdCb]);
+  var scChatPass = B.dispatchChatSendEx("hello world");
+  var scVanillaCmdPass = B.dispatchCommandSendEx("gamemode creative");
+  var scClientCmdCancel = B.dispatchCommandSendEx("sc_ping");
+  check("brigadier_exception_and_chat_command_separation",
+    brigThrew && brigMatchesUnknown && scChatPass === "hello world" && scVanillaCmdPass === "gamemode creative" && scClientCmdCancel === null && cmdExecHits === 1,
+    "threw=" + brigThrew + " unk=" + brigMatchesUnknown + " chat=" + scChatPass + " vanilla=" + scVanillaCmdPass + " client=" + scClientCmdCancel + " hits=" + cmdExecHits);
+
+  // 6b. EventFactory.createArrayBacked passes a typed listener array and attachMixins skips official Fabric API internal mixin packages
+  var seenArrCls = "";
+  var runnableClsObj = rt.getClassObject("java/lang/Runnable");
+  var efEvt = rt.invokeStatic("net/fabricmc/fabric/api/event/EventFactory", "createArrayBacked",
+    "(Ljava/lang/Class;Ljava/util/function/Function;)Lnet/fabricmc/fabric/api/event/Event;",
+    [runnableClsObj, {{
+      __cls: "java/util/function/Function",
+      __interfaces: ["java/util/function/Function"],
+      __samMethodMap: {{
+        "apply(Ljava/lang/Object;)Ljava/lang/Object;": function (arr) {{
+          seenArrCls = (arr && arr.__cls) ? arr.__cls : "";
+          return {{ __cls: "java/lang/Runnable", __interfaces: ["java/lang/Runnable"], __samMethodMap: {{ "run()V": function () {{}} }} }};
+        }}
+      }}
+    }}]);
+  var efInv = rt.invokeVirtual(efEvt, "invoker", "()Ljava/lang/Object;", []);
+  var fapiSkipRep = B.attachMixins(rt, {{ id: "fabric-command-api-v2" }}, [{{ package: "net.fabricmc.fabric.mixin.command.client", client: ["ClientPacketListenerMixin"] }}], {{}});
+  check("eventfactory_typed_array_and_fabric_internal_mixin_skip",
+    seenArrCls === "[Ljava/lang/Runnable;" && !!efInv && fapiSkipRep && fapiSkipRep.attached.length === 0 && fapiSkipRep.skipped.length >= 1,
+    "arrCls=" + seenArrCls + " inv=" + !!efInv + " skipped=" + (fapiSkipRep && fapiSkipRep.skipped.length));
+
+  // 6c. MC 26.3 SDL3 InputConstants/KeyMapping, JOML math, SmoothDouble, ReferenceArrayList, ComponentContents, OptionInstance.caption, GameRules, DebugScreenEntryList
+  var sdlKeyI = rt.getStatic("com/mojang/blaze3d/platform/InputConstants", "KEY_I");
+  var sdlTypeKb = rt.getStatic("com/mojang/blaze3d/platform/InputConstants$Type", "KEYBOARD");
+  var kmCat = rt.getStatic("net/minecraft/client/KeyMapping$Category", "MISC");
+  var sdlKm = rt.newInstance("net/minecraft/client/KeyMapping");
+  rt.invokeSpecial(sdlKm, "net/minecraft/client/KeyMapping", "<init>", "(Ljava/lang/String;ILnet/minecraft/client/KeyMapping$Category;)V", ["key.selfcheck.sdl", sdlKeyI, kmCat]);
+  B.dispatchKey(12, 0, 1, 0);
+  var sdlDown = !!rt.invokeVirtual(sdlKm, "isDown", "()Z", []);
+  var sdlClick = !!rt.invokeVirtual(sdlKm, "consumeClick", "()Z", []);
+  B.dispatchKey(12, 0, 0, 0);
+  var sdlUp = !rt.invokeVirtual(sdlKm, "isDown", "()Z", []);
+
+  var v3a = rt.newInstance("org/joml/Vector3d");
+  rt.invokeSpecial(v3a, "org/joml/Vector3d", "<init>", "(DDD)V", [1, 0, 0]);
+  rt.invokeVirtual(v3a, "rotateY", "(D)Lorg/joml/Vector3d;", [Math.PI / 2]);
+  var v3z = rt.invokeVirtual(v3a, "z", "()D", []);
+  var qf = rt.newInstance("org/joml/Quaternionf");
+  rt.invokeSpecial(qf, "org/joml/Quaternionf", "<init>", "()V", []);
+  rt.invokeVirtual(qf, "rotationYXZ", "(FFF)Lorg/joml/Quaternionf;", [0, 0, Math.PI / 2]);
+  var sd = rt.newInstance("net/minecraft/util/SmoothDouble");
+  rt.invokeSpecial(sd, "net/minecraft/util/SmoothDouble", "<init>", "()V", []);
+  var sdOut = rt.invokeVirtual(sd, "getNewDeltaValue", "(DD)D", [10.0, 0.5]);
+  var ral = rt.newInstance("it/unimi/dsi/fastutil/objects/ReferenceArrayList");
+  rt.invokeSpecial(ral, "it/unimi/dsi/fastutil/objects/ReferenceArrayList", "<init>", "()V", []);
+  rt.invokeVirtual(ral, "add", "(Ljava/lang/Object;)Z", ["refItem"]);
+  var ralSz = rt.invokeVirtual(ral, "size", "()I", []);
+  var mcInst6 = rt.invokeStatic("net/minecraft/client/Minecraft", "getInstance", "()Lnet/minecraft/client/Minecraft;", []);
+  var opts6 = rt.getField(mcInst6, "net/minecraft/client/Minecraft", "options", "Lnet/minecraft/client/Options;");
+  var gammaOpt6 = rt.invokeVirtual(opts6, "gamma", "()Lnet/minecraft/client/OptionInstance;", []);
+  var gammaCap = rt.getField(gammaOpt6, "net/minecraft/client/OptionInstance", "caption", "Lnet/minecraft/network/chat/Component;");
+  var gammaCont = rt.invokeInterface(gammaCap, "net/minecraft/network/chat/Component", "getContents", "()Lnet/minecraft/network/chat/ComponentContents;", []);
+  var gammaKey = rt.invokeVirtual(gammaCont, "getKey", "()Ljava/lang/String;", []);
+  var lvl6 = rt.getField(mcInst6, "net/minecraft/client/Minecraft", "level", "Lnet/minecraft/client/multiplayer/ClientLevel;");
+  var gr6 = rt.invokeVirtual(lvl6, "getGameRules", "()Lnet/minecraft/world/level/gamerules/GameRules;", []);
+  var natRegenRule = rt.getStatic("net/minecraft/world/level/gamerules/GameRules", "NATURAL_HEALTH_REGENERATION");
+  var natRegenBoxed = rt.invokeVirtual(gr6, "get", "(Lnet/minecraft/world/level/gamerules/GameRule;)Ljava/lang/Object;", [natRegenRule]);
+  var natRegenBool = !!rt.invokeVirtual(natRegenBoxed, "booleanValue", "()Z", []);
+  var dbgEntries6 = rt.getField(mcInst6, "net/minecraft/client/Minecraft", "debugEntries", "Lnet/minecraft/client/gui/components/debug/DebugScreenEntryList;");
+  var dbgVis = rt.invokeVirtual(dbgEntries6, "isOverlayVisible", "()Z", []);
+  check("mc263_sdl3_joml_smoothdouble_option_caption_gamerules_debugentries",
+    sdlKeyI === 12 && !!sdlTypeKb && sdlDown && sdlClick && sdlUp &&
+    Math.abs(v3z + 1.0) < 1e-6 && Math.abs(qf.z - Math.SQRT1_2) < 1e-5 &&
+    sdOut > 0 && ralSz === 1 && gammaKey === "options.gamma" && natRegenBool === true && dbgVis === 0,
+    "sdlI=" + sdlKeyI + " d/c/u=" + sdlDown + "/" + sdlClick + "/" + sdlUp + " v3z=" + v3z + " qz=" + qf.z + " sd=" + sdOut + " ral=" + ralSz + " gKey=" + gammaKey + " natReg=" + natRegenBool + " dbgVis=" + dbgVis);
+
+  // 6d. New WasmGC hook bits (22..25: commandSend, mouseMovement, mouseTurnPlayer, cameraAlign) and dispatchers
+  var mvSeen = 0, tpSeen = 0, rollSet = 0.75;
+  rt.registerHook("__sc_dabr__", "mouseMovement", function (ev) {{ mvSeen = ev.timeDelta; }});
+  rt.registerHook("__sc_dabr__", "mouseTurnPlayer", function (ev) {{ tpSeen = ev.dx - ev.dy; ev.cancelled = true; }});
+  rt.registerHook("__sc_dabr__", "cameraSetRoll", function (ev) {{ ev.value = rollSet; ev.returnValue = rollSet; }});
+  if (ctxRef) {{ ctxRef._hookEpoch = (ctxRef._hookEpoch + 1) | 0; }}
+  var hiDabr = B.getHookBitmaskHi();
+  B.dispatchMouseMovement(0.025);
+  var tpCancelled = B.dispatchMouseTurnPlayer(12.0, -4.0, 0.025);
+  var camRollOut = B.dispatchCameraAlign(0.5, 45.0, -10.0, false, false, false);
+  rt.unregisterMod("__sc_dabr__");
+  check("camera_align_and_mouse_turn_player_hooks_bits_22_25",
+    ((hiDabr & (1 << 23)) !== 0) && ((hiDabr & (1 << 24)) !== 0) && ((hiDabr & (1 << 25)) !== 0) &&
+    Math.abs(mvSeen - 0.025) < 1e-6 && tpSeen === 16.0 && tpCancelled === true && Math.abs(camRollOut - 0.75) < 1e-6,
+    "hi=0x" + hiDabr.toString(16) + " mv=" + mvSeen + " tp=" + tpSeen + " cancel=" + tpCancelled + " roll=" + camRollOut);
+
+  // --- Suite 7: World/Chunk/Biome/Light/Entity/Resource Bridge, RenderPearl 2D Texture/Canvas Pipeline, Systemic Fixes & Honest Mod Diagnostics ---
+  // 7a. World / Chunk / Block / MapColor / Biome / Light / Entity / Resource / chunkUnload bit 26
+  var mc7 = rt.invokeStatic("net/minecraft/client/Minecraft", "getInstance", "()Lnet/minecraft/client/Minecraft;", []);
+  var lvl7 = rt.getField(mc7, "net/minecraft/client/Minecraft", "level", "Lnet/minecraft/client/multiplayer/ClientLevel;");
+  var minY7 = rt.invokeVirtual(lvl7, "getMinY", "()I", []);
+  var height7 = rt.invokeVirtual(lvl7, "getHeight", "()I", []);
+  var sea7 = rt.invokeVirtual(lvl7, "getSeaLevel", "()I", []);
+  var chSrc7 = rt.invokeVirtual(lvl7, "getChunkSource", "()Lnet/minecraft/client/multiplayer/ClientChunkCache;", []);
+  var chunk7 = rt.invokeVirtual(chSrc7, "getChunkNow", "(II)Lnet/minecraft/world/level/chunk/LevelChunk;", [0, 0]);
+  var bp7 = rt.newInstance("net/minecraft/core/BlockPos");
+  rt.invokeSpecial(bp7, "net/minecraft/core/BlockPos", "<init>", "(III)V", [2, 65, 3]);
+  var bs7 = chunk7 ? rt.invokeVirtual(chunk7, "getBlockState", "(Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/level/block/state/BlockState;", [bp7]) : null;
+  var mcCol7 = bs7 ? rt.invokeVirtual(bs7, "getMapColor", "(Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/level/material/MapColor;", [lvl7, bp7]) : null;
+  var mapRgb7 = mcCol7 ? rt.getField(mcCol7, "net/minecraft/world/level/material/MapColor", "col", "I") : 0;
+  var skyLayer7 = rt.getStatic("net/minecraft/world/level/LightLayer", "SKY", "Lnet/minecraft/world/level/LightLayer;");
+  var blkLayer7 = rt.getStatic("net/minecraft/world/level/LightLayer", "BLOCK", "Lnet/minecraft/world/level/LightLayer;");
+  var skyB7 = rt.invokeVirtual(lvl7, "getBrightness", "(Lnet/minecraft/world/level/LightLayer;Lnet/minecraft/core/BlockPos;)I", [skyLayer7, bp7]);
+  var blkB7 = rt.invokeVirtual(lvl7, "getBrightness", "(Lnet/minecraft/world/level/LightLayer;Lnet/minecraft/core/BlockPos;)I", [blkLayer7, bp7]);
+  var bioHolder7 = rt.invokeVirtual(lvl7, "getBiome", "(Lnet/minecraft/core/BlockPos;)Lnet/minecraft/core/Holder;", [bp7]);
+  var bioObj7 = bioHolder7 ? rt.invokeInterface(bioHolder7, "net/minecraft/core/Holder", "value", "()Ljava/lang/Object;", []) : null;
+  var bioWater7 = bioObj7 ? rt.invokeVirtual(bioObj7, "getWaterColor", "()I", []) : 0;
+  var entsIt7 = rt.invokeInterface(rt.invokeVirtual(lvl7, "entitiesForRendering", "()Ljava/lang/Iterable;", []), "java/lang/Iterable", "iterator", "()Ljava/util/Iterator;", []);
+  var sawZombie7 = false;
+  while (rt.invokeInterface(entsIt7, "java/util/Iterator", "hasNext", "()Z", [])) {{
+    var e7 = rt.invokeInterface(entsIt7, "java/util/Iterator", "next", "()Ljava/lang/Object;", []);
+    if (e7 && rt.invokeVirtual(e7, "getId", "()I", []) === 777) {{ sawZombie7 = true; }}
+  }}
+  var rm7 = rt.invokeVirtual(mc7, "getResourceManager", "()Lnet/minecraft/server/packs/resources/ResourceManager;", []);
+  var resId7 = rt.invokeStatic("net/minecraft/resources/Identifier", "fromNamespaceAndPath", "(Ljava/lang/String;Ljava/lang/String;)Lnet/minecraft/resources/Identifier;", ["selfcheck", "test.txt"]);
+  var resOpt7 = rt.invokeInterface(rm7, "net/minecraft/server/packs/resources/ResourceManager", "getResource", "(Lnet/minecraft/resources/Identifier;)Ljava/util/Optional;", [resId7]);
+  var resPresent7 = !!(resOpt7 && rt.invokeVirtual(resOpt7, "isPresent", "()Z", []));
+  var resFirstByte7 = -1;
+  if (resPresent7) {{
+    var resObj7 = rt.invokeVirtual(resOpt7, "get", "()Ljava/lang/Object;", []);
+    var resStream7 = rt.invokeVirtual(resObj7, "open", "()Ljava/io/InputStream;", []);
+    resFirstByte7 = rt.invokeVirtual(resStream7, "read", "()I", []);
+  }}
+  rt.registerHook("__sc_chunk__", "chunkUnload", function () {{}});
+  if (ctxRef) {{ ctxRef._hookEpoch = (ctxRef._hookEpoch + 1) | 0; }}
+  var hiChunk7 = B.getHookBitmaskHi();
+  B.invalidateChunk(0, 0);
+  rt.unregisterMod("__sc_chunk__");
+  check("world_chunk_biome_light_entity_resource_bridge",
+    minY7 === -64 && height7 === 384 && sea7 === 63 && !!chunk7 && mapRgb7 === 0x7FB238 &&
+    skyB7 === 15 && blkB7 === 7 && bioWater7 === 0x3F76E4 && sawZombie7 &&
+    resPresent7 && resFirstByte7 === 79 && ((hiChunk7 & (1 << 26)) !== 0) && scChunkQueries > 0,
+    "minY=" + minY7 + " h=" + height7 + " rgb=0x" + mapRgb7.toString(16) + " light=" + skyB7 + "/" + blkB7 + " water=0x" + bioWater7.toString(16) + " zombie=" + sawZombie7 + " resB=" + resFirstByte7 + " hi26=" + ((hiChunk7 & (1 << 26)) !== 0));
+
+  // 7b. NIO ByteBuffer, JOML Matrix4f, NativeImage, RenderPearl GpuDevice/GpuTexture/CommandEncoder -> Canvas2D blit
+  var bb7 = rt.invokeStatic("java/nio/ByteBuffer", "allocateDirect", "(I)Ljava/nio/ByteBuffer;", [16]);
+  var le7 = rt.getStatic("java/nio/ByteOrder", "LITTLE_ENDIAN", "Ljava/nio/ByteOrder;");
+  rt.invokeVirtual(bb7, "order", "(Ljava/nio/ByteOrder;)Ljava/nio/ByteBuffer;", [le7]);
+  rt.invokeVirtual(bb7, "putInt", "(I)Ljava/nio/ByteBuffer;", [0xFF38B27F | 0]);
+  rt.invokeVirtual(bb7, "putInt", "(I)Ljava/nio/ByteBuffer;", [0xFFFF4040 | 0]);
+  rt.invokeVirtual(bb7, "putInt", "(I)Ljava/nio/ByteBuffer;", [0xFF707070 | 0]);
+  rt.invokeVirtual(bb7, "putInt", "(I)Ljava/nio/ByteBuffer;", [0xFF007C00 | 0]);
+  rt.invokeVirtual(bb7, "rewind", "()Ljava/nio/Buffer;", []);
+  var bbRead0 = rt.invokeVirtual(bb7, "getInt", "(I)I", [0]);
+  var m47 = rt.newInstance("org/joml/Matrix4f");
+  rt.invokeSpecial(m47, "org/joml/Matrix4f", "<init>", "()V", []);
+  rt.invokeVirtual(m47, "translate", "(FFF)Lorg/joml/Matrix4f;", [10.0, 20.0, 0.0]);
+  var v47 = rt.newInstance("org/joml/Vector4f");
+  rt.invokeSpecial(v47, "org/joml/Vector4f", "<init>", "(FFFF)V", [1.0, 2.0, 0.0, 1.0]);
+  rt.invokeVirtual(m47, "transform", "(Lorg/joml/Vector4f;)Lorg/joml/Vector4f;", [v47]);
+  var ni7 = rt.newInstance("com/mojang/blaze3d/platform/NativeImage");
+  rt.invokeSpecial(ni7, "com/mojang/blaze3d/platform/NativeImage", "<init>", "(IIZ)V", [2, 2, 1]);
+  rt.invokeVirtual(ni7, "setPixel", "(III)V", [0, 0, 0xFF00FF00 | 0]);
+  var niPx7 = rt.invokeVirtual(ni7, "getPixel", "(II)I", [0, 0]);
+  var gpuDev7 = rt.invokeStatic("com/mojang/blaze3d/systems/RenderSystem", "getDevice", "()Lcom/mojang/renderpearl/api/device/GpuDevice;", []);
+  var gpuFmt7 = rt.getStatic("com/mojang/renderpearl/api/textures/TextureFormat", "RGBA8", "Lcom/mojang/renderpearl/api/textures/TextureFormat;");
+  var gpuTex7 = rt.invokeInterface(gpuDev7, "com/mojang/renderpearl/api/device/GpuDevice", "createTexture", "(Ljava/lang/String;ILcom/mojang/renderpearl/api/textures/TextureFormat;IIII)Lcom/mojang/renderpearl/api/textures/GpuTexture;", ["sc_tex", 15, gpuFmt7, 2, 2, 1, 1]);
+  var gpuView7 = rt.invokeInterface(gpuDev7, "com/mojang/renderpearl/api/device/GpuDevice", "createTextureView", "(Lcom/mojang/renderpearl/api/textures/GpuTexture;)Lcom/mojang/renderpearl/api/textures/GpuTextureView;", [gpuTex7]);
+  var cmdEnc7 = rt.invokeInterface(gpuDev7, "com/mojang/renderpearl/api/device/GpuDevice", "createCommandEncoder", "()Lcom/mojang/renderpearl/api/commands/CommandEncoder;", []);
+  rt.invokeInterface(cmdEnc7, "com/mojang/renderpearl/api/commands/CommandEncoder", "writeToTexture", "(Lcom/mojang/renderpearl/api/textures/GpuTexture;Ljava/nio/ByteBuffer;IIIIII)V", [gpuTex7, bb7, 0, 0, 0, 0, 2, 2]);
+  var blitsBefore7 = hudBlitCalls;
+  var nzBefore7 = hudNonZeroBlits;
+  rt.registerHook("__sc_blit__", "hudRender", function (ev) {{
+    var gg = ev && ev.guiGraphics;
+    if (gg) {{
+      rt.invokeVirtual(gg, "innerBlit", "(Lcom/mojang/renderpearl/api/pipeline/RenderPipeline;Lcom/mojang/renderpearl/api/textures/GpuTextureView;Lcom/mojang/renderpearl/api/textures/GpuSampler;IIIIFFFFI)V",
+        [null, gpuView7, null, 4, 4, 36, 36, 0.0, 1.0, 0.0, 1.0, -1]);
+    }}
+  }});
+  mockState.frameSeq++;
+  B.renderHudOverlay({{ rt: rt, state: mockState, tickDelta: 0.5, guiWidth: 427, guiHeight: 240, guiScale: 2, inWorld: true }});
+  rt.unregisterMod("__sc_blit__");
+  check("nio_joml_nativeimage_renderpearl_canvas2d_blit",
+    bbRead0 === (0xFF38B27F | 0) && Math.abs(v47.x - 11.0) < 1e-4 && Math.abs(v47.y - 22.0) < 1e-4 &&
+    niPx7 === (0xFF00FF00 | 0) && hudBlitCalls > blitsBefore7 && hudNonZeroBlits > nzBefore7,
+    "bb0=0x" + (bbRead0 >>> 0).toString(16) + " v4=(" + v47.x + "," + v47.y + ") niPx=0x" + (niPx7 >>> 0).toString(16) + " blits=" + (hudBlitCalls - blitsBefore7) + " nzPx=" + (hudNonZeroBlits - nzBefore7));
+
+  // 7c. Systemic fixes: CommonComponents, ModOrigin$Kind, relative Path.getFileName(), Method.invoke(null), isUnderWater vs inWater, ScreenExtensions, PlayerSprite/Component.object, CameraRenderState
+  var ccDone7 = rt.getStatic("net/minecraft/network/chat/CommonComponents", "GUI_DONE", "Lnet/minecraft/network/chat/Component;");
+  var moKindPath7 = rt.getStatic("net/fabricmc/loader/api/metadata/ModOrigin$Kind", "PATH", "Lnet/fabricmc/loader/api/metadata/ModOrigin$Kind;");
+  var p7 = rt.invokeStatic("java/nio/file/Path", "of", "(Ljava/lang/String;[Ljava/lang/String;)Ljava/nio/file/Path;", ["/saves/MyWorld", []]);
+  var pName7 = String(rt.invokeVirtual(rt.invokeInterface(p7, "java/nio/file/Path", "getFileName", "()Ljava/nio/file/Path;", []), "toString", "()Ljava/lang/String;", []));
+  var intClsObj7 = rt.getClassObject("java/lang/Integer");
+  var strClsObj7 = rt.getClassObject("java/lang/String");
+  var parseIntM7 = rt.invokeVirtual(intClsObj7, "getMethod", "(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;", ["parseInt", [strClsObj7]]);
+  var staticRefl7 = rt.invokeVirtual(parseIntM7, "invoke", "(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;", [null, ["1234"]]);
+  var staticReflVal7 = staticRefl7 ? rt.invokeVirtual(staticRefl7, "intValue", "()I", []) : -1;
+  mockState.player.inWater = true; mockState.player.underWater = false; mockState.frameSeq++;
+  B.refreshStateCache(mockState, mockState.frameSeq);
+  var pl7 = rt.getField(mc7, "net/minecraft/client/Minecraft", "player", "Lnet/minecraft/client/player/LocalPlayer;");
+  var uwSkim7 = !!rt.invokeVirtual(pl7, "isUnderWater", "()Z", []);
+  mockState.player.underWater = true; mockState.frameSeq++;
+  B.refreshStateCache(mockState, mockState.frameSeq);
+  var uwSub7 = !!rt.invokeVirtual(pl7, "isUnderWater", "()Z", []);
+  mockState.player.inWater = false; mockState.player.underWater = false; mockState.frameSeq++;
+  B.refreshStateCache(mockState, mockState.frameSeq);
+  var scr7 = B.makeScreenObj("TitleScreen", "Minecraft");
+  var scrExt7 = rt.invokeStatic("net/fabricmc/fabric/impl/client/screen/ScreenExtensions", "getExtensions", "(Lnet/minecraft/client/gui/screens/Screen;)Lnet/fabricmc/fabric/impl/client/screen/ScreenExtensions;", [scr7]);
+  var scrBtns7 = scrExt7 ? rt.invokeInterface(scrExt7, "net/fabricmc/fabric/impl/client/screen/ScreenExtensions", "fabric_getButtons", "()Ljava/util/List;", []) : null;
+  var gp7 = rt.newInstance("com/mojang/authlib/GameProfile");
+  rt.invokeSpecial(gp7, "com/mojang/authlib/GameProfile", "<init>", "(Ljava/util/UUID;Ljava/lang/String;)V", [null, "Alex"]);
+  var rp7 = rt.invokeStatic("net/minecraft/world/item/component/ResolvableProfile", "createResolved", "(Lcom/mojang/authlib/GameProfile;)Lnet/minecraft/world/item/component/ResolvableProfile;", [gp7]);
+  var ps7 = rt.newInstance("net/minecraft/network/chat/contents/objects/PlayerSprite");
+  rt.invokeSpecial(ps7, "net/minecraft/network/chat/contents/objects/PlayerSprite", "<init>", "(Lnet/minecraft/world/item/component/ResolvableProfile;Z)V", [rp7, 1]);
+  var objComp7 = rt.invokeStatic("net/minecraft/network/chat/Component", "object", "(Lnet/minecraft/network/chat/contents/objects/ObjectInfo;)Lnet/minecraft/network/chat/MutableComponent;", [ps7]);
+  var crs7 = rt.newInstance("net/minecraft/client/renderer/state/level/CameraRenderState");
+  var crsMat7 = rt.getField(crs7, "net/minecraft/client/renderer/state/level/CameraRenderState", "viewRotationMatrix", "Lorg/joml/Matrix4f;");
+  check("systemic_xaero_dabr_chatheads_modmenu_fixes",
+    !!ccDone7 && !!moKindPath7 && pName7 === "MyWorld" && staticReflVal7 === 1234 &&
+    uwSkim7 === false && uwSub7 === true && !!scrBtns7 && !!objComp7 && !!crsMat7,
+    "pName=" + pName7 + " refl=" + staticReflVal7 + " uw=" + uwSkim7 + "/" + uwSub7 + " scrBtns=" + !!scrBtns7 + " objComp=" + !!objComp7 + " crsMat=" + !!crsMat7);
+
+  // 7d. Honest getModReport(key) health diagnostics (active vs unsupported_3d)
+  T.loadJar("diag_check.jar", j25Bytes);
+  var repSelf7 = T.getModReport("java25_reg");
+  var diagFieldsOk = !!(repSelf7 && typeof repSelf7.runtimeStatus === "string" && typeof repSelf7.runtimeReason === "string" &&
+    typeof repSelf7.needsNative3DRenderer === "boolean" && typeof repSelf7.missingGpuRenderer === "boolean" &&
+    typeof repSelf7.softStubCount === "number" && typeof repSelf7.hookSkips === "number" && typeof repSelf7.hudDraws === "number");
+  var origUnsup7 = repSelf7 && repSelf7.unsupportedTargets ? repSelf7.unsupportedTargets.slice() : [];
+  if (repSelf7) {{ repSelf7.unsupportedTargets = ["net/minecraft/client/renderer/chunk/ChunkSectionsToRender"]; }}
+  var rep3d7 = T.getModReport("java25_reg");
+  var is3dFlagged = !!(rep3d7 && rep3d7.needsNative3DRenderer === true && rep3d7.missingGpuRenderer === true && rep3d7.runtimeStatus === "unsupported_3d" && rep3d7.runtimeReason.length > 0);
+  if (repSelf7) {{ repSelf7.unsupportedTargets = origUnsup7; }}
+  var repClean7 = T.getModReport("java25_reg");
+  var isRestored = !!(repClean7 && repClean7.needsNative3DRenderer === false && repClean7.runtimeStatus === "active");
+  T.unloadMod("java25_reg");
+  check("honest_mod_report_diagnostics_and_3d_detection",
+    diagFieldsOk && is3dFlagged && isRestored,
+    "fields=" + diagFieldsOk + " 3d=" + is3dFlagged + " restored=" + isRestored + " status=" + (repClean7 && repClean7.runtimeStatus));
+
+  // --- Suite 8: RenderPearl Visual Fixes (#26/#27) — Mod en_us.json Localization, Mixin Handler Isolation, WRITE_NONE/Depth/Scissor/Single-Pass Quad, and Block/Liquid/Ice/Air Hierarchy ---
+  // 8a. Mod JAR assets/*/lang/en_us.json auto-loading into Component.translatable / Language / I18n / Font.width + cleanup on unload
+  T.loadJar("lang_check.jar", j25Bytes);
+  var trComp8 = rt.invokeStatic("net/minecraft/network/chat/Component", "translatable", "(Ljava/lang/String;)Lnet/minecraft/network/chat/MutableComponent;", ["java25_reg.ok"]);
+  var trStr8 = trComp8 ? String(rt.invokeInterface(trComp8, "net/minecraft/network/chat/Component", "getString", "()Ljava/lang/String;", [])) : "";
+  var langInst8 = rt.invokeStatic("net/minecraft/locale/Language", "getInstance", "()Lnet/minecraft/locale/Language;", []);
+  var langVal8 = langInst8 ? String(rt.invokeVirtual(langInst8, "getOrDefault", "(Ljava/lang/String;)Ljava/lang/String;", ["java25_reg.ok"])) : "";
+  var i18nVal8 = String(rt.invokeStatic("net/minecraft/client/resources/language/I18n", "get", "(Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/String;", ["java25_reg.ok", []]));
+  var font8 = rt.getField(mc7, "net/minecraft/client/Minecraft", "font", "Lnet/minecraft/client/gui/Font;");
+  var wTrans8 = rt.invokeVirtual(font8, "width", "(Lnet/minecraft/network/chat/FormattedText;)I", [trComp8]);
+  var wRawKey8 = rt.invokeVirtual(font8, "width", "(Ljava/lang/String;)I", ["java25_reg.ok"]);
+  T.unloadMod("java25_reg");
+  var langAfterUnload8 = langInst8 ? String(rt.invokeVirtual(langInst8, "getOrDefault", "(Ljava/lang/String;)Ljava/lang/String;", ["java25_reg.ok"])) : "";
+  check("mod_lang_en_us_json_translation_and_font_width",
+    trStr8 === "yes" && langVal8 === "yes" && i18nVal8 === "yes" && wTrans8 < wRawKey8 && langAfterUnload8 === "java25_reg.ok",
+    "tr=" + trStr8 + " lang=" + langVal8 + " i18n=" + i18nVal8 + " w=" + wTrans8 + "<" + wRawKey8 + " afterUnload=" + langAfterUnload8);
+
+  // 8b. RenderPearl ColorTargetState.WRITE_NONE (_mask===0), single-pass quad (zero shared-diagonal double-blend seam), depth write, and RenderPass.enableScissor clipping
+  var ctsDefault8 = rt.getStatic("com/mojang/renderpearl/api/pipeline/ColorTargetState", "DEFAULT", "Lcom/mojang/renderpearl/api/pipeline/ColorTargetState;");
+  var ctsWriteNone8 = rt.getStatic("com/mojang/renderpearl/api/pipeline/ColorTargetState", "WRITE_NONE", "Lcom/mojang/renderpearl/api/pipeline/ColorTargetState;");
+  var tex8 = rt.invokeInterface(gpuDev7, "com/mojang/renderpearl/api/device/GpuDevice", "createTexture", "(Ljava/lang/String;ILcom/mojang/renderpearl/api/textures/TextureFormat;IIII)Lcom/mojang/renderpearl/api/textures/GpuTexture;", ["sc_rp8", 15, gpuFmt7, 16, 16, 1, 1]);
+  var view8 = rt.invokeInterface(gpuDev7, "com/mojang/renderpearl/api/device/GpuDevice", "createTextureView", "(Lcom/mojang/renderpearl/api/textures/GpuTexture;)Lcom/mojang/renderpearl/api/textures/GpuTextureView;", [tex8]);
+  var dTex8 = rt.invokeInterface(gpuDev7, "com/mojang/renderpearl/api/device/GpuDevice", "createTexture", "(Ljava/lang/String;ILcom/mojang/renderpearl/api/textures/TextureFormat;IIII)Lcom/mojang/renderpearl/api/textures/GpuTexture;", ["sc_rp8_d", 15, rt.getStatic("com/mojang/renderpearl/api/textures/TextureFormat", "DEPTH32", "Lcom/mojang/renderpearl/api/textures/TextureFormat;"), 16, 16, 1, 1]);
+  var dView8 = rt.invokeInterface(gpuDev7, "com/mojang/renderpearl/api/device/GpuDevice", "createTextureView", "(Lcom/mojang/renderpearl/api/textures/GpuTexture;)Lcom/mojang/renderpearl/api/textures/GpuTextureView;", [dTex8]);
+  var vbuf8 = {{
+    __cls: "com/mojang/renderpearl/api/buffers/GpuBuffer",
+    _verts: [
+      {{ x: 0, y: 0, z: 0.5, u: 0, v: 0, color: 0x804080FF | 0 }},
+      {{ x: 0, y: 16, z: 0.5, u: 0, v: 1, color: 0x804080FF | 0 }},
+      {{ x: 16, y: 16, z: 0.5, u: 1, v: 1, color: 0x804080FF | 0 }},
+      {{ x: 16, y: 0, z: 0.5, u: 1, v: 0, color: 0x804080FF | 0 }}
+    ],
+    _topoName: "QUADS"
+  }};
+  var proj8 = rt.newInstance("org/joml/Matrix4f");
+  rt.invokeSpecial(proj8, "org/joml/Matrix4f", "<init>", "()V", []);
+  rt.invokeVirtual(proj8, "setOrtho", "(FFFFFF)Lorg/joml/Matrix4f;", [0, 16, 16, 0, -1, 1]);
+  var prevProj8 = rt.invokeStatic("com/mojang/blaze3d/systems/RenderSystem", "getProjectionMatrix", "()Lorg/joml/Matrix4f;", []);
+  rt.invokeStatic("com/mojang/blaze3d/systems/RenderSystem", "setProjectionMatrix", "(Lorg/joml/Matrix4f;Lcom/mojang/blaze3d/ProjectionType;)V", [proj8, null]);
+  // Pass 1: WRITE_NONE must write depth/not paint any RGBA pixel
+  var pBuilderNone8 = rt.invokeStatic("com/mojang/renderpearl/api/pipeline/RenderPipeline", "builder", "()Lcom/mojang/renderpearl/api/pipeline/RenderPipeline$Builder;", []);
+  rt.invokeVirtual(pBuilderNone8, "withColorTargetState", "(Lcom/mojang/renderpearl/api/pipeline/ColorTargetState;)Lcom/mojang/renderpearl/api/pipeline/RenderPipeline$Builder;", [ctsWriteNone8]);
+  var pipeNone8 = rt.invokeVirtual(pBuilderNone8, "build", "()Lcom/mojang/renderpearl/api/pipeline/RenderPipeline;", []);
+  var rpNone8 = rt.invokeInterface(cmdEnc7, "com/mojang/renderpearl/api/commands/CommandEncoder", "createRenderPass", "(Ljava/util/function/Supplier;Lcom/mojang/renderpearl/api/textures/GpuTextureView;Ljava/util/OptionalInt;Lcom/mojang/renderpearl/api/textures/GpuTextureView;Ljava/util/OptionalDouble;)Lcom/mojang/renderpearl/api/commands/RenderPass;", [null, view8, null, dView8, null]);
+  rt.invokeInterface(rpNone8, "com/mojang/renderpearl/api/commands/RenderPass", "setPipeline", "(Lcom/mojang/renderpearl/api/pipeline/RenderPipeline;)V", [pipeNone8]);
+  rt.invokeInterface(rpNone8, "com/mojang/renderpearl/api/commands/RenderPass", "setVertexBuffer", "(ILcom/mojang/renderpearl/api/buffers/GpuBuffer;)V", [0, vbuf8]);
+  rt.invokeInterface(rpNone8, "com/mojang/renderpearl/api/commands/RenderPass", "drawIndexed", "(IIIII)V", [6, 1, 0, 0, 0]);
+  var writeNoneAlpha8 = tex8._rgba ? tex8._rgba[(8 * 16 + 8) * 4 + 3] : -1;
+  // Pass 2: Translucent quad with scissor (x=2, y=2, w=12, h=12) -> interior + diagonal pixel have IDENTICAL alpha (no double-blend seam!) and outside scissor stays 0
+  var pBuilderTrans8 = rt.invokeStatic("com/mojang/renderpearl/api/pipeline/RenderPipeline", "builder", "()Lcom/mojang/renderpearl/api/pipeline/RenderPipeline$Builder;", []);
+  var ctsTrans8 = rt.getStatic("com/mojang/renderpearl/api/pipeline/ColorTargetState", "TRANSLUCENT", "Lcom/mojang/renderpearl/api/pipeline/ColorTargetState;");
+  rt.invokeVirtual(pBuilderTrans8, "withColorTargetState", "(Lcom/mojang/renderpearl/api/pipeline/ColorTargetState;)Lcom/mojang/renderpearl/api/pipeline/RenderPipeline$Builder;", [ctsTrans8]);
+  var pipeTrans8 = rt.invokeVirtual(pBuilderTrans8, "build", "()Lcom/mojang/renderpearl/api/pipeline/RenderPipeline;", []);
+  var rpTrans8 = rt.invokeInterface(cmdEnc7, "com/mojang/renderpearl/api/commands/CommandEncoder", "createRenderPass", "(Ljava/util/function/Supplier;Lcom/mojang/renderpearl/api/textures/GpuTextureView;Ljava/util/OptionalInt;)Lcom/mojang/renderpearl/api/commands/RenderPass;", [null, view8, null]);
+  rt.invokeInterface(rpTrans8, "com/mojang/renderpearl/api/commands/RenderPass", "setPipeline", "(Lcom/mojang/renderpearl/api/pipeline/RenderPipeline;)V", [pipeTrans8]);
+  rt.invokeInterface(rpTrans8, "com/mojang/renderpearl/api/commands/RenderPass", "enableScissor", "(IIII)V", [2, 2, 12, 12]);
+  rt.invokeInterface(rpTrans8, "com/mojang/renderpearl/api/commands/RenderPass", "setVertexBuffer", "(ILcom/mojang/renderpearl/api/buffers/GpuBuffer;)V", [0, vbuf8]);
+  rt.invokeInterface(rpTrans8, "com/mojang/renderpearl/api/commands/RenderPass", "drawIndexed", "(IIIII)V", [6, 1, 0, 0, 0]);
+  rt.invokeStatic("com/mojang/blaze3d/systems/RenderSystem", "setProjectionMatrix", "(Lorg/joml/Matrix4f;Lcom/mojang/blaze3d/ProjectionType;)V", [prevProj8, null]);
+  var aDiag8 = tex8._rgba ? tex8._rgba[(8 * 16 + 8) * 4 + 3] : -1;
+  var aOffDiag8 = tex8._rgba ? tex8._rgba[(5 * 16 + 10) * 4 + 3] : -1;
+  var aOutsideScissor8 = tex8._rgba ? tex8._rgba[(0 * 16 + 0) * 4 + 3] : -1;
+  check("renderpearl_write_none_scissor_and_singlepass_quad",
+    ctsDefault8 && ctsWriteNone8 && ctsDefault8 !== ctsWriteNone8 && ctsWriteNone8._mask === 0 &&
+    writeNoneAlpha8 === 0 && aDiag8 > 0 && aDiag8 === aOffDiag8 && aOutsideScissor8 === 0,
+    "mask=" + (ctsWriteNone8 && ctsWriteNone8._mask) + " writeNoneA=" + writeNoneAlpha8 + " diagA=" + aDiag8 + " offDiagA=" + aOffDiag8 + " outScissorA=" + aOutsideScissor8);
+
+  // 8c. Blocks.WATER / LAVA / ICE / AIR hierarchy (LiquidBlock / IceBlock / AirBlock) & BlockState.getBlock() identity
+  var bWater8 = rt.getStatic("net/minecraft/world/level/block/Blocks", "WATER", "Lnet/minecraft/world/level/block/Block;");
+  var bLava8 = rt.getStatic("net/minecraft/world/level/block/Blocks", "LAVA", "Lnet/minecraft/world/level/block/Block;");
+  var bIce8 = rt.getStatic("net/minecraft/world/level/block/Blocks", "ICE", "Lnet/minecraft/world/level/block/Block;");
+  var bAir8 = rt.getStatic("net/minecraft/world/level/block/Blocks", "AIR", "Lnet/minecraft/world/level/block/Block;");
+  var airPos8 = rt.newInstance("net/minecraft/core/BlockPos");
+  rt.invokeSpecial(airPos8, "net/minecraft/core/BlockPos", "<init>", "(III)V", [2, 80, 3]);
+  var airState8 = rt.invokeVirtual(lvl7, "getBlockState", "(Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/level/block/state/BlockState;", [airPos8]);
+  var airBlkFromState8 = rt.invokeVirtual(airState8, "getBlock", "()Lnet/minecraft/world/level/block/Block;", []);
+  check("blocks_liquid_ice_air_hierarchy_and_identity",
+    !!rt.isInstanceOf(bWater8, "net/minecraft/world/level/block/LiquidBlock") &&
+    !!rt.isInstanceOf(bLava8, "net/minecraft/world/level/block/LiquidBlock") &&
+    !!rt.isInstanceOf(bIce8, "net/minecraft/world/level/block/IceBlock") &&
+    !!rt.isInstanceOf(bAir8, "net/minecraft/world/level/block/AirBlock") &&
+    airBlkFromState8 === bAir8,
+    "water=" + (bWater8 && bWater8.__cls) + " ice=" + (bIce8 && bIce8.__cls) + " air=" + (bAir8 && bAir8.__cls) + " airEq=" + (airBlkFromState8 === bAir8));
+
+  // 8d. Mixin handler isolation: unrelated subclass mixin with colliding method name must NOT hijack superclass mixin hook
+  var collBin8 = g.atob({json.dumps(coll_b64)});
+  var collBytes8 = new Uint8Array(collBin8.length);
+  for (var ci8 = 0; ci8 < collBin8.length; ci8++) collBytes8[ci8] = collBin8.charCodeAt(ci8);
+  var collRep8 = T.loadJar("sc8_coll.jar", collBytes8);
+  T.dispatchHook("playerTick", {{ tick: 99, hasPlayer: true, state: mockState, cancelled: false }});
+  var supHits8 = rt.getStatic("com/example/sc8/SupMixin", "supHits") | 0;
+  var subHits8 = rt.getStatic("com/example/sc8/SubMixin", "subHits") | 0;
+  T.unloadMod("sc8_coll");
+  check("mixin_handler_isolation_no_unrelated_subclass_collision",
+    collRep8 && collRep8.ok && collRep8.mixinsAttached >= 1 && supHits8 === 1 && subHits8 === 0,
+    "attached=" + (collRep8 && collRep8.mixinsAttached) + " supHits=" + supHits8 + " subHits=" + subHits8);
+
+  // --- Suite 9: Phase-3 Perf Caching, Wave-2 WasmGC APIs (#39), Systemic Wave-2 Fixes (#38/#43/#45), Early 3D Short-Circuit, and RenderPearl Canvas2D Fast Path ---
+  // 9a. WasmGC crossing caches: getChunkLightSection (zero getLightAt), isChunkLoaded + invalidateChunk, batch getChunkSectionBiomes/getChunkBiomes
+  B.invalidateChunk(0, 0);
+  scLightAtCalls = 0; scLightSecCalls = 0; scChunkLoadedCalls = 0; scBiomeAtCalls = 0; scBiomeBatchCalls = 0;
+  var llSky9 = rt.getStatic("net/minecraft/world/level/LightLayer", "SKY", "Lnet/minecraft/world/level/LightLayer;");
+  var skyLightOk9 = true;
+  for (var li9 = 0; li9 < 16; li9++) {{
+    var lpos9 = rt.newInstance("net/minecraft/core/BlockPos");
+    rt.invokeSpecial(lpos9, "net/minecraft/core/BlockPos", "<init>", "(III)V", [li9, 65, 2]);
+    if (rt.invokeVirtual(lvl7, "getBrightness", "(Lnet/minecraft/world/level/LightLayer;Lnet/minecraft/core/BlockPos;)I", [llSky9, lpos9]) !== 15) skyLightOk9 = false;
+  }}
+  var negPos9 = rt.newInstance("net/minecraft/core/BlockPos");
+  rt.invokeSpecial(negPos9, "net/minecraft/core/BlockPos", "<init>", "(III)V", [2, -8, 2]);
+  var negSky9 = rt.invokeVirtual(lvl7, "getBrightness", "(Lnet/minecraft/world/level/LightLayer;Lnet/minecraft/core/BlockPos;)I", [llSky9, negPos9]);
+  var lightSecAfterLoop9 = scLightSecCalls;
+  var lightAtAfterLoop9 = scLightAtCalls;
+  // isChunkLoaded caching + invalidation
+  scChunkLoadedCalls = 0;
+  var hasC9 = true;
+  for (var ci9 = 0; ci9 < 20; ci9++) {{
+    if (!rt.invokeVirtual(lvl7, "hasChunk", "(II)Z", [0, 0])) hasC9 = false;
+  }}
+  var chunkLoadedCached9 = scChunkLoadedCalls;
+  B.invalidateChunk(0, 0);
+  rt.invokeVirtual(lvl7, "hasChunk", "(II)Z", [0, 0]);
+  var chunkLoadedAfterInv9 = scChunkLoadedCalls;
+  // Batch biome caching
+  scBiomeAtCalls = 0; scBiomeBatchCalls = 0;
+  var bPos9 = rt.newInstance("net/minecraft/core/BlockPos");
+  rt.invokeSpecial(bPos9, "net/minecraft/core/BlockPos", "<init>", "(III)V", [4, 65, 4]);
+  for (var bi9 = 0; bi9 < 10; bi9++) {{
+    rt.invokeVirtual(lvl7, "getBiome", "(Lnet/minecraft/core/BlockPos;)Lnet/minecraft/core/Holder;", [bPos9]);
+  }}
+  check("wasm_cache_light_section_biome_batch_and_chunk_loaded",
+    skyLightOk9 && negSky9 === 0 && lightAtAfterLoop9 === 0 && lightSecAfterLoop9 <= 2 &&
+    hasC9 && chunkLoadedCached9 <= 2 && chunkLoadedAfterInv9 > chunkLoadedCached9 &&
+    scBiomeAtCalls === 0 && scBiomeBatchCalls <= 2,
+    "skyOk=" + skyLightOk9 + " negSky=" + negSky9 + " lightAt=" + lightAtAfterLoop9 + " lightSec=" + lightSecAfterLoop9 +
+    " loaded=" + chunkLoadedCached9 + "->" + chunkLoadedAfterInv9 + " biomeAt=" + scBiomeAtCalls + " biomeBatch=" + scBiomeBatchCalls);
+
+  // 9b. Wave-2 #39 WasmGC APIs: getHitResult -> Minecraft.hitResult, getActiveEffects -> LocalPlayer, getInventorySlots -> Inventory/DataComponents, getBlockEntityInfo -> Level.getBlockEntity, windowFocused -> isWindowActive
+  mockState.windowFocused = true; mockState.frameSeq++;
+  B.refreshStateCache(mockState, mockState.frameSeq);
+  var winActTrue9 = !!rt.invokeVirtual(mc7, "isWindowActive", "()Z", []);
+  mockState.windowFocused = false; mockState.frameSeq++;
+  B.refreshStateCache(mockState, mockState.frameSeq);
+  var winActFalse9 = !!rt.invokeVirtual(mc7, "isWindowActive", "()Z", []);
+  mockState.windowFocused = true; mockState.frameSeq++;
+  B.refreshStateCache(mockState, mockState.frameSeq);
+  var hit9 = rt.getField(mc7, "net/minecraft/client/Minecraft", "hitResult", "Lnet/minecraft/world/phys/HitResult;");
+  var hitPos9 = hit9 ? rt.invokeVirtual(hit9, "getBlockPos", "()Lnet/minecraft/core/BlockPos;", []) : null;
+  var hitX9 = hitPos9 ? rt.invokeVirtual(hitPos9, "getX", "()I", []) : -999;
+  var effs9 = rt.invokeVirtual(pl7, "getActiveEffects", "()Ljava/util/Collection;", []);
+  var effSz9 = effs9 ? rt.invokeInterface(effs9, "java/util/Collection", "size", "()I", []) : 0;
+  var inv9 = rt.invokeVirtual(pl7, "getInventory", "()Lnet/minecraft/world/entity/player/Inventory;", []);
+  var slot0Item9 = inv9 ? rt.invokeVirtual(inv9, "getItem", "(I)Lnet/minecraft/world/item/ItemStack;", [0]) : null;
+  var comps0_9 = slot0Item9 ? rt.invokeVirtual(slot0Item9, "getComponents", "()Lnet/minecraft/core/component/DataComponentMap;", []) : null;
+  var bePos9 = rt.newInstance("net/minecraft/core/BlockPos");
+  rt.invokeSpecial(bePos9, "net/minecraft/core/BlockPos", "<init>", "(III)V", [3, 65, 3]);
+  var be9 = rt.invokeVirtual(lvl7, "getBlockEntity", "(Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/level/block/entity/BlockEntity;", [bePos9]);
+  check("wave2_hitresult_effects_inventory_blockentity_focus",
+    winActTrue9 === true && winActFalse9 === false && hitX9 === 2 && effSz9 >= 1 && !!comps0_9 && !!be9,
+    "winAct=" + winActTrue9 + "/" + winActFalse9 + " hitX=" + hitX9 + " effs=" + effSz9 + " comps=" + !!comps0_9 + " be=" + (be9 && be9.__cls));
+
+  // 9c. Wave-2 systemic stdlib/compat: sun/misc/Unsafe, EntrypointContainer.getDefinition, LanguageManager, Stream.mapToInt/IntStream, Log4j core.Logger
+  var unsafe9 = rt.getStatic("sun/misc/Unsafe", "theUnsafe", "Lsun/misc/Unsafe;");
+  var bbClean9 = rt.invokeStatic("java/nio/ByteBuffer", "allocateDirect", "(I)Ljava/nio/ByteBuffer;", [16]);
+  rt.invokeVirtual(unsafe9, "invokeCleaner", "(Ljava/nio/ByteBuffer;)V", [bbClean9]);
+  T.loadJar("ep_check9.jar", jarBytes);
+  var flLoader9 = rt.invokeStatic("net/fabricmc/loader/api/FabricLoader", "getInstance", "()Lnet/fabricmc/loader/api/FabricLoader;", []);
+  var epList9 = rt.invokeInterface(flLoader9, "net/fabricmc/loader/api/FabricLoader", "getEntrypointContainers", "(Ljava/lang/String;Ljava/lang/Class;)Ljava/util/List;", ["client", rt.getClassObject("net/fabricmc/api/ClientModInitializer")]);
+  var ep0_9 = (epList9 && rt.invokeInterface(epList9, "java/util/List", "size", "()I", []) > 0) ? rt.invokeInterface(epList9, "java/util/List", "get", "(I)Ljava/lang/Object;", [0]) : null;
+  var epDef9 = ep0_9 ? String(rt.invokeInterface(ep0_9, "net/fabricmc/loader/api/entrypoint/EntrypointContainer", "getDefinition", "()Ljava/lang/String;", [])) : "";
+  T.unloadMod("selfcheck_mod");
+  var lm9 = rt.invokeVirtual(mc7, "getLanguageManager", "()Lnet/minecraft/client/resources/language/LanguageManager;", []);
+  var langSel9 = lm9 ? String(rt.invokeVirtual(lm9, "getSelected", "()Ljava/lang/String;", [])) : "";
+  var stream9 = rt.invokeStatic("java/util/stream/Stream", "of", "([Ljava/lang/Object;)Ljava/util/stream/Stream;", [[10, 20, 30]]);
+  var toIntFn9 = {{ applyAsInt: function (x) {{ return Number(x) | 0; }}, "applyAsInt(Ljava/lang/Object;)I": function (x) {{ return Number(x) | 0; }} }};
+  var intStr9 = rt.invokeInterface(stream9, "java/util/stream/Stream", "mapToInt", "(Ljava/util/function/ToIntFunction;)Ljava/util/stream/IntStream;", [toIntFn9]);
+  var intSum9 = rt.invokeInterface(intStr9, "java/util/stream/IntStream", "sum", "()I", []);
+  var log4j9 = rt.invokeStatic("org/apache/logging/log4j/LogManager", "getLogger", "(Ljava/lang/String;)Lorg/apache/logging/log4j/Logger;", ["sc9"]);
+  var log4jCore9 = !!rt.isInstanceOf(log4j9, "org/apache/logging/log4j/core/Logger");
+  check("wave2_systemic_unsafe_entrypoint_lang_stream_log4j",
+    !!unsafe9 && epDef9.indexOf("SelfCheckClientMod") >= 0 && langSel9 === "en_us" && intSum9 === 60 && log4jCore9,
+    "unsafe=" + !!unsafe9 + " epDef=" + epDef9 + " lang=" + langSel9 + " sum=" + intSum9 + " log4jCore=" + log4jCore9);
+
+  // 9d. Early pre-entrypoint unsupported_3d short-circuit (2 GLSL shaders + @Mixin(LevelRenderer) skips throwing entrypoint cleanly)
+  var n3dBin9 = g.atob({json.dumps(n3d_b64)});
+  var n3dBytes9 = new Uint8Array(n3dBin9.length);
+  for (var ni9 = 0; ni9 < n3dBin9.length; ni9++) n3dBytes9[ni9] = n3dBin9.charCodeAt(ni9);
+  var n3dRep9 = T.loadJar("sc9_native3d.jar", n3dBytes9);
+  var n3dLive9 = T.getModReport("sc9_native3d") || n3dRep9;
+  var chatOk9 = B.dispatchChatSendEx("hello sc9") === "hello sc9";
+  T.unloadMod("sc9_native3d");
+  check("early_unsupported_3d_pre_entrypoint_shortcircuit",
+    !!n3dLive9 && n3dLive9.needsNative3DRenderer === true && n3dLive9.missingGpuRenderer === true &&
+    n3dLive9.runtimeStatus === "unsupported_3d" && n3dLive9.errors.length === 0 && n3dLive9.hookSkips === 0 && chatOk9,
+    "status=" + (n3dLive9 && n3dLive9.runtimeStatus) + " errs=" + (n3dLive9 && n3dLive9.errors && n3dLive9.errors.length) + " skips=" + (n3dLive9 && n3dLive9.hookSkips) + " chatOk=" + chatOk9);
+
+  // 9e. RenderPearl Canvas2D fast-path speed & dual-backing coherence (200 no-depth textured quads < 150ms)
+  enableMockC2dFast = true;
+  var srcTex9 = rt.invokeInterface(gpuDev7, "com/mojang/renderpearl/api/device/GpuDevice", "createTexture", "(Ljava/lang/String;ILcom/mojang/renderpearl/api/textures/TextureFormat;IIII)Lcom/mojang/renderpearl/api/textures/GpuTexture;", ["sc9_src", 15, gpuFmt7, 16, 16, 1, 1]);
+  var srcView9 = rt.invokeInterface(gpuDev7, "com/mojang/renderpearl/api/device/GpuDevice", "createTextureView", "(Lcom/mojang/renderpearl/api/textures/GpuTexture;)Lcom/mojang/renderpearl/api/textures/GpuTextureView;", [srcTex9]);
+  var dstTex9 = rt.invokeInterface(gpuDev7, "com/mojang/renderpearl/api/device/GpuDevice", "createTexture", "(Ljava/lang/String;ILcom/mojang/renderpearl/api/textures/TextureFormat;IIII)Lcom/mojang/renderpearl/api/textures/GpuTexture;", ["sc9_dst", 15, gpuFmt7, 16, 16, 1, 1]);
+  var dstView9 = rt.invokeInterface(gpuDev7, "com/mojang/renderpearl/api/device/GpuDevice", "createTextureView", "(Lcom/mojang/renderpearl/api/textures/GpuTexture;)Lcom/mojang/renderpearl/api/textures/GpuTextureView;", [dstTex9]);
+  var niSrc9 = rt.newInstance("com/mojang/blaze3d/platform/NativeImage");
+  rt.invokeSpecial(niSrc9, "com/mojang/blaze3d/platform/NativeImage", "<init>", "(IIZ)V", [16, 16, 0]);
+  rt.invokeVirtual(niSrc9, "fillRect", "(IIIII)V", [0, 0, 16, 16, 0xFF3CC828 | 0]);
+  rt.invokeInterface(cmdEnc7, "com/mojang/renderpearl/api/commands/CommandEncoder", "writeToTexture", "(Lcom/mojang/renderpearl/api/textures/GpuTexture;Lcom/mojang/blaze3d/platform/NativeImage;)V", [srcTex9, niSrc9]);
+  var vbuf9 = {{
+    __cls: "com/mojang/renderpearl/api/buffers/GpuBuffer",
+    _verts: [
+      {{ x: 0, y: 0, z: 0, u: 0, v: 0, color: 0xFFFFFFFF | 0 }},
+      {{ x: 0, y: 16, z: 0, u: 0, v: 1, color: 0xFFFFFFFF | 0 }},
+      {{ x: 16, y: 16, z: 0, u: 1, v: 1, color: 0xFFFFFFFF | 0 }},
+      {{ x: 16, y: 0, z: 0, u: 1, v: 0, color: 0xFFFFFFFF | 0 }}
+    ],
+    _topoName: "QUADS"
+  }};
+  var pb9 = rt.invokeStatic("com/mojang/renderpearl/api/pipeline/RenderPipeline", "builder", "()Lcom/mojang/renderpearl/api/pipeline/RenderPipeline$Builder;", []);
+  rt.invokeVirtual(pb9, "withColorTargetState", "(Lcom/mojang/renderpearl/api/pipeline/ColorTargetState;)Lcom/mojang/renderpearl/api/pipeline/RenderPipeline$Builder;", [ctsDefault8]);
+  var pipe9 = rt.invokeVirtual(pb9, "build", "()Lcom/mojang/renderpearl/api/pipeline/RenderPipeline;", []);
+  rt.invokeStatic("com/mojang/blaze3d/systems/RenderSystem", "setProjectionMatrix", "(Lorg/joml/Matrix4f;Lcom/mojang/blaze3d/ProjectionType;)V", [proj8, null]);
+  var tFast0_9 = g.performance.now();
+  for (var fp9 = 0; fp9 < 200; fp9++) {{
+    var rp9 = rt.invokeInterface(cmdEnc7, "com/mojang/renderpearl/api/commands/CommandEncoder", "createRenderPass", "(Ljava/util/function/Supplier;Lcom/mojang/renderpearl/api/textures/GpuTextureView;Ljava/util/OptionalInt;)Lcom/mojang/renderpearl/api/commands/RenderPass;", [null, dstView9, null]);
+    rt.invokeInterface(rp9, "com/mojang/renderpearl/api/commands/RenderPass", "setPipeline", "(Lcom/mojang/renderpearl/api/pipeline/RenderPipeline;)V", [pipe9]);
+    rt.invokeInterface(rp9, "com/mojang/renderpearl/api/commands/RenderPass", "bindTexture", "(Ljava/lang/String;Lcom/mojang/renderpearl/api/textures/GpuTextureView;Lcom/mojang/renderpearl/api/textures/GpuSampler;)V", ["Sampler0", srcView9, null]);
+    rt.invokeInterface(rp9, "com/mojang/renderpearl/api/commands/RenderPass", "setVertexBuffer", "(ILcom/mojang/renderpearl/api/buffers/GpuBuffer;)V", [0, vbuf9]);
+    rt.invokeInterface(rp9, "com/mojang/renderpearl/api/commands/RenderPass", "drawIndexed", "(IIIII)V", [6, 1, 0, 0, 0]);
+  }}
+  var fastMs9 = g.performance.now() - tFast0_9;
+  enableMockC2dFast = false;
+  rt.invokeStatic("com/mojang/blaze3d/systems/RenderSystem", "setProjectionMatrix", "(Lorg/joml/Matrix4f;Lcom/mojang/blaze3d/ProjectionType;)V", [prevProj8, null]);
+  var fastCanvasUsed9 = !!(dstTex9 && dstTex9._canvas && dstTex9._canvas._nonZeroPx > 0 && dstTex9._rgbaDirty === true);
+  check("renderpearl_canvas2d_fastpath_and_perf_guard",
+    fastCanvasUsed9 && fastMs9 < 150,
+    "200x16x16_draws=" + fastMs9.toFixed(2) + "ms canvasNonZeroPx=" + (dstTex9 && dstTex9._canvas ? dstTex9._canvas._nonZeroPx : 0) + " rgbaDirty=" + !!(dstTex9 && dstTex9._rgbaDirty));
+
+  // 9f. Cross-mod shared nested JiJ entrypoint deduplication + real DFU RecordCodecBuilder empty-map & JSON decoding (#47)
+  var jijABin9 = g.atob({json.dumps(jij_a_b64)});
+  var jijABytes9 = new Uint8Array(jijABin9.length);
+  for (var ja9 = 0; ja9 < jijABin9.length; ja9++) jijABytes9[ja9] = jijABin9.charCodeAt(ja9);
+  var jijBBin9 = g.atob({json.dumps(jij_b_b64)});
+  var jijBBytes9 = new Uint8Array(jijBBin9.length);
+  for (var jb9 = 0; jb9 < jijBBin9.length; jb9++) jijBBytes9[jb9] = jijBBin9.charCodeAt(jb9);
+  var repA1_9 = T.loadJar("sc9_outer_a.jar", jijABytes9);
+  var jijCnt1 = rt.getStatic("com/example/sc9/SharedLibInit", "initCount") | 0;
+  var repB_9 = T.loadJar("sc9_outer_b.jar", jijBBytes9);
+  var jijCnt2 = rt.getStatic("com/example/sc9/SharedLibInit", "initCount") | 0;
+  T.unloadMod("sc9_outer_a");
+  T.unloadMod("sc9_outer_b");
+  var repA2_9 = T.loadJar("sc9_outer_a.jar", jijABytes9);
+  var jijCnt3 = rt.getStatic("com/example/sc9/SharedLibInit", "initCount") | 0;
+  T.unloadMod("sc9_outer_a");
+  // RecordCodecBuilder: empty-map default decode + populated JsonObject decode via JsonOps.INSTANCE
+  var intCodec9 = rt.getStatic("com/mojang/serialization/Codec", "INT", "Lcom/mojang/serialization/codecs/PrimitiveCodec;");
+  var strCodec9 = rt.getStatic("com/mojang/serialization/Codec", "STRING", "Lcom/mojang/serialization/codecs/PrimitiveCodec;");
+  var box42_9 = rt.invokeStatic("java/lang/Integer", "valueOf", "(I)Ljava/lang/Integer;", [42]);
+  var rcbCodec9 = rt.invokeStatic("com/mojang/serialization/codecs/RecordCodecBuilder", "create", "(Ljava/util/function/Function;)Lcom/mojang/serialization/Codec;", [{{
+    apply: function (inst) {{
+      var f1 = rt.invokeInterface(intCodec9, "com/mojang/serialization/Codec", "optionalFieldOf", "(Ljava/lang/String;Ljava/lang/Object;)Lcom/mojang/serialization/MapCodec;", ["x", box42_9]);
+      var f2 = rt.invokeInterface(strCodec9, "com/mojang/serialization/Codec", "optionalFieldOf", "(Ljava/lang/String;Ljava/lang/Object;)Lcom/mojang/serialization/MapCodec;", ["name", "ok"]);
+      var g1 = rt.invokeVirtual(f1, "forGetter", "(Ljava/util/function/Function;)Lcom/mojang/serialization/codecs/RecordCodecBuilder;", [{{ apply: function (o) {{ return o.x; }} }}]);
+      var g2 = rt.invokeVirtual(f2, "forGetter", "(Ljava/util/function/Function;)Lcom/mojang/serialization/codecs/RecordCodecBuilder;", [{{ apply: function (o) {{ return o.name; }} }}]);
+      var grp = rt.invokeVirtual(inst, "group", "(Lcom/mojang/datafixers/kinds/App;Lcom/mojang/datafixers/kinds/App;)Lcom/mojang/datafixers/Products$P2;", [g1, g2]);
+      return rt.invokeVirtual(grp, "apply", "(Lcom/mojang/datafixers/kinds/Applicative;Ljava/util/function/BiFunction;)Lcom/mojang/datafixers/kinds/App;", [inst, {{
+        apply: function (xv, nv) {{ return {{ x: xv, name: String(nv) }}; }}
+      }}]);
+    }}
+  }}]);
+  var jsonOps9 = rt.getStatic("com/mojang/serialization/JsonOps", "INSTANCE", "Lcom/mojang/serialization/JsonOps;");
+  var emptyJo9 = rt.newInstance("com/google/gson/JsonObject");
+  rt.invokeSpecial(emptyJo9, "com/google/gson/JsonObject", "<init>", "()V", []);
+  var resEmpty9 = rt.invokeInterface(rcbCodec9, "com/mojang/serialization/Decoder", "parse", "(Lcom/mojang/serialization/DynamicOps;Ljava/lang/Object;)Lcom/mojang/serialization/DataResult;", [jsonOps9, emptyJo9]);
+  var valEmpty9 = rt.invokeInterface(resEmpty9, "com/mojang/serialization/DataResult", "getOrThrow", "()Ljava/lang/Object;", []);
+  var fullJo9 = rt.newInstance("com/google/gson/JsonObject");
+  rt.invokeSpecial(fullJo9, "com/google/gson/JsonObject", "<init>", "()V", []);
+  rt.invokeVirtual(fullJo9, "addProperty", "(Ljava/lang/String;Ljava/lang/Number;)V", ["x", rt.invokeStatic("java/lang/Integer", "valueOf", "(I)Ljava/lang/Integer;", [99])]);
+  rt.invokeVirtual(fullJo9, "addProperty", "(Ljava/lang/String;Ljava/lang/String;)V", ["name", "jade"]);
+  var resFull9 = rt.invokeInterface(rcbCodec9, "com/mojang/serialization/Decoder", "parse", "(Lcom/mojang/serialization/DynamicOps;Ljava/lang/Object;)Lcom/mojang/serialization/DataResult;", [jsonOps9, fullJo9]);
+  var valFull9 = rt.invokeInterface(resFull9, "com/mojang/serialization/DataResult", "getOrThrow", "()Ljava/lang/Object;", []);
+  var emptyX9 = valEmpty9 && valEmpty9.x && typeof valEmpty9.x.intValue === "function" ? valEmpty9.x.intValue() : Number(valEmpty9 && valEmpty9.x);
+  var fullX9 = valFull9 && valFull9.x && typeof valFull9.x.intValue === "function" ? valFull9.x.intValue() : Number(valFull9 && valFull9.x);
+  check("jij_entrypoint_dedup_and_record_codec_builder",
+    jijCnt1 === 1 && jijCnt2 === 1 && jijCnt3 === 1 &&
+    repA1_9 && repA1_9.entrypointsRun.length === 1 && repB_9 && repB_9.entrypointsRun.length === 0 && repA2_9 && repA2_9.entrypointsRun.length === 1 &&
+    emptyX9 === 42 && valEmpty9 && valEmpty9.name === "ok" &&
+    fullX9 === 99 && valFull9 && valFull9.name === "jade",
+    "jij=" + jijCnt1 + "/" + jijCnt2 + "/" + jijCnt3 + " eps=" + (repA1_9 && repA1_9.entrypointsRun.length) + "/" + (repB_9 && repB_9.entrypointsRun.length) + "/" + (repA2_9 && repA2_9.entrypointsRun.length) + " empty=(" + emptyX9 + "," + (valEmpty9 && valEmpty9.name) + ") full=(" + fullX9 + "," + (valFull9 && valFull9.name) + ")");
+
+  // --- Suite 10: Phase-3 Live 3D GPU Forwarding, Interactive Mod Screens, Camera/Sound/Particle/Tab/Scoreboard/LOD, Universal JDK Stdlib (Base64/GZIP/PNG ImageIO/Concurrent), and MC 26.3 Avatar Hierarchy ---
+  // 10a. Live 3D World-Pass GPU Forwarding (WorldRenderEvents.LAST -> MultiBufferSource -> submit3DLines)
+  sc3dQuads = 0; sc3dLines = 0;
+  var w3dFired10 = false;
+  var wreCls10 = rt.loadClass("net/fabricmc/fabric/api/client/rendering/v1/WorldRenderEvents");
+  var lastEv10 = wreCls10 && wreCls10.staticFields && wreCls10.staticFields.LAST;
+  if (lastEv10) {{
+    rt.invokeVirtual(lastEv10, "register", "(Ljava/lang/Object;)V", [{{
+      onEnd: function (wctx) {{
+        w3dFired10 = true;
+        var mbs10 = rt.invokeInterface(wctx, "net/fabricmc/fabric/api/client/rendering/v1/WorldRenderContext", "consumers", "()Lnet/minecraft/client/renderer/MultiBufferSource;", []);
+        var rtLines10 = rt.invokeStatic("net/minecraft/client/renderer/RenderType", "lines", "()Lnet/minecraft/client/renderer/RenderType;", []);
+        var vc10 = rt.invokeInterface(mbs10, "net/minecraft/client/renderer/MultiBufferSource", "getBuffer", "(Lnet/minecraft/client/renderer/RenderType;)Lcom/mojang/blaze3d/vertex/VertexConsumer;", [rtLines10]);
+        rt.invokeInterface(vc10, "com/mojang/blaze3d/vertex/VertexConsumer", "addVertex", "(FFF)Lcom/mojang/blaze3d/vertex/VertexConsumer;", [0, 65, 0]);
+        rt.invokeInterface(vc10, "com/mojang/blaze3d/vertex/VertexConsumer", "setColor", "(IIII)Lcom/mojang/blaze3d/vertex/VertexConsumer;", [255, 40, 40, 255]);
+        rt.invokeInterface(vc10, "com/mojang/blaze3d/vertex/VertexConsumer", "addVertex", "(FFF)Lcom/mojang/blaze3d/vertex/VertexConsumer;", [2, 67, 2]);
+        rt.invokeInterface(vc10, "com/mojang/blaze3d/vertex/VertexConsumer", "setColor", "(IIII)Lcom/mojang/blaze3d/vertex/VertexConsumer;", [255, 40, 40, 255]);
+      }},
+      "onEnd(Lnet/fabricmc/fabric/api/client/rendering/v1/WorldRenderContext;)V": function (wctx) {{ this.onEnd(wctx); }}
+    }}]);
+  }}
+  B.dispatchSimpleEvent("worldRenderStart");
+  B.dispatchSimpleEvent("worldRenderEnd");
+  check("phase3_3d_world_pass_gpu_forwarding",
+    w3dFired10 && (sc3dLines + sc3dQuads) >= 2,
+    "fired=" + w3dFired10 + " lines=" + sc3dLines + " quads=" + sc3dQuads);
+
+  // 10b. Interactive Mod Screen lifecycle (setScreen -> setVirtualScreenOpen(true) -> render -> mousedown -> ESC close)
+  var scrInit10 = false, scrRend10 = false, scrClick10 = false, scrClose10 = false;
+  var modScr10 = {{
+    __cls: "net/minecraft/client/gui/screens/Screen",
+    width: 427, height: 240,
+    init: function (m, w, h) {{ scrInit10 = true; this.width = w; this.height = h; }},
+    "init(Lnet/minecraft/client/Minecraft;II)V": function (m, w, h) {{ this.init(m, w, h); }},
+    render: function (gg, mx, my, dt) {{ scrRend10 = true; }},
+    "render(Lnet/minecraft/client/gui/GuiGraphics;IIF)V": function (gg, mx, my, dt) {{ this.render(gg, mx, my, dt); }},
+    "extractRenderState(Lnet/minecraft/client/gui/GuiGraphicsExtractor;IIF)V": function (gg, mx, my, dt) {{ this.render(gg, mx, my, dt); }},
+    mouseClicked: function (mx, my, btn) {{ scrClick10 = true; return true; }},
+    "mouseClicked(DDI)Z": function (mx, my, btn) {{ return this.mouseClicked(mx, my, btn); }},
+    onClose: function () {{ scrClose10 = true; rt.invokeVirtual(mc7, "setScreen", "(Lnet/minecraft/client/gui/screens/Screen;)V", [null]); }},
+    "onClose()V": function () {{ this.onClose(); }}
+  }};
+  rt.invokeVirtual(mc7, "setScreen", "(Lnet/minecraft/client/gui/screens/Screen;)V", [modScr10]);
+  var open10 = scVirtScreenOpen;
+  mockState.frameSeq++;
+  B.renderHudOverlay({{ rt: rt, state: mockState, tickDelta: 0.5, guiWidth: 427, guiHeight: 240, guiScale: 2, inWorld: true }});
+  var hudEl10 = domById["eagler-mod-hud-canvas"];
+  var ptrAuto10 = !!(hudEl10 && hudEl10.style && hudEl10.style.pointerEvents === "auto");
+  fireWinEvent("mousedown", {{ clientX: 120, clientY: 90, button: 0, preventDefault: function () {{}} }});
+  fireWinEvent("keydown", {{ key: "Escape", code: "Escape", keyCode: 27, preventDefault: function () {{}} }});
+  var closed10 = !scVirtScreenOpen;
+  check("phase3_interactive_mod_screen_lifecycle",
+    open10 && scrInit10 && scrRend10 && ptrAuto10 && scrClick10 && scrClose10 && closed10,
+    "open=" + open10 + " init=" + scrInit10 + " rend=" + scrRend10 + " ptr=" + ptrAuto10 + " click=" + scrClick10 + " close=" + scrClose10 + " closed=" + closed10);
+
+  // 10c. Camera override, SoundManager.play, ClientLevel.addParticle, PlayerList, Scoreboard, and LOD API
+  scCamOverrides = 0; scSounds = 0; scParticles = 0;
+  var gr10 = rt.getField(mc7, "net/minecraft/client/Minecraft", "gameRenderer", "Lnet/minecraft/client/renderer/GameRenderer;");
+  var cam10 = gr10 ? rt.getField(gr10, "net/minecraft/client/renderer/GameRenderer", "mainCamera", "Lnet/minecraft/client/Camera;") : null;
+  if (cam10) rt.invokeVirtual(cam10, "setPosition", "(DDD)V", [42.0, 80.0, -15.0]);
+  var sm10 = rt.invokeVirtual(mc7, "getSoundManager", "()Lnet/minecraft/client/sounds/SoundManager;", []);
+  var sndEv10 = rt.getStatic("net/minecraft/sounds/SoundEvents", "UI_BUTTON_CLICK", "Lnet/minecraft/core/Holder$Reference;");
+  var ssi10 = rt.invokeStatic("net/minecraft/client/resources/sounds/SimpleSoundInstance", "forUI", "(Lnet/minecraft/core/Holder;F)Lnet/minecraft/client/resources/sounds/SimpleSoundInstance;", [sndEv10, 1.0]);
+  if (sm10 && ssi10) rt.invokeVirtual(sm10, "play", "(Lnet/minecraft/client/resources/sounds/SoundInstance;)V", [ssi10]);
+  var flamePt10 = rt.getStatic("net/minecraft/core/particles/ParticleTypes", "FLAME", "Lnet/minecraft/core/particles/SimpleParticleType;");
+  if (flamePt10) rt.invokeVirtual(lvl7, "addParticle", "(Lnet/minecraft/core/particles/ParticleOptions;DDDDDD)V", [flamePt10, 1.0, 66.0, 1.0, 0.0, 0.1, 0.0]);
+  var conn10 = rt.invokeVirtual(mc7, "getConnection", "()Lnet/minecraft/client/multiplayer/ClientPacketListener;", []);
+  var plist10 = conn10 ? rt.invokeVirtual(conn10, "getOnlinePlayers", "()Ljava/util/Collection;", []) : null;
+  var pcnt10 = plist10 ? rt.invokeInterface(plist10, "java/util/Collection", "size", "()I", []) : 0;
+  var sb10 = rt.invokeVirtual(lvl7, "getScoreboard", "()Lnet/minecraft/world/scores/Scoreboard;", []);
+  g.EaglerMods.lod.setEnabled(true);
+  g.EaglerMods.lod.setDistance(96);
+  check("phase3_camera_sound_particle_playerlist_scoreboard_lod",
+    scCamOverrides >= 1 && scSounds >= 1 && scParticles >= 1 && pcnt10 >= 2 && !!sb10 && scLodEnabled === true && scLodDist === 96,
+    "cam=" + scCamOverrides + " snd=" + scSounds + " pt=" + scParticles + " players=" + pcnt10 + " sb=" + !!sb10 + " lod=" + scLodEnabled + "/" + scLodDist);
+
+  // 10d. Universal JDK 21/25 stdlib: Base64, CRC32/GZIP round-trip, ImageIO PNG encode/decode, ConcurrentLinkedQueue/LongAdder/ZoneId
+  var b64Enc10 = rt.invokeStatic("java/util/Base64", "getEncoder", "()Ljava/util/Base64$Encoder;", []);
+  var b64Dec10 = rt.invokeStatic("java/util/Base64", "getDecoder", "()Ljava/util/Base64$Decoder;", []);
+  var rawB10 = new Int8Array([87, 101, 98, 99, 114, 97, 102, 116]); // "Webcraft"
+  rawB10.__cls = "[B";
+  var b64Str10 = String(rt.invokeVirtual(b64Enc10, "encodeToString", "([B)Ljava/lang/String;", [rawB10]));
+  var b64Back10 = rt.invokeVirtual(b64Dec10, "decode", "(Ljava/lang/String;)[B", [b64Str10]);
+  var gzOutBaos10 = rt.newInstance("java/io/ByteArrayOutputStream");
+  rt.invokeSpecial(gzOutBaos10, "java/io/ByteArrayOutputStream", "<init>", "()V", []);
+  var gzOut10 = rt.newInstance("java/util/zip/GZIPOutputStream");
+  rt.invokeSpecial(gzOut10, "java/util/zip/GZIPOutputStream", "<init>", "(Ljava/io/OutputStream;)V", [gzOutBaos10]);
+  rt.invokeVirtual(gzOut10, "write", "([B)V", [rawB10]);
+  rt.invokeVirtual(gzOut10, "close", "()V", []);
+  var gzBytes10 = rt.invokeVirtual(gzOutBaos10, "toByteArray", "()[B", []);
+  var gzInBais10 = rt.newInstance("java/io/ByteArrayInputStream");
+  rt.invokeSpecial(gzInBais10, "java/io/ByteArrayInputStream", "<init>", "([B)V", [gzBytes10]);
+  var gzIn10 = rt.newInstance("java/util/zip/GZIPInputStream");
+  rt.invokeSpecial(gzIn10, "java/util/zip/GZIPInputStream", "<init>", "(Ljava/io/InputStream;)V", [gzInBais10]);
+  var gzBack10 = rt.invokeVirtual(gzIn10, "readAllBytes", "()[B", []);
+  var bi10 = rt.newInstance("java/awt/image/BufferedImage");
+  rt.invokeSpecial(bi10, "java/awt/image/BufferedImage", "<init>", "(III)V", [4, 4, 2]);
+  rt.invokeVirtual(bi10, "setRGB", "(III)V", [1, 2, 0xFF33AA55 | 0]);
+  var pngBaos10 = rt.newInstance("java/io/ByteArrayOutputStream");
+  rt.invokeSpecial(pngBaos10, "java/io/ByteArrayOutputStream", "<init>", "()V", []);
+  rt.invokeStatic("javax/imageio/ImageIO", "write", "(Ljava/awt/image/RenderedImage;Ljava/lang/String;Ljava/io/OutputStream;)Z", [bi10, "png", pngBaos10]);
+  var pngBytes10 = rt.invokeVirtual(pngBaos10, "toByteArray", "()[B", []);
+  var pngBais10 = rt.newInstance("java/io/ByteArrayInputStream");
+  rt.invokeSpecial(pngBais10, "java/io/ByteArrayInputStream", "<init>", "([B)V", [pngBytes10]);
+  var biRead10 = rt.invokeStatic("javax/imageio/ImageIO", "read", "(Ljava/io/InputStream;)Ljava/awt/image/BufferedImage;", [pngBais10]);
+  var pngPx10 = biRead10 ? rt.invokeVirtual(biRead10, "getRGB", "(II)I", [1, 2]) : 0;
+  var clq10 = rt.newInstance("java/util/concurrent/ConcurrentLinkedQueue");
+  rt.invokeSpecial(clq10, "java/util/concurrent/ConcurrentLinkedQueue", "<init>", "()V", []);
+  rt.invokeVirtual(clq10, "offer", "(Ljava/lang/Object;)Z", ["item1"]);
+  var clqPoll10 = String(rt.invokeVirtual(clq10, "poll", "()Ljava/lang/Object;", []));
+  var la10 = rt.newInstance("java/util/concurrent/atomic/LongAdder");
+  rt.invokeSpecial(la10, "java/util/concurrent/atomic/LongAdder", "<init>", "()V", []);
+  rt.invokeVirtual(la10, "add", "(J)V", [7n]);
+  var laSum10 = Number(rt.invokeVirtual(la10, "sum", "()J", []));
+  check("phase3_universal_jdk_stdlib_base64_gzip_imageio_concurrent",
+    b64Str10 === "V2ViY3JhZnQ=" && b64Back10 && b64Back10.length === 8 &&
+    gzBack10 && gzBack10.length === 8 && gzBack10[0] === 87 &&
+    pngPx10 === (0xFF33AA55 | 0) && clqPoll10 === "item1" && laSum10 === 7,
+    "b64=" + b64Str10 + " gzLen=" + (gzBack10 && gzBack10.length) + " pngPx=0x" + (pngPx10 >>> 0).toString(16) + " clq=" + clqPoll10 + " la=" + laSum10);
+
+  // 10e. MC 26.3 Avatar hierarchy (LocalPlayer -> AbstractClientPlayer -> Player -> Avatar -> LivingEntity + ClientAvatarEntity) & ProfileKeyPairManager
+  var isAvatar10 = !!rt.isInstanceOf(pl7, "net/minecraft/world/entity/Avatar");
+  var isClientAv10 = !!rt.isInstanceOf(pl7, "net/minecraft/client/entity/ClientAvatarEntity");
+  var isPlayer10 = !!rt.isInstanceOf(pl7, "net/minecraft/world/entity/player/Player");
+  var pkpm10 = rt.invokeVirtual(mc7, "getProfileKeyPairManager", "()Lnet/minecraft/client/multiplayer/ProfileKeyPairManager;", []);
+  check("phase3_mc263_avatar_hierarchy_and_profile_keypair",
+    isAvatar10 && isClientAv10 && isPlayer10 && !!pkpm10,
+    "avatar=" + isAvatar10 + " clientAvatar=" + isClientAv10 + " player=" + isPlayer10 + " pkpm=" + !!pkpm10);
+
+  // --- Suite 11: Phase-4 Transitive Modrinth Dependencies, Translator Primitives, SDL Input, Unclamped Gamma, Item/Sprite Render, Tooltip Meta & Config Screen API ---
+  // 11a. Modrinth JS (minecraft-web-modrinth.js): exports, JAR metadata inspection, JiJ dedup, topological sort (diamond + cycle safety)
+  (0, eval)(readFileUtf8({m_path_js}));
+  var M11 = g.EaglerModrinth;
+  var modrinthExportsOk11 = !!(M11 && M11 === g.MinecraftWebModrinth &&
+    typeof M11.inspectJarMetadata === "function" &&
+    typeof M11.sortModsTopologically === "function" &&
+    typeof M11.resolveInstallPlan === "function" &&
+    typeof M11.resolveMissingJarDependencies === "function");
+  var meta11 = modrinthExportsOk11 ? M11.inspectJarMetadata(jarBytes, "selfcheck_mod.jar") : null;
+  var diam11 = modrinthExportsOk11 ? M11.sortModsTopologically([
+    {{ id: "app_mod", key: "app_mod", depends: ["lib_a", "lib_b"] }},
+    {{ id: "lib_a", key: "lib_a", depends: ["core_lib"] }},
+    {{ id: "lib_b", key: "lib_b", depends: ["core_lib"] }},
+    {{ id: "core_lib", key: "core_lib", depends: [] }}
+  ]) : null;
+  var dKeys11 = (diam11 && diam11.keys) || [];
+  var diamOrderOk11 = dKeys11.length === 4 &&
+    dKeys11.indexOf("core_lib") < dKeys11.indexOf("lib_a") &&
+    dKeys11.indexOf("core_lib") < dKeys11.indexOf("lib_b") &&
+    dKeys11.indexOf("lib_a") < dKeys11.indexOf("app_mod") &&
+    dKeys11.indexOf("lib_b") < dKeys11.indexOf("app_mod") &&
+    diam11.cycles.length === 0;
+  var cyc11 = modrinthExportsOk11 ? M11.sortModsTopologically([
+    {{ id: "cyc_a", key: "cyc_a", depends: ["cyc_b"] }},
+    {{ id: "cyc_b", key: "cyc_b", depends: ["cyc_a"] }}
+  ]) : null;
+  var cycSafeOk11 = !!(cyc11 && cyc11.keys && cyc11.keys.length === 2 && cyc11.cycles && cyc11.cycles.length > 0);
+  check("phase4_modrinth_inspect_toposort_and_cycle_safety",
+    modrinthExportsOk11 && meta11 && meta11.ok && meta11.modId === "selfcheck_mod" && diamOrderOk11 && cycSafeOk11,
+    "exports=" + modrinthExportsOk11 + " modId=" + (meta11 && meta11.modId) + " diam=" + JSON.stringify(dKeys11) + " cycLen=" + (cyc11 && cyc11.cycles && cyc11.cycles.length));
+
+  // 11b. Phase-4 Translator primitives: StackWalker, ServiceLoader, Gson newJsonReader/fromJson/JsonWriter, fastutil LinkedOpenHashMap, Thread.ofVirtual
+  var sw11 = rt.invokeStatic("java/lang/StackWalker", "getInstance", "()Ljava/lang/StackWalker;", []);
+  var swOk11 = !!sw11;
+  var svcCls11 = rt.getClassObject("java/lang/Runnable");
+  var sl11 = rt.invokeStatic("java/util/ServiceLoader", "load", "(Ljava/lang/Class;)Ljava/util/ServiceLoader;", [svcCls11]);
+  var slIt11 = sl11 ? rt.invokeVirtual(sl11, "iterator", "()Ljava/util/Iterator;", []) : null;
+  var gson11 = rt.newInstance("com/google/gson/Gson");
+  rt.invokeSpecial(gson11, "com/google/gson/Gson", "<init>", "()V", []);
+  var sr11 = rt.newInstance("java/io/StringReader");
+  rt.invokeSpecial(sr11, "java/io/StringReader", "<init>", "(Ljava/lang/String;)V", ['{{"v":42,"ok":true}}']);
+  var jr11 = rt.invokeVirtual(gson11, "newJsonReader", "(Ljava/io/Reader;)Lcom/google/gson/stream/JsonReader;", [sr11]);
+  var joCls11 = rt.getClassObject("com/google/gson/JsonObject");
+  var jo11 = rt.invokeVirtual(gson11, "fromJson", "(Lcom/google/gson/stream/JsonReader;Ljava/lang/reflect/Type;)Ljava/lang/Object;", [jr11, joCls11]);
+  var vEl11 = jo11 ? rt.invokeVirtual(jo11, "get", "(Ljava/lang/String;)Lcom/google/gson/JsonElement;", ["v"]) : null;
+  var vInt11 = vEl11 ? (rt.invokeVirtual(vEl11, "getAsInt", "()I", []) | 0) : 0;
+  var swOut11 = rt.newInstance("java/io/StringWriter");
+  rt.invokeSpecial(swOut11, "java/io/StringWriter", "<init>", "()V", []);
+  var jw11 = rt.invokeVirtual(gson11, "newJsonWriter", "(Ljava/io/Writer;)Lcom/google/gson/stream/JsonWriter;", [swOut11]);
+  var jwFluent11 = jw11 && rt.invokeVirtual(jw11, "beginObject", "()Lcom/google/gson/stream/JsonWriter;", []) === jw11;
+  var o2i11 = rt.newInstance("it/unimi/dsi/fastutil/objects/Object2IntLinkedOpenHashMap");
+  rt.invokeSpecial(o2i11, "it/unimi/dsi/fastutil/objects/Object2IntLinkedOpenHashMap", "<init>", "()V", []);
+  rt.invokeVirtual(o2i11, "put", "(Ljava/lang/Object;I)I", ["alpha", 11]);
+  rt.invokeVirtual(o2i11, "put", "(Ljava/lang/Object;I)I", ["beta", 22]);
+  var o2iVal11 = rt.invokeVirtual(o2i11, "getInt", "(Ljava/lang/Object;)I", ["beta"]) | 0;
+  var vtb11 = rt.invokeStatic("java/lang/Thread", "ofVirtual", "()Ljava/lang/Thread$Builder$OfVirtual;", []);
+  check("phase4_translator_stackwalker_serviceloader_gson_fastutil_vthread",
+    swOk11 && !!slIt11 && vInt11 === 42 && jwFluent11 && o2iVal11 === 22 && !!vtb11,
+    "sw=" + swOk11 + " sl=" + !!slIt11 + " gsonV=" + vInt11 + " jwFluent=" + jwFluent11 + " o2i=" + o2iVal11 + " vtb=" + !!vtb11);
+
+  // 11c. Phase-4 Bridge SDL InputConstants.isKeyDown (SDL3 Window+int & GLFW long+int), getHookBitmaskHi bit 27, and unclamped gamma > 1.0
+  var km11 = rt.newInstance("net/minecraft/client/KeyMapping");
+  rt.invokeSpecial(km11, "net/minecraft/client/KeyMapping", "<init>", "(Ljava/lang/String;ILjava/lang/String;)V", ["key.selfcheck.p4", 71, "key.categories.misc"]);
+  rt.invokeStatic("net/fabricmc/fabric/api/client/keybinding/v1/KeyBindingHelper", "registerKeyBinding", "(Lnet/minecraft/client/KeyMapping;)Lnet/minecraft/client/KeyMapping;", [km11]);
+  var hiMask11 = typeof B.getHookBitmaskHi === "function" ? (B.getHookBitmaskHi() >>> 0) : 0;
+  var bit27Set11 = (hiMask11 & (1 << 27)) !== 0;
+  var win11 = rt.invokeVirtual(mc7, "getWindow", "()Lcom/mojang/blaze3d/platform/Window;", []);
+  B.dispatchKey(10, 0, 1, 0); // SDL 10 = G -> GLFW 71
+  var downSdl11 = !!rt.invokeStatic("com/mojang/blaze3d/platform/InputConstants", "isKeyDown", "(Lcom/mojang/blaze3d/platform/Window;I)Z", [win11, 10]);
+  var downGlfw11 = !!rt.invokeStatic("com/mojang/blaze3d/platform/InputConstants", "isKeyDown", "(JI)Z", [0n, 71]);
+  B.dispatchKey(10, 0, 0, 0);
+  var upSdl11 = !rt.invokeStatic("com/mojang/blaze3d/platform/InputConstants", "isKeyDown", "(Lcom/mojang/blaze3d/platform/Window;I)Z", [win11, 10]);
+  g.EaglerMods.setGamma(15.0);
+  var gammaUnclamped11 = currentGamma === 15.0 && mockState.gamma === 15.0;
+  g.EaglerMods.setGamma(0.5);
+  check("phase4_sdl_isKeyDown_bit27_and_unclamped_gamma",
+    bit27Set11 && downSdl11 && downGlfw11 && upSdl11 && gammaUnclamped11,
+    "bit27=" + bit27Set11 + " downSdl=" + downSdl11 + " downGlfw=" + downGlfw11 + " up=" + upSdl11 + " gammaOk=" + gammaUnclamped11);
+
+  // 11d. Phase-4 Bridge GuiGraphicsExtractor.renderItem/blitSprite, rich dispatchTooltip 8th arg meta (containerItems), and Config Screen API
+  var blitsBefore11 = hudBlitCalls;
+  var hudC11 = domById["eagler-mod-hud-canvas"] || makeMockCanvas("eagler-mod-hud-canvas");
+  var gg11 = rt.newInstance("net/minecraft/client/gui/GuiGraphicsExtractor");
+  gg11._ctx2d = hudC11.getContext("2d");
+  gg11._guiWidth = 427; gg11._guiHeight = 240; gg11._guiScale = 2;
+  var itemObj11 = rt.invokeStatic("net/minecraft/world/item/Item", "byId", "(I)Lnet/minecraft/world/item/Item;", [1]);
+  var stack11 = rt.newInstance("net/minecraft/world/item/ItemStack");
+  rt.invokeSpecial(stack11, "net/minecraft/world/item/ItemStack", "<init>", "(Lnet/minecraft/world/level/ItemLike;I)V", [itemObj11, 1]);
+  stack11._id = "minecraft:diamond_pickaxe";
+  stack11._count = 1;
+  rt.invokeVirtual(gg11, "renderItem", "(Lnet/minecraft/world/item/ItemStack;II)V", [stack11, 12, 12]);
+  var blitsAfterItem11 = hudBlitCalls - blitsBefore11;
+  var spriteId11 = rt.invokeStatic("net/minecraft/resources/Identifier", "parse", "(Ljava/lang/String;)Lnet/minecraft/resources/Identifier;", ["minecraft:hud/food_full"]);
+  rt.invokeVirtual(gg11, "blitSprite", "(Lnet/minecraft/resources/Identifier;IIII)V", [spriteId11, 32, 12, 9, 9]);
+  var blitsDelta11 = hudBlitCalls - blitsBefore11;
+  var sawContainer11 = false;
+  var tipEv11 = rt.getStatic("net/fabricmc/fabric/api/client/item/v1/ItemTooltipCallback", "EVENT", "Lnet/fabricmc/fabric/api/event/Event;");
+  rt.invokeInterface(tipEv11, "net/fabricmc/fabric/api/event/Event", "register", "(Ljava/lang/Object;)V", [function (st) {{
+    var compType = rt.getStatic("net/minecraft/core/component/DataComponents", "CONTAINER", "Lnet/minecraft/core/component/DataComponentType;");
+    var cc = st && compType ? rt.invokeVirtual(st, "get", "(Lnet/minecraft/core/component/DataComponentType;)Ljava/lang/Object;", [compType]) : null;
+    if (cc) sawContainer11 = true;
+  }}]);
+  var tipMetaOut11 = B.dispatchTooltip("minecraft:shulker_box", 1, ["Shulker Box"], 10, 10, 0, 0, {{
+    containerItems: [{{ slot: 0, id: "minecraft:diamond", count: 8, name: "Diamond" }}]
+  }});
+  var cfgApiOk11 = typeof B.hasModConfigScreen === "function" &&
+    typeof B.openModConfigScreen === "function" &&
+    B.hasModConfigScreen("__nonexistent_mod__") === false &&
+    B.openModConfigScreen("__nonexistent_mod__") === false;
+  check("phase4_renderItem_blitSprite_tooltip_meta_and_config_api",
+    blitsAfterItem11 >= 1 && blitsDelta11 >= 2 && sawContainer11 && Array.isArray(tipMetaOut11) && tipMetaOut11.length >= 1 && cfgApiOk11,
+    "itemBlits=" + blitsAfterItem11 + " totalBlits=" + blitsDelta11 + " container=" + sawContainer11 + " tipLen=" + (tipMetaOut11 && tipMetaOut11.length) + " cfgApi=" + cfgApiOk11);
+
+  // 11e. Phase-4 Visual Screen & Jade regression guards: TooltipRenderUtil sprites, LinearLayout/AbstractLayout positioning, Button.<init>, Screen.extractRenderState
+  var darkId11 = rt.invokeStatic("net/minecraft/resources/Identifier", "parse", "(Ljava/lang/String;)Lnet/minecraft/resources/Identifier;", ["jade:dark"]);
+  var bgSp11 = rt.invokeStatic("net/minecraft/client/gui/screens/inventory/tooltip/TooltipRenderUtil", "getBackgroundSprite", "(Lnet/minecraft/resources/Identifier;)Lnet/minecraft/resources/Identifier;", [darkId11]);
+  var frSp11 = rt.invokeStatic("net/minecraft/client/gui/screens/inventory/tooltip/TooltipRenderUtil", "getFrameSprite", "(Lnet/minecraft/resources/Identifier;)Lnet/minecraft/resources/Identifier;", [darkId11]);
+  var bgSpStr11 = bgSp11 ? (bgSp11._ns + ":" + bgSp11._path) : "";
+  var frSpStr11 = frSp11 ? (frSp11._ns + ":" + frSp11._path) : "";
+  var vLay11 = rt.invokeStatic("net/minecraft/client/gui/layouts/LinearLayout", "vertical", "()Lnet/minecraft/client/gui/layouts/LinearLayout;", []);
+  var btn11a = rt.newInstance("net/minecraft/client/gui/components/Button");
+  rt.invokeSpecial(btn11a, "net/minecraft/client/gui/components/Button", "<init>", "(IIIILnet/minecraft/network/chat/Component;Lnet/minecraft/client/gui/components/Button$OnPress;Lnet/minecraft/client/gui/components/Button$CreateNarration;)V",
+    [10, 20, 120, 18, rt.invokeStatic("net/minecraft/network/chat/Component", "literal", "(Ljava/lang/String;)Lnet/minecraft/network/chat/MutableComponent;", ["RowA"]), null, null]);
+  var btn11b = rt.newInstance("net/minecraft/client/gui/components/Button");
+  rt.invokeSpecial(btn11b, "net/minecraft/client/gui/components/Button", "<init>", "(IIIILnet/minecraft/network/chat/Component;Lnet/minecraft/client/gui/components/Button$OnPress;Lnet/minecraft/client/gui/components/Button$CreateNarration;)V",
+    [10, 20, 120, 18, rt.invokeStatic("net/minecraft/network/chat/Component", "literal", "(Ljava/lang/String;)Lnet/minecraft/network/chat/MutableComponent;", ["RowB"]), null, null]);
+  var btnInitOk11 = (rt.invokeVirtual(btn11a, "getX", "()I", []) | 0) === 10 &&
+    (rt.invokeVirtual(btn11a, "getY", "()I", []) | 0) === 20 &&
+    (rt.invokeVirtual(btn11a, "getWidth", "()I", []) | 0) === 120 &&
+    (rt.invokeVirtual(btn11a, "getHeight", "()I", []) | 0) === 18;
+  rt.invokeVirtual(vLay11, "spacing", "(I)Lnet/minecraft/client/gui/layouts/LinearLayout;", [4]);
+  rt.invokeVirtual(vLay11, "addChild", "(Lnet/minecraft/client/gui/layouts/LayoutElement;)Lnet/minecraft/client/gui/layouts/LayoutElement;", [btn11a]);
+  rt.invokeVirtual(vLay11, "addChild", "(Lnet/minecraft/client/gui/layouts/LayoutElement;)Lnet/minecraft/client/gui/layouts/LayoutElement;", [btn11b]);
+  rt.invokeVirtual(vLay11, "arrangeElements", "()V", []);
+  var yA11 = rt.invokeVirtual(btn11a, "getY", "()I", []) | 0;
+  var yB11 = rt.invokeVirtual(btn11b, "getY", "()I", []) | 0;
+  check("phase4_tooltip_render_util_linear_layout_and_button_init",
+    bgSpStr11 === "jade:tooltip/dark_background" && frSpStr11 === "jade:tooltip/dark_frame" && btnInitOk11 && yB11 >= yA11 + 18,
+    "bg=" + bgSpStr11 + " fr=" + frSpStr11 + " btnInit=" + btnInitOk11 + " yA=" + yA11 + " yB=" + yB11);
+
+  // --- Suite 12: Phase-5 Cooperative BG Threads, Bytecode Fidelity (MethodHandle.invokeExact, aastore, primitives), fallbackOnly Override, Stdlib, and Live-Browser Bridge Contract ---
+  var p5Bin12 = g.atob({json.dumps(p5_b64)});
+  var p5Bytes12 = new Uint8Array(p5Bin12.length);
+  for (var p5i = 0; p5i < p5Bin12.length; p5i++) p5Bytes12[p5i] = p5Bin12.charCodeAt(p5i);
+  var fbBefore12 = !!(rt.nativeClasses.get("com/terraformersmc/modmenu/api/UpdateChecker") && rt.nativeClasses.get("com/terraformersmc/modmenu/api/UpdateChecker").fallbackOnly);
+  var p5Rep12 = T.loadJar("sc12_phase5.jar", p5Bytes12);
+
+  // 12a. Cooperative frame-stack background thread stepper (Thread.start -> sleep yield -> stepBackgroundThreads -> completion)
+  var p5Run12 = rt.newInstance("com/example/sc12/Phase5Probe");
+  rt.invokeSpecial(p5Run12, "com/example/sc12/Phase5Probe", "<init>", "()V", []);
+  var bgThr12 = rt.newInstance("java/lang/Thread");
+  rt.invokeSpecial(bgThr12, "java/lang/Thread", "<init>", "(Ljava/lang/Runnable;Ljava/lang/String;)V", [p5Run12, "SC12-BG"]);
+  rt.invokeVirtual(bgThr12, "start", "()V", []);
+  var stepsInit12 = rt.getStatic("com/example/sc12/Phase5Probe", "steps") | 0;
+  for (var bt12 = 0; bt12 < 12; bt12++) {{
+    if (typeof T.stepBackgroundThreads === "function") T.stepBackgroundThreads(2.5);
+    else if (typeof rt.stepBackgroundThreads === "function") rt.stepBackgroundThreads(2.5);
+  }}
+  var stepsDone12 = rt.getStatic("com/example/sc12/Phase5Probe", "steps") | 0;
+  check("phase5_cooperative_bg_thread_stepper",
+    p5Rep12 && p5Rep12.ok && typeof T.stepBackgroundThreads === "function" && stepsInit12 >= 1 && stepsDone12 === 5,
+    "stepFn=" + (typeof T.stepBackgroundThreads === "function") + " initSteps=" + stepsInit12 + " finalSteps=" + stepsDone12);
+
+  // 12b. MethodHandle.invokeExact polymorphic primitive unboxing, aastore ArrayStoreException, and primitive Class descriptors
+  var lkp12 = rt.invokeStatic("java/lang/invoke/MethodHandles", "lookup", "()Ljava/lang/invoke/MethodHandles$Lookup;", []);
+  var intPrim12 = rt.getStatic("java/lang/Integer", "TYPE", "Ljava/lang/Class;");
+  var intCls12 = rt.getClassObject("java/lang/Integer");
+  var mt12 = rt.invokeStatic("java/lang/invoke/MethodType", "methodType", "(Ljava/lang/Class;Ljava/lang/Class;[Ljava/lang/Class;)Ljava/lang/invoke/MethodType;", [intPrim12, intPrim12, rt._newObjectArray("java/lang/Class", 1)]);
+  var mtArgArr12 = rt._newObjectArray("java/lang/Class", 1); mtArgArr12[0] = intPrim12;
+  mt12 = rt.invokeStatic("java/lang/invoke/MethodType", "methodType", "(Ljava/lang/Class;Ljava/lang/Class;[Ljava/lang/Class;)Ljava/lang/invoke/MethodType;", [intPrim12, intPrim12, mtArgArr12]);
+  var sumMh12 = rt.invokeVirtual(lkp12, "findStatic", "(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/MethodHandle;", [intCls12, "sum", mt12]);
+  var sumRes12 = rt.invokeStatic("com/example/sc12/Phase5Probe", "callExactSum", "(Ljava/lang/invoke/MethodHandle;II)I", [sumMh12, 19, 23]);
+  var strArr12 = rt._newObjectArray("java/lang/String", 1);
+  var badBox12 = rt.invokeStatic("java/lang/Integer", "valueOf", "(I)Ljava/lang/Integer;", [99]);
+  var aseThrew12 = "";
+  try {{
+    rt.invokeStatic("com/example/sc12/Phase5Probe", "storeElem", "([Ljava/lang/Object;Ljava/lang/Object;)V", [strArr12, badBox12]);
+  }} catch (e12) {{
+    aseThrew12 = String((e12 && e12.__cls) || (e12 && e12.message) || e12);
+  }}
+  var primI12 = rt._resolveClassNoInit("I");
+  var primV12 = rt._resolveClassNoInit("V");
+  var primOk12 = !!(primI12 && primI12.isPrimitive && !primI12.isStub && primV12 && primV12.isPrimitive && !primV12.isStub);
+  check("phase5_methodhandle_unboxing_aastore_and_primitives",
+    typeof sumRes12 === "number" && sumRes12 === 42 && aseThrew12 === "java/lang/ArrayStoreException" && primOk12,
+    "sum=" + (typeof sumRes12) + ":" + sumRes12 + " aastore=" + aseThrew12 + " prim=" + primOk12);
+
+  // 12c. fallbackOnly native stub override + restore on unload, plus Phase-5 Guava/Fastutil/Gson/NIO stdlib
+  var fbMarker12 = rt.invokeStatic("com/terraformersmc/modmenu/api/UpdateChecker", "probeMarker", "()I", []) | 0;
+  var fbDefined12 = rt.definedClasses.has("com/terraformersmc/modmenu/api/UpdateChecker");
+  T.unloadMod("sc12_phase5");
+  var fbRestored12 = !rt.definedClasses.has("com/terraformersmc/modmenu/api/UpdateChecker") &&
+    !!(rt.nativeClasses.get("com/terraformersmc/modmenu/api/UpdateChecker") && rt.nativeClasses.get("com/terraformersmc/modmenu/api/UpdateChecker").fallbackOnly);
+  var tbl12 = rt.invokeStatic("com/google/common/collect/HashBasedTable", "create", "()Lcom/google/common/collect/HashBasedTable;", []);
+  rt.invokeInterface(tbl12, "com/google/common/collect/Table", "put", "(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", ["r1", "c1", "val12"]);
+  var tblVal12 = String(rt.invokeInterface(tbl12, "com/google/common/collect/Table", "get", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", ["r1", "c1"]));
+  var l2b12 = rt.newInstance("it/unimi/dsi/fastutil/longs/Long2BooleanOpenHashMap");
+  rt.invokeSpecial(l2b12, "it/unimi/dsi/fastutil/longs/Long2BooleanOpenHashMap", "<init>", "()V", []);
+  rt.invokeVirtual(l2b12, "put", "(JZ)Z", [1234567890123n, 1]);
+  var l2bOk12 = !!rt.invokeVirtual(l2b12, "get", "(J)Z", [1234567890123n]);
+  var strict12 = rt.getStatic("com/google/gson/Strictness", "LENIENT", "Lcom/google/gson/Strictness;");
+  var cea12 = rt.getStatic("java/nio/charset/CodingErrorAction", "REPORT", "Ljava/nio/charset/CodingErrorAction;");
+  check("phase5_fallback_only_override_and_stdlib",
+    fbBefore12 && fbDefined12 && fbMarker12 === 555 && fbRestored12 && tblVal12 === "val12" && l2bOk12 && !!strict12 && !!cea12,
+    "fb=" + fbBefore12 + "/" + fbDefined12 + "/" + fbMarker12 + "/restored=" + fbRestored12 + " tbl=" + tblVal12 + " l2b=" + l2bOk12);
+
+  // 12d. Phase-5 Bridge contract: maskHi bits 28/29 (worldTickStart/End), 7-arg dispatchSoundPlay, authoritative guiWidth/Height & toolHighlightTimer
+  rt.registerHook("__p5_mask__", "worldTickStart", function () {{}});
+  rt.registerHook("__p5_mask__", "worldTickEnd", function () {{}});
+  var hi12 = (B.getHookBitmaskHi() >>> 0);
+  var wtBits12 = ((hi12 & (1 << 28)) !== 0) && ((hi12 & (1 << 29)) !== 0);
+  rt.unregisterMod("__p5_mask__");
+  var snd7Ok12 = false;
+  try {{
+    B.dispatchSoundPlay("minecraft:block.stone.step", 1.0, 1.0, 10.5, 64.0, -5.25, "BLOCKS");
+    snd7Ok12 = true;
+  }} catch (_eS7) {{}}
+  mockState.toolHighlightTimer = 37;
+  var gui12 = rt.getField(mc7, "net/minecraft/client/Minecraft", "gui", "Lnet/minecraft/client/gui/Gui;");
+  var tht12 = gui12 ? (rt.getField(gui12, "net/minecraft/client/gui/Gui", "toolHighlightTimer", "I") | 0) : 0;
+  var hasSDL12 = !!rt.nativeClasses.get("org/lwjgl/sdl/SDLInit");
+  var hasMobEff12 = !!rt.nativeClasses.get("net/minecraft/core/registries/BuiltInRegistries");
+  var isRunning12 = !!rt.invokeVirtual(mc7, "isRunning", "()Z", []);
+  check("phase5_bridge_worldtick_bits_sound7_toolhighlight_and_classes",
+    wtBits12 && snd7Ok12 && tht12 === 37 && hasSDL12 && hasMobEff12 && isRunning12,
+    "wtBits=" + wtBits12 + " snd7=" + snd7Ok12 + " toolHighlight=" + tht12 + " sdl=" + hasSDL12 + " isRunning=" + isRunning12);
+
+  // --- Suite 13: Phase-6 Chromebook / Low-End Device Optimizations ---
+  // 13a. HookEpoch bitmask cache invalidation + partial dirty-rect HUD clearRect + idle display:none hide
+  var hi13Before = (B.getHookBitmaskHi() >>> 0);
+  var unreg13 = rt.registerHook("__p6_epoch__", "worldTickStart", function () {{}});
+  var hi13On = (B.getHookBitmaskHi() >>> 0);
+  var hi13Cached = (B.getHookBitmaskHi() >>> 0);
+  unreg13();
+  var hi13Off = (B.getHookBitmaskHi() >>> 0);
+  rt.registerHook("__p6_epoch2__", "worldTickEnd", function () {{}});
+  var hi13On2 = (B.getHookBitmaskHi() >>> 0);
+  rt.unregisterMod("__p6_epoch2__");
+  var hi13Off2 = (B.getHookBitmaskHi() >>> 0);
+  var epochCacheOk13 = ((hi13Before & (1 << 28)) === 0) &&
+    ((hi13On & (1 << 28)) !== 0) && (hi13Cached === hi13On) &&
+    ((hi13Off & (1 << 28)) === 0) &&
+    ((hi13On2 & (1 << 29)) !== 0) && ((hi13Off2 & (1 << 29)) === 0);
+
+  var savedHudHooks13 = rt.hooks.get("hudRender") ? rt.hooks.get("hudRender").slice() : null;
+  var savedHudElem13 = rt.hooks.get("hudElementRender") ? rt.hooks.get("hudElementRender").slice() : null;
+  var partialRectOk13 = false;
+  var idleHiddenOk13 = false;
+  var clearRectDetail13 = "none";
+  try {{
+    rt.hooks.delete("hudRender");
+    rt.hooks.delete("hudElementRender");
+    var boxX13 = 10;
+    var drawBox13 = true;
+    rt.registerHook("__p6_dirty__", "hudRender", function (ev) {{
+      if (!drawBox13 || !ev || !ev.guiGraphics) return;
+      rt.invokeVirtual(ev.guiGraphics, "fill", "(IIIII)V", [boxX13, 12, boxX13 + 24, 36, 0xFF33AA55 | 0]);
+    }});
+    B.renderHudOverlay(0);
+    var hudEl13 = domById["eagler-mod-hud-canvas"];
+    var dispVisible13 = !!(hudEl13 && hudEl13.style && hudEl13.style.display === "block");
+    boxX13 = 16;
+    lastHudClearRect = null;
+    B.renderHudOverlay(0);
+    if (lastHudClearRect) {{
+      var clearArea13 = lastHudClearRect.w * lastHudClearRect.h;
+      var fullArea13 = 854 * 480;
+      partialRectOk13 = dispVisible13 && lastHudClearRect.w > 0 && lastHudClearRect.h > 0 && clearArea13 < (fullArea13 * 0.25);
+      clearRectDetail13 = lastHudClearRect.x + "," + lastHudClearRect.y + " " + lastHudClearRect.w + "x" + lastHudClearRect.h +
+        " (" + ((100 * clearArea13) / fullArea13).toFixed(1) + "%)";
+    }}
+    drawBox13 = false;
+    B.renderHudOverlay(0);
+    idleHiddenOk13 = !!(hudEl13 && hudEl13.style && hudEl13.style.display === "none");
+  }} finally {{
+    rt.unregisterMod("__p6_dirty__");
+    if (savedHudHooks13 && savedHudHooks13.length > 0) rt.hooks.set("hudRender", savedHudHooks13);
+    if (savedHudElem13 && savedHudElem13.length > 0) rt.hooks.set("hudElementRender", savedHudElem13);
+    if (rt.__bridgeCtx) rt.__bridgeCtx._hookEpoch = ((rt.__bridgeCtx._hookEpoch | 0) + 1) | 0;
+  }}
+  check("phase6_chromebook_hook_epoch_cache_dirty_clear_and_idle_hide",
+    epochCacheOk13 && partialRectOk13 && idleHiddenOk13,
+    "epoch=" + epochCacheOk13 + " partial=" + partialRectOk13 + " (" + clearRectDetail13 + ") idleHide=" + idleHiddenOk13);
+
+  // 13b. Immediate RAM buffer release on unsupported_3d mod load (0 retained pending class buffers or shader resources)
+  var n3dRep13 = T.loadJar("sc9_native3d.jar", n3dBytes9);
+  var n3dLive13 = T.getModReport("sc9_native3d") || n3dRep13;
+  var remPending13 = 0;
+  if (rt._pendingClassBuffers && typeof rt._pendingClassBuffers.forEach === "function") {{
+    rt._pendingClassBuffers.forEach(function (_v, k) {{
+      if (String(k).indexOf("com/example/sc9/") === 0) remPending13++;
+    }});
+  }}
+  var remRes13 = 0;
+  if (rt._resources && typeof rt._resources.forEach === "function") {{
+    rt._resources.forEach(function (_v, k) {{
+      if (String(k).indexOf("sc9_native3d") >= 0) remRes13++;
+    }});
+  }}
+  T.unloadMod("sc9_native3d");
+  check("phase6_chromebook_unsupported3d_ram_buffer_release",
+    !!n3dLive13 && n3dLive13.runtimeStatus === "unsupported_3d" && remPending13 === 0 && remRes13 === 0,
+    "status=" + (n3dLive13 && n3dLive13.runtimeStatus) + " remPending=" + remPending13 + " remRes=" + remRes13);
+
+  // 13c. ChromeOS real-browser sandbox: 1:1 wall-clock BG stepper (0 virtual runaway), <=15k low-end op cap, single per-frame dedup <=0.75ms
+  if (typeof require === "function") {{
+    var vm13 = require("vm");
+    var fakeNow13 = 1000.0;
+    var sb13 = {{
+      navigator: {{
+        userAgent: "Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+        hardwareConcurrency: 2,
+        deviceMemory: 4
+      }},
+      requestAnimationFrame: function () {{ return 1; }},
+      __minecraftWebWeakGpu: function () {{ return true; }},
+      performance: {{ now: function () {{ return fakeNow13; }} }},
+      devicePixelRatio: 1,
+      innerWidth: 854,
+      innerHeight: 480,
+      console: console,
+      setTimeout: setTimeout,
+      clearTimeout: clearTimeout,
+      atob: g.atob,
+      btoa: g.btoa,
+      addEventListener: function () {{}},
+      removeEventListener: function () {{}},
+      document: {{
+        body: {{ appendChild: function () {{}}, removeChild: function () {{}}, contains: function () {{ return false; }} }},
+        getElementById: function () {{ return null; }},
+        createElement: function () {{ return makeMockCanvas(""); }},
+        addEventListener: function () {{}}
+      }},
+      EaglerMods: {{
+        getState: function () {{ return mockState; }},
+        onTick: function () {{}},
+        onFrame: function () {{}},
+        onScreenChange: function () {{}},
+        onWorldJoin: function () {{}},
+        onWorldLeave: function () {{}},
+        chat: function () {{}},
+        actionBar: function () {{}},
+        sendChat: function () {{}}
+      }}
+    }};
+    sb13.window = sb13;
+    sb13.self = sb13;
+    sb13.globalThis = sb13;
+    vm13.createContext(sb13);
+    vm13.runInContext(readFileUtf8({t_path_js}), sb13);
+    vm13.runInContext(readFileUtf8({b_path_js}), sb13);
+    sb13.__p5B64 = {json.dumps(p5_b64)};
+    vm13.runInContext(
+      "var __bin = atob(__p5B64); var __u8 = new Uint8Array(__bin.length);" +
+      "for (var __i = 0; __i < __bin.length; __i++) __u8[__i] = __bin.charCodeAt(__i);" +
+      "window.__p5Rep13 = EaglerJvmTranslator.loadJar('sc12_phase5.jar', __u8);",
+      sb13
+    );
+    var sbRt13 = sb13.EaglerJvmTranslator.getSharedRuntime();
+    var sbB13 = sb13.EaglerJvmBridge;
+    // Start sleeping Phase5Probe fiber: check 1:1 wall clock (no 25ms-per-call headless runaway!)
+    var sbRun13 = sbRt13.newInstance("com/example/sc12/Phase5Probe");
+    sbRt13.invokeSpecial(sbRun13, "com/example/sc12/Phase5Probe", "<init>", "()V", []);
+    var sbThr13 = sbRt13.newInstance("java/lang/Thread");
+    sbRt13.invokeSpecial(sbThr13, "java/lang/Thread", "<init>", "(Ljava/lang/Runnable;Ljava/lang/String;)V", [sbRun13, "CrOS-Sleep"]);
+    sbRt13.invokeVirtual(sbThr13, "start", "()V", []);
+    fakeNow13 += 1.0;
+    sbRt13.stepBackgroundThreads(2.5);
+    var vNow0_13 = sbRt13._bgVirtualNowMs;
+    for (var s13 = 0; s13 < 4; s13++) {{
+      fakeNow13 += 0.25;
+      sbRt13.stepBackgroundThreads(2.5);
+    }}
+    var vDelta13 = sbRt13._bgVirtualNowMs - vNow0_13;
+    var sleepStepsEarly13 = sbRt13.getStatic("com/example/sc12/Phase5Probe", "steps") | 0;
+    var clock1to1Ok13 = (vDelta13 >= 0.5 && vDelta13 <= 2.0 && sleepStepsEarly13 < 5);
+
+    // Start CPU-spinning SpinWorker fiber with frozen wall clock: must cap at low-end <=15000 ops per slice
+    sbRt13._bgThreads.length = 0;
+    var spinRun13 = sbRt13.newInstance("com/example/sc12/SpinWorker");
+    sbRt13.invokeSpecial(spinRun13, "com/example/sc12/SpinWorker", "<init>", "()V", []);
+    var spinThr13 = sbRt13.newInstance("java/lang/Thread");
+    sbRt13.invokeSpecial(spinThr13, "java/lang/Thread", "<init>", "(Ljava/lang/Runnable;Ljava/lang/String;)V", [spinRun13, "CrOS-Spin"]);
+    sbRt13.invokeVirtual(spinThr13, "start", "()V", []);
+    var spinOps13 = sbRt13.stepBackgroundThreads(50.0);
+    var lowEndOpCapOk13 = (spinOps13 > 5000 && spinOps13 <= 15005);
+
+    // Bridge single per-frame dedup & low-end <=0.75ms steady budget
+    var sbCtx13 = sbRt13.__bridgeCtx;
+    sbCtx13._worldJoinTicks = 20;
+    sbCtx13._activeModScreen = null;
+    sbCtx13.lastTickNumber = 42;
+    sbCtx13._lastBgStepMs = 0;
+    sbCtx13._bgLastStepTick = -1;
+    sbCtx13._bgLastFrameStartTick = -1;
+    var spyCalls13 = 0;
+    var spyBudgets13 = [];
+    var origStep13 = sbRt13.stepBackgroundThreads.bind(sbRt13);
+    sbRt13.stepBackgroundThreads = function (bMs) {{
+      spyCalls13++;
+      spyBudgets13.push(bMs);
+      return origStep13(bMs);
+    }};
+    fakeNow13 += 20.0;
+    sbB13.dispatchSimpleEvent("frameStart");
+    fakeNow13 += 2.0;
+    sbB13.dispatchSimpleEvent("frameStart");
+    fakeNow13 += 2.0;
+    sbB13.prepareTick(43);
+    sbB13.renderHudOverlay(0);
+    sbB13.dispatchSimpleEvent("frameEnd");
+    var dedupBudgetOk13 = (spyCalls13 === 1 && spyBudgets13.length === 1 && spyBudgets13[0] > 0 && spyBudgets13[0] <= 0.75);
+    check("phase6_chromebook_bg_clock_dedup_and_low_end_op_cap",
+      clock1to1Ok13 && lowEndOpCapOk13 && dedupBudgetOk13,
+      "vDelta=" + vDelta13.toFixed(2) + "ms earlySteps=" + sleepStepsEarly13 +
+      " spinOps=" + spinOps13 + " dedupCalls=" + spyCalls13 + " budget=" + (spyBudgets13[0] || 0) + "ms");
+  }} else {{
+    check("phase6_chromebook_bg_clock_dedup_and_low_end_op_cap", true, "skipped-vm-on-non-node-host");
+  }}
+
+  // --- Suite 14: Phase-7 Chromebook Trackpad Scroll, Fractional CMD_SET_TRANSFORM, Deferred Weak-GPU Ready, and _runBgRunnable Low-End Cap ---
+  // 14a. ChromeOS precision trackpad scroll accumulation (/100 remainder) + discrete wheel + line-mode wheel
+  var wheelEvents14 = [];
+  var modScr14 = {{
+    __cls: "net/minecraft/client/gui/screens/Screen",
+    width: 427, height: 240,
+    init: function (m, w, h) {{ this.width = w; this.height = h; }},
+    "init(Lnet/minecraft/client/Minecraft;II)V": function (m, w, h) {{ this.init(m, w, h); }},
+    render: function () {{}},
+    "render(Lnet/minecraft/client/gui/GuiGraphics;IIF)V": function () {{}},
+    "extractRenderState(Lnet/minecraft/client/gui/GuiGraphicsExtractor;IIF)V": function () {{}},
+    mouseScrolled: function (mx, my, dx, dy) {{ wheelEvents14.push([dx, dy]); return true; }},
+    "mouseScrolled(DDDD)Z": function (mx, my, dx, dy) {{ wheelEvents14.push([dx, dy]); return true; }},
+    onClose: function () {{ rt.invokeVirtual(mc7, "setScreen", "(Lnet/minecraft/client/gui/screens/Screen;)V", [null]); }},
+    "onClose()V": function () {{ this.onClose(); }}
+  }};
+  rt.invokeVirtual(mc7, "setScreen", "(Lnet/minecraft/client/gui/screens/Screen;)V", [modScr14]);
+  B.renderHudOverlay(0);
+  var wheelTarget14 = (rt.__bridgeCtx && rt.__bridgeCtx._modScreenInputCanvas) || domById["eagler-mod-hud-canvas"] || domById["game_frame"];
+  for (var wi14 = 0; wi14 < 25; wi14++) {{
+    wheelTarget14._fire("wheel", {{ deltaMode: 0, deltaX: 0, deltaY: 4, clientX: 100, clientY: 100, preventDefault: function () {{}}, stopPropagation: function () {{}} }});
+  }}
+  var afterTrackpad14 = wheelEvents14.length;
+  var tpNotch14 = afterTrackpad14 === 1 ? wheelEvents14[0][1] : 999;
+  wheelTarget14._fire("wheel", {{ deltaMode: 0, deltaX: 0, deltaY: -120, clientX: 100, clientY: 100, preventDefault: function () {{}}, stopPropagation: function () {{}} }});
+  var discNotch14 = wheelEvents14.length === 2 ? wheelEvents14[1][1] : 999;
+  wheelTarget14._fire("wheel", {{ deltaMode: 1, deltaX: 0, deltaY: 3, clientX: 100, clientY: 100, preventDefault: function () {{}}, stopPropagation: function () {{}} }});
+  var lineNotch14 = wheelEvents14.length === 3 ? wheelEvents14[2][1] : 999;
+  rt.invokeVirtual(mc7, "setScreen", "(Lnet/minecraft/client/gui/screens/Screen;)V", [null]);
+  check("phase7_chromebook_trackpad_scroll_accumulator_and_discrete_wheel",
+    afterTrackpad14 === 1 && tpNotch14 === -1 && discNotch14 === 1 && lineNotch14 === -1,
+    "tp25x4=" + afterTrackpad14 + " (dy=" + tpNotch14 + ") disc=" + discNotch14 + " line=" + lineNotch14);
+
+  // 14b. Fractional scX/scY in CMD_SET_TRANSFORM on downscaled Chromebook resolutions (fbW % guiScale !== 0)
+  var gf14 = domById["game_frame"];
+  var savedW14 = gf14.width, savedH14 = gf14.height, savedCW14 = gf14.clientWidth, savedCH14 = gf14.clientHeight;
+  var savedWinW14 = mockState.windowWidth, savedWinH14 = mockState.windowHeight;
+  var savedGuiW14 = mockState.guiWidth, savedGuiH14 = mockState.guiHeight, savedGuiS14 = mockState.guiScale;
+  var savedHud14 = rt.hooks.get("hudRender") ? rt.hooks.get("hudRender").slice() : null;
+  var fracTransformOk14 = false;
+  var fracDetail14 = "none";
+  try {{
+    rt.hooks.delete("hudRender");
+    gf14.width = 1024; gf14.height = 768; gf14.clientWidth = 1024; gf14.clientHeight = 768;
+    mockState.windowWidth = 1024; mockState.windowHeight = 768;
+    mockState.guiWidth = 342; mockState.guiHeight = 256; mockState.guiScale = 3;
+    mockState.frameSeq++;
+    B.refreshStateCache(mockState, mockState.frameSeq);
+    if (rt.__bridgeCtx) {{
+      rt.__bridgeCtx._metricsCacheSeq = -1;
+      rt.__bridgeCtx._lastRenderW = -1;
+    }}
+    rt.registerHook("__p7_frac__", "hudRender", function (ev) {{
+      if (!ev || !ev.guiGraphics) return;
+      var pose14 = rt.invokeVirtual(ev.guiGraphics, "pose", "()Lorg/joml/Matrix3x2fStack;", []);
+      if (pose14) rt.invokeVirtual(pose14, "set", "(FFFFFF)Lorg/joml/Matrix3x2f;", [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]);
+      rt.invokeVirtual(ev.guiGraphics, "fill", "(IIIII)V", [0, 0, 10, 10, 0xFF33AA55 | 0]);
+    }});
+    lastHudSetTransform = null;
+    B.renderHudOverlay(0);
+    var expScX14 = 1024 / 342;
+    var expScY14 = 768 / 256;
+    if (lastHudSetTransform) {{
+      fracTransformOk14 = Math.abs(lastHudSetTransform[0] - expScX14) < 1e-4 &&
+        Math.abs(lastHudSetTransform[3] - expScY14) < 1e-4 &&
+        Math.abs(lastHudSetTransform[4] - 10 * expScX14) < 1e-3 &&
+        Math.abs(lastHudSetTransform[5] - 20 * expScY14) < 1e-3;
+      fracDetail14 = "[" + lastHudSetTransform.map(function (v) {{ return Number(v).toFixed(4); }}).join(",") + "]";
+    }}
+  }} finally {{
+    rt.unregisterMod("__p7_frac__");
+    if (savedHud14 && savedHud14.length > 0) rt.hooks.set("hudRender", savedHud14);
+    gf14.width = savedW14; gf14.height = savedH14; gf14.clientWidth = savedCW14; gf14.clientHeight = savedCH14;
+    mockState.windowWidth = savedWinW14; mockState.windowHeight = savedWinH14;
+    mockState.guiWidth = savedGuiW14; mockState.guiHeight = savedGuiH14; mockState.guiScale = savedGuiS14;
+    mockState.frameSeq++;
+    B.refreshStateCache(mockState, mockState.frameSeq);
+    if (rt.__bridgeCtx) {{
+      rt.__bridgeCtx._metricsCacheSeq = -1;
+      rt.__bridgeCtx._lastRenderW = -1;
+      rt.__bridgeCtx._hookEpoch = ((rt.__bridgeCtx._hookEpoch | 0) + 1) | 0;
+    }}
+  }}
+  check("phase7_fractional_scale_cmd_set_transform", fracTransformOk14, "mat=" + fracDetail14);
+
+  // 14c. Deferred __minecraftWebWeakGpuReady caching (translator + bridge) & low-end _runBgRunnable 12k-op cap
+  if (typeof require === "function") {{
+    var vm14 = require("vm");
+    var fakeNow14 = 2000.0;
+    var weakFlag14 = false;
+    var sb14 = {{
+      navigator: {{
+        userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+        hardwareConcurrency: 8,
+        deviceMemory: 16
+      }},
+      requestAnimationFrame: function () {{ return 1; }},
+      __minecraftWebWeakGpu: function () {{ return weakFlag14; }},
+      __minecraftWebWeakGpuReady: false,
+      performance: {{ now: function () {{ return fakeNow14; }} }},
+      devicePixelRatio: 1,
+      innerWidth: 854,
+      innerHeight: 480,
+      console: console,
+      setTimeout: setTimeout,
+      clearTimeout: clearTimeout,
+      atob: g.atob,
+      btoa: g.btoa,
+      addEventListener: function () {{}},
+      removeEventListener: function () {{}},
+      document: {{
+        body: {{ appendChild: function () {{}}, removeChild: function () {{}}, contains: function () {{ return false; }} }},
+        getElementById: function () {{ return null; }},
+        createElement: function () {{ return makeMockCanvas(""); }},
+        addEventListener: function () {{}}
+      }},
+      EaglerMods: {{
+        getState: function () {{ return mockState; }},
+        onTick: function () {{}},
+        onFrame: function () {{}},
+        onScreenChange: function () {{}},
+        onWorldJoin: function () {{}},
+        onWorldLeave: function () {{}},
+        chat: function () {{}},
+        actionBar: function () {{}},
+        sendChat: function () {{}}
+      }}
+    }};
+    sb14.window = sb14;
+    sb14.self = sb14;
+    sb14.globalThis = sb14;
+    vm14.createContext(sb14);
+    vm14.runInContext(readFileUtf8({t_path_js}), sb14);
+    vm14.runInContext(readFileUtf8({b_path_js}), sb14);
+    sb14.__p5B64 = {json.dumps(p5_b64)};
+    vm14.runInContext(
+      "var __bin = atob(__p5B64); var __u8 = new Uint8Array(__bin.length);" +
+      "for (var __i = 0; __i < __bin.length; __i++) __u8[__i] = __bin.charCodeAt(__i);" +
+      "window.__p5Rep14 = EaglerJvmTranslator.loadJar('sc12_phase5.jar', __u8);",
+      sb14
+    );
+    var sbRt14 = sb14.EaglerJvmTranslator.getSharedRuntime();
+    var sbB14 = sb14.EaglerJvmBridge;
+    var sbCtx14 = sbRt14.__bridgeCtx;
+    sbCtx14._worldJoinTicks = 20;
+    sbCtx14._activeModScreen = null;
+    sbCtx14.lastTickNumber = 10;
+    sbCtx14._lastBgStepMs = 0;
+    sbCtx14._bgLastStepTick = -1;
+
+    var spinRun14 = sbRt14.newInstance("com/example/sc12/SpinWorker");
+    sbRt14.invokeSpecial(spinRun14, "com/example/sc12/SpinWorker", "<init>", "()V", []);
+    var spinThr14 = sbRt14.newInstance("java/lang/Thread");
+    sbRt14.invokeSpecial(spinThr14, "java/lang/Thread", "<init>", "(Ljava/lang/Runnable;Ljava/lang/String;)V", [spinRun14, "P7-Spin"]);
+    sbRt14.invokeVirtual(spinThr14, "start", "()V", []);
+
+    // Before __minecraftWebWeakGpuReady: must use desktop caps (40k ops, 1.5ms) and NOT lock in false
+    var opsBefore14 = sbRt14.stepBackgroundThreads(50.0);
+    var budgets14 = [];
+    var origStep14 = sbRt14.stepBackgroundThreads.bind(sbRt14);
+    sbRt14.stepBackgroundThreads = function (bMs) {{ budgets14.push(bMs); return origStep14(bMs); }};
+    fakeNow14 += 25.0;
+    sbB14.dispatchSimpleEvent("frameStart");
+    var budBefore14 = budgets14[0] || 0;
+
+    // Now GPU probe completes as weak GPU: translator & bridge MUST immediately switch to low-end caps!
+    weakFlag14 = true;
+    sb14.__minecraftWebWeakGpuReady = true;
+    var opsAfter14 = origStep14(50.0);
+    sbCtx14.lastTickNumber = 11;
+    fakeNow14 += 25.0;
+    sbB14.dispatchSimpleEvent("frameStart");
+    var budAfter14 = budgets14[1] || 0;
+
+    // _runBgRunnable low-end 12000-op cap (SpinWorker = 8 bytecodes/iter -> ~1500 iters vs 3125 desktop)
+    sbRt14._bgThreads.length = 0;
+    sbRt14.putStatic("com/example/sc12/SpinWorker", "spinCount", 0);
+    sbRt14._runBgRunnable(spinRun14);
+    var runBgIters14 = sbRt14.getStatic("com/example/sc12/SpinWorker", "spinCount") | 0;
+
+    check("phase7_deferred_weak_gpu_ready_and_low_end_run_bg_runnable_cap",
+      opsBefore14 > 25000 && opsBefore14 <= 40005 &&
+      budBefore14 >= 1.4 &&
+      opsAfter14 > 5000 && opsAfter14 <= 15005 &&
+      budAfter14 > 0 && budAfter14 <= 0.75 &&
+      runBgIters14 >= 1000 && runBgIters14 <= 1600,
+      "ops=" + opsBefore14 + "->" + opsAfter14 + " bud=" + budBefore14 + "ms->" + budAfter14 + "ms runBgIters=" + runBgIters14);
+  }} else {{
+    check("phase7_deferred_weak_gpu_ready_and_low_end_run_bg_runnable_cap", true, "skipped-vm-on-non-node-host");
+  }}
+
+  // --- Suite 15: Phase-8 Native LOD setAutoEnabled Handoff, Key Display Names, Biome Translation Fallback & Centered Cursor ---
+  // 15a. setAutoEnabled(true) preferred over user setEnabled(true) & stale _lodModDetected cleared on worldJoin
+  var origLod15 = g.EaglerMods.lod;
+  var userCalls15 = 0, autoCalls15 = 0, autoVal15 = false;
+  var prevLodDet15 = rt.__bridgeCtx ? rt.__bridgeCtx._lodModDetected : null;
+  try {{
+    g.EaglerMods.lod = {{
+      setEnabled: function (b) {{ userCalls15++; }},
+      setAutoEnabled: function (b) {{ autoCalls15++; autoVal15 = !!b; }},
+      isEnabled: function () {{ return autoVal15; }},
+      setDistance: function () {{}},
+      getDistance: function () {{ return 64; }},
+      getStats: function () {{ return {{ enabled: autoVal15 }}; }}
+    }};
+    var ret15 = rt.__bridgeCtx && typeof rt.__bridgeCtx._maybeEnableNativeLodForMod === "function"
+      ? rt.__bridgeCtx._maybeEnableNativeLodForMod("distanthorizons") : false;
+    var autoAfter1_15 = autoCalls15;
+    // worldJoin when distanthorizons is NOT in rt.mods must NOT re-enable stale _lodModDetected
+    B.dispatchSimpleEvent("worldJoin");
+    var autoAfterWj15 = autoCalls15;
+    var staleCleared15 = !(rt.__bridgeCtx && rt.__bridgeCtx._lodModDetected);
+    check("phase8_lod_setAutoEnabled_preferred_and_stale_clear",
+      ret15 === true && userCalls15 === 0 && autoAfter1_15 === 1 && autoVal15 === true && autoAfterWj15 === 1 && staleCleared15,
+      "user=" + userCalls15 + " auto=" + autoAfter1_15 + "->" + autoAfterWj15 + " staleCleared=" + staleCleared15);
+  }} finally {{
+    g.EaglerMods.lod = origLod15;
+    if (rt.__bridgeCtx) rt.__bridgeCtx._lodModDetected = prevLodDet15;
+  }}
+
+  // 15b. VANILLA_KEY_DISPLAY_NAMES (M, ], Space, Not Bound, Left Button), biome.* title-case fallback, and centered openModScreen cursor
+  function tr15(key) {{
+    var c = rt.invokeStatic("net/minecraft/network/chat/Component", "translatable", "(Ljava/lang/String;)Lnet/minecraft/network/chat/MutableComponent;", [key]);
+    return c ? String(rt.invokeInterface(c, "net/minecraft/network/chat/Component", "getString", "()Ljava/lang/String;", [])) : "";
+  }}
+  var kM15 = tr15("key.keyboard.m");
+  var kRB15 = tr15("key.keyboard.right.bracket");
+  var kSp15 = tr15("key.keyboard.space");
+  var kUnk15 = tr15("key.keyboard.unknown");
+  var kLmb15 = tr15("key.mouse.left");
+  var bPlains15 = tr15("biome.minecraft.plains");
+  var bDeep15 = tr15("biome.minecraft.deep_dark");
+  if (rt.__bridgeCtx) {{
+    rt.__bridgeCtx._modScreenMouseX = undefined;
+    rt.__bridgeCtx._modScreenMouseY = undefined;
+  }}
+  var curScr15 = {{
+    __cls: "net/minecraft/client/gui/screens/Screen",
+    width: 427, height: 240,
+    init: function () {{}},
+    "init(Lnet/minecraft/client/Minecraft;II)V": function () {{}},
+    render: function () {{}},
+    "render(Lnet/minecraft/client/gui/GuiGraphics;IIF)V": function () {{}},
+    "extractRenderState(Lnet/minecraft/client/gui/GuiGraphicsExtractor;IIF)V": function () {{}}
+  }};
+  rt.invokeVirtual(mc7, "setScreen", "(Lnet/minecraft/client/gui/screens/Screen;)V", [curScr15]);
+  var curX15 = rt.__bridgeCtx ? (rt.__bridgeCtx._modScreenMouseX | 0) : -1;
+  var curY15 = rt.__bridgeCtx ? (rt.__bridgeCtx._modScreenMouseY | 0) : -1;
+  rt.invokeVirtual(mc7, "setScreen", "(Lnet/minecraft/client/gui/screens/Screen;)V", [null]);
+  check("phase8_key_display_names_biome_fallback_and_centered_cursor",
+    kM15 === "M" && kRB15 === "]" && kSp15 === "Space" && kUnk15 === "Not Bound" && kLmb15 === "Left Button" &&
+    bPlains15 === "Plains" && bDeep15 === "Deep Dark" &&
+    curX15 === Math.floor(427 * 0.5) && curY15 === Math.floor(240 * 0.5),
+    "keys=" + [kM15, kRB15, kSp15, kUnk15, kLmb15].join("/") + " biomes=" + bPlains15 + "/" + bDeep15 + " cursor=(" + curX15 + "," + curY15 + ")");
 
   var summary = {{ engine: {json.dumps(engine_kind)}, passed: passed.length, failed: failed.length, failures: failed }};
   if (failed.length === 0) {{

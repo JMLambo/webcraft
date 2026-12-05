@@ -109,6 +109,21 @@ function ensureQuadTables() {
 	QM = new Int32Array(8 * 4096);
 }
 
+function releaseJsDefs() {
+	sKnown = null; sFlags = null; sNeed = null; sEmission = null; sShade = null;
+	sSkipRule = null; sSkipKey = null; sBlock = null; sOcc = null; sTints = null;
+	sModel = null; sFluidGroup = null; sFluidModel = null; sAmount = null;
+	sOwnHeight = null; sSturdy = null; sExtra = null;
+	stateCap = 0;
+	sNames = [];
+	shapeRows = [null, null];
+	quadCount = 0; QF = null; QB = null; QM = null;
+	partAO = []; partStart = []; partCount = [];
+	modelKind = []; modelData = [];
+	fluidModels = [];
+	tagOn = false; tagBlock = null; tagFluid = null; curTag = 0; curFluidTag = 0;
+}
+
 function resetDefs(stateCount) {
 	ensureStateTables(stateCount || lastResetStateCount || 32768, false);
 	ensureQuadTables();
@@ -1458,11 +1473,11 @@ if (typeof self !== "undefined" && typeof postMessage === "function" && typeof i
 			epoch = kind[1];
 			lastResetStateCount = len >= 16 ? (new Int32Array(buf, 0, 4)[3] | 0) : 0;
 			if (epoch < 0) {
-				// World exit / dispose sentinel: drop WebAssembly.Instance so 26 MiB linear memory is freed.
+				// World exit / dispose sentinel: drop WebAssembly.Instance (26 MiB) and JS fallback tables (~15 MiB).
 				wasmMesh = null;
 				wasmDefsSeen = 0;
 				wasmLastTags = null;
-				if (wasmMod === null) { resetDefs(0); }
+				releaseJsDefs();
 				return;
 			}
 			if (wasmMesh === null && wasmMod !== null) {
@@ -1473,12 +1488,21 @@ if (typeof self !== "undefined" && typeof postMessage === "function" && typeof i
 				}
 			}
 			if (wasmMesh !== null) {
+				var stashedTags = wasmLastTags;
 				wasmDefsSeen = 0;
 				wasmLastTags = null;
 				try {
 					wasmMesh.ex.wasm_reset(epoch);
 					wasmMemU8(wasmMesh);
+					if (stashedTags !== null) {
+						var stRc = wasmFeedTags(wasmMesh, stashedTags);
+						if (stRc < 0 && stashedTags.byteLength > wasmMesh.inCap) {
+							wasmLastTags = stashedTags;
+							disableWasmToJs();
+						}
+					}
 				} catch (err) {
+					if (stashedTags !== null && wasmLastTags === null) { wasmLastTags = stashedTags; }
 					disableWasmToJs();
 				}
 			} else {

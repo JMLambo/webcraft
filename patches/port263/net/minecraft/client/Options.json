@@ -1,1 +1,437 @@
-[{"start":305,"delete":0,"insert":"import com.google.gson.JsonArray;\n"},{"start":341,"delete":42,"insert":""},{"start":931,"delete":0,"insert":"import java.io.StringWriter;\n"},{"start":3014,"delete":38,"insert":""},{"start":3460,"delete":0,"insert":"   public static @Nullable Runnable webOptionsSaveHook;\n   public static @Nullable Runnable webOptionsLoadHook;\n   @SuppressWarnings(\"unused\")\n   private static final Object WEB263_ANONYMOUS_SLOT_1 = new Object() {};\n"},{"start":3570,"delete":105,"insert":""},{"start":8022,"delete":23,"insert":""},{"start":8050,"delete":1,"insert":""},{"start":38490,"delete":119,"insert":""},{"start":38815,"delete":0,"insert":"   public final KeyMapping keyZoom = new KeyMapping(\"key.zoom\", 6, Category.MISC);\n"},{"start":44873,"delete":40,"insert":""},{"start":45065,"delete":0,"insert":"            this.keyZoom,\n"},{"start":52800,"delete":0,"insert":["   ",{"copy":5770,"length":38},"particleDistance",{"copy":5987,"length":40},"particleDistance",{"copy":6477,"length":63},"Component.literal(\"Particle Distance: \" + (value == 0 ? \"Off\" : value + \" blocks\")),\n      new OptionInstance.IntRange(0, 32, false),\n      32",{"copy":10004,"length":54},"\n"]},{"start":54544,"delete":4,"insert":"false"},{"start":58482,"delete":0,"insert":"      List<String> oldIncompatible = ImmutableList.copyOf(this.incompatibleResourcePacks);\n"},{"start":58882,"delete":19,"insert":""},{"start":58973,"delete":0,"insert":"boolean implicitVanillaOnly = oldPacks.isEmpty() && newPacks.size() == 1 && \"vanilla\".equals(newPacks.get(0));\n      boolean packsChanged = !newPacks.equals(oldPacks) && !implicitVanillaOnly;\n      "},{"start":59003,"delete":0,"insert":" || !this.incompatibleResourcePacks.equals(oldIncompatible)) {\n         this.save();\n      }\n\n      if (packsChanged"},{"start":68485,"delete":0,"insert":"   public OptionInstance<Integer> particleDistance() {\n      return this.particleDistance;\n   }\n\n"},{"start":72663,"delete":0,"insert":"      access.process(\"particleDistance\", this.particleDistance);\n"},{"start":75088,"delete":4,"insert":"Options"},{"start":75094,"delete":6,"insert":"writeListOfStrings"},{"start":75246,"delete":4,"insert":"Options"},{"start":75252,"delete":6,"insert":"writeListOfStrings"},{"start":79583,"delete":0,"insert":["   private void applyLowMemoryDefaults() {\n      this.renderDistance.set(6);\n      this.simulationDistance.set(5);\n      this.mipmapLevels.set(0);\n      this.biomeBlendRadius.set(0);\n      this.entityDistanceScaling.set(0.5);\n      this.particles.set(ParticleStatus.MINIMAL);\n      this.cloudStatus.set(CloudStatus.OFF);\n      this.enableVsync.set(true);\n      this.menuBackgroundBlurriness.set(0);\n      this.inactivityFpsLimit.set(InactivityFpsLimit.AFK);\n      ",{"copy":67184,"length":39},"FAST);\n   }\n\n"]},{"start":79628,"delete":0,"insert":"String stored = OptionsStorage.read(this.optionsFile);\n         "},{"start":79632,"delete":5,"insert":"stored == null) {\n            if (Boolean"},{"start":79638,"delete":11,"insert":"getBoolean(\"minecraft"},{"start":79650,"delete":7,"insert":"lowmem\""},{"start":79661,"delete":1,"insert":"\n               this.applyLowMemoryDefaults();\n            }\n\n"},{"start":79757,"delete":3,"insert":"for"},{"start":79762,"delete":14,"insert":"String"},{"start":79777,"delete":6,"insert":"line"},{"start":79784,"delete":1,"insert":":"},{"start":79786,"delete":5,"insert":"stored"},{"start":79792,"delete":9,"insert":"split"},{"start":79802,"delete":40,"insert":"\"\\n\""},{"start":79859,"delete":30,"insert":"try"},{"start":79907,"delete":24,"insert":""},{"start":79985,"delete":0,"insert":".endsWith(\"\\r\") ? line.substring(0, line.length() - 1) : line"},{"start":79998,"delete":19,"insert":"\n               "},{"start":80072,"delete":16,"insert":"\n            "},{"start":80107,"delete":4,"insert":"var13"},{"start":80114,"delete":19,"insert":"\n               "},{"start":80178,"delete":17,"insert":""},{"start":80209,"delete":2,"insert":""},{"start":84090,"delete":0,"insert":"      if (webOptionsLoadHook != null) {\n         webOptionsLoadHook.run();\n      }\n"},{"start":84649,"delete":0,"insert":"final StringWriter buffer = new StringWriter();\n\n      "},{"start":84697,"delete":86,"insert":"buffer"},{"start":87243,"delete":0,"insert":"\n         writer.flush();\n         OptionsStorage.write(this.optionsFile, buffer.toString());\n"},{"start":87382,"delete":0,"insert":"      if (webOptionsSaveHook != null) {\n         webOptionsSaveHook.run();\n      }\n"},{"start":90193,"delete":0,"insert":["      ",{"copy":58488,"length":99},"repository",{"copy":58601,"length":273},"\n"]},{"start":90475,"delete":10,"insert":"Lists"},{"start":90486,"delete":16,"insert":"newArrayList"},{"start":90503,"delete":33,"insert":""},{"start":90545,"delete":6,"insert":"JsonElement parsed = LenientJsonParser.parse(value);\n      if"},{"start":90553,"delete":20,"insert":"parsed"},{"start":90582,"delete":1,"insert":"&&"},{"start":90584,"delete":6,"insert":"parsed.isJsonArray()) {\n         for (JsonElement element"},{"start":90593,"delete":5,"insert":"parsed"},{"start":90599,"delete":12,"insert":"getAsJsonArray()) {\n            result.add(element.getAsString"},{"start":90615,"delete":0,"insert":"\n         }\n      }\n\n      return result;\n   }\n\n   private static String writeListOfStrings(final List<String> value) {\n      JsonArray array = new JsonArray();\n\n      for (String element : value) {\n         array.add(element);\n      }\n\n      return GSON.toJson(array);"}]
+[
+  {
+    "start": 305,
+    "delete": 0,
+    "insert": "import com.google.gson.JsonArray;\n"
+  },
+  {
+    "start": 341,
+    "delete": 42,
+    "insert": ""
+  },
+  {
+    "start": 931,
+    "delete": 0,
+    "insert": "import java.io.StringWriter;\n"
+  },
+  {
+    "start": 3014,
+    "delete": 38,
+    "insert": ""
+  },
+  {
+    "start": 3460,
+    "delete": 0,
+    "insert": "   public static @Nullable Runnable webOptionsSaveHook;\n   public static @Nullable Runnable webOptionsLoadHook;\n   public static final int WEB263_LOD_MAX_RENDER_DISTANCE = 256;\n   public static volatile boolean web263LodRenderDistanceEnabled = false;\n   public static volatile boolean web263ModsInitialized = false;\n   public static volatile int web263LodRealChunkCap = 12;\n   public static volatile java.util.function.@Nullable IntConsumer web263RenderDistanceChangedHook;\n   @SuppressWarnings(\"unused\")\n   private static final Object WEB263_ANONYMOUS_SLOT_1 = new Object() {};\n"
+  },
+  {
+    "start": 3570,
+    "delete": 105,
+    "insert": ""
+  },
+  {
+    "start": 5824,
+    "delete": 0,
+    "insert": "   private final int web263VanillaMaxRenderDistance;\n"
+  },
+  {
+    "start": 8022,
+    "delete": 23,
+    "insert": ""
+  },
+  {
+    "start": 8050,
+    "delete": 1,
+    "insert": ""
+  },
+  {
+    "start": 38490,
+    "delete": 119,
+    "insert": ""
+  },
+  {
+    "start": 38815,
+    "delete": 0,
+    "insert": "   public final KeyMapping keyZoom = new KeyMapping(\"key.zoom\", 6, Category.MISC);\n"
+  },
+  {
+    "start": 44873,
+    "delete": 40,
+    "insert": ""
+  },
+  {
+    "start": 45065,
+    "delete": 0,
+    "insert": "            this.keyZoom,\n"
+  },
+  {
+    "start": 52800,
+    "delete": 0,
+    "insert": [
+      "   ",
+      {
+        "copy": 5770,
+        "length": 38
+      },
+      "particleDistance",
+      {
+        "copy": 5987,
+        "length": 40
+      },
+      "particleDistance",
+      {
+        "copy": 6477,
+        "length": 63
+      },
+      "Component.literal(\"Particle Distance: \" + (value == 0 ? \"Off\" : value + \" blocks\")),\n      new OptionInstance.IntRange(0, 32, false),\n      32",
+      {
+        "copy": 10004,
+        "length": 54
+      },
+      "\n"
+    ]
+  },
+  {
+    "start": 54544,
+    "delete": 4,
+    "insert": "false"
+  },
+  {
+    "start": 58482,
+    "delete": 0,
+    "insert": "      List<String> oldIncompatible = ImmutableList.copyOf(this.incompatibleResourcePacks);\n"
+  },
+  {
+    "start": 58882,
+    "delete": 19,
+    "insert": ""
+  },
+  {
+    "start": 58973,
+    "delete": 0,
+    "insert": "boolean implicitVanillaOnly = oldPacks.isEmpty() && newPacks.size() == 1 && \"vanilla\".equals(newPacks.get(0));\n      boolean packsChanged = !newPacks.equals(oldPacks) && !implicitVanillaOnly;\n      "
+  },
+  {
+    "start": 59003,
+    "delete": 0,
+    "insert": " || !this.incompatibleResourcePacks.equals(oldIncompatible)) {\n         this.save();\n      }\n\n      if (packsChanged"
+  },
+  {
+    "start": 68485,
+    "delete": 0,
+    "insert": "   public OptionInstance<Integer> particleDistance() {\n      return this.particleDistance;\n   }\n\n"
+  },
+  {
+    "start": 69234,
+    "delete": 0,
+    "insert": "      this.web263VanillaMaxRenderDistance = largeDistances ? 32 : 16;\n"
+  },
+  {
+    "start": 69475,
+    "delete": 3,
+    "insert": "DynamicRenderDistance"
+  },
+  {
+    "start": 69484,
+    "delete": 33,
+    "insert": "this.web263VanillaMaxRenderDistanc"
+  },
+  {
+    "start": 69545,
+    "delete": 2,
+    "insert": "lue"
+  },
+  {
+    "start": 69551,
+    "delete": 0,
+    "insert": "{\n            "
+  },
+  {
+    "start": 69583,
+    "delete": 0,
+    "insert": ";\n            java.util.function.IntConsumer hook = web263RenderDistanceChangedHook;\n            if (hook != null) {\n               hook.accept(value);\n            }\n         }"
+  },
+  {
+    "start": 72663,
+    "delete": 0,
+    "insert": "      access.process(\"particleDistance\", this.particleDistance);\n"
+  },
+  {
+    "start": 75088,
+    "delete": 4,
+    "insert": "Options"
+  },
+  {
+    "start": 75094,
+    "delete": 6,
+    "insert": "writeListOfStrings"
+  },
+  {
+    "start": 75246,
+    "delete": 4,
+    "insert": "Options"
+  },
+  {
+    "start": 75252,
+    "delete": 6,
+    "insert": "writeListOfStrings"
+  },
+  {
+    "start": 79583,
+    "delete": 0,
+    "insert": [
+      "   private void applyLowMemoryDefaults() {\n      this.renderDistance.set(6);\n      this.simulationDistance.set(5);\n      this.mipmapLevels.set(0);\n      this.biomeBlendRadius.set(0);\n      this.entityDistanceScaling.set(0.5);\n      this.particles.set(ParticleStatus.MINIMAL);\n      this.cloudStatus.set(CloudStatus.OFF);\n      this.enableVsync.set(true);\n      this.menuBackgroundBlurriness.set(0);\n      this.inactivityFpsLimit.set(InactivityFpsLimit.AFK);\n      ",
+      {
+        "copy": 67184,
+        "length": 39
+      },
+      "FAST);\n   }\n\n"
+    ]
+  },
+  {
+    "start": 79628,
+    "delete": 0,
+    "insert": "String stored = OptionsStorage.read(this.optionsFile);\n         "
+  },
+  {
+    "start": 79632,
+    "delete": 5,
+    "insert": "stored == null) {\n            if (Boolean"
+  },
+  {
+    "start": 79638,
+    "delete": 11,
+    "insert": "getBoolean(\"minecraft"
+  },
+  {
+    "start": 79650,
+    "delete": 7,
+    "insert": "lowmem\""
+  },
+  {
+    "start": 79661,
+    "delete": 1,
+    "insert": "\n               this.applyLowMemoryDefaults();\n            }\n\n"
+  },
+  {
+    "start": 79757,
+    "delete": 3,
+    "insert": "for"
+  },
+  {
+    "start": 79762,
+    "delete": 14,
+    "insert": "String"
+  },
+  {
+    "start": 79777,
+    "delete": 6,
+    "insert": "line"
+  },
+  {
+    "start": 79784,
+    "delete": 1,
+    "insert": ":"
+  },
+  {
+    "start": 79786,
+    "delete": 5,
+    "insert": "stored"
+  },
+  {
+    "start": 79792,
+    "delete": 9,
+    "insert": "split"
+  },
+  {
+    "start": 79802,
+    "delete": 40,
+    "insert": "\"\\n\""
+  },
+  {
+    "start": 79859,
+    "delete": 30,
+    "insert": "try"
+  },
+  {
+    "start": 79907,
+    "delete": 24,
+    "insert": ""
+  },
+  {
+    "start": 79985,
+    "delete": 0,
+    "insert": ".endsWith(\"\\r\") ? line.substring(0, line.length() - 1) : line"
+  },
+  {
+    "start": 79998,
+    "delete": 19,
+    "insert": "\n               "
+  },
+  {
+    "start": 80072,
+    "delete": 16,
+    "insert": "\n            "
+  },
+  {
+    "start": 80107,
+    "delete": 4,
+    "insert": "var13"
+  },
+  {
+    "start": 80114,
+    "delete": 19,
+    "insert": "\n               "
+  },
+  {
+    "start": 80178,
+    "delete": 17,
+    "insert": ""
+  },
+  {
+    "start": 80209,
+    "delete": 2,
+    "insert": ""
+  },
+  {
+    "start": 84090,
+    "delete": 0,
+    "insert": "      if (webOptionsLoadHook != null) {\n         webOptionsLoadHook.run();\n      }\n"
+  },
+  {
+    "start": 84649,
+    "delete": 0,
+    "insert": "final StringWriter buffer = new StringWriter();\n\n      "
+  },
+  {
+    "start": 84697,
+    "delete": 86,
+    "insert": "buffer"
+  },
+  {
+    "start": 87243,
+    "delete": 0,
+    "insert": "\n         writer.flush();\n         OptionsStorage.write(this.optionsFile, buffer.toString());\n"
+  },
+  {
+    "start": 87382,
+    "delete": 0,
+    "insert": "      if (webOptionsSaveHook != null) {\n         webOptionsSaveHook.run();\n      }\n"
+  },
+  {
+    "start": 87989,
+    "delete": 18,
+    "insert": "getEffectiveClientRenderDistance"
+  },
+  {
+    "start": 90193,
+    "delete": 0,
+    "insert": [
+      "      ",
+      {
+        "copy": 58488,
+        "length": 99
+      },
+      "repository",
+      {
+        "copy": 58601,
+        "length": 273
+      },
+      "\n"
+    ]
+  },
+  {
+    "start": 90475,
+    "delete": 10,
+    "insert": "Lists"
+  },
+  {
+    "start": 90486,
+    "delete": 16,
+    "insert": "newArrayList"
+  },
+  {
+    "start": 90503,
+    "delete": 33,
+    "insert": ""
+  },
+  {
+    "start": 90545,
+    "delete": 6,
+    "insert": "JsonElement parsed = LenientJsonParser.parse(value);\n      if"
+  },
+  {
+    "start": 90553,
+    "delete": 20,
+    "insert": "parsed"
+  },
+  {
+    "start": 90582,
+    "delete": 1,
+    "insert": "&&"
+  },
+  {
+    "start": 90584,
+    "delete": 6,
+    "insert": "parsed.isJsonArray()) {\n         for (JsonElement element"
+  },
+  {
+    "start": 90593,
+    "delete": 5,
+    "insert": "parsed"
+  },
+  {
+    "start": 90599,
+    "delete": 12,
+    "insert": "getAsJsonArray()) {\n            result.add(element.getAsString"
+  },
+  {
+    "start": 90615,
+    "delete": 0,
+    "insert": "\n         }\n      }\n\n      return result;\n   }\n\n   private static String writeListOfStrings(final List<String> value) {\n      JsonArray array = new JsonArray();\n\n      for (String element : value) {\n         array.add(element);\n      }\n\n      return GSON.toJson(array);"
+  },
+  {
+    "start": 91996,
+    "delete": 0,
+    "insert": "int prev = this.serverRenderDistance;\n      "
+  },
+  {
+    "start": 92045,
+    "delete": 0,
+    "insert": [
+      "\n      if (prev != serverRenderDistance) {\n         java.util.function.IntConsumer hook = web263RenderDistanceChangedHook;\n         if (hook != null) {\n            hook.accept(this.renderDistance.get()",
+      {
+        "copy": 67381,
+        "length": 38
+      },
+      "int getEffectiveClientRenderDistance() {\n      int raw = this.renderDistance.get();\n      if (web263LodRenderDistanceEnabled && web263LodRealChunkCap >= 2) {\n         return Math.min(raw, web263LodRealChunkCap);\n      }\n      return raw;"
+    ]
+  },
+  {
+    "start": 92103,
+    "delete": 0,
+    "insert": "int raw = this.getEffectiveClientRenderDistance();\n      "
+  },
+  {
+    "start": 92151,
+    "delete": 25,
+    "insert": "raw"
+  },
+  {
+    "start": 92207,
+    "delete": 0,
+    "insert": "raw;\n   }\n\n   public void web263SyncLodRenderDistance(final boolean enabled, final int realChunkCap) {\n      web263ModsInitialized = true;\n      web263LodRealChunkCap = Math.max(2, realChunkCap);\n      web263LodRenderDistanceEnabled = enabled;\n      if (!enabled) {\n         int cur = "
+  },
+  {
+    "start": 92233,
+    "delete": 0,
+    "insert": [
+      "\n         if (cur > this.web263VanillaMaxRenderDistance) {\n            int safeClamped = Math.min(this.web263VanillaMaxRenderDistance, Math.max(8, web263LodRealChunkCap));\n            this.renderDistance.set(safeClamped);\n            this.save(",
+      {
+        "copy": 67381,
+        "length": 32
+      },
+      "rivate static final class DynamicRenderDistanceRange implements OptionInstance.IntRangeBase {\n      private final int vanillaMax;\n\n      DynamicRenderDistanceRange(final int vanillaMax) {\n         this.vanillaMax = vanillaMax;\n      }\n\n      @Override\n      public int minInclusive() {\n         return 2;\n      }\n\n      @Override\n      public int maxInclusive() {\n         return web263LodRenderDistanceEnabled ? WEB263_LOD_MAX_RENDER_DISTANCE : this.vanillaMax;\n      }\n\n      @Override\n      public boolean applyValueImmediately() {\n         return false;\n      }\n\n      @Override\n      public Optional<Integer> validateValue(final Integer value) {\n         int max = (web263LodRenderDistanceEnabled || !web263ModsInitialized)\n            ? WEB263_LOD_MAX_RENDER_DISTANCE\n            : this.vanillaMax;\n         if (value >= 2 && value <= max) {\n            return Optional.of(value);\n         }\n         return Optional.empty();\n      }\n\n      @Override\n      public Codec<Integer> codec() {\n         return Codec.intRange(2, WEB263_LOD_MAX_RENDER_DISTANCE + 1);\n      }"
+    ]
+  }
+]

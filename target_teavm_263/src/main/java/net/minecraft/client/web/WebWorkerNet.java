@@ -151,8 +151,10 @@ public final class WebWorkerNet {
 		});
 		WebSavesIpc.attach(message -> WebWorkerTransport.send(spawned, WebSavesIpc.CHANNEL, message));
 		WebWorkerLifecycle.attach(message -> WebWorkerTransport.send(spawned, WebLifecycleMsg.CHANNEL, message));
+		WebWorkerLodBridge.attachClient(message -> WebWorkerTransport.send(spawned, WebWorkerTransport.CH_LOD, message));
 		savesInbound = WebSavesIpc::receive;
 		lifecycleInbound = WebWorkerLifecycle::receive;
+		lodInbound = WebWorkerLodBridge::receiveOnClient;
 		pageReady = true;
 		System.out.println("[26.3-web] worker READY: server realm owns integrated-server worlds");
 		System.out.println("[26.3-web] worker diagnostics currently unavailable:"
@@ -229,9 +231,11 @@ public final class WebWorkerNet {
 		bootInbound = null;
 		savesInbound = null;
 		lifecycleInbound = null;
+		lodInbound = null;
 		WorkerChannelRegistry.reset();
 		WebSavesIpc.attach(null);
 		WebWorkerLifecycle.attach(null);
+		WebWorkerLodBridge.attachClient(null);
 		if (worker != null) {
 			WebWorkerTransport.terminate(worker);
 			worker = null;
@@ -269,8 +273,20 @@ public final class WebWorkerNet {
 		});
 		WebSavesIpc.attach(message -> WebWorkerTransport.selfSend(WebSavesIpc.CHANNEL, message));
 		WebWorkerServer.attach(message -> WebWorkerTransport.selfSend(WebLifecycleMsg.CHANNEL, message));
+		WebWorkerLodSampler.attachServer(new WebLifecycleMsg.Pipe() {
+			@Override
+			public void post(final byte[] message) {
+				WebWorkerTransport.selfSend(WebWorkerTransport.CH_LOD, message);
+			}
+
+			@Override
+			public void post(final byte[] message, final int offset, final int length) {
+				WebWorkerTransport.selfSend(WebWorkerTransport.CH_LOD, message, offset, length);
+			}
+		});
 		savesInbound = WebSavesIpc::respond;
 		lifecycleInbound = WebWorkerServer::serve;
+		lodInbound = WebWorkerLodSampler::receiveOnServer;
 		bootInbound = message -> {
 			if (WebWorkerBoot.isClientTitle(message)) {
 				WebWorkerServer.onClientTitle();
@@ -323,12 +339,17 @@ public final class WebWorkerNet {
 			if (bootInbound != null) {
 				bootInbound.post(exact);
 			}
+		} else if (WebWorkerTransport.CH_LOD.equals(channel)) {
+			if (lodInbound != null) {
+				lodInbound.post(exact);
+			}
 		}
 	}
 
 	private static WebLifecycleMsg.Pipe savesInbound;
 	private static WebLifecycleMsg.Pipe lifecycleInbound;
 	private static WebLifecycleMsg.Pipe bootInbound;
+	private static WebLifecycleMsg.Pipe lodInbound;
 
 	@JSFunctor
 	private interface TimeoutCallback extends JSObject {

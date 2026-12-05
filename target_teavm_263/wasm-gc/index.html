@@ -314,8 +314,8 @@
 			}
 
 			var PHONE_PIXEL_BUDGET = 1150000;
-			var WEAK_GPU_PIXEL_BUDGET = 921600;
-			var WEAK_GPU_RE = /Intel.*\b(U?HD|Iris\(R\) Graphics [56]|GMA)\b|Intel\(R\) Graphics\b|Mesa Intel|Mali|PowerVR|Adreno \(TM\) ([1-5]\d\d|61\d)|Panfrost|Freedreno|Turnip|virgl|V3D|AMD.*(Stoney|Radeon\(TM\) R[2-5]|Vega [1-3]|610M)|SwiftShader|llvmpipe/i;
+			var WEAK_GPU_PIXEL_BUDGET = 786432;
+			var WEAK_GPU_RE = /Intel.*\b(U?HD|Iris\(R\) Graphics [56]|GMA|gen-?(?:[7-9]|1[0-2])(?:lp)?)\b|Intel\(R\) Graphics\b|Mesa Intel|Mali|\b(midgard|bifrost|valhall)\b|PowerVR|\b(img|imagination)\b|Adreno\s*(?:\(TM\)\s*)?[- ]?[1-6][0-9x]|Panfrost|Freedreno|Turnip|virgl|V3D|AMD.*(Stoney|Radeon\(TM\) R[2-5]|Vega [1-3]|610M)|SwiftShader|llvmpipe/i;
 			var forcedScale = parseFloat((/[?&]scale=([0-9.]+)/.exec(location.search) || [])[1]);
 			// ?renderscale=0.5 .. 1: the 3D scene is drawn at that fraction of the canvas and stretched, the interface is not
 			var sceneScale = parseFloat((/[?&]renderscale=([0-9.]+)/.exec(location.search) || [])[1]);
@@ -330,45 +330,69 @@
 			};
 			var weakGpu = null;
 			var glProbeReady = false;
+			window.__minecraftWebWeakGpuReady = false;
 			function isWeakGpu() {
-				if (weakGpu !== null) { return weakGpu; }
+				if (weakGpu !== null) {
+					window.__minecraftWebWeakGpuReady = true;
+					return weakGpu;
+				}
 				try {
 					var cachedWeak = sessionStorage.getItem("minecraft-web.weakGpu");
 					if (cachedWeak === "1" || cachedWeak === "0") {
 						weakGpu = cachedWeak === "1";
+						window.__minecraftWebWeakGpuReady = true;
 						return weakGpu;
 					}
 				} catch (e) {}
 				try {
-					if (typeof navigator !== "undefined" && (/\bCrOS\b/.test(navigator.userAgent || "") || (navigator.deviceMemory > 0 && navigator.deviceMemory <= 4))) {
+					if (typeof navigator !== "undefined" && (/\bCrOS\b/.test(navigator.userAgent || "") || (navigator.deviceMemory > 0 && navigator.deviceMemory <= 4) || (navigator.hardwareConcurrency > 0 && navigator.hardwareConcurrency <= 4))) {
 						weakGpu = true;
+						window.__minecraftWebWeakGpuReady = true;
 						try { sessionStorage.setItem("minecraft-web.weakGpu", "1"); } catch (e2) {}
 						return weakGpu;
 					}
 					var gpuInfo = window.__minecraftWebGpuAdapterInfo;
 					if (gpuInfo) {
-						var desc = [gpuInfo.vendor, gpuInfo.architecture, gpuInfo.device, gpuInfo.description].filter(Boolean).join(" ");
-						if (desc) {
+						var detail = [gpuInfo.architecture, gpuInfo.device, gpuInfo.description].filter(Boolean).join(" ");
+						var desc = [gpuInfo.vendor, detail].filter(Boolean).join(" ");
+						if (detail) {
 							weakGpu = WEAK_GPU_RE.test(desc);
+							window.__minecraftWebWeakGpuReady = true;
 							try { sessionStorage.setItem("minecraft-web.weakGpu", weakGpu ? "1" : "0"); } catch (e2) {}
 							return weakGpu;
+						}
+						if (desc && WEAK_GPU_RE.test(desc)) {
+							weakGpu = true;
+							window.__minecraftWebWeakGpuReady = true;
+							try { sessionStorage.setItem("minecraft-web.weakGpu", "1"); } catch (e2) {}
+							return true;
 						}
 					}
 					if (!glProbeReady) { return false; }
 					var name = window.__minecraftProbeGlRenderer ? window.__minecraftProbeGlRenderer() : "";
 					weakGpu = WEAK_GPU_RE.test(name);
-					try { sessionStorage.setItem("minecraft-web.weakGpu", weakGpu ? "1" : "0"); } catch (e2) {}
-				} catch (e) { weakGpu = false; }
+					window.__minecraftWebWeakGpuReady = true;
+					if (name) {
+						try { sessionStorage.setItem("minecraft-web.weakGpu", weakGpu ? "1" : "0"); } catch (e2) {}
+					}
+				} catch (e) { weakGpu = false; window.__minecraftWebWeakGpuReady = true; }
 				return !!weakGpu;
 			}
 			window.__minecraftWebWeakGpu = isWeakGpu;
 			function shaderPackSelected() {
 				try { return !!window.localStorage.getItem("minecraft.shaderpack.selected"); } catch (e) { return false; }
 			}
+			var coarseMql = (window.matchMedia && typeof window.matchMedia === "function") ? window.matchMedia("(pointer: coarse)") : null;
+			var coarseCached = !!(coarseMql && coarseMql.matches);
+			if (coarseMql) {
+				var onCoarseChange = function (ev) { coarseCached = !!(ev ? ev.matches : coarseMql.matches); };
+				if (typeof coarseMql.addEventListener === "function") { coarseMql.addEventListener("change", onCoarseChange); }
+				else if (typeof coarseMql.addListener === "function") { coarseMql.addListener(onCoarseChange); }
+			}
 			window.__minecraftWebPixelRatio = function (c) {
 				var r = window.devicePixelRatio || 1;
 				if (forcedScale >= 0.25 && forcedScale <= 3) { return forcedScale; }
-				var coarse = !!(window.matchMedia && matchMedia("(pointer: coarse)").matches);
+				var coarse = coarseCached;
 				var weak = isWeakGpu();
 				var css = (c.clientWidth || 1) * (c.clientHeight || 1);
 				if (coarse) {
@@ -399,7 +423,6 @@
 			window.addEventListener("resize", fitCanvas);
 			function onShaderPackChange(e) {
 				if (e && e.type === "storage" && e.key && e.key !== "minecraft.shaderpack.selected") { return; }
-				fitCanvas();
 				window.dispatchEvent(new Event("resize"));
 			}
 			window.addEventListener("minecraft-web:shaderpack", onShaderPackChange);
@@ -1025,10 +1048,34 @@
 							}
 						}).catch(function () {});
 					}
+					var savedAssetsIndex = requestedProfile ? window.__minecraftAssetsIndex : null;
+					var savedAssetsRaw = requestedProfile ? shardArr[1] : null;
+					// Release local boot() closure references to decompressed shard arrays (~35-50 MB) immediately
+					// after handing them off to window.__minecraft* globals (which Java clears after ingestion).
+					joined = null;
+					shardPack = null;
+					shardArr = null;
+					parsedIndex = null;
+					shardsReady = null;
+					metaPromise = null;
+					earlyIndexes = null;
+					window.__minecraftEarlyMetaPromise = null;
+					window.__minecraftEarlyIndexesPromise = null;
 					var idbMaintenanceDone = false;
+					var idbMaintenanceTimer = 0;
+					var onTitleBoot = null;
+					var onReloadedBoot = null;
+					function detachBootListeners() {
+						if (idbMaintenanceTimer) { clearTimeout(idbMaintenanceTimer); idbMaintenanceTimer = 0; }
+						if (shell && typeof shell.off === "function") {
+							if (onTitleBoot) { shell.off("title", onTitleBoot); onTitleBoot = null; }
+							if (onReloadedBoot) { shell.off("reloaded", onReloadedBoot); onReloadedBoot = null; }
+						}
+					}
 					function runPostBootIdbMaintenance() {
 						if (idbMaintenanceDone) { return; }
 						idbMaintenanceDone = true;
+						detachBootListeners();
 						notifyTitleReached();
 						if (window.__minecraftFlushCacheWrites) {
 							window.__minecraftFlushCacheWrites();
@@ -1049,20 +1096,25 @@
 						}
 					}
 					if (shell && typeof shell.on === "function") {
-						shell.on("title", function () {
+						onTitleBoot = function () {
 							notifyTitleReached();
 							setTimeout(runPostBootIdbMaintenance, 250);
-						});
-						shell.on("reloaded", function () {
+						};
+						onReloadedBoot = function () {
 							notifyTitleReached();
 							setTimeout(runPostBootIdbMaintenance, 500);
-						});
+						};
+						shell.on("title", onTitleBoot);
+						shell.on("reloaded", onReloadedBoot);
 					}
-					setTimeout(runPostBootIdbMaintenance, 15000);
-					var savedAssetsIndex = requestedProfile ? window.__minecraftAssetsIndex : null;
-					var savedAssetsRaw = requestedProfile ? shardArr[1] : null;
+					idbMaintenanceTimer = setTimeout(runPostBootIdbMaintenance, 15000);
 					if (requestedProfile && shell && typeof shell.on === "function") {
-						shell.on("ready", function () { savedAssetsIndex = null; savedAssetsRaw = null; });
+						var onReadyClearSaved = function () {
+							savedAssetsIndex = null;
+							savedAssetsRaw = null;
+							if (typeof shell.off === "function") { shell.off("ready", onReadyClearSaved); }
+						};
+						shell.on("ready", onReadyClearSaved);
 					}
 					async function recoverFromMainCrash(err) {
 						fallbackToVanilla(err);

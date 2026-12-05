@@ -411,6 +411,7 @@ public final class WebWorkerServer extends MinecraftServer {
 		MinecraftServer server = current;
 		closeLan();
 		current = null;
+		WebWorkerLodSampler.reset();
 		WebGenLane.stop();
 		if (server != null) {
 			server.halt(false);

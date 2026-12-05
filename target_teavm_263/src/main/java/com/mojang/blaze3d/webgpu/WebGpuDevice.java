@@ -216,6 +216,15 @@ final class WebGpuDevice implements GpuDeviceBackend {
 		return new WebGpuTextureView((WebGpuTexture) texture, baseMipLevel, mipLevels);
 	}
 
+	static boolean shouldMirrorMapWrite(int usage, int bytes, boolean lowEnd) {
+		if ((usage & GpuBuffer.USAGE_MAP_WRITE) == 0 || (usage & GpuBuffer.USAGE_INDIRECT_PARAMETERS) != 0) {
+			return false;
+		}
+		boolean isUniform = (usage & GpuBuffer.USAGE_UNIFORM) != 0;
+		int cap = lowEnd ? (isUniform ? (2 << 20) : (256 << 10)) : (8 << 20);
+		return bytes <= cap;
+	}
+
 	@Override
 	public GpuBuffer createBuffer(@Nullable Supplier<String> label, int usage, long size) {
 		int bytes = (int) Math.min(Math.max(4, size), Integer.MAX_VALUE);
@@ -224,7 +233,7 @@ final class WebGpuDevice implements GpuDeviceBackend {
 		boolean isVertexOrIndex = (usage & (GpuBuffer.USAGE_VERTEX | GpuBuffer.USAGE_INDEX)) != 0;
 		boolean cpuOnlyIndirect = isIndirect && !useNativeIndirect
 			&& (usage & (GpuBuffer.USAGE_VERTEX | GpuBuffer.USAGE_INDEX | GpuBuffer.USAGE_UNIFORM | GpuBuffer.USAGE_UNIFORM_TEXEL_BUFFER)) == 0;
-		boolean mirrorMapWrite = (usage & GpuBuffer.USAGE_MAP_WRITE) != 0 && !isIndirect && bytes <= (8 << 20);
+		boolean mirrorMapWrite = shouldMirrorMapWrite(usage, bytes, WebGpuNatives.isLowEnd());
 		boolean mirrorCopySrc = (usage & GpuBuffer.USAGE_COPY_SRC) != 0 && !isVertexOrIndex;
 		boolean mirrored = cpuOnlyIndirect
 			|| (usage & GpuBuffer.USAGE_MAP_READ) != 0

@@ -1,1 +1,65 @@
-[{"start":712,"delete":0,"insert":["import net.minecraft.world.level.chunk.LevelChunk",{"copy":627,"length":35},"chunk.status.ChunkStatus;\n"]},{"start":1237,"delete":0,"insert":"LevelLoadListener."},{"start":1674,"delete":0,"insert":["   public void ensureClientChunkStatusView(",{"copy":3051,"length":41},"=",{"copy":3093,"length":45}," = new LevelLoadTracker.ClientChunkStatusView(11);\n      }\n   }\n\n"]},{"start":1880,"delete":0,"insert":["      this.ensureClientChunkStatusView();",{"copy":3054,"length":38},"instanceof LevelLoadTracker.ClientChunkStatusView clientView) {\n         clientView.bind(level, player);\n      }\n"]},{"start":1920,"delete":0,"insert":"      if (this.serverChunkStatusView instanceof LevelLoadTracker.ClientChunkStatusView clientView) {\n         clientView.followPlayer();\n      }\n"},{"start":3712,"delete":0,"insert":["   private static final class ClientChunkStatusView implements ChunkLoadStatusView {\n      private final int radius;\n      @Nullable\n      private ClientLevel level;\n      @Nullable\n      private LocalPlayer player;\n      private int centerX;\n      private int centerZ;\n\n      ClientChunkStatusView(final int radius) {\n         this.radius = radius;\n      }\n\n      void bind(final ClientLevel level, final LocalPlayer player) {\n         this.level = level;\n         this.player = player;\n         this.followPlayer();\n      }\n\n      void followPlayer() {\n         if (this.player != null) {\n            ChunkPos pos = this.player.chunkPosition();\n            this.centerX = pos.x();\n            this.centerZ = pos.z();\n         }\n      }\n\n      @Override\n      public void moveTo",{"copy":2991,"length":52},"centerChunk) {\n         this.centerX = centerChunk.x();\n         this.centerZ = centerChunk.z();\n      }\n\n      @Override\n      public ChunkStatus get(final int x, final int z) {\n         if (this.level == null) {\n            return ChunkStatus.EMPTY;\n         }\n         LevelChunk chunk = this.level.getChunkSource().getChunk(x + this.centerX - this.radius, z + this.centerZ - this.radius, ChunkStatus.FULL, false);\n         return chunk != null ? ChunkStatus.FULL : ChunkStatus.EMPTY;\n      }\n\n      @Override\n      public int radius() {\n         return this.radius;\n      }\n   }\n\n"]}]
+[
+  {
+    "start": 712,
+    "delete": 0,
+    "insert": [
+      "import net.minecraft.world.level.chunk.LevelChunk",
+      {
+        "copy": 627,
+        "length": 35
+      },
+      "chunk.status.ChunkStatus;\n"
+    ]
+  },
+  {
+    "start": 1237,
+    "delete": 0,
+    "insert": "LevelLoadListener."
+  },
+  {
+    "start": 1674,
+    "delete": 0,
+    "insert": [
+      "   public void ensureClientChunkStatusView(",
+      {
+        "copy": 3051,
+        "length": 41
+      },
+      "=",
+      {
+        "copy": 3093,
+        "length": 45
+      },
+      " = new LevelLoadTracker.ClientChunkStatusView(11);\n      }\n   }\n\n"
+    ]
+  },
+  {
+    "start": 1880,
+    "delete": 0,
+    "insert": [
+      "      this.ensureClientChunkStatusView();",
+      {
+        "copy": 3054,
+        "length": 38
+      },
+      "instanceof LevelLoadTracker.ClientChunkStatusView clientView) {\n         clientView.bind(level, player);\n      }\n"
+    ]
+  },
+  {
+    "start": 1920,
+    "delete": 0,
+    "insert": "      if (this.serverChunkStatusView instanceof LevelLoadTracker.ClientChunkStatusView clientView) {\n         clientView.followPlayer();\n      }\n"
+  },
+  {
+    "start": 3712,
+    "delete": 0,
+    "insert": [
+      "   private static final class ClientChunkStatusView implements ChunkLoadStatusView {\n      private final int radius;\n      @Nullable\n      private ClientLevel level;\n      @Nullable\n      private LocalPlayer player;\n      private int centerX;\n      private int centerZ;\n      private boolean hasExplicitFocus;\n\n      ClientChunkStatusView(final int radius) {\n         this.radius = radius;\n      }\n\n      void bind(final ClientLevel level, final LocalPlayer player) {\n         this.level = level;\n         this.player = player;\n         this.hasExplicitFocus = false;\n         this.followPlayer();\n      }\n\n      void followPlayer() {\n         if (this.player != null) {\n            boolean playerAtOrigin = this.player.getX() == 0.0 && this.player.getY() == 0.0 && this.player.getZ() == 0.0;\n            if (!this.hasExplicitFocus || !playerAtOrigin) {\n               ChunkPos pos = this.player.chunkPosition();\n               this.centerX = pos.x();\n               this.centerZ = pos.z();\n            }\n         }\n      }\n\n      @Override\n      public void moveTo",
+      {
+        "copy": 2991,
+        "length": 52
+      },
+      "centerChunk) {\n         this.centerX = centerChunk.x();\n         this.centerZ = centerChunk.z();\n         this.hasExplicitFocus = true;\n      }\n\n      @Override\n      public ChunkStatus get(final int x, final int z) {\n         if (this.level == null) {\n            return ChunkStatus.EMPTY;\n         }\n         LevelChunk chunk = this.level.getChunkSource().getChunk(x + this.centerX - this.radius, z + this.centerZ - this.radius, ChunkStatus.FULL, false);\n         return chunk != null ? ChunkStatus.FULL : ChunkStatus.EMPTY;\n      }\n\n      @Override\n      public int radius() {\n         return this.radius;\n      }\n   }\n\n"
+    ]
+  }
+]

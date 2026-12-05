@@ -237,26 +237,30 @@
 		root.appendChild(rotate);
 
 		document.body.appendChild(root);
-		watchGameView();
 		setPlaying(playing);
 	}
 
 	var breaking = false;
-	function watchGameView() {
+	var gameViewAttached = false;
+	var gameViewDown = null, gameViewMove = null, gameViewEnd = null;
+	var CAPTURE_PASSIVE = { capture: true, passive: true };
+	function attachGameViewWatch() {
+		if (gameViewAttached) { return; }
+		gameViewAttached = true;
 		var press = null;
-		document.addEventListener("pointerdown", function (e) {
-			if (!playing || e.target !== canvas()) { return; }
+		gameViewDown = function (e) {
+			if (!playing || !shown || e.pointerType !== "touch" || e.target !== canvas()) { return; }
 			if (press) { return; }
 			press = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: false };
 			press.timer = setTimeout(function () {
 				if (press && !press.moved) { breaking = true; mouse(0, true); }
 			}, HOLD_MS);
-		}, true);
-		document.addEventListener("pointermove", function (e) {
+		};
+		gameViewMove = function (e) {
 			if (!press || e.pointerId !== press.id) { return; }
 			if (Math.abs(e.clientX - press.x) + Math.abs(e.clientY - press.y) > MOVE_SLOP) { press.moved = true; }
-		}, true);
-		var end = function (e) {
+		};
+		gameViewEnd = function (e) {
 			if (!press || e.pointerId !== press.id) { return; }
 			clearTimeout(press.timer);
 			if (breaking) { mouse(0, false); breaking = false; }
@@ -268,8 +272,22 @@
 			clearTimeout(press.timer);
 			press = null;
 		};
-		document.addEventListener("pointerup", end, true);
-		document.addEventListener("pointercancel", end, true);
+		document.addEventListener("pointerdown", gameViewDown, CAPTURE_PASSIVE);
+		document.addEventListener("pointermove", gameViewMove, CAPTURE_PASSIVE);
+		document.addEventListener("pointerup", gameViewEnd, CAPTURE_PASSIVE);
+		document.addEventListener("pointercancel", gameViewEnd, CAPTURE_PASSIVE);
+	}
+	function detachGameViewWatch() {
+		if (!gameViewAttached) { return; }
+		gameViewAttached = false;
+		resetPress();
+		if (gameViewDown) { document.removeEventListener("pointerdown", gameViewDown, CAPTURE_PASSIVE); gameViewDown = null; }
+		if (gameViewMove) { document.removeEventListener("pointermove", gameViewMove, CAPTURE_PASSIVE); gameViewMove = null; }
+		if (gameViewEnd) {
+			document.removeEventListener("pointerup", gameViewEnd, CAPTURE_PASSIVE);
+			document.removeEventListener("pointercancel", gameViewEnd, CAPTURE_PASSIVE);
+			gameViewEnd = null;
+		}
 	}
 
 	function setPlaying(value) {
@@ -290,6 +308,25 @@
 	}
 
 	var onFirstTouch = null;
+	var onMouseHide = null;
+	var modeFollowStarted = false;
+
+	function hide() {
+		if (!shown || forced) { return; }
+		shown = false;
+		detachGameViewWatch();
+		releaseAll();
+		T.touchPlaying = false;
+		document.documentElement.classList.remove("tc-touch-on");
+		if (onMouseHide) {
+			document.removeEventListener("pointerdown", onMouseHide, true);
+			onMouseHide = null;
+		}
+		if (!onFirstTouch) {
+			onFirstTouch = function (e) { if (e.pointerType === "touch") { show(); } };
+			document.addEventListener("pointerdown", onFirstTouch, true);
+		}
+	}
 
 	function show() {
 		if (shown) { return; }
@@ -298,21 +335,30 @@
 			document.removeEventListener("pointerdown", onFirstTouch, true);
 			onFirstTouch = null;
 		}
+		if (!forced && !onMouseHide) {
+			onMouseHide = function (e) { if (e.pointerType === "mouse") { hide(); } };
+			document.addEventListener("pointerdown", onMouseHide, true);
+		}
 		document.documentElement.classList.add("tc-touch-on");
 		if (!root) { build(); }
-		if (!followEngineMode()) {
-			var following = false;
-			var onFallbackStatus = function () { if (!following) { setPlaying(!!T.inWorld && T.screen === "-"); } };
-			if (T.on) { T.on("status", onFallbackStatus); }
-			var tries = 0, timer = setInterval(function () {
-				if (followEngineMode()) {
-					following = true;
-					clearInterval(timer);
-					if (T.off) { T.off("status", onFallbackStatus); }
-				} else if (++tries > 120) {
-					clearInterval(timer);
-				}
-			}, 500);
+		attachGameViewWatch();
+		T.touchPlaying = shown && playing;
+		if (!modeFollowStarted) {
+			modeFollowStarted = true;
+			if (!followEngineMode()) {
+				var following = false;
+				var onFallbackStatus = function () { if (!following) { setPlaying(!!T.inWorld && T.screen === "-"); } };
+				if (T.on) { T.on("status", onFallbackStatus); }
+				var tries = 0, timer = setInterval(function () {
+					if (followEngineMode()) {
+						following = true;
+						clearInterval(timer);
+						if (T.off) { T.off("status", onFallbackStatus); }
+					} else if (++tries > 120) {
+						clearInterval(timer);
+					}
+				}, 500);
+			}
 		}
 	}
 

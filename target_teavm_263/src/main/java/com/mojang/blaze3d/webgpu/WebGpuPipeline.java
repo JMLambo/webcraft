@@ -68,8 +68,13 @@ final class WebGpuPipeline implements BackendRenderPipeline {
 		final boolean[] depthTexture;
 		final int[] uniformIndex;
 		final int dynamicCount;
+		final boolean hasBuffers;
+		final boolean hasViews;
+		final boolean hasSamplers;
 		final Long2ObjectOpenHashMap<WebGpuRenderPass.BindGroup> groups = new Long2ObjectOpenHashMap<>();
-		int prunedGen = WebGpuIds.closeGeneration;
+		int prunedBufGen = WebGpuIds.closeGenBuffer;
+		int prunedViewGen = WebGpuIds.closeGenView;
+		int prunedSampGen = WebGpuIds.closeGenSampler;
 
 		void clearGroups() {
 			for (WebGpuRenderPass.BindGroup g : groups.values()) {
@@ -78,16 +83,27 @@ final class WebGpuPipeline implements BackendRenderPipeline {
 			groups.clear();
 			lastGroup = null;
 			lastPartsLen = 0;
-			prunedGen = WebGpuIds.closeGeneration;
+			prunedBufGen = WebGpuIds.closeGenBuffer;
+			prunedViewGen = WebGpuIds.closeGenView;
+			prunedSampGen = WebGpuIds.closeGenSampler;
+		}
+
+		boolean needsPrune() {
+			return (hasBuffers && prunedBufGen != WebGpuIds.closeGenBuffer)
+				|| (hasViews && prunedViewGen != WebGpuIds.closeGenView)
+				|| (hasSamplers && prunedSampGen != WebGpuIds.closeGenSampler);
 		}
 
 		void pruneDeadGroups() {
-			prunedGen = WebGpuIds.closeGeneration;
+			prunedBufGen = WebGpuIds.closeGenBuffer;
+			prunedViewGen = WebGpuIds.closeGenView;
+			prunedSampGen = WebGpuIds.closeGenSampler;
 			if (lastGroup != null && !lastGroup.alive()) {
 				lastGroup = null;
 				lastPartsLen = 0;
 			}
-			if (groups.isEmpty()) {
+			int sz = groups.size();
+			if (sz == 0 || (sz == 1 && lastGroup != null)) {
 				return;
 			}
 			Iterator<WebGpuRenderPass.BindGroup> it = groups.values().iterator();
@@ -113,6 +129,22 @@ final class WebGpuPipeline implements BackendRenderPipeline {
 			this.depthTexture = depthTexture;
 			this.uniformIndex = uniformIndex;
 			this.dynamicCount = dynamicCount;
+			boolean hb = false;
+			boolean hv = false;
+			boolean hs = false;
+			for (int i = 0; i < kindOf.length; i++) {
+				int k = kindOf[i];
+				if (k == KIND_UNIFORM || k == KIND_STORAGE) {
+					hb = true;
+				} else if (k == KIND_SAMPLER) {
+					hs = true;
+				} else {
+					hv = true;
+				}
+			}
+			this.hasBuffers = hb;
+			this.hasViews = hv;
+			this.hasSamplers = hs;
 		}
 	}
 
@@ -288,7 +320,7 @@ final class WebGpuPipeline implements BackendRenderPipeline {
 			lastStrip = stripIndex;
 			lastVariant = v;
 		}
-		if (v.prunedGen != WebGpuIds.closeGeneration) {
+		if (v.needsPrune()) {
 			v.pruneDeadGroups();
 		}
 		return v;

@@ -98,7 +98,10 @@ public class WebMain {
 		System.setProperty(Credits.open(16150, 30252, 50378, 23864, 65121, 56953, 20163, 9233, 4513, 32803, 63638, 55468, 13928, 63354, 22928, 47281, 34039, 2192, 25633, 23918, 62245, 16541), "true");
 		System.setProperty("java.awt.headless", "true");
 		final boolean constrainedMemory = lowRamOrWeakGpu();
-		System.setProperty("web263.stagingBufferSize", "8388608");
+		final boolean lowEnd = lowEndDevice();
+		System.setProperty("web263.constrainedMemory", Boolean.toString(constrainedMemory));
+		System.setProperty("web263.lowmemCull", Boolean.toString(lowEnd));
+		System.setProperty("web263.stagingBufferSize", constrainedMemory ? "4194304" : "8388608");
 		System.setProperty("web263.vertexHeapSize", constrainedMemory ? "16777216" : "33554432");
 		System.setProperty("web263.indexHeapSize", constrainedMemory ? "4194304" : "8388608");
 		System.setProperty("web263.skipMapErrorDrain", "true");
@@ -107,7 +110,7 @@ public class WebMain {
 		System.setProperty("web263.visibleAnimations", Boolean.toString(!queryFlag("noanimationculling")));
 		System.setProperty("web263.tickCulling", Boolean.toString(!queryFlag("notickculling")));
 		if (!queryFlag("fullanim")) {
-			System.setProperty("web263.animationUploadInterval", "2");
+			System.setProperty("web263.animationUploadInterval", lowEnd ? "3" : "2");
 		}
 		System.setProperty("web263.sodiumChunks", Boolean.toString(!queryFlag("nosodiumchunks")));
 		System.setProperty("web263.fastGui", Boolean.toString(!queryFlag("nofastgui")));
@@ -169,14 +172,17 @@ public class WebMain {
 		ensureWorkerStarted();
 
 		net.minecraft.TracingExecutor.namedExecutorOverride = WebYieldingExecutor::forName;
-		net.minecraft.client.ClientPhaseProbe.enabled = true;
+		cachedLowEnd = lowEndDevice();
+		int spikeLog = queryInt("spikelog", 0);
+		net.minecraft.client.ClientPhaseProbe.enabled = queryFlag("frameprobe") || spikeLog > 0;
+		WebChunkBuildQueue.setLowEnd(cachedLowEnd);
 		WebChunkBuildQueue.setBudgetMs(queryInt("chunkbudget", 0));
 		WebMeshWorker.install(queryFlag("nomeshworker"));
 		if (!queryFlag("nosimd")) {
 			WebSimdKernels.install();
 			WebSimdKernels.installClient();
 		}
-		WebFrameProbe.spikeLogMs = queryInt("spikelog", 0);
+		WebFrameProbe.spikeLogMs = spikeLog;
 		ChunkGeneratorStructureState.ringBiomeSearchRadius = RING_BIOME_SEARCH_RADIUS;
 		ChunkGeneratorStructureState.nonBlockingRingPositions = true;
 		net.minecraft.server.MinecraftServer.maxPrepareLevelsSteps = 200;
@@ -208,6 +214,9 @@ public class WebMain {
 		options.vignette().set(false);
 		options.mipmapLevels().set(1);
 		options.weatherRadius().set(5);
+		if (lowRamForCloudDisable()) {
+			options.cloudStatus().set(net.minecraft.client.CloudStatus.OFF);
+		}
 		System.out.println("[26.3-web] fast defaults: view 4, simulation 5, fast leaves, no shadows,"
 			+ " minimal particles, no biome blend, flat lighting, no menu blur, no vignette, mipmap 1, weather radius 5");
 	}
@@ -286,6 +295,7 @@ public class WebMain {
 		}
 		System.out.println("[26.3-web] Minecraft constructed in " + (System.currentTimeMillis() - t) + "ms; starting frame loop");
 		installFullscreenSync();
+		installVisibilitySync();
 		scheduleFrame();
 	}
 
@@ -374,6 +384,20 @@ public class WebMain {
 	private static final FramePacer FRAME_PACER = new FramePacer();
 	private static JSObject pacerPort;
 
+	private static boolean visibilitySyncInstalled;
+	private static boolean pageHiddenCached;
+
+	private static void installVisibilitySync() {
+		if (visibilitySyncInstalled) {
+			return;
+		}
+		visibilitySyncInstalled = true;
+		pageHiddenCached = queryPageHiddenRaw();
+		Window.current().getDocument().addEventListener("visibilitychange", event -> {
+			pageHiddenCached = queryPageHiddenRaw();
+		});
+	}
+
 	private static int trackedFramerateLimit() {
 		final var renderer = minecraft.gameRenderer;
 		final var state = renderer == null ? null : renderer.gameRenderState();
@@ -381,8 +405,12 @@ public class WebMain {
 		return FramePacer.backgroundLimit(limit, !minecraft.isWindowActive() || pageHidden());
 	}
 
-	@JSBody(script = "return document.hidden;")
-	private static native boolean pageHidden();
+	private static boolean pageHidden() {
+		return visibilitySyncInstalled ? pageHiddenCached : queryPageHiddenRaw();
+	}
+
+	@JSBody(script = "return !!document.hidden;")
+	private static native boolean queryPageHiddenRaw();
 
 	private static JSObject guardedPump() {
 		if (guardedPump == null) {
@@ -516,6 +544,7 @@ public class WebMain {
 
 	private static final long[] frameMarks = new long[6];
 	private static final int[] innerPhaseMicros = new int[net.minecraft.client.ClientPhaseProbe.PHASES];
+	private static boolean cachedLowEnd;
 
 	private static void pumpFrame() {
 		frameStartMs = System.nanoTime() / 1_000_000L;
@@ -523,8 +552,7 @@ public class WebMain {
 		try {
 			WebMeshWorker.beginFrame();
 			WebWorkerNet.drainMessages();
-			WebWorkerLifecycle.updateDistances(minecraft.options.renderDistance().get(), minecraft.options.simulationDistance().get());
-			net.minecraft.client.renderer.texture.CubeMapTexture.evictDeferredPanorama();
+			WebWorkerLifecycle.updateDistances(minecraft.options.getEffectiveClientRenderDistance(), minecraft.options.simulationDistance().get());
 			long[] mark = frameMarks;
 			mark[0] = System.nanoTime();
 			drainDeferredWork();
@@ -540,6 +568,7 @@ public class WebMain {
 			WebChunkBuildQueue.drainForFrame(meshBudget, throughput);
 			mark[2] = System.nanoTime();
 			minecraft.runFrame();
+			net.minecraft.client.renderer.texture.CubeMapTexture.tickDeferredWorldEvict(minecraft);
 			try {
 				net.minecraft.client.web.mods.WebMods.onFrame();
 			} catch (Throwable modErr) {
@@ -556,7 +585,9 @@ public class WebMain {
 				WebSavesIpc.reconcile();
 			}
 			mark[5] = System.nanoTime();
-			net.minecraft.client.ClientPhaseProbe.takeFrame(innerPhaseMicros);
+			if (net.minecraft.client.ClientPhaseProbe.enabled) {
+				net.minecraft.client.ClientPhaseProbe.takeFrame(innerPhaseMicros);
+			}
 			WebFrameProbe.record(mark, innerPhaseMicros);
 			consecutiveFrameFailures = 0;
 		} catch (Throwable e) {
@@ -719,11 +750,14 @@ public class WebMain {
 	@JSBody(params = {}, script = "return window.location.search;")
 	private static native String locationSearch();
 
-	@JSBody(script = "return (navigator.hardwareConcurrency || 8) <= 4 || (navigator.deviceMemory || 8) <= 4;")
+	@JSBody(script = "try { return (navigator.hardwareConcurrency || 8) <= 4 || (navigator.deviceMemory || 8) <= 4 || /\\bCrOS\\b/.test(navigator.userAgent || '') || !!(typeof window.__minecraftWebWeakGpu === 'function' && window.__minecraftWebWeakGpu()) || !!(typeof window.__twitcraftWeakGpu === 'function' && window.__twitcraftWeakGpu()); } catch (e) { return false; }")
 	private static native boolean lowEndDevice();
 
-	@JSBody(script = "try { return ((navigator.deviceMemory || 8) <= 4) || !!(typeof window.__minecraftWebWeakGpu === 'function' && window.__minecraftWebWeakGpu()) || !!(typeof window.__twitcraftWeakGpu === 'function' && window.__twitcraftWeakGpu()); } catch (e) { return false; }")
+	@JSBody(script = "try { return ((navigator.deviceMemory || 8) <= 4) || ((navigator.hardwareConcurrency || 8) <= 4) || /\\bCrOS\\b/.test(navigator.userAgent || '') || !!(typeof window.__minecraftWebWeakGpu === 'function' && window.__minecraftWebWeakGpu()) || !!(typeof window.__twitcraftWeakGpu === 'function' && window.__twitcraftWeakGpu()); } catch (e) { return false; }")
 	private static native boolean lowRamOrWeakGpu();
+
+	@JSBody(script = "try { return ((navigator.deviceMemory || 8) <= 4) || !!(typeof window.__minecraftWebWeakGpu === 'function' && window.__minecraftWebWeakGpu()) || !!(typeof window.__twitcraftWeakGpu === 'function' && window.__twitcraftWeakGpu()); } catch (e) { return false; }")
+	private static native boolean lowRamForCloudDisable();
 
 	@JSBody(script = "return !!(window.matchMedia && matchMedia('(pointer: coarse)').matches && !matchMedia('(hover: hover)').matches);")
 	private static native boolean touchDevice();

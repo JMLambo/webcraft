@@ -945,6 +945,12 @@ public final class ModrinthClient {
 		jsResolveInstallPlan(
 			projectId, projectSlug, title, projectType, versionId == null ? "" : versionId,
 			loader, buildInstalledTokensJson(),
+			(msg, done, total, loaded, totalBytes) -> {
+				if (onProgress != null) {
+					String label = (msg == null || msg.isEmpty()) ? ("Resolving dependencies for " + title + "...") : msg;
+					onProgress.onProgress(label, done, total > 0 ? total : 1, loaded, totalBytes);
+				}
+			},
 			(ok, payload) -> {
 				if (!ok) {
 					onDone.accept(false, friendlyError(payload));
@@ -1422,6 +1428,11 @@ public final class ModrinthClient {
 	}
 
 	@JSFunctor
+	private interface PlanProgressCallback extends JSObject {
+		void progress(String msg, int done, int total, int loaded, int totalBytes);
+	}
+
+	@JSFunctor
 	private interface BatchDoneCallback extends JSObject {
 		void done(int batchId);
 	}
@@ -1492,11 +1503,17 @@ public final class ModrinthClient {
 		+ "cb(false, 'Modrinth wrapper unavailable');")
 	private static native void jsGetVersions(String idOrSlug, String loader, TextCallback cb);
 
-	@JSBody(params = {"projectId", "slug", "title", "projectType", "versionId", "loader", "installedJson", "cb"}, script = ""
+	@JSBody(params = {"projectId", "slug", "title", "projectType", "versionId", "loader", "installedJson", "onProg", "cb"}, script = ""
 		+ "var inst = []; try { inst = JSON.parse(installedJson || '[]'); } catch (e) {}"
 		+ "var run = function(m) {"
 		+ "  if (!m || typeof m.resolveInstallPlan !== 'function') { cb(false, 'Modrinth dependency resolver unavailable'); return; }"
-		+ "  m.resolveInstallPlan({ projectId: projectId, slug: slug, title: title, projectType: projectType, versionId: versionId, loader: loader, installed: inst })"
+		+ "  m.resolveInstallPlan({"
+		+ "    projectId: projectId, slug: slug, title: title, projectType: projectType,"
+		+ "    versionId: versionId, loader: loader, installed: inst,"
+		+ "    onProgress: function(msg, done, total, loaded, totalBytes) {"
+		+ "      if (onProg) { onProg(msg == null ? '' : String(msg), done | 0, total | 0, loaded | 0, totalBytes | 0); }"
+		+ "    }"
+		+ "  })"
 		+ "  .then(function(res) { cb(true, JSON.stringify(res)); }, function(err) { cb(false, String(err && err.message ? err.message : err)); });"
 		+ "};"
 		+ "if (window.MinecraftWebModrinth) { run(window.MinecraftWebModrinth); return; }"
@@ -1507,7 +1524,7 @@ public final class ModrinthClient {
 		+ "cb(false, 'Modrinth dependency resolver unavailable');")
 	private static native void jsResolveInstallPlan(
 		String projectId, String slug, String title, String projectType,
-		String versionId, String loader, String installedJson, TextCallback cb);
+		String versionId, String loader, String installedJson, PlanProgressCallback onProg, TextCallback cb);
 
 	@JSBody(params = {"url", "size", "cb"}, script = ""
 		+ "var run = function(m) {"

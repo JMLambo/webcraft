@@ -5,6 +5,28 @@
     "insert": "import net.minecraft.util.Mth;\n"
   },
   {
+    "start": 6274,
+    "delete": 0,
+    "insert": "   public interface WebLodPrepareHook {\n      void prepare(CameraRenderState cameraState, Matrix4fc viewRotMatrix, Matrix4fc projectionMatrix);\n   }\n\n   public interface WebLodRenderHook {\n      void render(RenderPass renderPass);\n   }\n\n   public interface Web3DCaptureHook {\n      void onCapture(CameraRenderState cameraState, RenderTarget mainTarget);\n   }\n\n   public interface Web3DRenderHook {\n      void onRender(CameraRenderState cameraState, RenderTarget mainTarget);\n   }\n\n   public static @Nullable WebLodPrepareHook webLodPrepareHook;\n   public static @Nullable WebLodRenderHook webLodRenderHook;\n   public static @Nullable WebLodRenderHook webLodWaterRenderHook;\n   public static @Nullable Web3DCaptureHook web3DCaptureHook;\n   public static @Nullable Web3DRenderHook web3DRenderHook;\n"
+  },
+  {
+    "start": 6913,
+    "delete": 0,
+    "insert": [
+      "   private static final java.util.function.Supplier<String> WEB263_PASS_SOLID = () -> \"Solid\";\n   private static final java.util.function.Supplier<String> WEB263_PASS_MAIN = () -> \"Main\";\n   private static final java.util.function.Supplier<String> WEB263_PASS_SEE_THROUGH = () -> \"See through features\";\n   private static final java.util.function.Supplier<String> WEB263_PASS_ALWAYS_ON_TOP = () -> \"Always on top features\";\n   private static final java.util.function.Supplier<String> WEB263_PASS_INTEGRATE_DEPTH = ",
+      {
+        "copy": 26348,
+        "length": 37
+      },
+      ";\n   private static final java.util.function.Supplier<String> WEB263_PASS_OIT_FEATURES =",
+      {
+        "copy": 31576,
+        "length": 40
+      },
+      ";\n   private static final java.util.function.Supplier<String> WEB263_PASS_OIT_COMPOSITE = () -> \"OIT Composite\";\n   private static final java.util.function.Supplier<String> WEB263_PASS_OIT_CULL = () -> \"OIT cull Depth Bounds\";\n   private static final java.util.function.Supplier<String> WEB263_PASS_WATER_MASK = () -> \"Water mask\";\n   private static final java.util.function.Supplier<String> WEB263_PASS_OUTLINE = () -> \"Outline\";\n"
+    ]
+  },
+  {
     "start": 8204,
     "delete": 0,
     "insert": [
@@ -13,7 +35,17 @@
         "copy": 7964,
         "length": 69
       },
-      "visibleBlockEntitySections = new ObjectArrayList<>(32);\n   private boolean visibleBlockEntitySectionsDirty = true;\n   private long web263LastAnimationMarkTick = Long.MIN_VALUE;\n   private final Int2ObjectOpenHashMap<LevelRenderer.ChunkDrawGroup> web263DrawGroupCache = new Int2ObjectOpenHashMap<>(16);\n   private ",
+      "visibleBlockEntity",
+      {
+        "copy": 8040,
+        "length": 33
+      },
+      "32);\n   private boolean visibleBlockEntitySectionsDirty = true;\n   private long web263LastAnimationMarkTick = Long.MIN_VALUE;\n   private final ",
+      {
+        "copy": 38014,
+        "length": 52
+      },
+      "web263DrawGroupCache = new Int2ObjectOpenHashMap<>(16);\n   private ",
       {
         "copy": 37892,
         "length": 65
@@ -28,17 +60,31 @@
         "copy": 46833,
         "length": 84
       },
-      "web263ReusableIndirectDraws = web263NewIndirectDrawMap();\n   private final ArrayList<List<IndexedDraw>> web263ReusableBatchedDraws = new ArrayList<>(16);\n   private final ArrayList<ChunkSectionInfo> web263ReusableSectionInfos = new ArrayList<>(512);\n   private int[] web263VisOriginX = new int[0];\n   private int[] web263VisOriginY = new int[0];\n   private int[] web263VisOriginZ = new int[0];\n   private int web263VisOriginsStamp = -1;\n   private int web263VisOriginsCount;\n   private int[] web263SecX = new int[512];\n   private int[] web263SecY = new int[512];\n   private int[] web263SecZ = new int[512];\n   private float[] web263SecVis = new float[512];\n   private int web263SectionCount;\n   private long web263ExtractCacheGen;\n   private long web263IndirectPrepGen;\n   private boolean web263IndirectPrepRespectTranslucent;\n   private volatile boolean web263ExtractCacheValid;\n   private volatile int web263SectionMeshVersion;\n   private int web263VisibleListVersion;\n   private int web263CachedSectionMeshVersion;\n   private int web263CachedMeshSeq;\n   private int web263CachedVisibleListVersion = -1;\n   private int web263CachedVisibleStamp;\n   private int web263CachedVisibleCount;\n   private int web263CachedLargestIndexCount;\n   private int web263CachedFogCulledCount;\n   private boolean web263CachedRespectTranslucentOrder;\n   private boolean web263CachedFogCullEnabled;\n   private boolean web263CachedFrustumCaptured;\n   private int web263CachedFov;\n   private int web263CachedRenderDistance;\n   private long web263CachedFadeDuration;\n   private double web263CachedCamX;\n   private double web263CachedCamY;\n   private double web263CachedCamZ;\n   private float web263CachedCamXRot;\n   private float web263CachedCamYRot;\n   private final Matrix4f web263CachedViewRot = new Matrix4f();\n   private float web263CachedFogEnvStart;\n   private float web263CachedFogEnvEnd;\n   private float web263CachedFogRdStart;\n   private float web263CachedFogRdEnd;\n   private",
+      "web263ReusableIndirectDraws = web263NewIndirectDrawMap();\n   private final ArrayList<List<IndexedDraw>> web263ReusableBatchedDraws = new ArrayList<>(16);\n   private final ArrayList<ChunkSectionInfo> web263ReusableSectionInfos = new ArrayList<>(512);\n   private int[] web263VisOriginX = new int[0];\n   private int[] web263VisOriginY = new int[0];\n   private int[] web263VisOriginZ = new int[0];\n   private int web263VisOriginsStamp = -1;\n   private int web263VisOriginsCount;\n   private int[] web263SecX = new int[512];\n   private int[] web263SecY = new int[512];\n   private int[] web263SecZ = new int[512];\n   private float[] web263SecVis = new float[512];\n   private int web263SectionCount;\n   private final ChunkSectionsToRender.Web263SectionUboRing web263SecUboRing = new ChunkSectionsToRender.Web263SectionUboRing(\n      () -> \"Web263 Chunk Sections UBO\"\n   );\n   private long web263ExtractCacheGen;\n   private long web263IndirectPrepGen;\n   private boolean web263IndirectPrepRespectTranslucent;\n   private volatile boolean web263ExtractCacheValid;\n   private volatile int web263SectionMeshVersion;\n   private int web263VisibleListVersion;\n   private int web263CachedSectionMeshVersion;\n   private int web263CachedMeshSeq;\n   private int web263CachedVisibleListVersion = -1;\n   private int web263CachedVisibleStamp;\n   private int web263CachedVisibleCount;\n   private int web263CachedLargestIndexCount;\n   private int web263CachedFogCulledCount;\n   private boolean web263CachedRespectTranslucentOrder;\n   private boolean web263CachedFogCullEnabled;\n   private boolean web263CachedFrustumCaptured;\n   private int web263CachedFov;\n   private int web263CachedRenderDistance;\n   private long web263CachedFadeDuration;\n   private double web263CachedCamX;\n   private double web263CachedCamY;\n   private double web263CachedCamZ;\n   private float web263CachedCamXRot;\n   private float web263CachedCamYRot;\n   private final Matrix4f web263CachedViewRot = new Matrix4f();\n   private float web263CachedFogEnvStart;\n   private float web263CachedFogEnvEnd;\n   private float web263CachedFogRdStart;\n   private float web263CachedFogRdEnd;\n   private",
       {
         "copy": 63228,
         "length": 35
       },
-      "web263CachedDispatcher;\n   private @Nullable Map<ChunkSectionLayer, List<LevelRenderer.ChunkDrawGroup>> web263CachedDrawGroups;\n   private ",
+      "web263Cached",
+      {
+        "copy": 8650,
+        "length": 32
+      },
+      {
+        "copy": 37897,
+        "length": 60
+      },
+      "web263CachedDrawGroups;\n   private ",
       {
         "copy": 64043,
         "length": 37
       },
-      "[] web263SnapSections = new SectionRenderDispatcher.RenderSection[0];\n   private SectionMesh[] web263SnapMeshes = new SectionMesh[0];\n   private int[] web263SnapReadyMasks = new int[0];\n   private int[] web263SnapLayerSig = new int[0];\n   private CompiledSectionMesh[] web263CachedAnimMeshes = new CompiledSectionMesh[0];\n   private int web263CachedAnimMeshCount;\n"
+      "[] web263SnapSections = new",
+      {
+        "copy": 50241,
+        "length": 38
+      },
+      "[0];\n   private SectionMesh[] web263SnapMeshes = new SectionMesh[0];\n   private int[] web263SnapReadyMasks = new int[0];\n   private int[] web263SnapLayerSig = new int[0];\n   private CompiledSectionMesh[] web263CachedAnimMeshes = new CompiledSectionMesh[0];\n   private int web263CachedAnimMeshCount;\n"
     ]
   },
   {
@@ -50,6 +96,18 @@
     "start": 8980,
     "delete": 0,
     "insert": "   private boolean web263OcclusionUpdatedInExtract;\n"
+  },
+  {
+    "start": 11533,
+    "delete": 0,
+    "insert": [
+      "      if (web3DCaptureHook != null) {\n         web3DCaptureHook.onCapture(cameraState",
+      {
+        "copy": 12276,
+        "length": 47
+      },
+      "}\n"
+    ]
   },
   {
     "start": 15184,
@@ -186,6 +244,155 @@
     "start": 23441,
     "delete": 17,
     "insert": "magFilter"
+  },
+  {
+    "start": 23534,
+    "delete": 0,
+    "insert": [
+      "            if (webLodPrepareHook != null) {\n               CameraRenderState camState",
+      {
+        "copy": 28551,
+        "length": 43
+      },
+      "\n               webLodPrepareHook.prepare(camState, camState.viewRotationMatrix, camState.projectionMatrix);\n            }\n\n"
+    ]
+  },
+  {
+    "start": 23905,
+    "delete": 6,
+    "insert": ""
+  },
+  {
+    "start": 23937,
+    "delete": 7,
+    "insert": "WEB263_PASS_SOLID"
+  },
+  {
+    "start": 23947,
+    "delete": 6,
+    "insert": "WEB263_PASS_MAIN"
+  },
+  {
+    "start": 24315,
+    "delete": 0,
+    "insert": [
+      "               if (webLodRenderHook != null) {\n                  webLodRenderHook.render(renderPass);\n      ",
+      {
+        "copy": 22772,
+        "length": 63
+      },
+      "   }\n"
+    ]
+  },
+  {
+    "start": 24334,
+    "delete": 1,
+    "insert": ""
+  },
+  {
+    "start": 24359,
+    "delete": 0,
+    "insert": [
+      " {\n                  if (webLodWaterRenderHook != null) {\n                     webLodWaterRenderHook.render(renderPass);\n                     ",
+      {
+        "copy": 22784,
+        "length": 38
+      },
+      {
+        "copy": 41770,
+        "length": 37
+      },
+      " else"
+    ]
+  },
+  {
+    "start": 24459,
+    "delete": 0,
+    "insert": ", terrainFog"
+  },
+  {
+    "start": 24606,
+    "delete": 0,
+    "insert": [
+      "            }\n\n            if (web3DRenderHook != null) {\n               web3DRenderHook.onRender",
+      {
+        "copy": 15459,
+        "length": 40
+      },
+      ", mainTarget);\n"
+    ]
+  },
+  {
+    "start": 25164,
+    "delete": 28,
+    "insert": "WEB263_PASS_SEE_THROUGH"
+  },
+  {
+    "start": 25978,
+    "delete": 30,
+    "insert": "WEB263_PASS_ALWAYS_ON_TOP"
+  },
+  {
+    "start": 26348,
+    "delete": 37,
+    "insert": "WEB263_PASS_INTEGRATE_DEPTH"
+  },
+  {
+    "start": 31577,
+    "delete": 39,
+    "insert": "WEB263_PASS_OIT_FEATURES"
+  },
+  {
+    "start": 32823,
+    "delete": 21,
+    "insert": "WEB263_PASS_OIT_COMPOSITE"
+  },
+  {
+    "start": 34005,
+    "delete": 29,
+    "insert": "WEB263_PASS_OIT_CULL"
+  },
+  {
+    "start": 35209,
+    "delete": 18,
+    "insert": "WEB263_PASS_WATER_MASK"
+  },
+  {
+    "start": 35860,
+    "delete": 0,
+    "insert": "\n     "
+  },
+  {
+    "start": 35918,
+    "delete": 0,
+    "insert": "\n     "
+  },
+  {
+    "start": 35946,
+    "delete": 0,
+    "insert": [
+      {
+        "copy": 11090,
+        "length": 39
+      }
+    ]
+  },
+  {
+    "start": 36385,
+    "delete": 0,
+    "insert": [
+      "      if (webLodWaterRenderHook != null) {\n         webLodWaterRenderHook.render(renderPass);\n         ",
+      {
+        "copy": 22784,
+        "length": 38
+      },
+      "\n      }\n"
+    ]
+  },
+  {
+    "start": 37486,
+    "delete": 15,
+    "insert": "WEB263_PASS_OUTLINE"
   },
   {
     "start": 37762,
@@ -748,19 +955,9 @@
     "insert": ""
   },
   {
-    "start": 44362,
-    "delete": 0,
-    "insert": ";\n      if (this.web263SectionCount == 0) {\n         chunkSectionInfos = new GpuBufferSlice[0];\n      } else {\n         int count = this.web263SectionCount;\n         ChunkSectionInfo[] arr = new ChunkSectionInfo[count];\n         for (int i = 0; i < count; i++) {\n            arr[i] = new ChunkSectionInfo(this.web263SecX[i], this.web263SecY[i], this.web263SecZ[i], this.web263SecVis[i]);\n         }\n         chunkSectionInfos"
-  },
-  {
-    "start": 44418,
-    "delete": 45,
-    "insert": "arr"
-  },
-  {
-    "start": 44465,
-    "delete": 0,
-    "insert": "\n      }"
+    "start": 44365,
+    "delete": 98,
+    "insert": "this.web263SecUboRing.write(\n         this.web263SecX,\n         this.web263SecY,\n         this.web263SecZ,\n         this.web263SecVis,\n         this.web263SectionCount,\n         this.web263ExtractCacheGen\n      "
   },
   {
     "start": 44678,
@@ -791,7 +988,7 @@
   {
     "start": 44797,
     "delete": 0,
-    "insert": "\n      separate.setSectionStaging(this.web263SecX, this.web263SecY, this.web263SecZ, this.web263SecVis, this.web263SectionCount);\n      return separate;"
+    "insert": "\n      separate.setSectionStaging(this.web263SecX, this.web263SecY, this.web263SecZ, this.web263SecVis, this.web263SectionCount);\n      separate.setSectionUboRing(this.web263SecUboRing, this.web263ExtractCacheGen);\n      return separate;"
   },
   {
     "start": 46170,
@@ -1214,7 +1411,7 @@
   {
     "start": 62552,
     "delete": 0,
-    "insert": "      this.clearExtractCacheRefs();\n      this.web263LastAnimationMarkTick = Long.MIN_VALUE;\n"
+    "insert": "      this.clearExtractCacheRefs();\n      this.web263SecUboRing.close();\n      this.web263LastAnimationMarkTick = Long.MIN_VALUE;\n"
   },
   {
     "start": 62710,

@@ -24,6 +24,10 @@ import org.teavm.jso.JSObject;
 final class WebGpuIds {
 	private static int next = 1;
 	static int closeGeneration;
+	static int closeGenBuffer;
+	static int closeGenView;
+	static int closeGenSampler;
+	static int packCloseGeneration;
 
 	static int next() {
 		return next++;
@@ -38,6 +42,7 @@ final class WebGpuTexture extends BaseGpuTexture {
 	final int id = WebGpuIds.next();
 	final String wgpuFormat;
 	boolean boundInGroup;
+	boolean boundInPackGroup;
 	boolean pendingClear;
 	boolean pendingClearIsDepth;
 	float clearR;
@@ -72,6 +77,10 @@ final class WebGpuTexture extends BaseGpuTexture {
 			pendingClear = false;
 			if (boundInGroup) {
 				WebGpuIds.closeGeneration++;
+				WebGpuIds.closeGenView++;
+			}
+			if (boundInPackGroup) {
+				WebGpuIds.packCloseGeneration++;
 			}
 			if (jsId != 0) {
 				WebGpuNatives.dropLater(jsId);
@@ -93,6 +102,7 @@ final class WebGpuTextureView extends BaseGpuTextureView {
 	final int id = WebGpuIds.next();
 	final WebGpuTexture tex;
 	boolean boundInGroup;
+	boolean boundInPackGroup;
 	private int jsId;
 	private boolean closed;
 
@@ -125,6 +135,10 @@ final class WebGpuTextureView extends BaseGpuTextureView {
 			attachmentHandle = null;
 			if (boundInGroup) {
 				WebGpuIds.closeGeneration++;
+				WebGpuIds.closeGenView++;
+			}
+			if (boundInPackGroup) {
+				WebGpuIds.packCloseGeneration++;
 			}
 			if (jsId != 0) {
 				WebGpuNatives.dropLater(jsId);
@@ -168,17 +182,18 @@ final class WebGpuBuffer extends BaseGpuBuffer {
 	}
 
 	private static final class ScratchUnmap implements Runnable {
-		private final WebGpuBuffer buf;
-		private final int off;
-		private final int len;
-		private final long ptr;
-		private boolean done;
+		WebGpuBuffer buf;
+		int off;
+		int len;
+		long ptr;
+		boolean done = true;
 
-		ScratchUnmap(WebGpuBuffer buf, int off, int len, long ptr) {
+		void reset(WebGpuBuffer buf, int off, int len, long ptr) {
 			this.buf = buf;
 			this.off = off;
 			this.len = len;
 			this.ptr = ptr;
+			this.done = false;
 		}
 
 		@Override
@@ -187,12 +202,46 @@ final class WebGpuBuffer extends BaseGpuBuffer {
 				return;
 			}
 			done = true;
+			WebGpuBuffer b = this.buf;
+			this.buf = null;
 			try {
-				if (!buf.closed && buf.handle != null) {
-					WebGpuDevice.uploadLinear(buf, off, ptr, len);
+				if (b != null && !b.closed && b.handle != null) {
+					WebGpuDevice.uploadLinear(b, off, ptr, len);
 				}
 			} finally {
 				mapScratchInUse = false;
+			}
+		}
+	}
+
+	private static final ScratchUnmap SHARED_SCRATCH_UNMAP = new ScratchUnmap();
+
+	private final class MapUnmap implements Runnable {
+		int mode;
+		int start;
+		int end;
+		boolean stage;
+		boolean holdsCachedView;
+		boolean inUse;
+
+		@Override
+		public void run() {
+			if (!inUse) {
+				return;
+			}
+			inUse = false;
+			if (holdsCachedView) {
+				holdsCachedView = false;
+				cachedMapInUse = false;
+			}
+			if (!closed) {
+				if (mode == 1) {
+					WebGpuDevice.finishMapWrite(WebGpuBuffer.this, start, end, stage);
+				} else if (mode == 2) {
+					WebGpuDevice.uploadLinear(WebGpuBuffer.this, start, cpu + start, end);
+				} else if (mode == 3 && shadow != null) {
+					WebGpuDevice.upload(WebGpuBuffer.this, start, shadow, start, end);
+				}
 			}
 		}
 	}
@@ -212,7 +261,16 @@ final class WebGpuBuffer extends BaseGpuBuffer {
 	int stagedFrame = -1;
 	int writeGen;
 	boolean boundInGroup;
+	boolean boundInPackGroup;
 	private boolean closed;
+	private GpuBufferSlice cachedMapSlice;
+	private long cachedSliceOff = -1L;
+	private long cachedSliceLen;
+	private ByteBuffer cachedMapView;
+	private int cachedMapOff = -1;
+	private int cachedMapLen;
+	private boolean cachedMapInUse;
+	private MapUnmap cachedUnmap;
 
 	WebGpuBuffer(int usage, long size, @Nullable JSObject handle, boolean owned, byte[] shadow) {
 		this(usage, size, handle, owned, shadow, false);
@@ -276,6 +334,54 @@ final class WebGpuBuffer extends BaseGpuBuffer {
 		return ByteBuffer.wrap(shadow(), off, len).slice().order(java.nio.ByteOrder.LITTLE_ENDIAN);
 	}
 
+	private GpuBufferSlice cachedSlice(long offset, long length) {
+		GpuBufferSlice s = cachedMapSlice;
+		if (s != null && cachedSliceOff == offset && cachedSliceLen == length) {
+			return s;
+		}
+		s = slice(offset, length);
+		cachedMapSlice = s;
+		cachedSliceOff = offset;
+		cachedSliceLen = length;
+		return s;
+	}
+
+	private ByteBuffer acquireCachedCpuView(int off, int len) {
+		if (!cachedMapInUse && (cpu != 0 || shadow != null)) {
+			ByteBuffer v = cachedMapView;
+			if (v != null && cachedMapOff == off && cachedMapLen == len) {
+				v.clear().order(java.nio.ByteOrder.LITTLE_ENDIAN);
+				cachedMapInUse = true;
+				return v;
+			}
+			v = cpuView(off, len);
+			cachedMapView = v;
+			cachedMapOff = off;
+			cachedMapLen = len;
+			cachedMapInUse = true;
+			return v;
+		}
+		return cpuView(off, len);
+	}
+
+	private MapUnmap tryAcquireUnmap(int mode, int start, int end, boolean stage, boolean holdsCachedView) {
+		MapUnmap u = cachedUnmap;
+		if (u == null) {
+			u = new MapUnmap();
+			cachedUnmap = u;
+		}
+		if (u.inUse) {
+			return null;
+		}
+		u.mode = mode;
+		u.start = start;
+		u.end = end;
+		u.stage = stage;
+		u.holdsCachedView = holdsCachedView;
+		u.inUse = true;
+		return u;
+	}
+
 	@Override
 	public boolean isClosed() {
 		return closed;
@@ -288,8 +394,19 @@ final class WebGpuBuffer extends BaseGpuBuffer {
 				flushDirtyNow();
 			}
 			closed = true;
+			cachedMapSlice = null;
+			cachedMapView = null;
+			cachedMapInUse = false;
+			if (cachedUnmap != null) {
+				cachedUnmap.inUse = false;
+				cachedUnmap.holdsCachedView = false;
+			}
 			if (boundInGroup) {
 				WebGpuIds.closeGeneration++;
+				WebGpuIds.closeGenBuffer++;
+			}
+			if (boundInPackGroup) {
+				WebGpuIds.packCloseGeneration++;
 			}
 			if (jsId != 0) {
 				WebGpuNatives.dropLater(jsId);
@@ -316,15 +433,21 @@ final class WebGpuBuffer extends BaseGpuBuffer {
 				int start = off & ~3;
 				int end = (off + len + 3) & ~3;
 				boolean stage = WebGpuDevice.prepareMapWrite(this, start, end);
+				boolean canCacheView = !cachedMapInUse && (cpu != 0 || shadow != null);
+				MapUnmap u = tryAcquireUnmap(1, start, end, stage, canCacheView);
+				if (u != null) {
+					ByteBuffer view = canCacheView ? acquireCachedCpuView(off, len) : cpuView(off, len);
+					return new GpuBufferSlice.MappedView(cachedSlice(offset, length), view, u);
+				}
 				ByteBuffer view = cpuView(off, len);
-				return new GpuBufferSlice.MappedView(slice(offset, length), view, () -> {
+				return new GpuBufferSlice.MappedView(cachedSlice(offset, length), view, () -> {
 					if (!closed) {
 						WebGpuDevice.finishMapWrite(this, start, end, stage);
 					}
 				});
 			}
 			ByteBuffer view = cpuView(off, len);
-			return new GpuBufferSlice.MappedView(slice(offset, length), view, () -> {
+			return new GpuBufferSlice.MappedView(cachedSlice(offset, length), view, () -> {
 				if (write && !closed && handle != null) {
 					WebGpuDevice.write(this, off, cpuView(off, len));
 				}
@@ -332,19 +455,31 @@ final class WebGpuBuffer extends BaseGpuBuffer {
 		}
 		if (cpu != 0) {
 			if (handle == null) {
-				return new GpuBufferSlice.MappedView(slice(offset, length), cpuView(off, len), NOOP);
+				return new GpuBufferSlice.MappedView(cachedSlice(offset, length), cpuView(off, len), NOOP);
 			}
 			if (coalesceWrites) {
 				int start = off & ~3;
 				int end = (off + len + 3) & ~3;
 				boolean stage = WebGpuDevice.prepareMapWrite(this, start, end);
-				return new GpuBufferSlice.MappedView(slice(offset, length), cpuView(off, len), () -> {
+				boolean canCacheView = !cachedMapInUse;
+				MapUnmap u = tryAcquireUnmap(1, start, end, stage, canCacheView);
+				if (u != null) {
+					ByteBuffer view = canCacheView ? acquireCachedCpuView(off, len) : cpuView(off, len);
+					return new GpuBufferSlice.MappedView(cachedSlice(offset, length), view, u);
+				}
+				return new GpuBufferSlice.MappedView(cachedSlice(offset, length), cpuView(off, len), () -> {
 					if (!closed) {
 						WebGpuDevice.finishMapWrite(this, start, end, stage);
 					}
 				});
 			}
-			return new GpuBufferSlice.MappedView(slice(offset, length), cpuView(off, len), () -> {
+			boolean canCacheView = !cachedMapInUse;
+			MapUnmap u = tryAcquireUnmap(2, off, len, false, canCacheView);
+			if (u != null) {
+				ByteBuffer view = canCacheView ? acquireCachedCpuView(off, len) : cpuView(off, len);
+				return new GpuBufferSlice.MappedView(cachedSlice(offset, length), view, u);
+			}
+			return new GpuBufferSlice.MappedView(cachedSlice(offset, length), cpuView(off, len), () -> {
 				if (!closed) {
 					WebGpuDevice.uploadLinear(this, off, cpu + off, len);
 				}
@@ -353,14 +488,15 @@ final class WebGpuBuffer extends BaseGpuBuffer {
 		if (org.lwjgl.system.MemoryUtil.LINEAR) {
 			if (!mapScratchInUse && len > 0 && len <= MAP_SCRATCH_MAX) {
 				long scratch = acquireMapScratch(len);
+				SHARED_SCRATCH_UNMAP.reset(this, off, len, scratch);
 				return new GpuBufferSlice.MappedView(
-					slice(offset, length),
+					cachedSlice(offset, length),
 					org.lwjgl.system.MemoryUtil.memByteBuffer(scratch, len),
-					new ScratchUnmap(this, off, len, scratch)
+					SHARED_SCRATCH_UNMAP
 				);
 			}
 			long tmp = org.lwjgl.system.MemoryUtil.nmemAlloc(len);
-			return new GpuBufferSlice.MappedView(slice(offset, length), org.lwjgl.system.MemoryUtil.memByteBuffer(tmp, len), () -> {
+			return new GpuBufferSlice.MappedView(cachedSlice(offset, length), org.lwjgl.system.MemoryUtil.memByteBuffer(tmp, len), () -> {
 				if (!closed && handle != null) {
 					WebGpuDevice.uploadLinear(this, off, tmp, len);
 				}
@@ -370,28 +506,40 @@ final class WebGpuBuffer extends BaseGpuBuffer {
 		if (shadow != null) {
 			if (handle == null) {
 				ByteBuffer view = ByteBuffer.wrap(shadow, off, len).slice().order(java.nio.ByteOrder.LITTLE_ENDIAN);
-				return new GpuBufferSlice.MappedView(slice(offset, length), view, NOOP);
+				return new GpuBufferSlice.MappedView(cachedSlice(offset, length), view, NOOP);
 			}
 			if (coalesceWrites) {
 				int start = off & ~3;
 				int end = (off + len + 3) & ~3;
 				boolean stage = WebGpuDevice.prepareMapWrite(this, start, end);
+				boolean canCacheView = !cachedMapInUse;
+				MapUnmap u = tryAcquireUnmap(1, start, end, stage, canCacheView);
+				if (u != null) {
+					ByteBuffer view = canCacheView ? acquireCachedCpuView(off, len) : cpuView(off, len);
+					return new GpuBufferSlice.MappedView(cachedSlice(offset, length), view, u);
+				}
 				ByteBuffer view = ByteBuffer.wrap(shadow, off, len).slice().order(java.nio.ByteOrder.LITTLE_ENDIAN);
-				return new GpuBufferSlice.MappedView(slice(offset, length), view, () -> {
+				return new GpuBufferSlice.MappedView(cachedSlice(offset, length), view, () -> {
 					if (!closed) {
 						WebGpuDevice.finishMapWrite(this, start, end, stage);
 					}
 				});
 			}
+			boolean canCacheView = !cachedMapInUse;
+			MapUnmap u = tryAcquireUnmap(3, off, len, false, canCacheView);
+			if (u != null) {
+				ByteBuffer view = canCacheView ? acquireCachedCpuView(off, len) : cpuView(off, len);
+				return new GpuBufferSlice.MappedView(cachedSlice(offset, length), view, u);
+			}
 			ByteBuffer view = ByteBuffer.wrap(shadow, off, len).slice().order(java.nio.ByteOrder.LITTLE_ENDIAN);
-			return new GpuBufferSlice.MappedView(slice(offset, length), view, () -> {
+			return new GpuBufferSlice.MappedView(cachedSlice(offset, length), view, () -> {
 				if (!closed) {
 					WebGpuDevice.upload(this, off, shadow, off, len);
 				}
 			});
 		}
 		byte[] data = new byte[len];
-		return new GpuBufferSlice.MappedView(slice(offset, length), ByteBuffer.wrap(data).order(java.nio.ByteOrder.LITTLE_ENDIAN), () -> {
+		return new GpuBufferSlice.MappedView(cachedSlice(offset, length), ByteBuffer.wrap(data).order(java.nio.ByteOrder.LITTLE_ENDIAN), () -> {
 			if (!closed && handle != null) {
 				WebGpuDevice.upload(this, off, data, 0, len);
 			}
@@ -410,6 +558,7 @@ final class WebGpuSampler implements GpuSampler {
 	private final OptionalDouble lod;
 	final boolean filtering;
 	boolean boundInGroup;
+	boolean boundInPackGroup;
 	private int jsId;
 	private boolean closed;
 
@@ -482,6 +631,10 @@ final class WebGpuSampler implements GpuSampler {
 			closed = true;
 			if (boundInGroup) {
 				WebGpuIds.closeGeneration++;
+				WebGpuIds.closeGenSampler++;
+			}
+			if (boundInPackGroup) {
+				WebGpuIds.packCloseGeneration++;
 			}
 			if (jsId != 0) {
 				WebGpuNatives.dropLater(jsId);

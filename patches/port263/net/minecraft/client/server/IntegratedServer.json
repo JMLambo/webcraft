@@ -1,1 +1,45 @@
-[{"start":1306,"delete":0,"insert":"import net.minecraft.server.network.EventLoopGroupHolder;\n"},{"start":2137,"delete":61,"insert":""},{"start":2307,"delete":0,"insert":[{"copy":2137,"length":59},".LevelStorageAccess;\n"]},{"start":3279,"delete":19,"insert":""},{"start":8666,"delete":0,"insert":["      if (!EventLoopGroupHolder.canBindListener",{"copy":12692,"length":36},"\n\n"]}]
+[
+  {
+    "start": 1306,
+    "delete": 0,
+    "insert": "import net.minecraft.server.network.EventLoopGroupHolder;\n"
+  },
+  {
+    "start": 2137,
+    "delete": 61,
+    "insert": ""
+  },
+  {
+    "start": 2307,
+    "delete": 0,
+    "insert": [
+      {
+        "copy": 2137,
+        "length": 59
+      },
+      ".LevelStorageAccess;\n"
+    ]
+  },
+  {
+    "start": 3279,
+    "delete": 19,
+    "insert": ""
+  },
+  {
+    "start": 5790,
+    "delete": 20,
+    "insert": "getEffectiveClientRenderDistance"
+  },
+  {
+    "start": 8666,
+    "delete": 0,
+    "insert": [
+      "      if (!EventLoopGroupHolder.canBindListener",
+      {
+        "copy": 12692,
+        "length": 36
+      },
+      "\n\n"
+    ]
+  }
+]

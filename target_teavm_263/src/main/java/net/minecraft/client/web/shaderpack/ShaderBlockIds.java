@@ -34,13 +34,28 @@ public final class ShaderBlockIds {
 	public static final int LAYER_TRANSLUCENT = 4;
 
 	public static volatile boolean active;
+	public static volatile int version;
 	public static boolean compiling;
 	public static int current;
 	private static int[] byState = new int[0];
 	private static byte[] layerByState = new byte[0];
+	private static int cachedWaterBits;
 	public static float[] table = new float[] {-1.0F};
 	public static int mapped;
 	public static int layerOverrides;
+	private static Map<String, String> lastProperties;
+	private static final List<TagKey<Block>> pendingTagKeys = new ArrayList<>();
+	private static boolean hadTagRules;
+
+	// Fallback aliases for older packs referencing pre-1.20.3 / pre-1.21.9 vanilla block ids.
+	// Applied ONLY when the pack did not explicitly map the modern MC 26.3 block name.
+	static final String[][] LEGACY_BLOCK_ALIASES = {
+		{"minecraft:grass", "minecraft:short_grass"},
+		{"minecraft:chain", "minecraft:iron_chain"},
+		{"minecraft:grass_path", "minecraft:dirt_path"},
+		{"minecraft:sign", "minecraft:oak_sign"},
+		{"minecraft:wall_sign", "minecraft:oak_wall_sign"}
+	};
 
 	private ShaderBlockIds() {
 	}
@@ -48,7 +63,17 @@ public final class ShaderBlockIds {
 	public static int bitsFor(final BlockState state) {
 		int id = Block.getId(state);
 		int idx = id >= 0 && id < byState.length ? byState[id] : 0;
+		return packIndexBits(idx);
+	}
+
+	/** Packs a 13-bit shader block-id table index into the spare high bytes of terrain UV2. */
+	static int packIndexBits(final int idx) {
 		return (idx & 31) << 11 | (idx >> 5 & 255) << 24;
+	}
+
+	/** Cached packed UV2 bits for {@code minecraft:water} ({@code mc_Entity.x}), or 0 when tagging is inactive. */
+	public static int waterBits() {
+		return active ? cachedWaterBits : 0;
 	}
 
 	public static int layerFor(final BlockState state) {
@@ -74,35 +99,43 @@ public final class ShaderBlockIds {
 	}
 
 	public static void build(final Map<String, String> properties, final List<String> log) {
+		lastProperties = properties != null && !properties.isEmpty() ? new HashMap<>(properties) : null;
+		pendingTagKeys.clear();
+		hadTagRules = false;
 		Map<String, List<String[]>> byName = new HashMap<>();
 		Map<String, List<String[]>> layersByName = new HashMap<>();
 		List<Float> ids = new ArrayList<>();
 		ids.add(-1.0F);
 		Map<Float, Integer> indexOf = new HashMap<>();
 
-		for (Map.Entry<String, String> e : properties.entrySet()) {
-			String key = e.getKey();
-			if (key.startsWith("block.")) {
-				float packId;
-				try {
-					packId = Float.parseFloat(key.substring(6).trim());
-				} catch (NumberFormatException ex) {
-					continue;
-				}
-				parseEntries(e.getValue(), Float.toString(packId), byName);
-			} else if (key.startsWith("layer.")) {
-				int layer = parseLayerName(key.substring(6).trim());
-				if (layer != LAYER_DEFAULT) {
-					parseEntries(e.getValue(), Integer.toString(layer), layersByName);
+		if (properties != null) {
+			for (Map.Entry<String, String> e : properties.entrySet()) {
+				String key = e.getKey();
+				if (key.startsWith("block.")) {
+					float packId;
+					try {
+						packId = Float.parseFloat(key.substring(6).trim());
+					} catch (NumberFormatException ex) {
+						continue;
+					}
+					parseEntries(e.getValue(), Float.toString(packId), byName);
+				} else if (key.startsWith("layer.")) {
+					int layer = parseLayerName(key.substring(6).trim());
+					if (layer != LAYER_DEFAULT) {
+						parseEntries(e.getValue(), Integer.toString(layer), layersByName);
+					}
 				}
 			}
 		}
+		applyLegacyAliases(byName);
+		applyLegacyAliases(layersByName);
 
 		int stateCount = Block.BLOCK_STATE_REGISTRY.size();
 		int[] states = new int[stateCount];
 		byte[] layers = new byte[stateCount];
 		int listed = 0;
 		int layerCount = 0;
+		int waterIdx = 0;
 
 		for (Block block : BuiltInRegistries.BLOCK) {
 			Identifier key = BuiltInRegistries.BLOCK.getKey(block);
@@ -148,6 +181,12 @@ public final class ShaderBlockIds {
 					}
 				}
 			}
+			if ("minecraft:water".equals(blockName)) {
+				int wSid = Block.getId(block.defaultBlockState());
+				if (wSid >= 0 && wSid < stateCount) {
+					waterIdx = states[wSid];
+				}
+			}
 		}
 		float[] t = new float[ids.size()];
 		for (int i = 0; i < t.length; i++) {
@@ -155,9 +194,11 @@ public final class ShaderBlockIds {
 		}
 		byState = states;
 		layerByState = layers;
+		cachedWaterBits = packIndexBits(waterIdx);
 		table = t;
 		mapped = ids.size() - 1;
 		layerOverrides = layerCount;
+		version++;
 		log.add("block.properties: " + mapped + " ids over " + listed + " block states"
 			+ (layerCount > 0 ? ", " + layerCount + " layer overrides" : ""));
 	}
@@ -204,14 +245,66 @@ public final class ShaderBlockIds {
 		}
 	}
 
+	static void applyLegacyAliases(final Map<String, List<String[]>> target) {
+		for (int i = 0; i < LEGACY_BLOCK_ALIASES.length; i++) {
+			String legacy = LEGACY_BLOCK_ALIASES[i][0];
+			String modern = LEGACY_BLOCK_ALIASES[i][1];
+			List<String[]> rules = target.get(legacy);
+			if (rules != null && !target.containsKey(modern)) {
+				target.put(modern, rules);
+			}
+		}
+	}
+
+	public static boolean hasPendingTags() {
+		return !pendingTagKeys.isEmpty();
+	}
+
+	/**
+	 * Rebuilds {@code byState}/{@code table} if any tag referenced by {@code block.properties}
+	 * was empty at initial build time (e.g. Title Screen) and now has bound registry entries.
+	 */
+	public static boolean rebuildIfTagsArrived(final List<String> log) {
+		if (pendingTagKeys.isEmpty() || lastProperties == null || lastProperties.isEmpty()) {
+			return false;
+		}
+		boolean anyArrived = false;
+		for (int i = 0, n = pendingTagKeys.size(); i < n; i++) {
+			try {
+				if (BuiltInRegistries.BLOCK.getTagOrEmpty(pendingTagKeys.get(i)).iterator().hasNext()) {
+					anyArrived = true;
+					break;
+				}
+			} catch (RuntimeException ignored) {
+				// tags not bound yet
+			}
+		}
+		if (!anyArrived) {
+			return false;
+		}
+		build(lastProperties, log);
+		return true;
+	}
+
+	/** Rebuilds block IDs after a server tag update packet arrives. Returns true if a rebuild occurred. */
+	public static boolean rebuildOnTagsUpdated(final List<String> log) {
+		if (!hadTagRules || lastProperties == null || lastProperties.isEmpty()) {
+			return false;
+		}
+		build(lastProperties, log);
+		return true;
+	}
+
 	private static void expandTagRules(final String tagName, final String payload, final String[] parts,
 		final int first, final Map<String, List<String[]>> target) {
+		hadTagRules = true;
 		try {
 			Identifier id = Identifier.tryParse(tagName);
 			if (id == null) {
 				return;
 			}
 			TagKey<Block> tagKey = TagKey.create(Registries.BLOCK, id);
+			int matched = 0;
 			for (Holder<Block> holder : BuiltInRegistries.BLOCK.getTagOrEmpty(tagKey)) {
 				Block block = holder.value();
 				if (block == null) {
@@ -220,7 +313,11 @@ public final class ShaderBlockIds {
 				Identifier key = BuiltInRegistries.BLOCK.getKey(block);
 				if (key != null) {
 					addRule(target, key.toString(), payload, parts, first);
+					matched++;
 				}
+			}
+			if (matched == 0 && !pendingTagKeys.contains(tagKey)) {
+				pendingTagKeys.add(tagKey);
 			}
 		} catch (RuntimeException ignored) {
 			// tags not bound yet or unsupported tag id
@@ -310,8 +407,13 @@ public final class ShaderBlockIds {
 	public static void clear() {
 		byState = new int[0];
 		layerByState = new byte[0];
+		cachedWaterBits = 0;
 		table = new float[] {-1.0F};
 		mapped = 0;
 		layerOverrides = 0;
+		lastProperties = null;
+		pendingTagKeys.clear();
+		hadTagRules = false;
+		version++;
 	}
 }

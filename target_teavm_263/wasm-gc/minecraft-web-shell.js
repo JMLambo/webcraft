@@ -366,7 +366,9 @@
 	var nativeCancel = window.cancelAnimationFrame.bind(window);
 	var boostDeadline = performance.now() + 240000;
 	window.requestAnimationFrame = function (callback) {
-		if (performance.now() > boostDeadline) {
+		// Restore native rAF immediately once initial boot reaches TitleScreen (avoids 4 min per-frame
+		// performance.now() overhead and prevents 20ms timer racing vsync on 30fps Chromebooks).
+		if ((T.titleSeen && !loading) || performance.now() > boostDeadline) {
 			window.requestAnimationFrame = nativeRaf;
 			return nativeRaf(callback);
 		}

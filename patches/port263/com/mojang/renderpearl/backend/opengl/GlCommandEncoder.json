@@ -52,6 +52,56 @@
     "insert": "GlApi"
   },
   {
+    "start": 5100,
+    "delete": 0,
+    "insert": "int colorAttachmentCount = colorAttachments.size();\n      "
+  },
+  {
+    "start": 5105,
+    "delete": 0,
+    "insert": "int i = 0; i < colorAttachmentCount; i++) {\n         "
+  },
+  {
+    "start": 5153,
+    "delete": 1,
+    "insert": "="
+  },
+  {
+    "start": 5171,
+    "delete": 0,
+    "insert": ".get(i"
+  },
+  {
+    "start": 5172,
+    "delete": 2,
+    "insert": ";"
+  },
+  {
+    "start": 5710,
+    "delete": 27,
+    "insert": "colorAttachmentCount > 0"
+  },
+  {
+    "start": 5755,
+    "delete": 0,
+    "insert": "int i = 0; i < colorAttachmentCount; i++) {\n            "
+  },
+  {
+    "start": 5803,
+    "delete": 1,
+    "insert": "="
+  },
+  {
+    "start": 5821,
+    "delete": 0,
+    "insert": ".get(i"
+  },
+  {
+    "start": 5822,
+    "delete": 2,
+    "insert": ";"
+  },
+  {
     "start": 7216,
     "delete": 0,
     "insert": [

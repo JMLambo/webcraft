@@ -48,6 +48,8 @@ final class WebGpuCommandEncoder implements CommandEncoderBackend {
 	private int copiesThisFrame;
 	private WebGpuBuffer fanIndices;
 	private int fanVertices;
+	WebGpuBuffer lastStagedBlock;
+	int lastStagedOffset;
 
 	WebGpuCommandEncoder(WebGpuDevice device) {
 		this.device = device;
@@ -114,6 +116,18 @@ final class WebGpuCommandEncoder implements CommandEncoderBackend {
 			current.endPhysicalPass();
 		} else {
 			WebGpuNatives.passEnd();
+		}
+	}
+
+	void setActivePassScissor(int x, int y, int w, int h) {
+		if (current != null) {
+			current.setOverrideScissor(x, y, w, h);
+		}
+	}
+
+	void clearActivePassScissor() {
+		if (current != null) {
+			current.clearOverrideScissor();
 		}
 	}
 
@@ -252,31 +266,32 @@ final class WebGpuCommandEncoder implements CommandEncoderBackend {
 	}
 
 	void stagedWrite(WebGpuBuffer buf, int offset, byte[] bytes, int off, int len) {
-		WebGpuTransientMemory.Region r = transientMemory.region(len, 4);
-		if (r.block().cpu != 0) {
-			MemoryUtil.copyIn(bytes, off, r.block().cpu + r.offset(), len);
+		WebGpuBuffer blk = transientMemory.allocScratch(len, 4);
+		int dstOff = transientMemory.lastOffset;
+		if (blk.cpu != 0) {
+			MemoryUtil.copyIn(bytes, off, blk.cpu + dstOff, len);
 		} else {
-			System.arraycopy(bytes, off, r.block().shadow, r.offset(), len);
+			System.arraycopy(bytes, off, blk.shadow, dstOff, len);
 		}
-		WebGpuNatives.copyBuffer(r.block().handle, r.offset(), buf.handle, offset, len);
+		WebGpuNatives.copyBuffer(blk.handle, dstOff, buf.handle, offset, len);
 		buf.stagedFrame = frameIndex;
 		copiesThisFrame++;
 	}
 
 	void stagedWriteLinear(WebGpuBuffer buf, int offset, long addr, int len) {
-		WebGpuTransientMemory.Region r = transientMemory.region(len, 4);
-		long dst = r.block().cpu + r.offset();
+		WebGpuBuffer blk = transientMemory.allocScratch(len, 4);
+		int dstOff = transientMemory.lastOffset;
+		long dst = blk.cpu + dstOff;
 		MemoryUtil.memCopy(addr, dst, len);
-		WebGpuNatives.copyBuffer(r.block().handle, r.offset(), buf.handle, offset, len);
+		WebGpuNatives.copyBuffer(blk.handle, dstOff, buf.handle, offset, len);
 		buf.stagedFrame = frameIndex;
 		copiesThisFrame++;
 	}
 
-	WebGpuTransientMemory.Region stageUniformSlice(WebGpuBuffer src, int off, int len, int alignment) {
+	void stageUniformSlice(WebGpuBuffer src, int off, int len, int alignment) {
 		int padded = Math.max(16, (len + 15) & ~15);
-		WebGpuTransientMemory.Region r = transientMemory.region(padded, alignment);
-		WebGpuBuffer dst = r.block();
-		int dstOff = r.offset();
+		WebGpuBuffer dst = transientMemory.allocScratch(padded, alignment);
+		int dstOff = transientMemory.lastOffset;
 		if (dst.cpu != 0) {
 			if (src.cpu != 0) {
 				MemoryUtil.memCopy(src.cpu + off, dst.cpu + dstOff, len);
@@ -296,7 +311,8 @@ final class WebGpuCommandEncoder implements CommandEncoderBackend {
 				java.util.Arrays.fill(dst.shadow, dstOff + len, dstOff + padded, (byte) 0);
 			}
 		}
-		return r;
+		this.lastStagedBlock = dst;
+		this.lastStagedOffset = dstOff;
 	}
 
 	@Override
@@ -306,6 +322,7 @@ final class WebGpuCommandEncoder implements CommandEncoderBackend {
 		transientMemory.flushPending();
 		WebGpuNatives.submit();
 		transientMemory.rotate();
+		lastStagedBlock = null;
 		drawsThisFrame = 0;
 		copiesThisFrame = 0;
 		frameIndex++;
@@ -606,9 +623,8 @@ final class WebGpuCommandEncoder implements CommandEncoderBackend {
 		int rowBytes = w * bpp;
 		int paddedRow = (rowBytes + 255) & ~255;
 		int totalBytes = paddedRow * h;
-		WebGpuTransientMemory.Region r = transientMemory.region(totalBytes, Math.max(16, bpp));
-		WebGpuBuffer dst = r.block();
-		int dstOff = r.offset();
+		WebGpuBuffer dst = transientMemory.allocScratch(totalBytes, Math.max(16, bpp));
+		int dstOff = transientMemory.lastOffset;
 		long srcAddr = source.hasArray() ? -1L : MemoryUtil.memLinearAddress(source);
 		if (srcAddr >= 0) {
 			if (dst.cpu != 0) {
@@ -658,9 +674,8 @@ final class WebGpuCommandEncoder implements CommandEncoderBackend {
 		int rowBytes = copyWidth * bpp;
 		int paddedRow = (rowBytes + 255) & ~255;
 		int totalBytes = paddedRow * copyHeight;
-		WebGpuTransientMemory.Region r = transientMemory.region(totalBytes, Math.max(16, bpp));
-		WebGpuBuffer dst = r.block();
-		int dstOff = r.offset();
+		WebGpuBuffer dst = transientMemory.allocScratch(totalBytes, Math.max(16, bpp));
+		int dstOff = transientMemory.lastOffset;
 		int srcStride = sourceWidth * bpp;
 		if (src.cpu != 0) {
 			long srcBase = src.cpu + base + ((long) sourceY * sourceWidth + sourceX) * bpp;
@@ -847,6 +862,8 @@ final class WebGpuCommandEncoder implements CommandEncoderBackend {
 		}
 		cmds.close();
 		transientMemory.close();
+		reusablePass.closeScratch();
+		lastStagedBlock = null;
 		current = null;
 	}
 }
@@ -885,8 +902,10 @@ final class CommandStream {
 
 final class WebGpuTransientMemory implements TransientMemory {
 	private static final int BLOCK = 4 << 20;
+	private static final int LOW_END_BLOCK = 1 << 20;
 	private static final int RING_SLOTS = 3;
 	private static final int IDLE_FRAMES = 600;
+	private static final int LOW_END_IDLE_FRAMES = 240;
 
 	private static final class Slot {
 		final List<WebGpuBuffer> blocks = new ArrayList<>();
@@ -896,15 +915,44 @@ final class WebGpuTransientMemory implements TransientMemory {
 	}
 
 	private final WebGpuDevice device;
+	private final int blockSize;
+	private final int idleFrames;
 	private final Slot[] slots = new Slot[] { new Slot(), new Slot(), new Slot() };
 	private int frameSlot;
 	private int frame;
+	int lastOffset;
+	private int lastSlot;
+	private int lastBlockIndex;
 
-	record Region(WebGpuBuffer block, int offset, int size, int slotIndex, int blockIndex) {
+	private final class MappedClose implements Runnable {
+		private final WebGpuBuffer block;
+		private final int offset;
+		private final int len;
+		private final int slotIndex;
+		private final int blockIndex;
+
+		MappedClose(WebGpuBuffer block, int offset, int len, int slotIndex, int blockIndex) {
+			this.block = block;
+			this.offset = offset;
+			this.len = len;
+			this.slotIndex = slotIndex;
+			this.blockIndex = blockIndex;
+		}
+
+		@Override
+		public void run() {
+			Slot s = slots[slotIndex];
+			if (blockIndex < s.blocks.size() && s.blocks.get(blockIndex) == block && offset < s.flushedOffsets[blockIndex]) {
+				flushRange(block, offset, align(len, 4));
+			}
+		}
 	}
 
 	WebGpuTransientMemory(WebGpuDevice device) {
 		this.device = device;
+		boolean lowEnd = WebGpuNatives.isLowEnd();
+		this.blockSize = lowEnd ? LOW_END_BLOCK : BLOCK;
+		this.idleFrames = lowEnd ? LOW_END_IDLE_FRAMES : IDLE_FRAMES;
 	}
 
 	void close() {
@@ -953,7 +1001,7 @@ final class WebGpuTransientMemory implements TransientMemory {
 			s.flushedOffsets[i] = 0;
 		}
 		for (int i = count - 1; i >= 0; i--) {
-			if ((i > 0 || s.blocks.get(0).size() > BLOCK) && frame - s.lastUsed[i] > IDLE_FRAMES) {
+			if ((i > 0 || s.blocks.get(0).size() > blockSize) && frame - s.lastUsed[i] > idleFrames) {
 				WebGpuBuffer b = s.blocks.remove(i);
 				int tail = s.blocks.size() - i;
 				if (tail > 0) {
@@ -978,7 +1026,7 @@ final class WebGpuTransientMemory implements TransientMemory {
 		return (a & (a - 1)) == 0 ? (value + a - 1) & ~(a - 1) : (value + a - 1) / a * a;
 	}
 
-	Region region(long size, long alignment) {
+	WebGpuBuffer allocScratch(long size, long alignment) {
 		int need = align((int) Math.max(1, size), 4);
 		Slot s = slots[frameSlot];
 		int count = s.blocks.size();
@@ -988,10 +1036,13 @@ final class WebGpuTransientMemory implements TransientMemory {
 			if (start + need <= b.size()) {
 				s.offsets[i] = start + need;
 				s.lastUsed[i] = frame;
-				return new Region(b, start, need, frameSlot, i);
+				this.lastOffset = start;
+				this.lastSlot = frameSlot;
+				this.lastBlockIndex = i;
+				return b;
 			}
 		}
-		int cap = Math.max(BLOCK, align(need, 256));
+		int cap = Math.max(blockSize, align(need, 256));
 		JSObject handle = WebGpuNatives.createBuffer(
 			cap,
 			WebGpuNatives.BUF_COPY_DST | WebGpuNatives.BUF_COPY_SRC | WebGpuNatives.BUF_VERTEX | WebGpuNatives.BUF_INDEX | WebGpuNatives.BUF_UNIFORM | WebGpuNatives.BUF_STORAGE | WebGpuNatives.BUF_INDIRECT,
@@ -1013,11 +1064,10 @@ final class WebGpuTransientMemory implements TransientMemory {
 		s.offsets[count] = need;
 		s.flushedOffsets[count] = 0;
 		s.lastUsed[count] = frame;
-		return new Region(block, 0, need, frameSlot, count);
-	}
-
-	private static GpuBufferSlice slice(Region r, long size) {
-		return new GpuBufferSlice(r.block(), r.offset(), size);
+		this.lastOffset = 0;
+		this.lastSlot = frameSlot;
+		this.lastBlockIndex = count;
+		return block;
 	}
 
 	private static void flushRange(WebGpuBuffer block, int offset, int len) {
@@ -1028,19 +1078,36 @@ final class WebGpuTransientMemory implements TransientMemory {
 		WebGpuNatives.writeBuffer(block.handle, offset, WebGpuDevice.toJs(block.shadow, offset, len));
 	}
 
-	private void onMappedClose(Region r, int len) {
-		Slot s = slots[r.slotIndex()];
-		int bi = r.blockIndex();
-		if (bi < s.blocks.size() && s.blocks.get(bi) == r.block() && r.offset() < s.flushedOffsets[bi]) {
-			flushRange(r.block(), r.offset(), align(len, 4));
+	private static ByteBuffer cpuView(WebGpuBuffer block, int off, int size) {
+		if (block.cpu != 0) {
+			return MemoryUtil.memByteBuffer(block.cpu + off, size);
 		}
+		return ByteBuffer.wrap(block.shadow, off, size).slice().order(java.nio.ByteOrder.LITTLE_ENDIAN);
 	}
 
-	private static ByteBuffer cpuView(Region r, int off, int size) {
-		if (r.block().cpu != 0) {
-			return MemoryUtil.memByteBuffer(r.block().cpu + r.offset() + off, size);
+	private static void copyBufferIntoBlock(ByteBuffer b, WebGpuBuffer blk, int dstOff, int n) {
+		if (n <= 0) {
+			return;
 		}
-		return ByteBuffer.wrap(r.block().shadow, r.offset() + off, size).slice().order(java.nio.ByteOrder.LITTLE_ENDIAN);
+		long srcAddr = b.hasArray() ? -1L : MemoryUtil.memLinearAddress(b);
+		if (srcAddr >= 0L) {
+			if (blk.cpu != 0) {
+				MemoryUtil.memCopy(srcAddr, blk.cpu + dstOff, n);
+			} else {
+				MemoryUtil.copyOut(srcAddr, blk.shadow, dstOff, n);
+			}
+			return;
+		}
+		if (b.hasArray()) {
+			int arrOff = b.arrayOffset() + b.position();
+			if (blk.cpu != 0) {
+				MemoryUtil.copyIn(b.array(), arrOff, blk.cpu + dstOff, n);
+			} else {
+				System.arraycopy(b.array(), arrOff, blk.shadow, dstOff, n);
+			}
+			return;
+		}
+		MemoryUtil.memCopy(b.duplicate(), cpuView(blk, dstOff, n));
 	}
 
 	@Override
@@ -1050,14 +1117,19 @@ final class WebGpuTransientMemory implements TransientMemory {
 
 	@Override
 	public GpuBufferSlice.MappedView allocateStaging(long size, long alignment, int usage, long minimumAllocation, long elementSize) {
-		Region r = region(size, alignment);
-		ByteBuffer view = cpuView(r, 0, (int) size);
-		return new GpuBufferSlice.MappedView(slice(r, size), view, () -> onMappedClose(r, (int) size));
+		WebGpuBuffer blk = allocScratch(size, alignment);
+		int off = lastOffset;
+		int slotIdx = lastSlot;
+		int blockIdx = lastBlockIndex;
+		int len = (int) size;
+		ByteBuffer view = cpuView(blk, off, len);
+		return new GpuBufferSlice.MappedView(new GpuBufferSlice(blk, off, size), view, new MappedClose(blk, off, len, slotIdx, blockIdx));
 	}
 
 	@Override
 	public GpuBufferSlice allocateGpu(long size, long alignment, int usage, long minimumAllocation, long elementSize) {
-		return slice(region(size, alignment), size);
+		WebGpuBuffer blk = allocScratch(size, alignment);
+		return new GpuBufferSlice(blk, lastOffset, size);
 	}
 
 	@Override
@@ -1070,20 +1142,34 @@ final class WebGpuTransientMemory implements TransientMemory {
 		return uploadGpu(data, alignment, usage, minimumAllocation, elementSize);
 	}
 
+	private GpuBufferSlice uploadGpuSingle(ByteBuffer b, long alignment) {
+		int n = b.remaining();
+		WebGpuBuffer blk = allocScratch(Math.max(n, 4), alignment);
+		int baseOff = lastOffset;
+		copyBufferIntoBlock(b, blk, baseOff, n);
+		return new GpuBufferSlice(blk, baseOff, n);
+	}
+
 	@Override
 	public GpuBufferSlice uploadGpu(List<ByteBuffer> data, long alignment, int usage, long minimumAllocation, long elementSize) {
-		int total = 0;
-		for (ByteBuffer b : data) {
-			total = align(total + b.remaining(), alignment);
+		int count = data.size();
+		if (count == 1) {
+			return uploadGpuSingle(data.get(0), alignment);
 		}
-		Region r = region(Math.max(total, 4), alignment);
+		int total = 0;
+		for (int i = 0; i < count; i++) {
+			total = align(total + data.get(i).remaining(), alignment);
+		}
+		WebGpuBuffer blk = allocScratch(Math.max(total, 4), alignment);
+		int baseOff = lastOffset;
 		int off = 0;
-		for (ByteBuffer b : data) {
+		for (int i = 0; i < count; i++) {
+			ByteBuffer b = data.get(i);
 			int n = b.remaining();
-			MemoryUtil.memCopy(b.duplicate(), cpuView(r, off, n));
+			copyBufferIntoBlock(b, blk, baseOff + off, n);
 			off = align(off + n, alignment);
 		}
-		return slice(r, total);
+		return new GpuBufferSlice(blk, baseOff, total);
 	}
 
 	@Override
@@ -1093,9 +1179,10 @@ final class WebGpuTransientMemory implements TransientMemory {
 
 	@Override
 	public List<GpuBufferSlice> multiUploadGpu(List<ByteBuffer> data, long alignment, int usage) {
-		List<GpuBufferSlice> out = new ArrayList<>(data.size());
-		for (ByteBuffer b : data) {
-			out.add(uploadGpu(List.of(b), alignment, usage, b.remaining(), 1L));
+		int count = data.size();
+		List<GpuBufferSlice> out = new ArrayList<>(count);
+		for (int i = 0; i < count; i++) {
+			out.add(uploadGpuSingle(data.get(i), alignment));
 		}
 		return out;
 	}
@@ -1103,10 +1190,14 @@ final class WebGpuTransientMemory implements TransientMemory {
 
 final class WebGpuRenderPass implements RenderPassBackend {
 	static final class BindGroup {
+		private static final GpuBuffer[] EMPTY_BUFS = new GpuBuffer[0];
+		private static final WebGpuTextureView[] EMPTY_VIEWS = new WebGpuTextureView[0];
+		private static final WebGpuSampler[] EMPTY_SAMPS = new WebGpuSampler[0];
+
 		final JSObject group;
-		final List<GpuBuffer> buffers;
-		final List<WebGpuTextureView> views;
-		final List<WebGpuSampler> samplers;
+		final GpuBuffer[] buffers;
+		final WebGpuTextureView[] views;
+		final WebGpuSampler[] samplers;
 
 		final int id;
 		int[] parts;
@@ -1114,40 +1205,50 @@ final class WebGpuRenderPass implements RenderPassBackend {
 
 		BindGroup(JSObject group, List<GpuBuffer> buffers, List<WebGpuTextureView> views, List<WebGpuSampler> samplers) {
 			this.group = group;
-			this.buffers = buffers;
-			this.views = views;
-			this.samplers = samplers;
+			this.buffers = buffers.isEmpty() ? EMPTY_BUFS : buffers.toArray(new GpuBuffer[buffers.size()]);
+			this.views = views.isEmpty() ? EMPTY_VIEWS : views.toArray(new WebGpuTextureView[views.size()]);
+			this.samplers = samplers.isEmpty() ? EMPTY_SAMPS : samplers.toArray(new WebGpuSampler[samplers.size()]);
 			this.id = WebGpuNatives.put(group);
 		}
 
-		int verifiedAt = -1;
+		int verifiedBufGen = -1;
+		int verifiedViewGen = -1;
+		int verifiedSampGen = -1;
 
 		boolean alive() {
-			if (verifiedAt == WebGpuIds.closeGeneration) {
+			boolean bufChanged = buffers.length > 0 && verifiedBufGen != WebGpuIds.closeGenBuffer;
+			boolean viewChanged = views.length > 0 && verifiedViewGen != WebGpuIds.closeGenView;
+			boolean sampChanged = samplers.length > 0 && verifiedSampGen != WebGpuIds.closeGenSampler;
+			if (!bufChanged && !viewChanged && !sampChanged) {
 				return true;
 			}
-			boolean ok = aliveSlow();
-			if (ok) {
-				verifiedAt = WebGpuIds.closeGeneration;
-			}
-			return ok;
+			return aliveSlow(bufChanged, viewChanged, sampChanged);
 		}
 
-		private boolean aliveSlow() {
-			for (GpuBuffer b : buffers) {
-				if (b.isClosed()) {
-					return false;
+		private boolean aliveSlow(boolean bufChanged, boolean viewChanged, boolean sampChanged) {
+			if (bufChanged) {
+				for (int i = 0, n = buffers.length; i < n; i++) {
+					if (buffers[i].isClosed()) {
+						return false;
+					}
 				}
+				verifiedBufGen = WebGpuIds.closeGenBuffer;
 			}
-			for (WebGpuTextureView v : views) {
-				if (v.isClosed()) {
-					return false;
+			if (viewChanged) {
+				for (int i = 0, n = views.length; i < n; i++) {
+					if (views[i].isClosed()) {
+						return false;
+					}
 				}
+				verifiedViewGen = WebGpuIds.closeGenView;
 			}
-			for (WebGpuSampler s : samplers) {
-				if (s.isClosed()) {
-					return false;
+			if (sampChanged) {
+				for (int i = 0, n = samplers.length; i < n; i++) {
+					if (samplers[i].isClosed()) {
+						return false;
+					}
 				}
+				verifiedSampGen = WebGpuIds.closeGenSampler;
 			}
 			return true;
 		}
@@ -1169,6 +1270,8 @@ final class WebGpuRenderPass implements RenderPassBackend {
 	private int sx, sy, sw, sh;
 	private boolean hasLastScissor;
 	private int lastSx, lastSy, lastSw, lastSh;
+	private boolean hasOverrideScissor;
+	private int ovSx, ovSy, ovSw, ovSh;
 	private boolean scissorDirty = true;
 	@Nullable
 	private WebGpuPipeline pipeline;
@@ -1209,6 +1312,44 @@ final class WebGpuRenderPass implements RenderPassBackend {
 	private int hookConstVbId;
 	private int hookConstVbSlot;
 	private boolean hookStagedAnyUbo;
+	private int lastHookFrame = -1;
+	private final WebGpuBuffer[] lastHookUboSrcBuf = new WebGpuBuffer[3];
+	private final int[] lastHookUboSrcGen = new int[3];
+	private static final int STAGED_UBO_CACHE_SIZE = 8;
+	private final int[] stagedUboSrcJsId = new int[STAGED_UBO_CACHE_SIZE];
+	private final int[] stagedUboSrcOff = new int[STAGED_UBO_CACHE_SIZE];
+	private final int[] stagedUboSrcLen = new int[STAGED_UBO_CACHE_SIZE];
+	private final int[] stagedUboSrcGen = new int[STAGED_UBO_CACHE_SIZE];
+	private final int[] stagedUboFrame = new int[] { -1, -1, -1, -1, -1, -1, -1, -1 };
+	private final int[] stagedUboOff = new int[STAGED_UBO_CACHE_SIZE];
+	private final WebGpuBuffer[] stagedUboBuf = new WebGpuBuffer[STAGED_UBO_CACHE_SIZE];
+	private int stagedUboCursor;
+	private final List<GpuBuffer> tmpGroupBufs = new ArrayList<>(4);
+	private final List<WebGpuTextureView> tmpGroupViews = new ArrayList<>(4);
+	private final List<WebGpuSampler> tmpGroupSamps = new ArrayList<>(4);
+	private long bgScratchPtr;
+	private int bgScratchCap;
+
+	private long ensureBgScratch(int entryCount) {
+		int need = Math.max(1, entryCount) * 20;
+		if (bgScratchPtr == 0L || bgScratchCap < need) {
+			if (bgScratchPtr != 0L) {
+				MemoryUtil.nmemFree(bgScratchPtr);
+			}
+			int cap = Math.max(320, need);
+			bgScratchPtr = MemoryUtil.nmemAlloc(cap);
+			bgScratchCap = cap;
+		}
+		return bgScratchPtr;
+	}
+
+	void closeScratch() {
+		if (bgScratchPtr != 0L) {
+			MemoryUtil.nmemFree(bgScratchPtr);
+			bgScratchPtr = 0L;
+			bgScratchCap = 0;
+		}
+	}
 	private final int[] activeColorViews = new int[9];
 	private int activeColorCount;
 	private int activeDepthView;
@@ -1260,6 +1401,11 @@ final class WebGpuRenderPass implements RenderPassBackend {
 		this.lastSy = 0;
 		this.lastSw = 0;
 		this.lastSh = 0;
+		this.hasOverrideScissor = false;
+		this.ovSx = 0;
+		this.ovSy = 0;
+		this.ovSw = 0;
+		this.ovSh = 0;
 		this.scissorDirty = true;
 		this.pipeline = null;
 		this.bound = null;
@@ -1350,7 +1496,7 @@ final class WebGpuRenderPass implements RenderPassBackend {
 		}
 		vbPendingMask = mask;
 		indexDirty = true;
-		if (hasScissor) {
+		if (hasOverrideScissor || (hasScissor && !(targetsSwitched && hasDefaultScissor && sx == defSx && sy == defSy && sw == defSw && sh == defSh))) {
 			hasLastScissor = false;
 			scissorDirty = true;
 		} else {
@@ -1437,6 +1583,7 @@ final class WebGpuRenderPass implements RenderPassBackend {
 		WebGpuNatives.passEnd();
 		pass = null;
 		targetsSwitched = true;
+		hasOverrideScissor = false;
 		hasDeferredInitial = false;
 		deferredHasClear = false;
 		activeColorCount = n;
@@ -1483,7 +1630,26 @@ final class WebGpuRenderPass implements RenderPassBackend {
 		}
 		WebGpuNatives.passEnd();
 		pass = null;
+		hasOverrideScissor = false;
 		resetPhysicalPassState();
+	}
+
+	void setOverrideScissor(int x, int y, int w, int h) {
+		if (!hasOverrideScissor || ovSx != x || ovSy != y || ovSw != w || ovSh != h) {
+			hasOverrideScissor = true;
+			ovSx = x;
+			ovSy = y;
+			ovSw = w;
+			ovSh = h;
+			scissorDirty = true;
+		}
+	}
+
+	void clearOverrideScissor() {
+		if (hasOverrideScissor) {
+			hasOverrideScissor = false;
+			scissorDirty = true;
+		}
 	}
 
 	void release() {
@@ -1501,6 +1667,13 @@ final class WebGpuRenderPass implements RenderPassBackend {
 		java.util.Arrays.fill(this.stagedUniformBufs, null);
 		java.util.Arrays.fill(this.lastHookStagedBuf, null);
 		java.util.Arrays.fill(this.lastHookStagedFrame, -1);
+		java.util.Arrays.fill(this.lastHookUboSrcBuf, null);
+		java.util.Arrays.fill(this.stagedUboBuf, null);
+		java.util.Arrays.fill(this.stagedUboFrame, -1);
+		this.lastHookFrame = -1;
+		this.tmpGroupBufs.clear();
+		this.tmpGroupViews.clear();
+		this.tmpGroupSamps.clear();
 		java.util.Arrays.fill(this.deferredColorViews, null);
 		this.deferredLabel = null;
 		this.passLabel = "";
@@ -1509,6 +1682,7 @@ final class WebGpuRenderPass implements RenderPassBackend {
 		this.hasDeferredInitial = false;
 		this.deferredHasClear = false;
 		this.targetsSwitched = false;
+		this.hasOverrideScissor = false;
 		this.activeColorCount = 0;
 		this.activeDepthView = 0;
 		this.hookCacheValid = false;
@@ -1829,44 +2003,68 @@ final class WebGpuRenderPass implements RenderPassBackend {
 	private void fillHookUbo(int slot, int uniformIndex) {
 		GpuBufferSlice s = bufferSlice(uniformIndex);
 		if (s != null) {
-			WebGpuBuffer b = (WebGpuBuffer) s.buffer();
+			WebGpuBuffer src = (WebGpuBuffer) s.buffer();
+			WebGpuBuffer b = src;
 			int off = (int) s.offset();
 			int len = (int) s.length();
-			if (!isUniformAligned(off) && (b.cpu != 0 || b.shadow != null)) {
+			lastHookUboSrcBuf[slot] = src;
+			lastHookUboSrcGen[slot] = src.writeGen;
+			if (!isUniformAligned(off) && (src.cpu != 0 || src.shadow != null)) {
 				int frame = encoder.frameIndex;
 				WebGpuBuffer cached = lastHookStagedBuf[slot];
 				if (cached != null && !cached.isClosed()
 					&& lastHookStagedFrame[slot] == frame
-					&& lastHookSrcJsId[slot] == b.jsId
+					&& lastHookSrcJsId[slot] == src.jsId
 					&& lastHookSrcOff[slot] == off
 					&& lastHookSrcLen[slot] == len
-					&& lastHookSrcGen[slot] == b.writeGen) {
+					&& lastHookSrcGen[slot] == src.writeGen) {
 					b = cached;
 					off = lastHookStagedOff[slot];
 				} else {
-					WebGpuTransientMemory.Region r = encoder.stageUniformSlice(b, off, len, uniformAlignment);
-					lastHookSrcJsId[slot] = b.jsId;
+					encoder.stageUniformSlice(src, off, len, uniformAlignment);
+					WebGpuBuffer stagedBlock = encoder.lastStagedBlock;
+					int stagedOff = encoder.lastStagedOffset;
+					lastHookSrcJsId[slot] = src.jsId;
 					lastHookSrcOff[slot] = off;
 					lastHookSrcLen[slot] = len;
-					lastHookSrcGen[slot] = b.writeGen;
+					lastHookSrcGen[slot] = src.writeGen;
 					lastHookStagedFrame[slot] = frame;
-					lastHookStagedBuf[slot] = r.block();
-					lastHookStagedOff[slot] = r.offset();
-					b = r.block();
-					off = r.offset();
-					hookStagedAnyUbo = true;
+					lastHookStagedBuf[slot] = stagedBlock;
+					lastHookStagedOff[slot] = stagedOff;
+					b = stagedBlock;
+					off = stagedOff;
 				}
+				hookStagedAnyUbo = true;
 			}
 			b.lastReadFrame = encoder.frameIndex;
 			b.boundInGroup = true;
+			b.boundInPackGroup = true;
 			hookUboHandles[slot] = b.jsId;
 			hookUboOffsets[slot] = off;
 			hookUboSizes[slot] = len;
 		} else {
+			lastHookUboSrcBuf[slot] = null;
+			lastHookUboSrcGen[slot] = 0;
 			hookUboHandles[slot] = 0;
 			hookUboOffsets[slot] = 0;
 			hookUboSizes[slot] = 0;
 		}
+	}
+
+	private boolean hookStagedUbosFresh() {
+		if (!hookStagedAnyUbo) {
+			return true;
+		}
+		if (lastHookFrame != encoder.frameIndex) {
+			return false;
+		}
+		for (int i = 0; i < 3; i++) {
+			WebGpuBuffer src = lastHookUboSrcBuf[i];
+			if (src != null && (src.isClosed() || src.writeGen != lastHookUboSrcGen[i])) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	private void emitPendingVertexBuffers(int excludeSlot) {
@@ -1932,7 +2130,8 @@ final class WebGpuRenderPass implements RenderPassBackend {
 			int hookVersion = hook.stateVersion();
 			if (hookCacheValid && !bindingsDirty && pass != null
 				&& hook == lastHook && hookVersion == lastHookVersion
-				&& WebGpuIds.closeGeneration == lastHookCloseGen) {
+				&& WebGpuIds.packCloseGeneration == lastHookCloseGen
+				&& hookStagedUbosFresh()) {
 				int constVbId = hookConstVbId;
 				int constVbSlot = hookConstVbSlot;
 				emitPendingVertexBuffers(constVbId > 0 ? constVbSlot : -1);
@@ -1967,6 +2166,9 @@ final class WebGpuRenderPass implements RenderPassBackend {
 				v0.boundInGroup = true;
 				v0.tex.boundInGroup = true;
 				s0.boundInGroup = true;
+				v0.boundInPackGroup = true;
+				v0.tex.boundInPackGroup = true;
+				s0.boundInPackGroup = true;
 				hookTexHandles[0] = v0.jsId();
 				hookSampHandles[0] = s0.jsId();
 			} else {
@@ -1980,6 +2182,9 @@ final class WebGpuRenderPass implements RenderPassBackend {
 				v2.boundInGroup = true;
 				v2.tex.boundInGroup = true;
 				s2.boundInGroup = true;
+				v2.boundInPackGroup = true;
+				v2.tex.boundInPackGroup = true;
+				s2.boundInPackGroup = true;
 				hookTexHandles[1] = v2.jsId();
 				hookSampHandles[1] = s2.jsId();
 			} else {
@@ -2063,15 +2268,14 @@ final class WebGpuRenderPass implements RenderPassBackend {
 					applyScissor();
 					scissorDirty = false;
 				}
-				if (!hookStagedAnyUbo) {
-					bindingsDirty = false;
-					hookCacheValid = true;
-					lastHook = hook;
-					lastHookVersion = hook.stateVersion();
-					lastHookCloseGen = WebGpuIds.closeGeneration;
-					hookConstVbId = constVbId;
-					hookConstVbSlot = constVbSlot;
-				}
+				bindingsDirty = false;
+				hookCacheValid = true;
+				lastHook = hook;
+				lastHookVersion = hook.stateVersion();
+				lastHookCloseGen = WebGpuIds.packCloseGeneration;
+				lastHookFrame = encoder.frameIndex;
+				hookConstVbId = constVbId;
+				hookConstVbSlot = constVbSlot;
 				return true;
 			}
 		}
@@ -2113,7 +2317,12 @@ final class WebGpuRenderPass implements RenderPassBackend {
 
 	private void applyScissor() {
 		int x, y, w, h;
-		if (!hasScissor) {
+		if (hasOverrideScissor) {
+			x = Math.max(0, Math.min(ovSx, width));
+			w = Math.max(0, Math.min(ovSw + Math.min(0, ovSx), width - x));
+			y = Math.max(0, Math.min(ovSy, height));
+			h = Math.max(0, Math.min(ovSh + Math.min(0, ovSy), height - y));
+		} else if (!hasScissor || (targetsSwitched && hasDefaultScissor && sx == defSx && sy == defSy && sw == defSw && sh == defSh)) {
 			x = 0;
 			y = 0;
 			w = width;
@@ -2154,9 +2363,43 @@ final class WebGpuRenderPass implements RenderPassBackend {
 						int len = (int) s.length();
 						boolean aligned = isUniformAligned(off);
 						if (!aligned && (b.cpu != 0 || b.shadow != null)) {
-							WebGpuTransientMemory.Region r = encoder.stageUniformSlice(b, off, len, uniformAlignment);
-							b = r.block();
-							off = r.offset();
+							int frame = encoder.frameIndex;
+							int srcJsId = b.jsId;
+							int srcGen = b.writeGen;
+							WebGpuBuffer hitBuf = null;
+							int hitOff = 0;
+							for (int ci = 0; ci < STAGED_UBO_CACHE_SIZE; ci++) {
+								WebGpuBuffer cached = stagedUboBuf[ci];
+								if (cached != null && !cached.isClosed()
+									&& stagedUboFrame[ci] == frame
+									&& stagedUboSrcJsId[ci] == srcJsId
+									&& stagedUboSrcOff[ci] == off
+									&& stagedUboSrcLen[ci] == len
+									&& stagedUboSrcGen[ci] == srcGen) {
+									hitBuf = cached;
+									hitOff = stagedUboOff[ci];
+									break;
+								}
+							}
+							if (hitBuf != null) {
+								b = hitBuf;
+								off = hitOff;
+							} else {
+								encoder.stageUniformSlice(b, off, len, uniformAlignment);
+								WebGpuBuffer stagedBlock = encoder.lastStagedBlock;
+								int stagedOff = encoder.lastStagedOffset;
+								int slot = stagedUboCursor;
+								stagedUboCursor = (slot + 1) & (STAGED_UBO_CACHE_SIZE - 1);
+								stagedUboSrcJsId[slot] = srcJsId;
+								stagedUboSrcOff[slot] = off;
+								stagedUboSrcLen[slot] = len;
+								stagedUboSrcGen[slot] = srcGen;
+								stagedUboFrame[slot] = frame;
+								stagedUboBuf[slot] = stagedBlock;
+								stagedUboOff[slot] = stagedOff;
+								b = stagedBlock;
+								off = stagedOff;
+							}
 							aligned = true;
 							stagedUniformBufs[i] = b;
 						}
@@ -2243,9 +2486,9 @@ final class WebGpuRenderPass implements RenderPassBackend {
 			lastBoundOffsets[i] = offsets[i];
 		}
 		int frame = encoder.frameIndex;
-		List<GpuBuffer> bufs = group.buffers;
-		for (int i = 0, bn = bufs.size(); i < bn; i++) {
-			if (bufs.get(i) instanceof WebGpuBuffer wb) {
+		GpuBuffer[] bufs = group.buffers;
+		for (int i = 0, bn = bufs.length; i < bn; i++) {
+			if (bufs[i] instanceof WebGpuBuffer wb) {
 				wb.lastReadFrame = frame;
 			}
 		}
@@ -2300,11 +2543,147 @@ final class WebGpuRenderPass implements RenderPassBackend {
 	}
 
 	private BindGroup buildGroup(WebGpuPipeline.Variant v) {
+		List<GpuBuffer> buffers = tmpGroupBufs;
+		List<WebGpuTextureView> views = tmpGroupViews;
+		List<WebGpuSampler> samplers = tmpGroupSamps;
+		buffers.clear();
+		views.clear();
+		samplers.clear();
+		int n = v.bindings.length;
+		if (MemoryUtil.LINEAR && n > 0) {
+			long addr = ensureBgScratch(n);
+			boolean allIdsValid = true;
+			for (int i = 0; i < n; i++) {
+				int binding = v.bindings[i];
+				int ui = v.uniformIndex[i];
+				long e = addr + i * 20L;
+				MemoryUtil.memPutInt(e, binding);
+				switch (v.kindOf[i]) {
+					case WebGpuPipeline.KIND_UNIFORM -> {
+						GpuBufferSlice s = bufferSlice(ui);
+						int id;
+						int off;
+						int sz;
+						if (s != null) {
+							WebGpuBuffer staged = i < stagedUniformBufs.length ? stagedUniformBufs[i] : null;
+							WebGpuBuffer b = staged != null ? staged : (WebGpuBuffer) s.buffer();
+							int rawOff = staged != null ? 0 : (int) s.offset();
+							boolean dynamic = staged != null || isUniformAligned(rawOff);
+							b.boundInGroup = true;
+							buffers.add(b);
+							id = b.jsId;
+							off = dynamic ? 0 : rawOff;
+							sz = (int) s.length();
+						} else {
+							WebGpuDevice.warnOnce("uniform '" + nameOf(ui, binding) + "' never set for " + pipeline.info.name() + "; bound zeros");
+							device.dummyUniform.boundInGroup = true;
+							id = device.dummyUniform.jsId;
+							off = 0;
+							sz = 65536;
+						}
+						if (id <= 0) {
+							allIdsValid = false;
+						}
+						MemoryUtil.memPutInt(e + 4L, 0);
+						MemoryUtil.memPutInt(e + 8L, id);
+						MemoryUtil.memPutInt(e + 12L, off);
+						MemoryUtil.memPutInt(e + 16L, sz);
+					}
+					case WebGpuPipeline.KIND_STORAGE -> {
+						GpuBufferSlice s = bufferSlice(ui);
+						int id;
+						int off;
+						int sz;
+						if (s != null) {
+							WebGpuBuffer b = (WebGpuBuffer) s.buffer();
+							b.boundInGroup = true;
+							buffers.add(b);
+							id = b.jsId;
+							off = (int) s.offset();
+							sz = ((int) s.length() + 3) & ~3;
+						} else {
+							device.dummyUniform.boundInGroup = true;
+							id = device.dummyUniform.jsId;
+							off = 0;
+							sz = 65536;
+						}
+						if (id <= 0) {
+							allIdsValid = false;
+						}
+						MemoryUtil.memPutInt(e + 4L, 1);
+						MemoryUtil.memPutInt(e + 8L, id);
+						MemoryUtil.memPutInt(e + 12L, off);
+						MemoryUtil.memPutInt(e + 16L, sz);
+					}
+					case WebGpuPipeline.KIND_SAMPLER -> {
+						TextureViewAndSampler t = texture(ui);
+						boolean useDummy = t == null || (v.depthTexture[i] && ((WebGpuSampler) t.sampler()).filtering);
+						WebGpuSampler sampler = useDummy ? device.dummySampler : (WebGpuSampler) t.sampler();
+						sampler.boundInGroup = true;
+						if (!useDummy) {
+							samplers.add(sampler);
+						}
+						int id = sampler.jsId();
+						if (id <= 0) {
+							allIdsValid = false;
+						}
+						MemoryUtil.memPutInt(e + 4L, 3);
+						MemoryUtil.memPutInt(e + 8L, id);
+						MemoryUtil.memPutInt(e + 12L, 0);
+						MemoryUtil.memPutInt(e + 16L, 0);
+					}
+					case WebGpuPipeline.KIND_TEXTURE_CUBE -> {
+						TextureViewAndSampler t = texture(ui);
+						WebGpuTextureView view = t == null ? null : (WebGpuTextureView) t.view();
+						boolean ok = view != null && !view.isClosed() && view.tex.isCube();
+						WebGpuTextureView chosen = ok ? view : device.dummyCubeView;
+						chosen.boundInGroup = true;
+						chosen.tex.boundInGroup = true;
+						if (ok) {
+							views.add(view);
+						}
+						int id = chosen.jsId();
+						if (id <= 0) {
+							allIdsValid = false;
+						}
+						MemoryUtil.memPutInt(e + 4L, 2);
+						MemoryUtil.memPutInt(e + 8L, id);
+						MemoryUtil.memPutInt(e + 12L, 0);
+						MemoryUtil.memPutInt(e + 16L, 0);
+					}
+					default -> {
+						TextureViewAndSampler t = texture(ui);
+						WebGpuTextureView view = t == null ? null : (WebGpuTextureView) t.view();
+						boolean ok = view != null && !view.isClosed() && !view.tex.isCube();
+						if (!ok && t == null) {
+							WebGpuDevice.warnOnce("texture '" + nameOf(ui, binding) + "' never set for " + pipeline.info.name() + "; bound a black texel");
+						}
+						WebGpuTextureView chosen = ok ? view : device.dummyView;
+						chosen.boundInGroup = true;
+						chosen.tex.boundInGroup = true;
+						if (ok) {
+							views.add(view);
+						}
+						int id = chosen.jsId();
+						if (id <= 0) {
+							allIdsValid = false;
+						}
+						MemoryUtil.memPutInt(e + 4L, 2);
+						MemoryUtil.memPutInt(e + 8L, id);
+						MemoryUtil.memPutInt(e + 12L, 0);
+						MemoryUtil.memPutInt(e + 16L, 0);
+					}
+				}
+			}
+			if (allIdsValid) {
+				return new BindGroup(WebGpuNatives.createBindGroupMem(v.layout, (int) addr, n), buffers, views, samplers);
+			}
+			buffers.clear();
+			views.clear();
+			samplers.clear();
+		}
 		WebGpuNatives.bindGroupBegin();
-		List<GpuBuffer> buffers = new ArrayList<>(4);
-		List<WebGpuTextureView> views = new ArrayList<>(4);
-		List<WebGpuSampler> samplers = new ArrayList<>(4);
-		for (int i = 0; i < v.bindings.length; i++) {
+		for (int i = 0; i < n; i++) {
 			int binding = v.bindings[i];
 			int ui = v.uniformIndex[i];
 			switch (v.kindOf[i]) {

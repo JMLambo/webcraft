@@ -439,8 +439,8 @@ BOOT = r""""use strict";
 	window.addEventListener("unhandledrejection", function (e) { console.error(e.reason); });
 
 	var PHONE_PIXEL_BUDGET = 1150000;
-	var WEAK_GPU_PIXEL_BUDGET = 921600;
-	var WEAK_GPU_RE = /Intel.*\b(U?HD|Iris\(R\) Graphics [56]|GMA)\b|Intel\(R\) Graphics\b|Mesa Intel|Mali|PowerVR|Adreno \(TM\) ([1-5]\d\d|61\d)|Panfrost|Freedreno|Turnip|virgl|V3D|AMD.*(Stoney|Radeon\(TM\) R[2-5]|Vega [1-3]|610M)|SwiftShader|llvmpipe/i;
+	var WEAK_GPU_PIXEL_BUDGET = 786432;
+	var WEAK_GPU_RE = /Intel.*\b(U?HD|Iris\(R\) Graphics [56]|GMA|gen-?(?:[7-9]|1[0-2])(?:lp)?)\b|Intel\(R\) Graphics\b|Mesa Intel|Mali|\b(midgard|bifrost|valhall)\b|PowerVR|\b(img|imagination)\b|Adreno\s*(?:\(TM\)\s*)?[- ]?[1-6][0-9x]|Panfrost|Freedreno|Turnip|virgl|V3D|AMD.*(Stoney|Radeon\(TM\) R[2-5]|Vega [1-3]|610M)|SwiftShader|llvmpipe/i;
 	var forcedScale = parseFloat((/[?&]scale=([0-9.]+)/.exec(location.search) || [])[1]);
 	// ?renderscale=0.5 .. 1: the 3D scene is drawn at that fraction of the canvas and stretched, the interface is not
 	var sceneScale = parseFloat((/[?&]renderscale=([0-9.]+)/.exec(location.search) || [])[1]);
@@ -457,35 +457,52 @@ BOOT = r""""use strict";
 	// and avoid HiDPI over-rendering. Avoid blocking cold unpack with a throwaway WebGL2 context.
 	var weakGpu = null;
 	var glProbeReady = false;
+	window.__minecraftWebWeakGpuReady = false;
 	function isWeakGpu() {
-		if (weakGpu !== null) { return weakGpu; }
+		if (weakGpu !== null) {
+			window.__minecraftWebWeakGpuReady = true;
+			return weakGpu;
+		}
 		try {
 			var cachedWeak = sessionStorage.getItem("minecraft-web.weakGpu");
 			if (cachedWeak === "1" || cachedWeak === "0") {
 				weakGpu = cachedWeak === "1";
+				window.__minecraftWebWeakGpuReady = true;
 				return weakGpu;
 			}
 		} catch (e) {}
 		try {
-			if (typeof navigator !== "undefined" && (/\bCrOS\b/.test(navigator.userAgent || "") || (navigator.deviceMemory > 0 && navigator.deviceMemory <= 4))) {
+			if (typeof navigator !== "undefined" && (/\bCrOS\b/.test(navigator.userAgent || "") || (navigator.deviceMemory > 0 && navigator.deviceMemory <= 4) || (navigator.hardwareConcurrency > 0 && navigator.hardwareConcurrency <= 4))) {
 				weakGpu = true;
+				window.__minecraftWebWeakGpuReady = true;
 				try { sessionStorage.setItem("minecraft-web.weakGpu", "1"); } catch (e2) {}
 				return weakGpu;
 			}
 			var gpuInfo = window.__minecraftWebGpuAdapterInfo;
 			if (gpuInfo) {
-				var desc = [gpuInfo.vendor, gpuInfo.architecture, gpuInfo.device, gpuInfo.description].filter(Boolean).join(" ");
-				if (desc) {
+				var detail = [gpuInfo.architecture, gpuInfo.device, gpuInfo.description].filter(Boolean).join(" ");
+				var desc = [gpuInfo.vendor, detail].filter(Boolean).join(" ");
+				if (detail) {
 					weakGpu = WEAK_GPU_RE.test(desc);
+					window.__minecraftWebWeakGpuReady = true;
 					try { sessionStorage.setItem("minecraft-web.weakGpu", weakGpu ? "1" : "0"); } catch (e2) {}
 					return weakGpu;
+				}
+				if (desc && WEAK_GPU_RE.test(desc)) {
+					weakGpu = true;
+					window.__minecraftWebWeakGpuReady = true;
+					try { sessionStorage.setItem("minecraft-web.weakGpu", "1"); } catch (e2) {}
+					return true;
 				}
 			}
 			if (!glProbeReady) { return false; }
 			var name = window.__minecraftProbeGlRenderer ? window.__minecraftProbeGlRenderer() : "";
 			weakGpu = WEAK_GPU_RE.test(name);
-			try { sessionStorage.setItem("minecraft-web.weakGpu", weakGpu ? "1" : "0"); } catch (e2) {}
-		} catch (e) { weakGpu = false; }
+			window.__minecraftWebWeakGpuReady = true;
+			if (name) {
+				try { sessionStorage.setItem("minecraft-web.weakGpu", weakGpu ? "1" : "0"); } catch (e2) {}
+			}
+		} catch (e) { weakGpu = false; window.__minecraftWebWeakGpuReady = true; }
 		return !!weakGpu;
 	}
 	window.__minecraftWebWeakGpu = isWeakGpu;
@@ -1232,37 +1249,126 @@ BOOT = r""""use strict";
 
 			var hasSavedJavaMods = false;
 			try { hasSavedJavaMods = window.localStorage.getItem("minecraft.webmods.hasJavaMods") === "1"; } catch (e) {}
+			var canGzipLazy = typeof CompressionStream === "function" && typeof DecompressionStream === "function";
+			var lazyGzipQueue = [];
+			var lazyGzipScheduled = false;
+			function compressSlotAsync(slot) {
+				if (!slot || !slot.raw || slot.evaled || !canGzipLazy) { return Promise.resolve(); }
+				try {
+					var cs = new CompressionStream("gzip");
+					var w = cs.writable.getWriter();
+					w.write(slot.raw).catch(function () {});
+					w.close().catch(function () {});
+					return new Response(cs.readable).arrayBuffer().then(function (ab) {
+						if (slot.raw && !slot.evaled) {
+							slot.gz = new Uint8Array(ab);
+							slot.raw = null;
+						}
+					}, function () {});
+				} catch (e) {
+					return Promise.resolve();
+				}
+			}
+			function drainLazyGzipQueue() {
+				var next = lazyGzipQueue.shift();
+				if (!next) { return; }
+				compressSlotAsync(next).then(function () {
+					if (lazyGzipQueue.length) {
+						setTimeout(drainLazyGzipQueue, 250);
+					}
+				});
+			}
+			function makeLazyJsSlot(srcU8) {
+				if (!srcU8 || !srcU8.length) { return null; }
+				var slot = { raw: srcU8.slice(), gz: null, evaled: false };
+				if (canGzipLazy) {
+					lazyGzipQueue.push(slot);
+					if (!lazyGzipScheduled) {
+						lazyGzipScheduled = true;
+						setTimeout(drainLazyGzipQueue, 3000);
+					}
+				}
+				return slot;
+			}
+			function evalLazyJsSlot(slot) {
+				if (!slot || slot.evaled) { return Promise.resolve(); }
+				if (slot.raw) {
+					try {
+						(0, eval)(td.decode(slot.raw));
+						slot.evaled = true;
+						slot.raw = null;
+						slot.gz = null;
+						return Promise.resolve();
+					} catch (err) {
+						return Promise.reject(err);
+					}
+				}
+				if (slot.gz) {
+					var ds = new DecompressionStream("gzip");
+					var w = ds.writable.getWriter();
+					w.write(slot.gz).catch(function () {});
+					w.close().catch(function () {});
+					return new Response(ds.readable).text().then(function (txt) {
+						(0, eval)(txt);
+						slot.evaled = true;
+						slot.gz = null;
+					});
+				}
+				return Promise.resolve();
+			}
 			var packedTranslator = null, packedBridge = null, packedModrinth = null;
 			if (hasSavedJavaMods) {
 				if (rest.js_translator && rest.js_translator.length) { (0, eval)(td.decode(rest.js_translator)); }
 				if (rest.js_bridge && rest.js_bridge.length) { (0, eval)(td.decode(rest.js_bridge)); }
 			} else {
-				packedTranslator = (rest.js_translator && rest.js_translator.length) ? rest.js_translator.slice() : null;
-				packedBridge = (rest.js_bridge && rest.js_bridge.length) ? rest.js_bridge.slice() : null;
+				packedTranslator = makeLazyJsSlot(rest.js_translator);
+				packedBridge = makeLazyJsSlot(rest.js_bridge);
 			}
+			var jvmModsLazyPromise = null;
 			window.__minecraftEnsureJvmMods = function () {
 				if (window.EaglerJvmTranslator && window.EaglerJvmBridge) { return Promise.resolve(true); }
-				try {
-					if (packedTranslator) { (0, eval)(td.decode(packedTranslator)); packedTranslator = null; }
-					if (packedBridge) { (0, eval)(td.decode(packedBridge)); packedBridge = null; }
-					return Promise.resolve(!!window.EaglerJvmTranslator);
-				} catch (err) {
-					console.error("[26.3-offline] lazy JVM mod runtime eval failed", err);
-					return Promise.resolve(false);
+				if (!jvmModsLazyPromise) {
+					jvmModsLazyPromise = evalLazyJsSlot(packedTranslator).then(function () {
+						return evalLazyJsSlot(packedBridge);
+					}).then(function () {
+						var ok = !!window.EaglerJvmTranslator;
+						if (ok) {
+							packedTranslator = null;
+							packedBridge = null;
+						} else {
+							jvmModsLazyPromise = null;
+						}
+						return ok;
+					}, function (err) {
+						console.error("[26.3-offline] lazy JVM mod runtime eval failed", err);
+						jvmModsLazyPromise = null;
+						return false;
+					});
 				}
+				return jvmModsLazyPromise;
 			};
-			packedModrinth = (rest.js_modrinth && rest.js_modrinth.length) ? rest.js_modrinth.slice() : null;
+			packedModrinth = makeLazyJsSlot(rest.js_modrinth);
 			var packedUpdater = (rest.js_updater && rest.js_updater.length) ? rest.js_updater.slice() : null;
 			window.__minecraftOfflineMode = true;
+			var modrinthLazyPromise = null;
 			window.__minecraftEnsureModrinth = function () {
 				if (window.MinecraftWebModrinth) { return Promise.resolve(true); }
-				try {
-					if (packedModrinth) { (0, eval)(td.decode(packedModrinth)); packedModrinth = null; }
-					return Promise.resolve(!!window.MinecraftWebModrinth);
-				} catch (err) {
-					console.error("[26.3-offline] lazy Modrinth eval failed", err);
-					return Promise.resolve(false);
+				if (!modrinthLazyPromise) {
+					modrinthLazyPromise = evalLazyJsSlot(packedModrinth).then(function () {
+						var ok = !!window.MinecraftWebModrinth;
+						if (ok) {
+							packedModrinth = null;
+						} else {
+							modrinthLazyPromise = null;
+						}
+						return ok;
+					}, function (err) {
+						console.error("[26.3-offline] lazy Modrinth eval failed", err);
+						modrinthLazyPromise = null;
+						return false;
+					});
 				}
+				return modrinthLazyPromise;
 			};
 			var packedWgslJs = null, packedWgslWasm = null;
 			if (window.__minecraftEarlyWebGpuWanted) {

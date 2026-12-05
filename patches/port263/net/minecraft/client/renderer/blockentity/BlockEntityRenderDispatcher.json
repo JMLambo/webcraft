@@ -13,7 +13,7 @@
   {
     "start": 1525,
     "delete": 0,
-    "insert": "   private static final boolean LOW_MEM = Boolean.getBoolean(\"minecraft.lowmem\");\n   private static final double LOW_MEM_RENDER_DISTANCE_SQR = 64.0 * 64.0;\n"
+    "insert": "   private static final boolean LOW_MEM = Boolean.getBoolean(\"minecraft.lowmem\") || Boolean.getBoolean(\"web263.lowmemCull\");\n   private static final double LOW_MEM_RENDER_DISTANCE_SQR = 64.0 * 64.0;\n"
   },
   {
     "start": 2673,

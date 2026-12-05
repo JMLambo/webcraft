@@ -11,7 +11,9 @@ public final class WebChunkBuildQueue implements Executor {
 	public static final double DEFAULT_BUDGET_MS = 8.0;
 	public static final double MIN_BUDGET_MS = 2.5;
 	public static final double MAX_BUDGET_MS = 12.0;
+	public static final double LOW_END_MAX_BUDGET_MS = 6.0;
 	public static final double LOADING_BUDGET_MS = 50.0;
+	private static double maxBudgetMs = MAX_BUDGET_MS;
 	private static double fixedBudgetMs;
 	private static int churnBacklogFrames;
 	private static int churnMaxQueueDepth;
@@ -32,7 +34,12 @@ public final class WebChunkBuildQueue implements Executor {
 	public static long frameBudgetNanos(final int limit, final long otherNanos) {
 		double targetMs = limit > 0 && limit < 260 ? 1000.0 / limit : 1000.0 / 60.0;
 		double budgetMs = targetMs * 0.92 - otherNanos / 1_000_000.0;
-		return (long)(Math.max(MIN_BUDGET_MS, Math.min(MAX_BUDGET_MS, budgetMs)) * 1_000_000.0);
+		return (long)(Math.max(MIN_BUDGET_MS, Math.min(maxBudgetMs, budgetMs)) * 1_000_000.0);
+	}
+
+	public static void setLowEnd(final boolean lowEnd) {
+		// Keep full 12ms chunk-build budget on all devices so chunk loading and exploration don't stall.
+		maxBudgetMs = MAX_BUDGET_MS;
 	}
 
 	public static void setBudgetMs(final double ms) {

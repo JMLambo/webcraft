@@ -14,6 +14,7 @@ import net.minecraft.client.gui.components.AbstractSliderButton;
 import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.ContainerObjectSelectionList;
+import net.minecraft.client.gui.components.StringWidget;
 import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.components.events.GuiEventListener;
 import net.minecraft.client.gui.layouts.LinearLayout;
@@ -27,19 +28,26 @@ import net.minecraft.client.input.MouseButtonInfo;
 import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
+import net.minecraft.util.CommonColors;
 import org.jspecify.annotations.Nullable;
 
+/**
+ * Authentic Minecraft 26.3 {@link OptionsSubScreen} for configuring shader pack options.
+ */
 public class ShaderOptionsScreen extends OptionsSubScreen {
-	private static final int ROW_HEIGHT = 24;
-	private static final int SPACING = 4;
+	private static final int ROW_HEIGHT = 25;
+	private static final int TWO_COL_SPACING = 10;
+	private static final int MULTI_COL_SPACING = 6;
 
 	static final class Session {
+		final Screen rootReturnScreen;
 		final String pack;
 		final PackOptions options;
 		final Map<String, String> values;
 		final Map<String, String> saved;
 
-		Session(final String pack, final PackOptions options, final Map<String, String> userValues) {
+		Session(final Screen rootReturnScreen, final String pack, final PackOptions options, final Map<String, String> userValues) {
+			this.rootReturnScreen = rootReturnScreen;
 			this.pack = pack;
 			this.options = options;
 			this.values = options.values(userValues);
@@ -50,11 +58,18 @@ public class ShaderOptionsScreen extends OptionsSubScreen {
 			String v = this.values.get(o.name);
 			return v == null ? o.defaultValue : v;
 		}
+
+		int modifiedCount() {
+			return this.options.effective(this.values).size();
+		}
 	}
 
 	private final Session session;
 	private final PackOptions.@Nullable Screen screen;
 	private @Nullable RowList rowList;
+	private @Nullable StringWidget subtitleWidget;
+	private @Nullable Button resetButton;
+	private int builtRowWidth;
 	private final List<Cell> cells = new ArrayList<>();
 
 	private ShaderOptionsScreen(final Screen lastScreen, final Options options, final Session session, final PackOptions.@Nullable Screen screen,
@@ -79,7 +94,7 @@ public class ShaderOptionsScreen extends OptionsSubScreen {
 		for (String w : packOptions.warnings) {
 			System.out.println("[shaderpack] " + packFile + " options: " + w);
 		}
-		Session session = new Session(packFile, packOptions, ShaderPacks.optionValues(packFile));
+		Session session = new Session(lastScreen, packFile, packOptions, ShaderPacks.optionValues(packFile));
 		String title = packFile.endsWith(".zip") ? packFile.substring(0, packFile.length() - 4) : packFile;
 		return new ShaderOptionsScreen(lastScreen, options, session, packOptions.mainScreen(), Component.literal(title));
 	}
@@ -89,31 +104,44 @@ public class ShaderOptionsScreen extends OptionsSubScreen {
 	}
 
 	@Override
+	protected void addTitle() {
+		this.layout.removeChildren();
+		this.layout.setHeaderHeight(36);
+		LinearLayout header = this.layout.addToHeader(LinearLayout.vertical().spacing(2));
+		header.defaultCellSetting().alignHorizontallyCenter();
+		header.addChild(new StringWidget(this.title, this.font));
+		this.subtitleWidget = header.addChild(new StringWidget(this.subtitleComponent(), this.font));
+	}
+
+	@Override
 	protected void addContents() {
 		this.rowList = this.layout.addToContents(new RowList(this.minecraft));
 		this.cells.clear();
-		if (this.screen == null) {
+		if (this.screen == null || this.screen.elements.isEmpty()) {
+			this.rowList.addEmptyMessage("This shader pack has no configurable options.");
 			return;
 		}
 		int columns = Math.max(1, this.screen.columns);
+		int spacing = columns <= 2 ? TWO_COL_SPACING : MULTI_COL_SPACING;
 		int rowWidth = this.rowWidth(columns);
-		int cellWidth = (rowWidth - (columns - 1) * SPACING) / columns;
+		this.builtRowWidth = rowWidth;
+		int cellWidth = Math.max(48, (rowWidth - (columns - 1) * spacing) / columns);
 		List<@Nullable AbstractWidget> row = new ArrayList<>();
 		for (PackOptions.Element element : this.screen.elements) {
 			row.add(this.widget(element, cellWidth));
 			if (row.size() == columns) {
-				this.rowList.addRow(row, cellWidth, rowWidth);
+				this.rowList.addRow(row, cellWidth, spacing, rowWidth);
 				row = new ArrayList<>();
 			}
 		}
 		if (!row.isEmpty()) {
-			this.rowList.addRow(row, cellWidth, rowWidth);
+			this.rowList.addRow(row, cellWidth, spacing, rowWidth);
 		}
 	}
 
 	private int rowWidth(final int columns) {
 		int wanted = columns <= 2 ? 310 : Math.min(150 * columns, 120 * columns + 40);
-		return Math.max(100, Math.min(wanted, this.width - 16));
+		return Math.max(120, Math.min(wanted, this.width - 36));
 	}
 
 	@Override
@@ -122,19 +150,36 @@ public class ShaderOptionsScreen extends OptionsSubScreen {
 
 	@Override
 	protected void addFooter() {
+		this.resetButton = null;
 		LinearLayout buttons = this.layout.addToFooter(LinearLayout.horizontal().spacing(8));
 		if (this.isMain()) {
-			buttons.addChild(Button.builder(Component.literal("Reset"), b -> this.resetAll())
-				.tooltip(Tooltip.create(Component.literal("Every option of this pack back to its default"))).width(100).build());
-			buttons.addChild(Button.builder(CommonComponents.GUI_CANCEL, b -> this.minecraft.gui.setScreen(this.lastScreen)).width(100).build());
-			buttons.addChild(Button.builder(CommonComponents.GUI_DONE, b -> this.onDone()).width(100).build());
+			int bw = Math.min(100, Math.max(64, (this.width - 32) / 3));
+			this.resetButton = buttons.addChild(Button.builder(Component.literal("Reset"), b -> this.resetAll())
+				.width(bw).build());
+			buttons.addChild(Button.builder(CommonComponents.GUI_CANCEL, b -> this.minecraft.gui.setScreen(this.lastScreen))
+				.width(bw).build());
+			buttons.addChild(Button.builder(CommonComponents.GUI_DONE, b -> this.onDone())
+				.width(bw).build());
 		} else {
-			buttons.addChild(Button.builder(CommonComponents.GUI_BACK, b -> this.minecraft.gui.setScreen(this.lastScreen)).width(150).build());
+			int bw = Math.min(150, Math.max(88, (this.width - 24) / 2));
+			buttons.addChild(Button.builder(CommonComponents.GUI_BACK, b -> this.minecraft.gui.setScreen(this.lastScreen))
+				.width(bw).build());
+			buttons.addChild(Button.builder(CommonComponents.GUI_DONE, b -> this.onDone())
+				.width(bw).build());
 		}
+		this.updateHeaderAndFooterState();
 	}
 
 	@Override
 	protected void repositionElements() {
+		if (this.screen != null && !this.screen.elements.isEmpty()) {
+			int nextRowWidth = this.rowWidth(Math.max(1, this.screen.columns));
+			if (this.builtRowWidth != 0 && nextRowWidth != this.builtRowWidth) {
+				this.builtRowWidth = nextRowWidth;
+				this.rebuildWidgets();
+				return;
+			}
+		}
 		super.repositionElements();
 		if (this.rowList != null) {
 			this.rowList.updateSize(this.width, this.layout);
@@ -147,10 +192,29 @@ public class ShaderOptionsScreen extends OptionsSubScreen {
 		this.refresh();
 	}
 
+	private Component subtitleComponent() {
+		int modified = this.session.modifiedCount();
+		if (modified > 0) {
+			return Component.literal(modified + " modified").withStyle(ChatFormatting.YELLOW);
+		}
+		return Component.empty();
+	}
+
+	private void updateHeaderAndFooterState() {
+		int modified = this.session.modifiedCount();
+		if (this.resetButton != null) {
+			this.resetButton.active = modified > 0;
+		}
+		if (this.subtitleWidget != null) {
+			this.subtitleWidget.setMessage(this.subtitleComponent());
+		}
+	}
+
 	private void refresh() {
 		for (Cell c : this.cells) {
 			c.refresh();
 		}
+		this.updateHeaderAndFooterState();
 	}
 
 	private void resetAll() {
@@ -166,7 +230,7 @@ public class ShaderOptionsScreen extends OptionsSubScreen {
 			this.session.saved.clear();
 			this.session.saved.putAll(now);
 		}
-		this.minecraft.gui.setScreen(this.lastScreen);
+		this.minecraft.gui.setScreen(this.session.rootReturnScreen);
 	}
 
 	@Override
@@ -180,6 +244,28 @@ public class ShaderOptionsScreen extends OptionsSubScreen {
 
 	private interface Cell {
 		void refresh();
+	}
+
+	private @Nullable Tooltip buildOptionTooltip(final PackOptions.Option o) {
+		PackOptions opts = this.session.options;
+		String comment = opts.optionComment(o);
+		String current = this.session.value(o);
+		boolean changed = !current.equals(o.defaultValue);
+		if (comment == null && !changed) {
+			return null;
+		}
+		MutableComponent tip = Component.empty();
+		if (comment != null && !comment.isEmpty()) {
+			tip.append(Component.literal(comment));
+		}
+		if (changed) {
+			if (comment != null && !comment.isEmpty()) {
+				tip.append(CommonComponents.NEW_LINE);
+			}
+			String defLabel = o.bool ? ("true".equals(o.defaultValue) ? "ON" : "OFF") : opts.valueLabel(o, o.defaultValue);
+			tip.append(Component.literal("Default: " + defLabel).withStyle(ChatFormatting.GRAY));
+		}
+		return Tooltip.create(tip);
 	}
 
 	private @Nullable AbstractWidget widget(final PackOptions.Element element, final int width) {
@@ -211,7 +297,6 @@ public class ShaderOptionsScreen extends OptionsSubScreen {
 				Button b = Button.builder(Component.literal(element.name), button -> {
 				}).width(width).build();
 				b.active = false;
-				b.setTooltip(Tooltip.create(Component.literal("Not an option of this pack's shader files (or its defaults conflict)")));
 				return b;
 			}
 			case OPTION:
@@ -221,10 +306,7 @@ public class ShaderOptionsScreen extends OptionsSubScreen {
 					return null;
 				}
 				AbstractWidget w = opts.isSlider(o) && o.values.size() > 1 ? new OptionSlider(o, width) : new OptionButton(o, width);
-				String comment = opts.optionComment(o);
-				if (comment != null) {
-					w.setTooltip(Tooltip.create(Component.literal(comment)));
-				}
+				w.setTooltip(this.buildOptionTooltip(o));
 				this.cells.add((Cell) w);
 				return w;
 			}
@@ -253,6 +335,10 @@ public class ShaderOptionsScreen extends OptionsSubScreen {
 		return input.hasShiftDown() || input instanceof MouseButtonEvent event && event.button() == InputConstants.MOUSE_BUTTON_RIGHT;
 	}
 
+	private static boolean isResetInput(final InputWithModifiers input) {
+		return input.hasAltDown() || input instanceof MouseButtonEvent event && event.button() == InputConstants.MOUSE_BUTTON_MIDDLE;
+	}
+
 	private abstract static class TwoWayButton extends Button.Plain implements Cell {
 		TwoWayButton(final int width, final Component message) {
 			super(0, 0, width, 20, message, b -> {
@@ -261,15 +347,24 @@ public class ShaderOptionsScreen extends OptionsSubScreen {
 
 		@Override
 		protected boolean isValidClickButton(final MouseButtonInfo buttonInfo) {
-			return buttonInfo.button() == InputConstants.MOUSE_BUTTON_LEFT || buttonInfo.button() == InputConstants.MOUSE_BUTTON_RIGHT;
+			return buttonInfo.button() == InputConstants.MOUSE_BUTTON_LEFT
+				|| buttonInfo.button() == InputConstants.MOUSE_BUTTON_RIGHT
+				|| buttonInfo.button() == InputConstants.MOUSE_BUTTON_MIDDLE;
 		}
 
 		@Override
 		public void onPress(final InputWithModifiers input) {
-			this.step(backwards(input) ? -1 : 1);
+			if (isResetInput(input)) {
+				this.resetSingle();
+			} else {
+				this.step(backwards(input) ? -1 : 1);
+			}
 		}
 
 		abstract void step(int direction);
+
+		void resetSingle() {
+		}
 	}
 
 	private final class OptionButton extends TwoWayButton {
@@ -291,8 +386,15 @@ public class ShaderOptionsScreen extends OptionsSubScreen {
 		}
 
 		@Override
+		void resetSingle() {
+			ShaderOptionsScreen.this.session.values.put(this.option.name, this.option.defaultValue);
+			ShaderOptionsScreen.this.refresh();
+		}
+
+		@Override
 		public void refresh() {
 			this.setMessage(ShaderOptionsScreen.this.message(this.option));
+			this.setTooltip(ShaderOptionsScreen.this.buildOptionTooltip(this.option));
 		}
 	}
 
@@ -316,6 +418,11 @@ public class ShaderOptionsScreen extends OptionsSubScreen {
 			int next = i < 0 ? (direction > 0 ? 0 : names.size() - 1) : Math.floorMod(i + direction, names.size());
 			opts.applyProfile(names.get(next), ShaderOptionsScreen.this.session.values);
 			ShaderOptionsScreen.this.refresh();
+		}
+
+		@Override
+		void resetSingle() {
+			ShaderOptionsScreen.this.resetAll();
 		}
 
 		@Override
@@ -345,6 +452,22 @@ public class ShaderOptionsScreen extends OptionsSubScreen {
 		}
 
 		@Override
+		protected boolean isValidClickButton(final MouseButtonInfo buttonInfo) {
+			return buttonInfo.button() == InputConstants.MOUSE_BUTTON_LEFT
+				|| buttonInfo.button() == InputConstants.MOUSE_BUTTON_MIDDLE;
+		}
+
+		@Override
+		public void onClick(final MouseButtonEvent event, final boolean doubleClick) {
+			if (isResetInput(event)) {
+				ShaderOptionsScreen.this.session.values.put(this.option.name, this.option.defaultValue);
+				ShaderOptionsScreen.this.refresh();
+				return;
+			}
+			super.onClick(event, doubleClick);
+		}
+
+		@Override
 		protected void setValue(final double newValue) {
 			int index = (int) Math.round(Math.max(0.0, Math.min(1.0, newValue)) * this.steps());
 			super.setValue((double) index / this.steps());
@@ -363,6 +486,7 @@ public class ShaderOptionsScreen extends OptionsSubScreen {
 		@Override
 		protected void updateMessage() {
 			this.setMessage(ShaderOptionsScreen.this.message(this.option));
+			this.setTooltip(ShaderOptionsScreen.this.buildOptionTooltip(this.option));
 		}
 
 		@Override
@@ -374,6 +498,7 @@ public class ShaderOptionsScreen extends OptionsSubScreen {
 					c.refresh();
 				}
 			}
+			ShaderOptionsScreen.this.updateHeaderAndFooterState();
 		}
 
 		@Override
@@ -393,9 +518,14 @@ public class ShaderOptionsScreen extends OptionsSubScreen {
 			this.centerListVertically = false;
 		}
 
-		void addRow(final List<@Nullable AbstractWidget> widgets, final int cellWidth, final int rowWidth) {
+		void addRow(final List<@Nullable AbstractWidget> widgets, final int cellWidth, final int spacing, final int rowWidth) {
 			this.rowWidth = rowWidth;
-			this.addEntry(new Row(widgets, cellWidth, rowWidth));
+			this.addEntry(new Row(widgets, cellWidth, spacing, null));
+		}
+
+		void addEmptyMessage(final String message) {
+			this.rowWidth = Math.min(310, Math.max(120, ShaderOptionsScreen.this.width - 36));
+			this.addEntry(new Row(List.of(), 0, 0, message));
 		}
 
 		@Override
@@ -407,12 +537,14 @@ public class ShaderOptionsScreen extends OptionsSubScreen {
 			private final List<@Nullable AbstractWidget> cells;
 			private final List<AbstractWidget> widgets = new ArrayList<>();
 			private final int cellWidth;
-			private final int width;
+			private final int spacing;
+			private final @Nullable String emptyMessage;
 
-			Row(final List<@Nullable AbstractWidget> cells, final int cellWidth, final int width) {
+			Row(final List<@Nullable AbstractWidget> cells, final int cellWidth, final int spacing, final @Nullable String emptyMessage) {
 				this.cells = cells;
 				this.cellWidth = cellWidth;
-				this.width = width;
+				this.spacing = spacing;
+				this.emptyMessage = emptyMessage;
 				for (AbstractWidget w : cells) {
 					if (w != null) {
 						this.widgets.add(w);
@@ -422,13 +554,22 @@ public class ShaderOptionsScreen extends OptionsSubScreen {
 
 			@Override
 			public void extractContent(final GuiGraphicsExtractor graphics, final int mouseX, final int mouseY, final boolean hovered, final float a) {
-				int x = ShaderOptionsScreen.this.width / 2 - this.width / 2;
+				if (this.emptyMessage != null) {
+					graphics.centeredText(
+						ShaderOptionsScreen.this.font,
+						this.emptyMessage,
+						this.getContentXMiddle(),
+						this.getContentYMiddle() - 4,
+						CommonColors.GRAY);
+					return;
+				}
+				int x = this.getContentX();
 				for (AbstractWidget w : this.cells) {
 					if (w != null) {
 						w.setPosition(x, this.getContentY());
 						w.extractRenderState(graphics, mouseX, mouseY, a);
 					}
-					x += this.cellWidth + SPACING;
+					x += this.cellWidth + this.spacing;
 				}
 			}
 

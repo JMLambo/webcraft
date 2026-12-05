@@ -90,6 +90,14 @@ public final class WebLifecycleMsg {
 
 	public interface Pipe {
 		void post(byte[] message);
+
+		default void post(final byte[] message, final int offset, final int length) {
+			if (offset == 0 && length == message.length) {
+				post(message);
+			} else {
+				post(java.util.Arrays.copyOfRange(message, offset, offset + length));
+			}
+		}
 	}
 
 	private WebLifecycleMsg() {

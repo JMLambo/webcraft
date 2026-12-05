@@ -16,9 +16,20 @@
 	var HANDSHAKE_TIMEOUT_MS = 16000;
 	var REQUEST_TIMEOUT_MS = 25000;
 	var DOWNLOAD_TIMEOUT_MS = 120000;
+	var isLowEndHost = (function () {
+		try {
+			if (typeof window !== "undefined" && typeof window.__minecraftWebWeakGpu === "function" && window.__minecraftWebWeakGpu()) { return true; }
+			var nav = typeof navigator !== "undefined" ? navigator : null;
+			if (!nav) { return false; }
+			if (/\bCrOS\b/i.test(String(nav.userAgent || ""))) { return true; }
+			if (typeof nav.deviceMemory === "number" && nav.deviceMemory > 0 && nav.deviceMemory <= 4) { return true; }
+			if (typeof nav.hardwareConcurrency === "number" && nav.hardwareConcurrency > 0 && nav.hardwareConcurrency <= 4) { return true; }
+		} catch (eLow) {}
+		return false;
+	})();
 	var SEARCH_CACHE_TTL_MS = 90000;
-	var SEARCH_CACHE_MAX = 64;
-	var THUMB_CACHE_MAX = 160;
+	var SEARCH_CACHE_MAX = isLowEndHost ? 24 : 64;
+	var THUMB_CACHE_MAX = isLowEndHost ? 48 : 160;
 	var ALLOWED_HOSTS = {
 		"api.modrinth.com": 1,
 		"cdn.modrinth.com": 1,
@@ -2643,6 +2654,20 @@
 		};
 	}
 
+	function isExact263Version(v) {
+		return String(v || "") === "26.3";
+	}
+
+	function is263FamilyVersion(v) {
+		var s = String(v || "");
+		return s === "26.3" || s.indexOf("26.3.") === 0 || s.indexOf("26.3-") === 0;
+	}
+
+	function is26xVersion(v) {
+		var s = String(v || "");
+		return s.indexOf("26.") === 0;
+	}
+
 	function buildFacets(projectType, mcVersion) {
 		var facets = [];
 		if (projectType === "mod") {
@@ -2660,9 +2685,9 @@
 		}
 		if (mcVersion && mcVersion !== "any") {
 			if (mcVersion === "26.3") {
-				facets.push(["versions:26.3"]);
+				facets.push(["versions:26.3", "versions:26.3.0", "versions:26.3.1", "versions:26.3.2"]);
 			} else if (mcVersion === "26.x") {
-				facets.push(["versions:26.3", "versions:26.2", "versions:26.1.2", "versions:26.1.1", "versions:26.1"]);
+				facets.push(["versions:26.3", "versions:26.3.0", "versions:26.3.1", "versions:26.2", "versions:26.1.2", "versions:26.1.1", "versions:26.1"]);
 			} else {
 				facets.push(["versions:" + mcVersion]);
 			}
@@ -2698,7 +2723,10 @@
 			var parsed = JSON.parse(utf8ToStr(res.body));
 			var hits = Array.isArray(parsed.hits) ? parsed.hits.map(function (h) {
 				var allVers = Array.isArray(h.versions) ? h.versions : [];
-				var has263 = allVers.indexOf("26.3") >= 0;
+				var has263 = false;
+				for (var vi = 0; vi < allVers.length; vi++) {
+					if (is263FamilyVersion(allVers[vi])) { has263 = true; break; }
+				}
 				var latestGv = allVers.length ? String(allVers[allVers.length - 1] || "") : "";
 				return {
 					id: String(h.project_id || ""),
@@ -2834,9 +2862,15 @@
 	function getVersions(idOrSlug, opts) {
 		var clean = encodeURIComponent(String(idOrSlug || "").trim());
 		var params = [];
-		if (opts && opts.loader) {
+		if (opts && Array.isArray(opts.loaders) && opts.loaders.length) {
+			params.push("loaders=" + encodeURIComponent(JSON.stringify(opts.loaders)));
+		} else if (opts && opts.loader) {
 			params.push("loaders=" + encodeURIComponent(JSON.stringify([opts.loader])));
 		}
+		if (opts && Array.isArray(opts.gameVersions) && opts.gameVersions.length) {
+			params.push("game_versions=" + encodeURIComponent(JSON.stringify(opts.gameVersions)));
+		}
+		var maxResults = (opts && (opts.maxResults | 0) > 0) ? Math.min(250, opts.maxResults | 0) : 60;
 		var url = "https://api.modrinth.com/v2/project/" + clean + "/version" + (params.length ? "?" + params.join("&") : "");
 		return relayHttpGet(url, { accept: "application/json", gzip: true, maxBytes: MAX_API_BYTES }).then(function (res) {
 			recordRelay(res);
@@ -2844,7 +2878,7 @@
 			var arr = JSON.parse(utf8ToStr(res.body));
 			if (!Array.isArray(arr)) { return []; }
 			var out = [];
-			for (var i = 0; i < arr.length && out.length < 40; i++) {
+			for (var i = 0; i < arr.length && out.length < maxResults; i++) {
 				var mapped = mapVersionObj(arr[i]);
 				if (mapped) { out.push(mapped); }
 			}
@@ -2852,11 +2886,1667 @@
 		});
 	}
 
-	function pickMatchingDepVersion(versions, parentMcVersions) {
+	// =========================================================================
+	// Pure-JS RFC 1951 DEFLATE Inflate, ZIP Reader, Lenient JSON & JiJ Metadata
+	// =========================================================================
+
+	var INFLATE_CL_ORDER = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+	var INFLATE_LEN_BASE = [
+		3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31,
+		35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258
+	];
+	var INFLATE_LEN_EXTRA = [
+		0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2,
+		3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0
+	];
+	var INFLATE_DIST_BASE = [
+		1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193,
+		257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577
+	];
+	var INFLATE_DIST_EXTRA = [
+		0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6,
+		7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13
+	];
+	var INFLATE_FAST_BITS = 9;
+	var INFLATE_FAST_SIZE = 1 << INFLATE_FAST_BITS;
+	var INFLATE_FAST_MASK = INFLATE_FAST_SIZE - 1;
+
+	function buildInflateHuffman(lens, offset, count) {
+		var counts = new Int32Array(16);
+		var maxBits = 0;
+		var i;
+		for (i = 0; i < count; i++) {
+			var l = lens[offset + i];
+			if (l > 0) {
+				counts[l]++;
+				if (l > maxBits) { maxBits = l; }
+			}
+		}
+		var offsets = new Int32Array(16);
+		var total = 0;
+		for (i = 1; i <= 15; i++) {
+			offsets[i] = total;
+			total += counts[i];
+		}
+		var symbols = new Uint16Array(total);
+		for (i = 0; i < count; i++) {
+			var len = lens[offset + i];
+			if (len > 0) {
+				symbols[offsets[len]++] = i;
+			}
+		}
+		var fast = new Uint16Array(INFLATE_FAST_SIZE);
+		var code = 0;
+		var symIdx = 0;
+		for (var bits = 1; bits <= maxBits; bits++) {
+			var cnt = counts[bits];
+			if (bits <= INFLATE_FAST_BITS) {
+				var step = 1 << bits;
+				for (var c = 0; c < cnt; c++) {
+					var sym = symbols[symIdx++];
+					var rev = 0;
+					var tmp = code;
+					for (var b = 0; b < bits; b++) {
+						rev = (rev << 1) | (tmp & 1);
+						tmp >>>= 1;
+					}
+					var packed = ((sym << 4) | bits) & 0xffff;
+					for (var idx = rev; idx < INFLATE_FAST_SIZE; idx += step) {
+						fast[idx] = packed;
+					}
+					code++;
+				}
+			} else {
+				symIdx += cnt;
+				code += cnt;
+			}
+			code <<= 1;
+		}
+		return { counts: counts, symbols: symbols, fast: fast, maxBits: maxBits };
+	}
+
+	var INFLATE_FIXED_LIT = (function () {
+		var lens = new Uint8Array(288);
+		var i;
+		for (i = 0; i <= 143; i++) { lens[i] = 8; }
+		for (i = 144; i <= 255; i++) { lens[i] = 9; }
+		for (i = 256; i <= 279; i++) { lens[i] = 7; }
+		for (i = 280; i <= 287; i++) { lens[i] = 8; }
+		return buildInflateHuffman(lens, 0, 288);
+	})();
+
+	var INFLATE_FIXED_DIST = (function () {
+		var lens = new Uint8Array(32);
+		for (var i = 0; i < 32; i++) { lens[i] = 5; }
+		return buildInflateHuffman(lens, 0, 32);
+	})();
+
+	function inflateRaw(src, expectedSize, maxBytes) {
+		var limit = maxBytes || (16 * 1024 * 1024);
+		var srcLen = src.length;
+		var bytePos = 0;
+		var bitBuf = 0;
+		var bitCount = 0;
+
+		var initCap = (expectedSize > 0 && expectedSize <= limit)
+			? expectedSize
+			: Math.min(limit, Math.max(srcLen * 2, 1024));
+		var out = new Uint8Array(initCap);
+		var outCap = initCap;
+		var outPos = 0;
+
+		function ensureOut(extra) {
+			var needed = outPos + extra;
+			if (needed > limit) {
+				throw new Error("DEFLATE output exceeded max size (" + limit + ")");
+			}
+			if (needed <= outCap) { return; }
+			var nextCap = outCap;
+			while (nextCap < needed) {
+				nextCap = nextCap < 65536 ? (nextCap * 2) : (nextCap + (nextCap >>> 1));
+				if (nextCap > limit) { nextCap = limit; break; }
+			}
+			var next = new Uint8Array(nextCap);
+			next.set(out.subarray(0, outPos));
+			out = next;
+			outCap = nextCap;
+		}
+
+		function readBits(n) {
+			if (n === 0) { return 0; }
+			while (bitCount < n) {
+				if (bytePos >= srcLen) {
+					throw new Error("Unexpected end of DEFLATE stream");
+				}
+				bitBuf |= src[bytePos++] << bitCount;
+				bitCount += 8;
+			}
+			var val = bitBuf & ((1 << n) - 1);
+			bitBuf >>>= n;
+			bitCount -= n;
+			return val;
+		}
+
+		function decodeSym(huff) {
+			while (bitCount < 15 && bytePos < srcLen) {
+				bitBuf |= src[bytePos++] << bitCount;
+				bitCount += 8;
+			}
+			var f = huff.fast[bitBuf & INFLATE_FAST_MASK];
+			if (f !== 0) {
+				var flen = f & 15;
+				if (flen <= bitCount) {
+					bitBuf >>>= flen;
+					bitCount -= flen;
+					return f >>> 4;
+				}
+			}
+			var code = 0;
+			var first = 0;
+			var index = 0;
+			var maxBits = huff.maxBits;
+			var counts = huff.counts;
+			var symbols = huff.symbols;
+			for (var len = 1; len <= maxBits; len++) {
+				if (bitCount === 0) {
+					if (bytePos >= srcLen) {
+						throw new Error("Truncated DEFLATE Huffman code");
+					}
+					bitBuf = src[bytePos++];
+					bitCount = 8;
+				}
+				code |= (bitBuf & 1);
+				bitBuf >>>= 1;
+				bitCount--;
+				var cnt = counts[len];
+				if (code - cnt < first) {
+					return symbols[index + (code - first)];
+				}
+				index += cnt;
+				first = (first + cnt) << 1;
+				code <<= 1;
+			}
+			throw new Error("Invalid DEFLATE Huffman code");
+		}
+
+		var bfinal = 0;
+		while (!bfinal) {
+			bfinal = readBits(1);
+			var btype = readBits(2);
+			if (btype === 0) {
+				var drop = bitCount & 7;
+				bitBuf >>>= drop;
+				bitCount -= drop;
+				var unread = bitCount >>> 3;
+				bytePos -= unread;
+				bitBuf = 0;
+				bitCount = 0;
+				if (bytePos + 4 > srcLen) { throw new Error("Truncated DEFLATE stored header"); }
+				var slen = src[bytePos] | (src[bytePos + 1] << 8);
+				var nlen = src[bytePos + 2] | (src[bytePos + 3] << 8);
+				bytePos += 4;
+				if ((slen ^ 0xffff) !== nlen) { throw new Error("Corrupt DEFLATE stored length"); }
+				if (bytePos + slen > srcLen) { throw new Error("Truncated DEFLATE stored payload"); }
+				ensureOut(slen);
+				out.set(src.subarray(bytePos, bytePos + slen), outPos);
+				outPos += slen;
+				bytePos += slen;
+			} else if (btype === 1 || btype === 2) {
+				var litTree, distTree;
+				if (btype === 1) {
+					litTree = INFLATE_FIXED_LIT;
+					distTree = INFLATE_FIXED_DIST;
+				} else {
+					var hlit = readBits(5) + 257;
+					var hdist = readBits(5) + 1;
+					var hclen = readBits(4) + 4;
+					var clLens = new Uint8Array(19);
+					for (var ci = 0; ci < hclen; ci++) {
+						clLens[INFLATE_CL_ORDER[ci]] = readBits(3);
+					}
+					var clTree = buildInflateHuffman(clLens, 0, 19);
+					var totalLens = hlit + hdist;
+					var lengths = new Uint8Array(totalLens);
+					var li = 0;
+					while (li < totalLens) {
+						var csym = decodeSym(clTree);
+						if (csym < 16) {
+							lengths[li++] = csym;
+						} else if (csym === 16) {
+							if (li === 0) { throw new Error("Invalid DEFLATE repeat code"); }
+							var rep16 = 3 + readBits(2);
+							var prevL = lengths[li - 1];
+							for (var r16 = 0; r16 < rep16 && li < totalLens; r16++) { lengths[li++] = prevL; }
+						} else if (csym === 17) {
+							var rep17 = 3 + readBits(3);
+							for (var r17 = 0; r17 < rep17 && li < totalLens; r17++) { lengths[li++] = 0; }
+						} else if (csym === 18) {
+							var rep18 = 11 + readBits(7);
+							for (var r18 = 0; r18 < rep18 && li < totalLens; r18++) { lengths[li++] = 0; }
+						} else {
+							throw new Error("Invalid DEFLATE code length symbol");
+						}
+					}
+					litTree = buildInflateHuffman(lengths, 0, hlit);
+					distTree = buildInflateHuffman(lengths, hlit, hdist);
+				}
+
+				for (;;) {
+					var sym = decodeSym(litTree);
+					if (sym < 256) {
+						if (outPos >= outCap) { ensureOut(1); }
+						out[outPos++] = sym;
+					} else if (sym === 256) {
+						break;
+					} else {
+						var lIdx = sym - 257;
+						if (lIdx < 0 || lIdx >= 29) { throw new Error("Invalid DEFLATE length symbol"); }
+						var copyLen = INFLATE_LEN_BASE[lIdx] + readBits(INFLATE_LEN_EXTRA[lIdx]);
+						var dSym = decodeSym(distTree);
+						if (dSym < 0 || dSym >= 30) { throw new Error("Invalid DEFLATE distance symbol"); }
+						var dist = INFLATE_DIST_BASE[dSym] + readBits(INFLATE_DIST_EXTRA[dSym]);
+						if (dist <= 0 || dist > outPos) { throw new Error("DEFLATE distance out of range"); }
+						ensureOut(copyLen);
+						var srcOff = outPos - dist;
+						for (var k = 0; k < copyLen; k++) {
+							out[outPos++] = out[srcOff + k];
+						}
+					}
+				}
+			} else {
+				throw new Error("Invalid DEFLATE block type " + btype);
+			}
+		}
+		return outPos === out.length ? out : out.subarray(0, outPos);
+	}
+
+	function toUint8Array(data) {
+		if (!data) { return null; }
+		if (data instanceof Uint8Array && !(typeof Buffer !== "undefined" && Buffer.isBuffer && Buffer.isBuffer(data))) {
+			return data;
+		}
+		if (data instanceof ArrayBuffer) {
+			return new Uint8Array(data);
+		}
+		if (ArrayBuffer.isView(data)) {
+			return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+		}
+		return null;
+	}
+
+	function readU16LE(u8, off) {
+		return u8[off] | (u8[off + 1] << 8);
+	}
+
+	function readU32LE(u8, off) {
+		return (u8[off] | (u8[off + 1] << 8) | (u8[off + 2] << 16) | (u8[off + 3] << 24)) >>> 0;
+	}
+
+	function normalizeZipPath(raw) {
+		var p = String(raw || "").replace(/\\/g, "/");
+		while (p.indexOf("/") === 0) { p = p.slice(1); }
+		if (!p || p === ".." || p.indexOf("../") >= 0) { return ""; }
+		return p;
+	}
+
+	function indexZipEntries(u8) {
+		if (!u8 || u8.length < 22) { return null; }
+		if (u8[0] !== 0x50 || u8[1] !== 0x4b || (u8[2] !== 0x03 && u8[2] !== 0x05 && u8[2] !== 0x07)) {
+			return null;
+		}
+		var len = u8.length;
+		var minPos = Math.max(0, len - 22 - 65535);
+		var eocd = -1;
+		var fallbackEocd = -1;
+		for (var pos = len - 22; pos >= minPos; pos--) {
+			if (u8[pos] === 0x50 && u8[pos + 1] === 0x4b && u8[pos + 2] === 0x05 && u8[pos + 3] === 0x06) {
+				var cLen = readU16LE(u8, pos + 20);
+				if (pos + 22 + cLen === len) { eocd = pos; break; }
+				if (fallbackEocd < 0) { fallbackEocd = pos; }
+			}
+		}
+		if (eocd < 0) { eocd = fallbackEocd; }
+
+		var entries = Object.create(null);
+		var names = [];
+		var MAX_ENTRIES = 16384;
+
+		if (eocd >= 0) {
+			var cdSize = readU32LE(u8, eocd + 12);
+			var cdOff = readU32LE(u8, eocd + 16);
+			if (cdSize !== 0xffffffff && cdOff !== 0xffffffff && cdOff + cdSize <= eocd) {
+				var p = cdOff;
+				var end = cdOff + cdSize;
+				var count = 0;
+				while (p + 46 <= end && count < MAX_ENTRIES) {
+					if (readU32LE(u8, p) !== 0x02014b50) { break; }
+					var flags = readU16LE(u8, p + 8);
+					var method = readU16LE(u8, p + 10);
+					var compSize = readU32LE(u8, p + 20);
+					var uncompSize = readU32LE(u8, p + 24);
+					var nameLen = readU16LE(u8, p + 28);
+					var extraLen = readU16LE(u8, p + 30);
+					var commLen = readU16LE(u8, p + 32);
+					var localOff = readU32LE(u8, p + 42);
+					var next = p + 46 + nameLen + extraLen + commLen;
+					if (next > end) { break; }
+					var rawName = utf8ToStr(u8.subarray(p + 46, p + 46 + nameLen));
+					p = next;
+					count++;
+					if ((flags & 1) !== 0 || (method !== 0 && method !== 8)) { continue; }
+					if (rawName.length && rawName.charAt(rawName.length - 1) === "/") { continue; }
+					if (compSize === 0xffffffff || uncompSize === 0xffffffff || localOff === 0xffffffff) { continue; }
+					var clean = normalizeZipPath(rawName);
+					if (!clean) { continue; }
+					if (!entries[clean]) { names.push(clean); }
+					entries[clean] = {
+						name: clean,
+						method: method,
+						compSize: compSize,
+						uncompSize: uncompSize,
+						localOff: localOff
+					};
+				}
+				return { entries: entries, names: names };
+			}
+		}
+
+		// Fallback local-header scan for streaming/non-standard archives without EOCD
+		var lp = 0;
+		var lcount = 0;
+		while (lp + 30 <= len && lcount < MAX_ENTRIES) {
+			if (readU32LE(u8, lp) !== 0x04034b50) { break; }
+			var lFlags = readU16LE(u8, lp + 6);
+			var lMethod = readU16LE(u8, lp + 8);
+			var lComp = readU32LE(u8, lp + 18);
+			var lUncomp = readU32LE(u8, lp + 22);
+			var lNameLen = readU16LE(u8, lp + 26);
+			var lExtraLen = readU16LE(u8, lp + 28);
+			var dataStart = lp + 30 + lNameLen + lExtraLen;
+			if ((lFlags & 8) !== 0 || dataStart + lComp > len) { break; }
+			var lName = utf8ToStr(u8.subarray(lp + 30, lp + 30 + lNameLen));
+			if ((lFlags & 1) === 0 && (lMethod === 0 || lMethod === 8) && lName.charAt(lName.length - 1) !== "/") {
+				var lClean = normalizeZipPath(lName);
+				if (lClean) {
+					if (!entries[lClean]) { names.push(lClean); }
+					entries[lClean] = {
+						name: lClean,
+						method: lMethod,
+						compSize: lComp,
+						uncompSize: lUncomp,
+						localOff: lp
+					};
+				}
+			}
+			lp = dataStart + lComp;
+			lcount++;
+		}
+		return names.length ? { entries: entries, names: names } : null;
+	}
+
+	function readZipEntryBytes(u8, entry, maxBytes) {
+		if (!u8 || !entry) { return null; }
+		var cap = maxBytes || (16 * 1024 * 1024);
+		var off = entry.localOff;
+		if (off < 0 || off + 30 > u8.length || readU32LE(u8, off) !== 0x04034b50) {
+			return null;
+		}
+		var nameLen = readU16LE(u8, off + 26);
+		var extraLen = readU16LE(u8, off + 28);
+		var dataOff = off + 30 + nameLen + extraLen;
+		if (dataOff < 0 || dataOff + entry.compSize > u8.length) {
+			return null;
+		}
+		if (entry.method === 0) {
+			if (entry.compSize > cap) { return null; }
+			return u8.subarray(dataOff, dataOff + entry.compSize);
+		}
+		if (entry.method === 8) {
+			return inflateRaw(u8.subarray(dataOff, dataOff + entry.compSize), entry.uncompSize, cap);
+		}
+		return null;
+	}
+
+	function parseLenientJson(text) {
+		var s = String(text || "");
+		if (s.charCodeAt(0) === 0xfeff) { s = s.slice(1); }
+		try {
+			return JSON.parse(s);
+		} catch (e1) {}
+		// Single-pass string-aware cleanup: strip line/block comments, trailing commas, raw newlines inside strings
+		var out = "";
+		var inStr = false;
+		var esc = false;
+		var n = s.length;
+		for (var i = 0; i < n; i++) {
+			var ch = s.charAt(i);
+			if (inStr) {
+				if (esc) {
+					out += ch;
+					esc = false;
+				} else if (ch === "\\") {
+					out += ch;
+					esc = true;
+				} else if (ch === "\"") {
+					out += ch;
+					inStr = false;
+				} else if (ch === "\r") {
+					out += "\\r";
+				} else if (ch === "\n") {
+					out += "\\n";
+				} else if (ch === "\t") {
+					out += "\\t";
+				} else {
+					out += ch;
+				}
+				continue;
+			}
+			if (ch === "\"") {
+				inStr = true;
+				out += ch;
+				continue;
+			}
+			if (ch === "/" && i + 1 < n) {
+				var nxt = s.charAt(i + 1);
+				if (nxt === "/") {
+					i += 2;
+					while (i < n && s.charAt(i) !== "\n") { i++; }
+					out += "\n";
+					continue;
+				}
+				if (nxt === "*") {
+					i += 2;
+					while (i + 1 < n && !(s.charAt(i) === "*" && s.charAt(i + 1) === "/")) { i++; }
+					i++;
+					continue;
+				}
+			}
+			out += ch;
+		}
+		// Strip trailing commas before closing } or ] outside strings
+		var finalStr = "";
+		inStr = false;
+		esc = false;
+		for (var j = 0; j < out.length; j++) {
+			var c = out.charAt(j);
+			if (inStr) {
+				finalStr += c;
+				if (esc) { esc = false; }
+				else if (c === "\\") { esc = true; }
+				else if (c === "\"") { inStr = false; }
+				continue;
+			}
+			if (c === "\"") {
+				inStr = true;
+				finalStr += c;
+				continue;
+			}
+			if (c === ",") {
+				var k = j + 1;
+				while (k < out.length && (out.charAt(k) === " " || out.charAt(k) === "\t" || out.charAt(k) === "\r" || out.charAt(k) === "\n")) {
+					k++;
+				}
+				if (k < out.length && (out.charAt(k) === "}" || out.charAt(k) === "]")) {
+					continue;
+				}
+			}
+			finalStr += c;
+		}
+		return JSON.parse(finalStr);
+	}
+
+	// =========================================================================
+	// Mod ID Normalization, Built-ins, Aliases & Curated Modrinth Slug Mapping
+	// =========================================================================
+
+	function flatModToken(s) {
+		return String(s || "").trim().toLowerCase().replace(/[-_\s]/g, "");
+	}
+
+	function cleanModId(s) {
+		return String(s || "").trim().toLowerCase();
+	}
+
+	var BUILTIN_DEP_SET = (function () {
+		var list = [
+			"minecraft", "java", "fabricloader", "fabric-loader",
+			"quilt_loader", "quilt-loader", "quilt_base", "quilt-base",
+			"mixinextras", "com_llamalad7_mixinextras",
+			"sponge-mixin", "org_spongepowered_mixin",
+			"org_jetbrains_annotations",
+			"org_jetbrains_kotlin_kotlin_stdlib",
+			"org_jetbrains_kotlin_kotlin_stdlib_jdk7",
+			"org_jetbrains_kotlin_kotlin_stdlib_jdk8",
+			"org_jetbrains_kotlin_kotlin_reflect",
+			"org_jetbrains_kotlinx_kotlinx_coroutines_core_jvm",
+			"org_jetbrains_kotlinx_kotlinx_coroutines_jdk8",
+			"org_jetbrains_kotlinx_kotlinx_serialization_core_jvm",
+			"org_jetbrains_kotlinx_kotlinx_serialization_json_jvm",
+			"com_electronwill_night_config_core",
+			"com_electronwill_night_config_toml",
+			"org_apache_logging_log4j_log4j_core"
+		];
+		var map = Object.create(null);
+		for (var i = 0; i < list.length; i++) {
+			map[list[i]] = true;
+			map[flatModToken(list[i])] = true;
+		}
+		return map;
+	})();
+
+	function isBuiltinDependency(modId) {
+		var id = cleanModId(modId);
+		if (!id) { return true; }
+		if (BUILTIN_DEP_SET[id] || BUILTIN_DEP_SET[flatModToken(id)]) { return true; }
+		if (id.indexOf("java-") === 0 || id.indexOf("openjdk") === 0) { return true; }
+		if (id.indexOf("org_jetbrains_kotlin") === 0 || id.indexOf("org_jetbrains_kotlinx") === 0) { return true; }
+		return false;
+	}
+
+	function isFabricApiSubmodule(modId) {
+		var id = cleanModId(modId);
+		if (!id) { return false; }
+		if (id === "fabric" || id === "fabric-api" || id === "fabric-api-base" || id === "fabric-renderer-indigo") {
+			return true;
+		}
+		if (id === "fabricloader" || id === "fabric-loader" || id.indexOf("fabric-language-") === 0) {
+			return false;
+		}
+		// Third-party lucko permissions API is separate from official Fabric API (fabric-permission-api-v1)
+		if (id === "fabric-permissions-api" || id === "fabric-permissions-api-v0") {
+			return false;
+		}
+		return /^fabric-[a-z0-9-]+-v\d+$/.test(id);
+	}
+
+	var MOD_ALIAS_GROUPS = [
+		["fabric-api", "fabric"],
+		["fabric-language-kotlin", "fabric_language_kotlin", "flk"],
+		["yet_another_config_lib_v3", "yet_another_config_lib", "yet-another-config-lib", "yacl"],
+		["cloth-config", "cloth-config2", "cloth_config", "cloth-basic-math"],
+		["malilib"],
+		["architectury", "architectury-api", "architectury_api"],
+		["cicada", "cicada-lib", "cicada_lib"],
+		["searchables"],
+		["placeholder-api", "placeholder_api", "placeholderapi"],
+		["libipn", "lib-ipn", "lib_ipn"],
+		["bookshelf", "bookshelf-lib"],
+		["badpackets", "bad-packets", "bad_packets"],
+		["creativecore", "creative-core", "creative_core"],
+		["midnightlib", "midnight-lib", "midnight_lib"],
+		["prickle", "prickle-lib"],
+		["supermartijn642configlib", "supermartijn642s-config-lib"],
+		["supermartijn642corelib", "supermartijn642s-core-lib"],
+		["mezz_config", "mezz-config"],
+		["owo", "owo-lib", "owo_lib"],
+		["collective"],
+		["balm", "balm-fabric"],
+		["glitchcore", "glitch-core"],
+		["terrablender", "terra-blender"],
+		["cardinal-components-api", "cardinal-components", "cardinal-components-base"],
+		["trinkets"],
+		["fzzy_config", "fzzy-config"],
+		["fzzy_core", "fzzy-core"],
+		["geckolib", "geckolib3", "geckolib4"],
+		["puzzleslib", "puzzles-lib"],
+		["forgeconfigapiport", "forge-config-api-port"],
+		["modmenu", "mod-menu"],
+		["completeconfig", "completeconfig-base"],
+		["yungsapi", "yungs-api"],
+		["moonlight", "moonlight-lib"],
+		["resourcefullib", "resourceful-lib"],
+		["resourcefulconfig", "resourceful-config"],
+		["iceberg"],
+		["prism", "prism-lib"],
+		["ukulib"],
+		["polymer", "polymer-core", "polymer-bundled", "polymer-resource-pack"],
+		["sgui"],
+		["silk", "silk-all", "silk-core"],
+		["xaerolib"],
+		["fabric-permissions-api-v0", "fabric-permissions-api"],
+		["commonnetworking", "common-networking"],
+		["corgilib"],
+		["kuma_api", "kuma-api"],
+		["cristellib", "cristel-lib"],
+		["lithostitched"],
+		["athena"],
+		["fusion", "fusion-connected-textures"],
+		["biolith"],
+		["accessories"],
+		["tcdcommons", "tcdcommons-api"],
+		["wthit", "waila"],
+		["jade"],
+		["roughlyenoughitems", "rei", "roughly-enough-items"],
+		["jei"],
+		["emi"],
+		["sodium"],
+		["iris"],
+		["indium"],
+		["lithium"],
+		["ferritecore", "ferrite-core"],
+		["entity_texture_features", "entitytexturefeatures", "etf"],
+		["entity_model_features", "entity-model-features", "emf"],
+		["jamlib"],
+		["player-animator", "playeranimator"],
+		["porting_lib", "porting-lib"],
+		["azurelib"],
+		["smartbrainlib"],
+		["octolib", "octo-lib"],
+		["spell_engine", "spell-engine"],
+		["spell_power", "spell-power"],
+		["tiny_config", "tiny-config"],
+		["distanthorizons", "distant-horizons", "lod"]
+	];
+
+	var ALIAS_BY_FLAT = (function () {
+		var map = Object.create(null);
+		for (var i = 0; i < MOD_ALIAS_GROUPS.length; i++) {
+			var grp = MOD_ALIAS_GROUPS[i];
+			var flats = [];
+			for (var j = 0; j < grp.length; j++) {
+				var f = flatModToken(grp[j]);
+				if (f && flats.indexOf(f) < 0) { flats.push(f); }
+			}
+			for (var k = 0; k < flats.length; k++) {
+				map[flats[k]] = flats;
+			}
+		}
+		return map;
+	})();
+
+	var MOD_ID_TO_MODRINTH_SLUGS = (function () {
+		var entries = [
+			["fabric-api", ["fabric-api"]],
+			["fabric", ["fabric-api"]],
+			["fabric-language-kotlin", ["fabric-language-kotlin"]],
+			["flk", ["fabric-language-kotlin"]],
+			["fabric-language-scala", ["fabric-language-scala"]],
+			["yet_another_config_lib_v3", ["yacl"]],
+			["yet_another_config_lib", ["yacl"]],
+			["yet-another-config-lib", ["yacl"]],
+			["yacl", ["yacl"]],
+			["cloth-config", ["cloth-config"]],
+			["cloth-config2", ["cloth-config"]],
+			["cloth_config", ["cloth-config"]],
+			["cloth-basic-math", ["cloth-config"]],
+			["malilib", ["malilib"]],
+			["architectury", ["architectury-api", "architectury"]],
+			["architectury-api", ["architectury-api"]],
+			["cicada", ["cicada", "cicada-lib"]],
+			["cicada-lib", ["cicada", "cicada-lib"]],
+			["searchables", ["searchables"]],
+			["placeholder-api", ["placeholder-api"]],
+			["placeholderapi", ["placeholder-api"]],
+			["libipn", ["libipn"]],
+			["bookshelf", ["bookshelf-lib", "bookshelf"]],
+			["bookshelf-lib", ["bookshelf-lib", "bookshelf"]],
+			["badpackets", ["badpackets"]],
+			["creativecore", ["creativecore"]],
+			["midnightlib", ["midnightlib"]],
+			["prickle", ["prickle"]],
+			["supermartijn642configlib", ["supermartijn642s-config-lib"]],
+			["supermartijn642corelib", ["supermartijn642s-core-lib"]],
+			["mezz_config", ["mezz-config"]],
+			["mezz-config", ["mezz-config"]],
+			["owo", ["owo-lib"]],
+			["owo-lib", ["owo-lib"]],
+			["collective", ["collective"]],
+			["balm", ["balm"]],
+			["glitchcore", ["glitchcore"]],
+			["terrablender", ["terrablender"]],
+			["cardinal-components", ["cardinal-components-api"]],
+			["cardinal-components-base", ["cardinal-components-api"]],
+			["cardinal-components-api", ["cardinal-components-api"]],
+			["trinkets", ["trinkets"]],
+			["fzzy_config", ["fzzy-config"]],
+			["fzzy_core", ["fzzy-core"]],
+			["geckolib", ["geckolib"]],
+			["geckolib4", ["geckolib"]],
+			["puzzleslib", ["puzzles-lib"]],
+			["forgeconfigapiport", ["forge-config-api-port"]],
+			["modmenu", ["modmenu"]],
+			["completeconfig", ["completeconfig"]],
+			["yungsapi", ["yungs-api"]],
+			["moonlight", ["moonlight"]],
+			["resourcefullib", ["resourceful-lib"]],
+			["resourcefulconfig", ["resourceful-config"]],
+			["iceberg", ["iceberg"]],
+			["prism", ["prism-lib", "prism"]],
+			["ukulib", ["ukulib"]],
+			["polymer", ["polymer"]],
+			["polymer-core", ["polymer"]],
+			["polymer-bundled", ["polymer"]],
+			["sgui", ["sgui"]],
+			["silk", ["silk"]],
+			["silk-all", ["silk"]],
+			["xaerolib", ["xaerolib"]],
+			["fabric-permissions-api-v0", ["fabric-permissions-api"]],
+			["fabric-permissions-api", ["fabric-permissions-api"]],
+			["commonnetworking", ["common-networking"]],
+			["corgilib", ["corgilib"]],
+			["kuma_api", ["kuma-api"]],
+			["cristellib", ["cristel-lib"]],
+			["lithostitched", ["lithostitched"]],
+			["athena", ["athena"]],
+			["fusion", ["fusion-connected-textures"]],
+			["biolith", ["biolith"]],
+			["accessories", ["accessories"]],
+			["tcdcommons", ["tcdcommons"]],
+			["wthit", ["wthit"]],
+			["waila", ["wthit"]],
+			["jade", ["jade"]],
+			["roughlyenoughitems", ["rei"]],
+			["rei", ["rei"]],
+			["jei", ["jei"]],
+			["emi", ["emi"]],
+			["sodium", ["sodium"]],
+			["iris", ["iris"]],
+			["indium", ["indium"]],
+			["lithium", ["lithium"]],
+			["ferritecore", ["ferrite-core"]],
+			["entity_texture_features", ["entitytexturefeatures"]],
+			["entity_model_features", ["entity-model-features"]],
+			["jamlib", ["jamlib"]],
+			["player-animator", ["playeranimator"]],
+			["porting_lib", ["porting-lib"]],
+			["azurelib", ["azurelib"]],
+			["smartbrainlib", ["smartbrainlib"]],
+			["octolib", ["octo-lib"]],
+			["spell_engine", ["spell-engine"]],
+			["spell_power", ["spell-power"]],
+			["tiny_config", ["tiny-config"]]
+		];
+		var map = Object.create(null);
+		for (var i = 0; i < entries.length; i++) {
+			var k = cleanModId(entries[i][0]);
+			var slugs = entries[i][1];
+			map[k] = slugs;
+			map[flatModToken(k)] = slugs;
+		}
+		return map;
+	})();
+
+	function getCandidateModrinthSlugs(modId) {
+		var id = cleanModId(modId);
+		if (!id) { return []; }
+		var out = [];
+		function pushUnique(s) {
+			var c = cleanModId(s);
+			if (c && out.indexOf(c) < 0) { out.push(c); }
+		}
+		if (isFabricApiSubmodule(id)) {
+			pushUnique("fabric-api");
+			return out;
+		}
+		if (id.indexOf("cardinal-components") === 0) {
+			pushUnique("cardinal-components-api");
+			return out;
+		}
+		if (id.indexOf("cloth-config") === 0) {
+			pushUnique("cloth-config");
+			return out;
+		}
+		if (id.indexOf("polymer-") === 0) {
+			pushUnique("polymer");
+			return out;
+		}
+		if (id.indexOf("silk-") === 0) {
+			pushUnique("silk");
+			return out;
+		}
+		var curated = MOD_ID_TO_MODRINTH_SLUGS[id] || MOD_ID_TO_MODRINTH_SLUGS[flatModToken(id)];
+		if (curated) {
+			for (var i = 0; i < curated.length; i++) { pushUnique(curated[i]); }
+		}
+		pushUnique(id);
+		pushUnique(id.replace(/_/g, "-"));
+		pushUnique(id.replace(/-/g, "_"));
+		return out;
+	}
+
+	function mapModIdToModrinthSlug(modId) {
+		var cands = getCandidateModrinthSlugs(modId);
+		return cands.length ? cands[0] : "";
+	}
+
+	function stripModFilenameExt(filename) {
+		var s = String(filename || "").trim().toLowerCase();
+		if (s.endsWith(".mcmod.zip")) { return s.slice(0, -10); }
+		var dot = s.lastIndexOf(".");
+		if (dot > 0) {
+			var ext = s.slice(dot);
+			if (ext === ".jar" || ext === ".zip" || ext === ".js" || ext === ".mjs") {
+				return s.slice(0, dot);
+			}
+		}
+		return s;
+	}
+
+	function extractFilenameModStem(filename) {
+		var stem = stripModFilenameExt(filename);
+		if (!stem) { return ""; }
+		// Cut at version or loader suffix (after leading mod name), preserving _v3 / -v1 in mod IDs
+		var cutRe = /[-_+](?:(?:mc)?\d+\.\d+|v\d+\.\d+|fabric(?=[-_+\d]|$)|quilt(?=[-_+\d]|$)|neoforge(?=[-_+\d]|$)|forge(?=[-_+\d]|$)|universal(?=[-_+\d]|$))/i;
+		var m = cutRe.exec(stem);
+		if (m && m.index > 0) {
+			stem = stem.slice(0, m.index);
+		}
+		return stem.replace(/[-_+]+$/, "");
+	}
+
+	function createModIdRegistry() {
+		var tokens = Object.create(null);
+		var hasFabricApi = false;
+
+		function addRaw(val) {
+			var id = cleanModId(val);
+			if (!id) { return; }
+			var flat = flatModToken(id);
+			if (!flat) { return; }
+			tokens[id] = true;
+			tokens[flat] = true;
+			if (id === "fabric-api" || id === "fabric" || flat === "fabricapi") {
+				hasFabricApi = true;
+			}
+			var grp = ALIAS_BY_FLAT[flat];
+			if (grp) {
+				for (var i = 0; i < grp.length; i++) {
+					tokens[grp[i]] = true;
+				}
+			}
+			// If looks like a filename, also register its leading mod stem (e.g. "fabric-api-0.167.0+26.3.jar" -> "fabric-api")
+			if (/\.(?:jar|zip|js|mjs)$/i.test(id)) {
+				var stem = extractFilenameModStem(id);
+				if (stem && stem !== id) {
+					addRaw(stem);
+				}
+			}
+		}
+
+		function addList(arr) {
+			if (!Array.isArray(arr)) { return; }
+			for (var i = 0; i < arr.length; i++) { addRaw(arr[i]); }
+		}
+
+		function addMeta(meta) {
+			if (!meta || typeof meta !== "object") { return; }
+			if (meta.projectId) { addRaw(meta.projectId); }
+			if (meta.id) { addRaw(meta.id); }
+			if (meta.modId) { addRaw(meta.modId); }
+			if (meta.slug) { addRaw(meta.slug); }
+			if (meta.file) { addRaw(meta.file); }
+			if (meta.filename) { addRaw(meta.filename); }
+			addList(meta.provides);
+			addList(meta.embeddedIds);
+			addList(meta.allProvidedIds);
+		}
+
+		function has(idOrSlug) {
+			var id = cleanModId(idOrSlug);
+			if (!id) { return false; }
+			if (tokens[id]) { return true; }
+			var flat = flatModToken(id);
+			if (flat && tokens[flat]) { return true; }
+			if (hasFabricApi && isFabricApiSubmodule(id)) { return true; }
+			var grp = ALIAS_BY_FLAT[flat];
+			if (grp) {
+				for (var i = 0; i < grp.length; i++) {
+					if (tokens[grp[i]]) { return true; }
+				}
+			}
+			if (/\.(?:jar|zip|js|mjs)$/i.test(id)) {
+				var stem = extractFilenameModStem(id);
+				if (stem && stem !== id && has(stem)) { return true; }
+			}
+			return false;
+		}
+
+		return {
+			add: addRaw,
+			addList: addList,
+			addMeta: addMeta,
+			has: has,
+			hasFabricApi: function () { return hasFabricApi; }
+		};
+	}
+
+	function parseModDescriptorJson(doc, isQuilt) {
+		var out = {
+			modId: "",
+			name: "",
+			version: "",
+			loader: isQuilt ? "quilt" : "fabric",
+			rawDepends: Object.create(null),
+			depends: [],
+			recommends: [],
+			suggests: [],
+			breaks: [],
+			provides: [],
+			jarPaths: []
+		};
+		if (!doc || typeof doc !== "object") { return out; }
+
+		function pushUniq(arr, val) {
+			var s = cleanModId(val);
+			if (s && arr.indexOf(s) < 0) { arr.push(s); }
+		}
+
+		if (isQuilt) {
+			var ql = doc.quilt_loader && typeof doc.quilt_loader === "object" ? doc.quilt_loader : {};
+			out.modId = cleanModId(ql.id || "");
+			var qm = ql.metadata && typeof ql.metadata === "object" ? ql.metadata : {};
+			out.name = String(qm.name || out.modId || "");
+			out.version = String(ql.version || "");
+			if (Array.isArray(ql.provides)) {
+				for (var qp = 0; qp < ql.provides.length; qp++) {
+					var pv = ql.provides[qp];
+					if (typeof pv === "string") { pushUniq(out.provides, pv); }
+					else if (pv && typeof pv === "object" && pv.id) { pushUniq(out.provides, pv.id); }
+				}
+			}
+			if (Array.isArray(ql.depends)) {
+				for (var qd = 0; qd < ql.depends.length; qd++) {
+					var dv = ql.depends[qd];
+					if (typeof dv === "string") {
+						var ds = cleanModId(dv);
+						if (ds) {
+							out.rawDepends[ds] = "*";
+							if (!isBuiltinDependency(ds)) { pushUniq(out.depends, ds); }
+						}
+					} else if (dv && typeof dv === "object" && dv.id) {
+						var did = cleanModId(dv.id);
+						if (!did) { continue; }
+						if (dv.optional) {
+							pushUniq(out.suggests, did);
+						} else {
+							out.rawDepends[did] = dv.versions || "*";
+							if (!isBuiltinDependency(did)) { pushUniq(out.depends, did); }
+						}
+					}
+				}
+			}
+			if (Array.isArray(ql.jars)) {
+				for (var qj = 0; qj < ql.jars.length; qj++) {
+					var jp = typeof ql.jars[qj] === "string" ? ql.jars[qj] : (ql.jars[qj] && ql.jars[qj].file);
+					var normJp = normalizeZipPath(jp);
+					if (normJp && out.jarPaths.indexOf(normJp) < 0) { out.jarPaths.push(normJp); }
+				}
+			}
+			return out;
+		}
+
+		// Standard fabric.mod.json
+		out.modId = cleanModId(doc.id || "");
+		out.name = String(doc.name || out.modId || "");
+		out.version = String(doc.version || "");
+
+		if (Array.isArray(doc.provides)) {
+			for (var pi = 0; pi < doc.provides.length; pi++) {
+				if (typeof doc.provides[pi] === "string") { pushUniq(out.provides, doc.provides[pi]); }
+			}
+		}
+		if (doc.depends && typeof doc.depends === "object" && !Array.isArray(doc.depends)) {
+			var depKeys = Object.keys(doc.depends);
+			for (var di = 0; di < depKeys.length; di++) {
+				var dk = cleanModId(depKeys[di]);
+				if (!dk) { continue; }
+				out.rawDepends[dk] = doc.depends[depKeys[di]];
+				if (!isBuiltinDependency(dk)) { pushUniq(out.depends, dk); }
+			}
+		}
+		if (doc.recommends && typeof doc.recommends === "object" && !Array.isArray(doc.recommends)) {
+			Object.keys(doc.recommends).forEach(function (k) { pushUniq(out.recommends, k); });
+		}
+		if (doc.suggests && typeof doc.suggests === "object" && !Array.isArray(doc.suggests)) {
+			Object.keys(doc.suggests).forEach(function (k) { pushUniq(out.suggests, k); });
+		}
+		if (doc.breaks && typeof doc.breaks === "object" && !Array.isArray(doc.breaks)) {
+			Object.keys(doc.breaks).forEach(function (k) { pushUniq(out.breaks, k); });
+		}
+		if (doc.conflicts && typeof doc.conflicts === "object" && !Array.isArray(doc.conflicts)) {
+			Object.keys(doc.conflicts).forEach(function (k) { pushUniq(out.breaks, k); });
+		}
+		if (Array.isArray(doc.jars)) {
+			for (var ji = 0; ji < doc.jars.length; ji++) {
+				var jItem = doc.jars[ji];
+				var jPath = typeof jItem === "string" ? jItem : (jItem && jItem.file ? jItem.file : "");
+				var normJ = normalizeZipPath(jPath);
+				if (normJ && out.jarPaths.indexOf(normJ) < 0) { out.jarPaths.push(normJ); }
+			}
+		}
+		return out;
+	}
+
+	function inspectJarMetadata(rawBytes, filename) {
+		var fname = String(filename || "");
+		var empty = {
+			ok: false,
+			error: "",
+			filename: fname,
+			modId: "",
+			name: "",
+			version: "",
+			loader: "unknown",
+			depends: [],
+			externalDepends: [],
+			rawDepends: Object.create(null),
+			recommends: [],
+			suggests: [],
+			breaks: [],
+			provides: [],
+			embeddedIds: [],
+			embeddedMods: [],
+			jarPaths: [],
+			allProvidedIds: []
+		};
+		var u8 = toUint8Array(rawBytes);
+		if (!u8 || u8.length < 22) {
+			empty.error = "Empty or non-ZIP JAR buffer";
+			return empty;
+		}
+		var zip;
+		try {
+			zip = indexZipEntries(u8);
+		} catch (e) {
+			empty.error = "ZIP index error: " + String(e && e.message ? e.message : e);
+			return empty;
+		}
+		if (!zip) {
+			empty.error = "Not a valid ZIP/JAR archive";
+			return empty;
+		}
+
+		var fmjEntry = zip.entries["fabric.mod.json"] || null;
+		var qmjEntry = !fmjEntry ? (zip.entries["quilt.mod.json"] || null) : null;
+		var desc = null;
+		if (fmjEntry || qmjEntry) {
+			try {
+				var descBytes = readZipEntryBytes(u8, fmjEntry || qmjEntry, 2 * 1024 * 1024);
+				if (descBytes && descBytes.length) {
+					var parsed = parseLenientJson(utf8ToStr(descBytes));
+					desc = parseModDescriptorJson(parsed, !fmjEntry);
+				}
+			} catch (eDesc) {
+				empty.error = "Descriptor parse error: " + String(eDesc && eDesc.message ? eDesc.message : eDesc);
+			}
+		}
+
+		var modId = desc ? desc.modId : "";
+		var name = desc ? desc.name : "";
+		var version = desc ? desc.version : "";
+		var loader = desc ? desc.loader : "unknown";
+		var rawDepends = desc ? desc.rawDepends : Object.create(null);
+		var topDepends = desc ? desc.depends.slice() : [];
+		var recommends = desc ? desc.recommends.slice() : [];
+		var suggests = desc ? desc.suggests.slice() : [];
+		var breaks = desc ? desc.breaks.slice() : [];
+		var provides = desc ? desc.provides.slice() : [];
+		var jarPaths = desc ? desc.jarPaths.slice() : [];
+
+		// Collect nested JiJ jars from declared jars[] AND META-INF/jars/*.jar recursively (depth <= 3, max 96)
+		var embeddedIds = [];
+		var embeddedMods = [];
+		var nestedRequiredDeps = [];
+		var nestedCount = 0;
+		var MAX_NESTED_JARS = 96;
+		var MAX_JIJ_DEPTH = 3;
+		var MAX_JIJ_BYTES = 16 * 1024 * 1024;
+
+		function pushUniqId(arr, val) {
+			var c = cleanModId(val);
+			if (c && arr.indexOf(c) < 0) { arr.push(c); }
+		}
+
+		function collectNestedFromZip(parentU8, parentZip, declaredPaths, depth) {
+			if (depth > MAX_JIJ_DEPTH || nestedCount >= MAX_NESTED_JARS) { return; }
+			var candidatePaths = [];
+			var seenLocal = Object.create(null);
+			function addCand(p) {
+				var norm = normalizeZipPath(p);
+				if (!norm || seenLocal[norm]) { return; }
+				seenLocal[norm] = true;
+				candidatePaths.push(norm);
+			}
+			if (Array.isArray(declaredPaths)) {
+				for (var di = 0; di < declaredPaths.length; di++) { addCand(declaredPaths[di]); }
+			}
+			for (var ni = 0; ni < parentZip.names.length; ni++) {
+				var nm = parentZip.names[ni];
+				var low = nm.toLowerCase();
+				if (low.indexOf("meta-inf/jars/") === 0 && low.endsWith(".jar")) {
+					addCand(nm);
+					if (depth === 1 && jarPaths.indexOf(nm) < 0) { jarPaths.push(nm); }
+				}
+			}
+			for (var ci = 0; ci < candidatePaths.length && nestedCount < MAX_NESTED_JARS; ci++) {
+				var cPath = candidatePaths[ci];
+				var entry = parentZip.entries[cPath];
+				if (!entry) { continue; }
+				nestedCount++;
+				if (entry.uncompSize > MAX_JIJ_BYTES) { continue; }
+				var innerBytes = null;
+				try {
+					innerBytes = readZipEntryBytes(parentU8, entry, MAX_JIJ_BYTES);
+				} catch (eRead) {
+					continue;
+				}
+				if (!innerBytes || innerBytes.length < 22) { continue; }
+				var innerZip = null;
+				try {
+					innerZip = indexZipEntries(innerBytes);
+				} catch (eZip) {
+					continue;
+				}
+				if (!innerZip) { continue; }
+				var iFmj = innerZip.entries["fabric.mod.json"] || null;
+				var iQmj = !iFmj ? (innerZip.entries["quilt.mod.json"] || null) : null;
+				var iDesc = null;
+				if (iFmj || iQmj) {
+					try {
+						var iDescBytes = readZipEntryBytes(innerBytes, iFmj || iQmj, 2 * 1024 * 1024);
+						if (iDescBytes && iDescBytes.length) {
+							iDesc = parseModDescriptorJson(parseLenientJson(utf8ToStr(iDescBytes)), !iFmj);
+						}
+					} catch (eInnerDesc) {}
+				}
+				if (iDesc && iDesc.modId) {
+					pushUniqId(embeddedIds, iDesc.modId);
+					for (var ip = 0; ip < iDesc.provides.length; ip++) {
+						pushUniqId(embeddedIds, iDesc.provides[ip]);
+					}
+					embeddedMods.push({
+						id: iDesc.modId,
+						name: iDesc.name || iDesc.modId,
+						version: iDesc.version || "",
+						path: cPath,
+						depth: depth,
+						provides: iDesc.provides.slice(),
+						depends: iDesc.depends.slice()
+					});
+					for (var idp = 0; idp < iDesc.depends.length; idp++) {
+						pushUniqId(nestedRequiredDeps, iDesc.depends[idp]);
+					}
+				}
+				if (depth < MAX_JIJ_DEPTH) {
+					collectNestedFromZip(innerBytes, innerZip, iDesc ? iDesc.jarPaths : null, depth + 1);
+				}
+			}
+		}
+
+		collectNestedFromZip(u8, zip, jarPaths, 1);
+
+		// Build self-provided ID set (modId + provides + embeddedIds)
+		var selfReg = createModIdRegistry();
+		var allProvidedIds = [];
+		if (modId) {
+			pushUniqId(allProvidedIds, modId);
+			selfReg.add(modId);
+		}
+		for (var pr = 0; pr < provides.length; pr++) {
+			pushUniqId(allProvidedIds, provides[pr]);
+			selfReg.add(provides[pr]);
+		}
+		for (var em = 0; em < embeddedIds.length; em++) {
+			pushUniqId(allProvidedIds, embeddedIds[em]);
+			selfReg.add(embeddedIds[em]);
+		}
+		if (modId === "fabric-api") {
+			pushUniqId(allProvidedIds, "fabric");
+			selfReg.add("fabric");
+		}
+
+		// externalDepends: required non-builtin deps (top-level + nested JiJ) NOT satisfied by self/provides/JiJ
+		var externalDepends = [];
+		for (var td = 0; td < topDepends.length; td++) {
+			var depA = topDepends[td];
+			if (!isBuiltinDependency(depA) && !selfReg.has(depA)) {
+				pushUniqId(externalDepends, depA);
+			}
+		}
+		for (var nd = 0; nd < nestedRequiredDeps.length; nd++) {
+			var depB = nestedRequiredDeps[nd];
+			if (!isBuiltinDependency(depB) && !selfReg.has(depB)) {
+				pushUniqId(externalDepends, depB);
+			}
+		}
+
+		return {
+			ok: !!(desc || embeddedIds.length > 0),
+			error: empty.error,
+			filename: fname,
+			modId: modId,
+			name: name,
+			version: version,
+			loader: loader,
+			depends: topDepends,
+			externalDepends: externalDepends,
+			rawDepends: rawDepends,
+			recommends: recommends,
+			suggests: suggests,
+			breaks: breaks,
+			provides: provides,
+			embeddedIds: embeddedIds,
+			embeddedMods: embeddedMods,
+			jarPaths: jarPaths,
+			allProvidedIds: allProvidedIds
+		};
+	}
+
+	function inspectJarMetadataJson(rawBytes, filename) {
+		return JSON.stringify(inspectJarMetadata(rawBytes, filename));
+	}
+
+	// =========================================================================
+	// Deterministic Cycle-Safe Topological Mod Sort (Kahn + Library Priority)
+	// =========================================================================
+
+	var TIER1_LIBRARY_IDS = (function () {
+		var list = [
+			"glitchcore", "terrablender", "balm", "lithostitched", "shogi", "sodium",
+			"entity_texture_features", "cloth-config", "cloth-config2", "architectury",
+			"architectury-api", "yet_another_config_lib_v3", "yacl", "malilib", "collective",
+			"owo", "owo-lib", "midnightlib", "fzzy_config", "fzzy_core", "cardinal-components",
+			"cardinal-components-api", "trinkets", "cicada", "cicada-lib", "searchables",
+			"placeholder-api", "libipn", "bookshelf", "badpackets", "creativecore", "prickle",
+			"supermartijn642configlib", "supermartijn642corelib", "mezz_config", "puzzleslib",
+			"forgeconfigapiport", "geckolib", "yungsapi", "moonlight", "resourcefullib",
+			"resourcefulconfig", "iceberg", "prism", "ukulib", "polymer", "sgui", "silk",
+			"xaerolib", "commonnetworking", "corgilib", "kuma_api", "cristellib", "athena",
+			"biolith", "accessories", "tcdcommons", "fabric-permissions-api-v0"
+		];
+		var map = Object.create(null);
+		for (var i = 0; i < list.length; i++) {
+			map[list[i]] = true;
+			map[flatModToken(list[i])] = true;
+		}
+		return map;
+	})();
+
+	function extractDepList(depField) {
+		var out = [];
+		if (Array.isArray(depField)) {
+			for (var i = 0; i < depField.length; i++) {
+				var s = cleanModId(depField[i]);
+				if (s && out.indexOf(s) < 0) { out.push(s); }
+			}
+		} else if (depField && typeof depField === "object") {
+			var keys = Object.keys(depField);
+			for (var j = 0; j < keys.length; j++) {
+				var k = cleanModId(keys[j]);
+				if (k && out.indexOf(k) < 0) { out.push(k); }
+			}
+		}
+		return out;
+	}
+
+	function sortModsTopologically(modsArray) {
+		var input = Array.isArray(modsArray) ? modsArray : [];
+		var n = input.length;
+		if (n === 0) {
+			return { ordered: [], keys: [], cycles: [], missing: Object.create(null) };
+		}
+
+		// Build per-node registries and global provider map
+		var nodes = new Array(n);
+		var providerMap = Object.create(null); // flat token -> [nodeIdx, ...]
+		var fabricApiProviders = [];
+
+		function registerProvider(tok, idx) {
+			var f = flatModToken(tok);
+			if (!f) { return; }
+			if (!providerMap[f]) { providerMap[f] = []; }
+			if (providerMap[f].indexOf(idx) < 0) { providerMap[f].push(idx); }
+			var grp = ALIAS_BY_FLAT[f];
+			if (grp) {
+				for (var g = 0; g < grp.length; g++) {
+					var af = grp[g];
+					if (!providerMap[af]) { providerMap[af] = []; }
+					if (providerMap[af].indexOf(idx) < 0) { providerMap[af].push(idx); }
+				}
+			}
+		}
+
+		for (var i = 0; i < n; i++) {
+			var raw = input[i] || {};
+			var mId = cleanModId(raw.modId || raw.id || "");
+			var slug = cleanModId(raw.slug || "");
+			var projId = cleanModId(raw.projectId || "");
+			var key = String(raw.key || raw.file || raw.filename || mId || slug || projId || ("mod_" + i));
+			var selfReg = createModIdRegistry();
+			if (mId) { selfReg.add(mId); registerProvider(mId, i); }
+			if (slug) { selfReg.add(slug); registerProvider(slug, i); }
+			if (projId) { selfReg.add(projId); registerProvider(projId, i); }
+			var prov = Array.isArray(raw.provides) ? raw.provides : [];
+			for (var pi = 0; pi < prov.length; pi++) {
+				selfReg.add(prov[pi]);
+				registerProvider(prov[pi], i);
+			}
+			var emb = Array.isArray(raw.embeddedIds) ? raw.embeddedIds : [];
+			for (var ei = 0; ei < emb.length; ei++) {
+				selfReg.add(emb[ei]);
+				registerProvider(emb[ei], i);
+			}
+			var allProv = Array.isArray(raw.allProvidedIds) ? raw.allProvidedIds : [];
+			for (var ai = 0; ai < allProv.length; ai++) {
+				selfReg.add(allProv[ai]);
+				registerProvider(allProv[ai], i);
+			}
+			if (selfReg.hasFabricApi()) {
+				fabricApiProviders.push(i);
+			}
+			var rawDeps = Array.isArray(raw.externalDepends)
+				? extractDepList(raw.externalDepends)
+				: extractDepList(raw.depends);
+			var extraDeps = extractDepList(raw.extraDepends);
+			for (var ex = 0; ex < extraDeps.length; ex++) {
+				if (rawDeps.indexOf(extraDeps[ex]) < 0) { rawDeps.push(extraDeps[ex]); }
+			}
+			var baseTier = 2;
+			if (mId === "fabric-api" || mId === "fabric" || mId.indexOf("fabric-language-") === 0
+					|| slug === "fabric-api" || slug.indexOf("fabric-language-") === 0) {
+				baseTier = 0;
+			} else if (raw.isLibrary || TIER1_LIBRARY_IDS[mId] || TIER1_LIBRARY_IDS[flatModToken(mId)]
+					|| TIER1_LIBRARY_IDS[slug] || TIER1_LIBRARY_IDS[flatModToken(slug)]) {
+				baseTier = 1;
+			}
+			nodes[i] = {
+				idx: i,
+				key: key,
+				modId: mId,
+				raw: raw,
+				selfReg: selfReg,
+				deps: rawDeps,
+				baseTier: baseTier,
+				priority: typeof raw.priority === "number" ? raw.priority : 0,
+				adj: [],      // outgoing edges: idx -> dependentIdx
+				preds: [],    // incoming edges: providerIdx -> idx
+				inDegree: 0
+			};
+		}
+
+		var missing = Object.create(null);
+
+		function addEdge(fromIdx, toIdx) {
+			if (fromIdx === toIdx) { return; }
+			if (nodes[fromIdx].adj.indexOf(toIdx) >= 0) { return; }
+			nodes[fromIdx].adj.push(toIdx);
+			nodes[toIdx].preds.push(fromIdx);
+			nodes[toIdx].inDegree++;
+		}
+
+		for (var u = 0; u < n; u++) {
+			var nu = nodes[u];
+			for (var d = 0; d < nu.deps.length; d++) {
+				var depId = nu.deps[d];
+				if (isBuiltinDependency(depId)) { continue; }
+				if (nu.selfReg.has(depId)) { continue; }
+				var df = flatModToken(depId);
+				var matches = providerMap[df] ? providerMap[df].slice() : [];
+				if (isFabricApiSubmodule(depId) && fabricApiProviders.length) {
+					for (var fi = 0; fi < fabricApiProviders.length; fi++) {
+						if (matches.indexOf(fabricApiProviders[fi]) < 0) {
+							matches.push(fabricApiProviders[fi]);
+						}
+					}
+				}
+				// Filter out self
+				var validProviders = [];
+				for (var mi = 0; mi < matches.length; mi++) {
+					if (matches[mi] !== u) { validProviders.push(matches[mi]); }
+				}
+				if (validProviders.length > 0) {
+					for (var vp = 0; vp < validProviders.length; vp++) {
+						addEdge(validProviders[vp], u);
+					}
+				} else {
+					if (!missing[nu.key]) { missing[nu.key] = []; }
+					if (missing[nu.key].indexOf(depId) < 0) { missing[nu.key].push(depId); }
+				}
+			}
+		}
+
+		// Promote any node that is depended upon by another mod to at least tier 1
+		for (var t = 0; t < n; t++) {
+			if (nodes[t].baseTier > 1 && nodes[t].adj.length > 0) {
+				nodes[t].baseTier = 1;
+			}
+		}
+
+		function compareNodes(aIdx, bIdx) {
+			var a = nodes[aIdx], b = nodes[bIdx];
+			if (a.baseTier !== b.baseTier) { return a.baseTier - b.baseTier; }
+			if (a.priority !== b.priority) { return a.priority - b.priority; }
+			if (a.adj.length !== b.adj.length) { return b.adj.length - a.adj.length; }
+			return a.idx - b.idx;
+		}
+
+		var emitted = new Array(n);
+		for (var ei2 = 0; ei2 < n; ei2++) { emitted[ei2] = false; }
+		var ready = [];
+		for (var r = 0; r < n; r++) {
+			if (nodes[r].inDegree === 0) { ready.push(r); }
+		}
+		ready.sort(compareNodes);
+
+		var ordered = [];
+		var keys = [];
+		var cycles = [];
+
+		function findCyclePath(startIdx) {
+			var path = [];
+			var visited = Object.create(null);
+			var cur = startIdx;
+			while (cur >= 0 && !emitted[cur]) {
+				if (visited[cur] !== undefined) {
+					var cyc = path.slice(visited[cur]);
+					cyc.push(nodes[cur].key);
+					return cyc;
+				}
+				visited[cur] = path.length;
+				path.push(nodes[cur].key);
+				var nextPred = -1;
+				var preds = nodes[cur].preds;
+				for (var pi2 = 0; pi2 < preds.length; pi2++) {
+					if (!emitted[preds[pi2]]) { nextPred = preds[pi2]; break; }
+				}
+				cur = nextPred;
+			}
+			return path.length ? path : [nodes[startIdx].key];
+		}
+
+		while (ordered.length < n) {
+			var pick = -1;
+			if (ready.length > 0) {
+				pick = ready.shift();
+			} else {
+				// Cycle detected: break deterministically at lowest (baseTier, inDegree, idx)
+				for (var rem = 0; rem < n; rem++) {
+					if (emitted[rem]) { continue; }
+					if (pick < 0) {
+						pick = rem;
+					} else {
+						var ca = nodes[rem], cb = nodes[pick];
+						if (ca.baseTier !== cb.baseTier) {
+							if (ca.baseTier < cb.baseTier) { pick = rem; }
+						} else if (ca.inDegree !== cb.inDegree) {
+							if (ca.inDegree < cb.inDegree) { pick = rem; }
+						} else if (ca.idx < cb.idx) {
+							pick = rem;
+						}
+					}
+				}
+				if (pick < 0) { break; }
+				cycles.push(findCyclePath(pick));
+			}
+			if (emitted[pick]) { continue; }
+			emitted[pick] = true;
+			ordered.push(nodes[pick].raw);
+			keys.push(nodes[pick].key);
+			var outs = nodes[pick].adj;
+			var pushed = false;
+			for (var oi = 0; oi < outs.length; oi++) {
+				var depIdx = outs[oi];
+				if (emitted[depIdx]) { continue; }
+				nodes[depIdx].inDegree--;
+				if (nodes[depIdx].inDegree <= 0) {
+					ready.push(depIdx);
+					pushed = true;
+				}
+			}
+			if (pushed) { ready.sort(compareNodes); }
+		}
+
+		return {
+			ordered: ordered,
+			keys: keys,
+			cycles: cycles,
+			missing: missing
+		};
+	}
+
+	function sortModsTopologicallyJson(modsJson) {
+		var list = [];
+		try {
+			list = JSON.parse(String(modsJson || "[]"));
+		} catch (e) {
+			list = [];
+		}
+		return JSON.stringify(sortModsTopologically(list));
+	}
+
+	// =========================================================================
+	// Verified In-Memory JAR Download Cache (zero double-downloads!)
+	// =========================================================================
+
+	var DL_CACHE_TTL_MS = isLowEndHost ? 60000 : 180000;
+	var DL_CACHE_MAX_ENTRIES = isLowEndHost ? 8 : 32;
+	var DL_CACHE_MAX_BYTES = (isLowEndHost ? 24 : 96) * 1024 * 1024;
+	var downloadCache = Object.create(null);
+	var downloadCacheOrder = [];
+	var downloadCacheBytes = 0;
+	var downloadCacheSweepTimer = 0;
+
+	function scheduleDownloadCacheSweep() {
+		if (downloadCacheSweepTimer) {
+			clearTimeout(downloadCacheSweepTimer);
+			downloadCacheSweepTimer = 0;
+		}
+		if (!downloadCacheOrder.length || typeof setTimeout !== "function") { return; }
+		var oldestEntry = downloadCache[downloadCacheOrder[0]];
+		var waitMs = oldestEntry ? Math.max(1000, (oldestEntry.at + DL_CACHE_TTL_MS + 250) - Date.now()) : DL_CACHE_TTL_MS;
+		downloadCacheSweepTimer = setTimeout(function () {
+			downloadCacheSweepTimer = 0;
+			pruneDownloadCache();
+			if (downloadCacheOrder.length) { scheduleDownloadCacheSweep(); }
+		}, waitMs);
+		if (downloadCacheSweepTimer && typeof downloadCacheSweepTimer.unref === "function") {
+			downloadCacheSweepTimer.unref();
+		}
+	}
+
+	function makeDownloadCacheKey(urlStr, sha1Hex, sha512Hex) {
+		return String(urlStr || "") + "|" + String(sha1Hex || "").toLowerCase() + "|" + String(sha512Hex || "").toLowerCase();
+	}
+
+	function pruneDownloadCache() {
+		var now = Date.now();
+		var i = 0;
+		while (i < downloadCacheOrder.length) {
+			var k = downloadCacheOrder[i];
+			var entry = downloadCache[k];
+			if (!entry || (now - entry.at) > DL_CACHE_TTL_MS) {
+				if (entry) { downloadCacheBytes -= entry.size; }
+				delete downloadCache[k];
+				downloadCacheOrder.splice(i, 1);
+			} else {
+				i++;
+			}
+		}
+		while (downloadCacheOrder.length > DL_CACHE_MAX_ENTRIES || downloadCacheBytes > DL_CACHE_MAX_BYTES) {
+			if (!downloadCacheOrder.length) { break; }
+			var oldK = downloadCacheOrder.shift();
+			var oldE = downloadCache[oldK];
+			if (oldE) { downloadCacheBytes -= oldE.size; }
+			delete downloadCache[oldK];
+		}
+		if (downloadCacheBytes < 0) { downloadCacheBytes = 0; }
+	}
+
+	function getCachedDownload(urlStr, sha1Hex, sha512Hex) {
+		pruneDownloadCache();
+		var key = makeDownloadCacheKey(urlStr, sha1Hex, sha512Hex);
+		var entry = downloadCache[key];
+		if (entry && entry.bytes) { return entry.bytes; }
+		// Fallback match by URL when hash matches or wasn't specified on second lookup
+		if (!sha1Hex && !sha512Hex) {
+			var prefix = String(urlStr || "") + "|";
+			for (var i = downloadCacheOrder.length - 1; i >= 0; i--) {
+				var ck = downloadCacheOrder[i];
+				if (ck.indexOf(prefix) === 0 && downloadCache[ck] && downloadCache[ck].bytes) {
+					return downloadCache[ck].bytes;
+				}
+			}
+		}
+		return null;
+	}
+
+	function putCachedDownload(urlStr, sha1Hex, sha512Hex, u8) {
+		if (!u8 || !u8.length || u8.length > DL_CACHE_MAX_BYTES) { return; }
+		var key = makeDownloadCacheKey(urlStr, sha1Hex, sha512Hex);
+		if (downloadCache[key]) {
+			downloadCacheBytes -= downloadCache[key].size;
+			var idx = downloadCacheOrder.indexOf(key);
+			if (idx >= 0) { downloadCacheOrder.splice(idx, 1); }
+		}
+		downloadCache[key] = { bytes: u8, size: u8.length, at: Date.now() };
+		downloadCacheOrder.push(key);
+		downloadCacheBytes += u8.length;
+		pruneDownloadCache();
+		scheduleDownloadCacheSweep();
+	}
+
+	function clearDownloadCache() {
+		if (downloadCacheSweepTimer) {
+			clearTimeout(downloadCacheSweepTimer);
+			downloadCacheSweepTimer = 0;
+		}
+		downloadCache = Object.create(null);
+		downloadCacheOrder = [];
+		downloadCacheBytes = 0;
+	}
+
+	// =========================================================================
+	// MC 26.3 / Fabric / Quilt Version Selection & Transitive Dep Resolution
+	// =========================================================================
+
+	function loaderCompatibilityRank(loaders, preferredLoader) {
+		if (!preferredLoader) { return 0; }
+		if (!Array.isArray(loaders) || !loaders.length) { return 2; }
+		var pref = String(preferredLoader).toLowerCase();
+		var hasQuilt = false;
+		for (var i = 0; i < loaders.length; i++) {
+			var l = String(loaders[i] || "").toLowerCase();
+			if (l === pref) { return 0; }
+			if (pref === "fabric" && l === "quilt") { hasQuilt = true; }
+		}
+		if (hasQuilt) { return 1; }
+		return -1; // Incompatible loader (e.g. forge/neoforge-only when targeting fabric)
+	}
+
+	function pickMatchingDepVersion(versions, parentMcVersions, preferredLoader) {
 		if (!versions || !versions.length) { return null; }
 		var parentSet = Object.create(null);
+		var parentHas263 = false;
 		if (Array.isArray(parentMcVersions)) {
-			for (var i = 0; i < parentMcVersions.length; i++) { parentSet[parentMcVersions[i]] = true; }
+			for (var i = 0; i < parentMcVersions.length; i++) {
+				var pv = String(parentMcVersions[i] || "");
+				if (pv) {
+					parentSet[pv] = true;
+					if (is263FamilyVersion(pv)) { parentHas263 = true; }
+				}
+			}
+		} else {
+			parentHas263 = true;
 		}
 		function hasOverlap(v) {
 			if (!v.gameVersions || !v.gameVersions.length) { return false; }
@@ -2868,43 +4558,749 @@
 		function hasExact263(v) {
 			if (!v.gameVersions) { return false; }
 			for (var k = 0; k < v.gameVersions.length; k++) {
-				if (v.gameVersions[k] === "26.3") { return true; }
+				if (isExact263Version(v.gameVersions[k])) { return true; }
+			}
+			return false;
+		}
+		function has263Family(v) {
+			if (!v.gameVersions) { return false; }
+			for (var k = 0; k < v.gameVersions.length; k++) {
+				if (is263FamilyVersion(v.gameVersions[k])) { return true; }
 			}
 			return false;
 		}
 		function has26x(v) {
 			if (!v.gameVersions) { return false; }
 			for (var k = 0; k < v.gameVersions.length; k++) {
-				if (v.gameVersions[k].indexOf("26.") === 0) { return true; }
+				if (is26xVersion(v.gameVersions[k])) { return true; }
 			}
 			return false;
 		}
-		var parentHas263 = !!parentSet["26.3"];
-		var passes = parentHas263
-			? [
-				function (v) { return v.versionType === "release" && hasExact263(v); },
-				function (v) { return hasExact263(v); },
-				function (v) { return v.versionType === "release" && hasOverlap(v); },
-				function (v) { return hasOverlap(v); },
-				function (v) { return v.versionType === "release" && has26x(v); },
-				function (v) { return has26x(v); },
-				function (v) { return v.versionType === "release"; }
-			]
-			: [
-				function (v) { return v.versionType === "release" && hasOverlap(v); },
-				function (v) { return hasOverlap(v); },
-				function (v) { return v.versionType === "release" && hasExact263(v); },
-				function (v) { return hasExact263(v); },
-				function (v) { return v.versionType === "release" && has26x(v); },
-				function (v) { return has26x(v); },
-				function (v) { return v.versionType === "release"; }
-			];
-		for (var p = 0; p < passes.length; p++) {
-			for (var vi = 0; vi < versions.length; vi++) {
-				if (passes[p](versions[vi])) { return versions[vi]; }
+		function channelRank(v) {
+			var t = String(v.versionType || "release").toLowerCase();
+			if (t === "release") { return 0; }
+			if (t === "beta") { return 1; }
+			if (t === "alpha") { return 2; }
+			return 3;
+		}
+
+		var best = null;
+		var bestScore = 1e9;
+		for (var vi = 0; vi < versions.length; vi++) {
+			var v = versions[vi];
+			if (!v || !v.fileUrl) { continue; }
+			var lRank = loaderCompatibilityRank(v.loaders, preferredLoader);
+			if (lRank < 0) { continue; }
+			var mcRank;
+			if (parentHas263) {
+				if (hasExact263(v)) { mcRank = 0; }
+				else if (has263Family(v)) { mcRank = 1; }
+				else if (hasOverlap(v)) { mcRank = 2; }
+				else if (has26x(v)) { mcRank = 3; }
+				else { mcRank = 4; }
+			} else {
+				if (hasOverlap(v)) { mcRank = 0; }
+				else if (hasExact263(v)) { mcRank = 1; }
+				else if (has263Family(v)) { mcRank = 2; }
+				else if (has26x(v)) { mcRank = 3; }
+				else { mcRank = 4; }
+			}
+			// Prefer exact loader (fabric over quilt), then MC version match, then release > beta > alpha, then newest index
+			var score = (lRank * 100000) + (mcRank * 10000) + (channelRank(v) * 1000) + vi;
+			if (score < bestScore) {
+				bestScore = score;
+				best = v;
 			}
 		}
-		return versions[0];
+		return best;
+	}
+
+	function formatInstallSummary(rootTitle, depNames) {
+		var root = String(rootTitle || "Mod");
+		var deps = Array.isArray(depNames) ? depNames : [];
+		if (!deps.length) {
+			return "Installing " + root;
+		}
+		var maxShow = 3;
+		var shown = deps.slice(0, maxShow).join(", ");
+		var extra = deps.length > maxShow ? (" +" + (deps.length - maxShow) + " more") : "";
+		var noun = deps.length === 1 ? "dependency" : "dependencies";
+		return "Installing " + root + " + " + deps.length + " " + noun + ": " + shown + extra;
+	}
+
+	function createResolverSession(opts) {
+		var preferredLoader = String((opts && opts.loader) || "fabric");
+		var defaultMcVersions = (opts && Array.isArray(opts.mcVersions) && opts.mcVersions.length)
+			? opts.mcVersions
+			: ["26.3", "26.3.2", "26.3.1", "26.3.0", "26.2", "26.1.2", "26.1.1", "26.1"];
+		var maxDepth = Math.max(1, Math.min(16, (opts && (opts.maxDepth | 0)) || 8));
+		var maxDeps = Math.max(1, Math.min(64, (opts && (opts.maxDeps | 0)) || 32));
+		var inspectJars = (opts && opts.inspectJars !== undefined) ? !!opts.inspectJars : true;
+		var onProgress = (opts && typeof opts.onProgress === "function") ? opts.onProgress : null;
+
+		var installedReg = createModIdRegistry();
+		var rawInstalled = (opts && Array.isArray(opts.installed)) ? opts.installed : [];
+		for (var ii = 0; ii < rawInstalled.length; ii++) {
+			var entry = rawInstalled[ii];
+			if (typeof entry === "string") {
+				installedReg.add(entry);
+			} else if (entry && typeof entry === "object") {
+				installedReg.addMeta(entry);
+			}
+		}
+
+		var projectMetaCache = Object.create(null);
+		var versionsCache = Object.create(null);
+		var modIdProjectCache = Object.create(null);
+
+		var depSatisfiedReg = createModIdRegistry();
+		var visitedPids = Object.create(null);
+		var visitedModIds = Object.create(null);
+		var nodeByPid = Object.create(null);
+		var depNodeList = [];
+
+		var skippedDeps = [];
+		var bundledDeps = [];
+		var optionalDeps = [];
+		var incompatibleDeps = [];
+		var warnings = [];
+		var missingUnresolved = [];
+
+		function pushUniqStr(arr, val) {
+			var s = String(val || "").trim();
+			if (s && arr.indexOf(s) < 0) { arr.push(s); }
+		}
+
+		function emitProg(msg, done, total, loaded, totalBytes) {
+			if (!onProgress) { return; }
+			try { onProgress(msg, done | 0, total | 0, loaded | 0, totalBytes | 0); } catch (e) {}
+		}
+
+		function cacheProjectMeta(p) {
+			if (!p || !p.id) { return null; }
+			var norm = {
+				id: String(p.id),
+				slug: String(p.slug || p.id),
+				title: String(p.title || p.slug || p.id),
+				projectType: String(p.projectType || p.project_type || "mod"),
+				loaders: Array.isArray(p.loaders) ? p.loaders : []
+			};
+			projectMetaCache[norm.id] = norm;
+			if (norm.slug) { projectMetaCache["slug:" + norm.slug.toLowerCase()] = norm; }
+			return norm;
+		}
+
+		function fetchProjectMeta(idOrSlug) {
+			var key = String(idOrSlug || "").trim();
+			if (!key) { return Promise.resolve(null); }
+			if (projectMetaCache[key]) { return Promise.resolve(projectMetaCache[key]); }
+			if (projectMetaCache["slug:" + key.toLowerCase()]) { return Promise.resolve(projectMetaCache["slug:" + key.toLowerCase()]); }
+			return getProject(key).then(function (m) {
+				return cacheProjectMeta(m);
+			}, function () {
+				return null;
+			});
+		}
+
+		function fetchCompatibleVersions(pid, loader) {
+			var cKey = pid + "|" + (loader || "");
+			if (versionsCache[cKey]) { return Promise.resolve(versionsCache[cKey]); }
+			if (!loader) {
+				return getVersions(pid, { maxResults: 120 }).then(function (list) {
+					versionsCache[cKey] = list;
+					return list;
+				}, function () { return []; });
+			}
+			return getVersions(pid, { loader: loader, maxResults: 120 }).then(function (list) {
+				if (list && list.length > 0) {
+					versionsCache[cKey] = list;
+					return list;
+				}
+				// Quilt fallback when targeting Fabric and no explicit Fabric tag exists
+				if (loader === "fabric") {
+					return getVersions(pid, { loader: "quilt", maxResults: 120 }).then(function (qList) {
+						versionsCache[cKey] = qList || [];
+						return versionsCache[cKey];
+					}, function () { return []; });
+				}
+				versionsCache[cKey] = [];
+				return [];
+			}, function () { return []; });
+		}
+
+		function isInstalledCheck(pid, slug, filename, modId) {
+			if (pid && installedReg.has(pid)) { return true; }
+			if (slug && installedReg.has(slug)) { return true; }
+			if (modId && installedReg.has(modId)) { return true; }
+			if (filename && installedReg.has(filename)) { return true; }
+			return false;
+		}
+
+		function isLoaderCompatibleProject(meta, loader) {
+			if (!loader || !meta || meta.projectType !== "mod") { return true; }
+			if (!Array.isArray(meta.loaders) || !meta.loaders.length) { return true; }
+			return loaderCompatibilityRank(meta.loaders, loader) >= 0;
+		}
+
+		function resolveModIdToProject(depModId) {
+			var id = cleanModId(depModId);
+			if (!id) { return Promise.resolve(null); }
+			var flat = flatModToken(id);
+			if (Object.prototype.hasOwnProperty.call(modIdProjectCache, flat)) {
+				return Promise.resolve(modIdProjectCache[flat]);
+			}
+
+			var candidates = getCandidateModrinthSlugs(id);
+
+			function tryDirect(idx) {
+				if (idx >= candidates.length || idx >= 4) {
+					return trySearchFallback();
+				}
+				var slugCand = candidates[idx];
+				return fetchProjectMeta(slugCand).then(function (meta) {
+					if (meta && meta.projectType === "mod" && isLoaderCompatibleProject(meta, preferredLoader)) {
+						modIdProjectCache[flat] = meta;
+						return meta;
+					}
+					return tryDirect(idx + 1);
+				});
+			}
+
+			function trySearchFallback() {
+				return search({
+					query: id.replace(/_/g, " "),
+					projectType: "mod",
+					mcVersion: "any",
+					sort: "relevance",
+					offset: 0,
+					limit: 8
+				}).then(function (res) {
+					var hits = (res && Array.isArray(res.hits)) ? res.hits : [];
+					var bestHit = null;
+					var bestScore = 0;
+					for (var hi = 0; hi < hits.length; hi++) {
+						var h = hits[hi];
+						if (!h || h.projectType !== "mod") { continue; }
+						var slugFlat = flatModToken(h.slug);
+						var titleFlat = flatModToken(h.title);
+						var score = 0;
+						if (slugFlat === flat || titleFlat === flat) {
+							score = 100;
+						} else if (slugFlat === flat + "lib" || slugFlat === flat + "api"
+								|| flat === slugFlat + "lib" || flat === slugFlat + "api"
+								|| titleFlat === flat + "lib" || titleFlat === flat + "api") {
+							score = 85;
+						} else if (flat.length >= 5 && (slugFlat.indexOf(flat) === 0 || titleFlat.indexOf(flat) === 0)
+								&& (h.downloads >= 1000 || h.supports263)) {
+							score = 65;
+						}
+						if (score > 0 && h.supports263) { score += 5; }
+						if (score > bestScore) {
+							bestScore = score;
+							bestHit = h;
+						}
+					}
+					if (!bestHit || bestScore < 65) {
+						modIdProjectCache[flat] = null;
+						return null;
+					}
+					return fetchProjectMeta(bestHit.id).then(function (meta) {
+						if (meta && meta.projectType === "mod" && isLoaderCompatibleProject(meta, preferredLoader)) {
+							modIdProjectCache[flat] = meta;
+							return meta;
+						}
+						modIdProjectCache[flat] = null;
+						return null;
+					});
+				}, function () {
+					modIdProjectCache[flat] = null;
+					return null;
+				});
+			}
+
+			return tryDirect(0);
+		}
+
+		function downloadAndInspectNode(node) {
+			if (!node || !node.version || !node.version.fileUrl || node.inspected) {
+				return Promise.resolve(node ? node.modMeta : null);
+			}
+			node.inspected = true;
+			emitProg("Inspecting " + node.title + "...", 0, 1, 0, node.version.fileSize || 0);
+			return downloadFileInternal(node.version.fileUrl, function (loaded, total) {
+				emitProg("Downloading " + node.title + "...", 0, 1, loaded, total || node.version.fileSize || 0);
+			}, node.version.sha1 || "", node.version.sha512 || "", true).then(function (u8) {
+				node.cachedBytes = true;
+				var meta = inspectJarMetadata(u8, node.version.filename);
+				node.modMeta = meta;
+				if (meta && meta.ok) {
+					if (node.projectId) {
+						if (meta.modId) { visitedModIds[flatModToken(meta.modId)] = node.projectId; }
+						for (var pi = 0; pi < meta.provides.length; pi++) {
+							var pf = flatModToken(meta.provides[pi]);
+							if (pf && !visitedModIds[pf]) { visitedModIds[pf] = node.projectId; }
+						}
+					}
+					if (node.isDependency && meta.modId && installedReg.has(meta.modId)) {
+						node.skipAlreadyInstalled = true;
+						pushUniqStr(skippedDeps, node.title || meta.name || meta.modId);
+					} else if (node.isDependency) {
+						depSatisfiedReg.addMeta(meta);
+					}
+				}
+				return meta;
+			}, function (err) {
+				if (node.isDependency) {
+					pushUniqStr(warnings, "Could not inspect " + node.title + ": " + String(err && err.message ? err.message : err));
+				}
+				return null;
+			});
+		}
+
+		function isBundledInsideNode(pid, slug, parentNode) {
+			if (!parentNode) { return false; }
+			if (pid && parentNode.embeddedApiPids && parentNode.embeddedApiPids[pid]) { return true; }
+			if (parentNode.modMeta && parentNode.modMeta.ok && parentNode.modMeta.embeddedIds.length) {
+				var eReg = createModIdRegistry();
+				eReg.addList(parentNode.modMeta.embeddedIds);
+				if ((slug && eReg.has(slug)) || (pid && eReg.has(pid))) { return true; }
+			}
+			return false;
+		}
+
+		function isModIdSatisfiedForNode(depModId, node) {
+			if (isBuiltinDependency(depModId)) { return true; }
+			if (installedReg.has(depModId)) { return true; }
+			if (depSatisfiedReg.has(depModId)) { return true; }
+			if (node && node.modMeta && node.modMeta.allProvidedIds && node.modMeta.allProvidedIds.length) {
+				var selfReg = createModIdRegistry();
+				selfReg.addList(node.modMeta.allProvidedIds);
+				if (selfReg.has(depModId)) { return true; }
+			}
+			return false;
+		}
+
+		function processNode(node) {
+			if (!node) { return Promise.resolve(); }
+			var depth = node.depth | 0;
+
+			// 1. Inspect JAR first (if mod & enabled) so we know embedded JiJ IDs & fabric.mod.json depends
+			var inspectStep = (inspectJars && node.projectType === "mod" && !node.inspected && node.version && node.version.fileUrl)
+				? downloadAndInspectNode(node)
+				: Promise.resolve(node.modMeta || null);
+
+			return inspectStep.then(function () {
+				if (node.skipAlreadyInstalled) { return; }
+				// 2. Resolve Modrinth API dependencies
+				return resolveApiDepsForNode(node, depth + 1).then(function () {
+					// 3. Resolve missing fabric.mod.json / quilt.mod.json / JiJ dependencies not covered by Modrinth API
+					return resolveJarDepsForNode(node, depth + 1);
+				});
+			});
+		}
+
+		function resolveApiDepsForNode(parentNode, nextDepth) {
+			var versionObj = parentNode.version;
+			if (!versionObj || !Array.isArray(versionObj.dependencies) || !versionObj.dependencies.length) {
+				return Promise.resolve();
+			}
+			var reqs = [];
+			var missingMetaIds = [];
+			var incompatibleChecks = [];
+			for (var i = 0; i < versionObj.dependencies.length; i++) {
+				var d = versionObj.dependencies[i];
+				if (!d) { continue; }
+				var dtype = d.dependencyType || "";
+				if (dtype === "required") {
+					reqs.push(d);
+					if (d.projectId && !projectMetaCache[d.projectId]) {
+						missingMetaIds.push(d.projectId);
+					}
+				} else if (dtype === "embedded") {
+					if (d.projectId) {
+						parentNode.embeddedApiPids[d.projectId] = true;
+						pushUniqStr(bundledDeps, d.projectId);
+					}
+				} else if (dtype === "optional") {
+					if (d.projectId || d.versionId) {
+						pushUniqStr(optionalDeps, d.projectId || d.versionId);
+					}
+				} else if (dtype === "incompatible") {
+					if (d.projectId) {
+						pushUniqStr(incompatibleDeps, d.projectId);
+						incompatibleChecks.push(d.projectId);
+					}
+				}
+			}
+			for (var ic = 0; ic < incompatibleChecks.length; ic++) {
+				var incId = incompatibleChecks[ic];
+				if (isInstalledCheck(incId, "", "", "")) {
+					pushUniqStr(warnings, "Incompatible mod already installed (" + incId + ") for " + parentNode.title);
+				}
+			}
+			if (!reqs.length) { return Promise.resolve(); }
+
+			var preBatch = missingMetaIds.length > 1
+				? getProjectsBatch(missingMetaIds).then(function (arr) {
+					for (var m = 0; m < arr.length; m++) { cacheProjectMeta(arr[m]); }
+				})
+				: Promise.resolve();
+
+			return preBatch.then(function () {
+				// Resolve each required API dep sequentially/deterministically to avoid duplicate fetches & respect MAX_DEPS
+				var chain = Promise.resolve();
+				for (var ri = 0; ri < reqs.length; ri++) {
+					(function (dep) {
+						chain = chain.then(function () {
+							return resolveOneApiDep(dep, parentNode, nextDepth);
+						});
+					})(reqs[ri]);
+				}
+				return chain;
+			});
+		}
+
+		function resolveOneApiDep(dep, parentNode, depth) {
+			var depProjId = dep.projectId || "";
+
+			// If already in the install plan (cycle or diamond), record graph edge & skip recursion
+			if (depProjId && nodeByPid[depProjId]) {
+				if (parentNode.apiDepPids.indexOf(depProjId) < 0) {
+					parentNode.apiDepPids.push(depProjId);
+				}
+				return Promise.resolve();
+			}
+			if (depProjId && visitedPids[depProjId]) {
+				if (parentNode.apiDepPids.indexOf(depProjId) < 0) {
+					parentNode.apiDepPids.push(depProjId);
+				}
+				return Promise.resolve();
+			}
+
+			var exactVerPromise = dep.versionId
+				? getVersion(dep.versionId).catch(function () { return null; })
+				: Promise.resolve(null);
+
+			return exactVerPromise.then(function (exactVer) {
+				var pid = (exactVer && exactVer.projectId) || depProjId;
+				if (!pid) { return null; }
+
+				// Check again now that version_id-only dep revealed its projectId
+				if (nodeByPid[pid] || visitedPids[pid]) {
+					if (parentNode.apiDepPids.indexOf(pid) < 0) {
+						parentNode.apiDepPids.push(pid);
+					}
+					return null;
+				}
+
+				if (depth > maxDepth) {
+					pushUniqStr(warnings, "Dependency depth limit (" + maxDepth + ") reached at " + pid);
+					return null;
+				}
+				if (depNodeList.length >= maxDeps) {
+					pushUniqStr(warnings, "Dependency count limit (" + maxDeps + ") reached at " + pid);
+					return null;
+				}
+
+				return fetchProjectMeta(pid).then(function (metaRaw) {
+					var meta = metaRaw || { id: pid, slug: pid, title: pid, projectType: "mod", loaders: [] };
+					if (!isLoaderCompatibleProject(meta, preferredLoader)) {
+						return null;
+					}
+					if (isInstalledCheck(meta.id, meta.slug, exactVer ? exactVer.filename : "", "")) {
+						pushUniqStr(skippedDeps, meta.title || meta.slug || pid);
+						return null;
+					}
+					if (isBundledInsideNode(meta.id, meta.slug, parentNode)) {
+						pushUniqStr(bundledDeps, meta.title || meta.slug || pid);
+						return null;
+					}
+
+					// Validate exactVer loader compatibility; if incompatible (e.g. Forge version_id), fall back to Fabric/Quilt versions
+					var chosenExact = null;
+					if (exactVer) {
+						var evLoaderOk = (meta.projectType !== "mod" || !preferredLoader)
+							|| loaderCompatibilityRank(exactVer.loaders, preferredLoader) >= 0;
+						if (evLoaderOk) {
+							chosenExact = exactVer;
+						}
+					}
+
+					var verSelectPromise = chosenExact
+						? Promise.resolve(chosenExact)
+						: fetchCompatibleVersions(pid, (meta.projectType === "mod" && preferredLoader) ? preferredLoader : "").then(function (vlist) {
+							var parentGvs = (parentNode.version && Array.isArray(parentNode.version.gameVersions) && parentNode.version.gameVersions.length)
+								? parentNode.version.gameVersions
+								: defaultMcVersions;
+							var picked = pickMatchingDepVersion(vlist, parentGvs, (meta.projectType === "mod" && preferredLoader) ? preferredLoader : "");
+							if (!picked) {
+								pushUniqStr(warnings, "No compatible " + (preferredLoader || "file") + " version found for dependency " + (meta.title || pid));
+								return null;
+							}
+							if (isInstalledCheck(meta.id, meta.slug, picked.filename, "")) {
+								pushUniqStr(skippedDeps, meta.title || meta.slug || pid);
+								return null;
+							}
+							return picked;
+						});
+
+					return verSelectPromise.then(function (ver) {
+						if (!ver) { return null; }
+						if (nodeByPid[pid] || visitedPids[pid]) {
+							if (parentNode.apiDepPids.indexOf(pid) < 0) {
+								parentNode.apiDepPids.push(pid);
+							}
+							return null;
+						}
+						visitedPids[pid] = true;
+						depSatisfiedReg.add(meta.id);
+						depSatisfiedReg.add(meta.slug);
+						if (ver.filename) { depSatisfiedReg.add(ver.filename); }
+
+						var childNode = {
+							key: pid,
+							projectId: pid,
+							slug: meta.slug || pid,
+							title: meta.title || meta.slug || ver.filename,
+							projectType: meta.projectType || "mod",
+							version: ver,
+							isDependency: true,
+							source: "modrinth-api",
+							depth: depth,
+							apiDepPids: [],
+							embeddedApiPids: Object.create(null),
+							modMeta: null,
+							cachedBytes: false,
+							inspected: false
+						};
+						nodeByPid[pid] = childNode;
+						depNodeList.push(childNode);
+						if (parentNode.apiDepPids.indexOf(pid) < 0) {
+							parentNode.apiDepPids.push(pid);
+						}
+						return childNode;
+					});
+				});
+			}).then(function (childNode) {
+				if (!childNode) { return; }
+				return processNode(childNode);
+			}, function (err) {
+				pushUniqStr(warnings, "Dependency lookup failed: " + String(err && err.message ? err.message : err));
+			});
+		}
+
+		function resolveJarDepsForNode(parentNode, nextDepth) {
+			if (!parentNode.modMeta || !parentNode.modMeta.ok || !parentNode.modMeta.externalDepends.length) {
+				return Promise.resolve();
+			}
+			var deps = parentNode.modMeta.externalDepends;
+			var chain = Promise.resolve();
+			for (var i = 0; i < deps.length; i++) {
+				(function (depModId) {
+					chain = chain.then(function () {
+						return resolveOneJarDep(depModId, parentNode, nextDepth);
+					});
+				})(deps[i]);
+			}
+			return chain;
+		}
+
+		function resolveOneJarDep(depModId, parentNode, depth) {
+			if (isModIdSatisfiedForNode(depModId, parentNode)) {
+				return Promise.resolve();
+			}
+			// Collapse fabric-* API submodules to canonical "fabric-api" lookup so we don't repeat lookups 5 times
+			var lookupKey = isFabricApiSubmodule(depModId) ? "fabric-api" : cleanModId(depModId);
+			var lookupFlat = flatModToken(lookupKey);
+			if (visitedModIds[lookupFlat]) {
+				var existingPid = visitedModIds[lookupFlat];
+				if (existingPid && existingPid !== "missed" && existingPid !== "pending" && parentNode.apiDepPids.indexOf(existingPid) < 0) {
+					parentNode.apiDepPids.push(existingPid);
+				}
+				return Promise.resolve();
+			}
+			if (depth > maxDepth) {
+				pushUniqStr(warnings, "Dependency depth limit (" + maxDepth + ") reached for '" + depModId + "'");
+				return Promise.resolve();
+			}
+			if (depNodeList.length >= maxDeps) {
+				pushUniqStr(warnings, "Dependency count limit (" + maxDeps + ") reached for '" + depModId + "'");
+				return Promise.resolve();
+			}
+
+			visitedModIds[lookupFlat] = "pending";
+			emitProg("Resolving missing library '" + lookupKey + "'...", 0, 1, 0, 0);
+
+			return resolveModIdToProject(lookupKey).then(function (meta) {
+				if (!meta || !meta.id) {
+					visitedModIds[lookupFlat] = "missed";
+					pushUniqStr(missingUnresolved, depModId);
+					pushUniqStr(warnings, "Missing dependency '" + depModId + "' (required by " + parentNode.title + ") not found on Modrinth");
+					return null;
+				}
+				var pid = meta.id;
+				visitedModIds[lookupFlat] = pid;
+
+				if (isInstalledCheck(pid, meta.slug, "", lookupKey)) {
+					pushUniqStr(skippedDeps, meta.title || meta.slug || pid);
+					return null;
+				}
+				if (nodeByPid[pid] || visitedPids[pid]) {
+					if (parentNode.apiDepPids.indexOf(pid) < 0) {
+						parentNode.apiDepPids.push(pid);
+					}
+					return null;
+				}
+
+				return fetchCompatibleVersions(pid, preferredLoader).then(function (vlist) {
+					var parentGvs = (parentNode.version && Array.isArray(parentNode.version.gameVersions) && parentNode.version.gameVersions.length)
+						? parentNode.version.gameVersions
+						: defaultMcVersions;
+					var picked = pickMatchingDepVersion(vlist, parentGvs, preferredLoader);
+					if (!picked) {
+						pushUniqStr(missingUnresolved, depModId);
+						pushUniqStr(warnings, "No compatible Fabric version for '" + (meta.title || depModId) + "'");
+						return null;
+					}
+					if (isInstalledCheck(pid, meta.slug, picked.filename, lookupKey)) {
+						pushUniqStr(skippedDeps, meta.title || meta.slug || pid);
+						return null;
+					}
+					if (nodeByPid[pid] || visitedPids[pid]) {
+						if (parentNode.apiDepPids.indexOf(pid) < 0) {
+							parentNode.apiDepPids.push(pid);
+						}
+						return null;
+					}
+					visitedPids[pid] = true;
+					depSatisfiedReg.add(pid);
+					depSatisfiedReg.add(meta.slug);
+					depSatisfiedReg.add(lookupKey);
+					if (picked.filename) { depSatisfiedReg.add(picked.filename); }
+
+					var childNode = {
+						key: pid,
+						projectId: pid,
+						slug: meta.slug || pid,
+						title: meta.title || meta.slug || picked.filename,
+						projectType: meta.projectType || "mod",
+						version: picked,
+						isDependency: true,
+						source: "fabric-mod-json",
+						depth: depth,
+						apiDepPids: [],
+						embeddedApiPids: Object.create(null),
+						modMeta: null,
+						cachedBytes: false,
+						inspected: false
+					};
+					nodeByPid[pid] = childNode;
+					depNodeList.push(childNode);
+					if (parentNode.apiDepPids.indexOf(pid) < 0) {
+						parentNode.apiDepPids.push(pid);
+					}
+					return childNode;
+				});
+			}).then(function (childNode) {
+				if (!childNode) { return; }
+				return processNode(childNode);
+			}, function (err) {
+				visitedModIds[lookupFlat] = "missed";
+				pushUniqStr(warnings, "Fallback lookup failed for '" + depModId + "': " + String(err && err.message ? err.message : err));
+			});
+		}
+
+		function nodeToPlanItem(node) {
+			var mm = node.modMeta;
+			return {
+				projectId: node.projectId,
+				slug: node.slug,
+				title: node.title,
+				projectType: node.projectType,
+				versionId: node.version ? node.version.id : "",
+				versionNumber: node.version ? node.version.versionNumber : "",
+				filename: node.version ? node.version.filename : "",
+				fileUrl: node.version ? node.version.fileUrl : "",
+				fileSize: node.version ? node.version.fileSize : 0,
+				sha1: (node.version && node.version.sha1) || "",
+				sha512: (node.version && node.version.sha512) || "",
+				isDependency: !!node.isDependency,
+				source: node.source || (node.isDependency ? "modrinth-api" : "root"),
+				modId: (mm && mm.modId) ? mm.modId : "",
+				depends: (mm && Array.isArray(mm.depends)) ? mm.depends.slice() : [],
+				externalDepends: (mm && Array.isArray(mm.externalDepends)) ? mm.externalDepends.slice() : [],
+				provides: (mm && Array.isArray(mm.provides)) ? mm.provides.slice() : [],
+				embeddedIds: (mm && Array.isArray(mm.embeddedIds)) ? mm.embeddedIds.slice() : [],
+				cachedBytes: !!node.cachedBytes
+			};
+		}
+
+		function topoSortDependencyNodes(rootNode) {
+			// Sort all active dependency nodes in dependency-first order using BOTH Modrinth API edges and fabric.mod.json metadata
+			var activeDeps = depNodeList.filter(function (dn) { return !dn.skipAlreadyInstalled; });
+			var topoInputs = activeDeps.map(function (dn) {
+				var mm = dn.modMeta;
+				return {
+					key: dn.projectId,
+					projectId: dn.projectId,
+					slug: dn.slug,
+					modId: (mm && mm.modId) ? mm.modId : "",
+					provides: (mm && mm.provides) ? mm.provides : [],
+					embeddedIds: (mm && mm.embeddedIds) ? mm.embeddedIds : [],
+					allProvidedIds: (mm && mm.allProvidedIds) ? mm.allProvidedIds : [],
+					externalDepends: (mm && mm.externalDepends) ? mm.externalDepends : [],
+					extraDepends: dn.apiDepPids,
+					_node: dn
+				};
+			});
+			var sortedDeps = sortModsTopologically(topoInputs);
+			var cycles = sortedDeps.cycles.slice();
+
+			// Also detect any cycle involving the root node (without moving root away from items[items.length - 1])
+			if (rootNode) {
+				for (var di = 0; di < activeDeps.length; di++) {
+					var dn2 = activeDeps[di];
+					if (dn2.apiDepPids.indexOf(rootNode.projectId) >= 0) {
+						cycles.push([rootNode.projectId, dn2.projectId, rootNode.projectId]);
+					}
+				}
+			}
+
+			var graph = Object.create(null);
+			var orderedNodes = [];
+			for (var si = 0; si < sortedDeps.ordered.length; si++) {
+				var nd = sortedDeps.ordered[si]._node;
+				orderedNodes.push(nd);
+				graph[nd.projectId] = nd.apiDepPids.slice();
+			}
+			if (rootNode) {
+				graph[rootNode.projectId] = rootNode.apiDepPids.slice();
+			}
+			return { orderedNodes: orderedNodes, cycles: cycles, graph: graph };
+		}
+
+		return {
+			installedReg: installedReg,
+			depSatisfiedReg: depSatisfiedReg,
+			visitedPids: visitedPids,
+			nodeByPid: nodeByPid,
+			depNodeList: depNodeList,
+			skippedDeps: skippedDeps,
+			bundledDeps: bundledDeps,
+			optionalDeps: optionalDeps,
+			incompatibleDeps: incompatibleDeps,
+			warnings: warnings,
+			missingUnresolved: missingUnresolved,
+			defaultMcVersions: defaultMcVersions,
+			preferredLoader: preferredLoader,
+			emitProg: emitProg,
+			fetchProjectMeta: fetchProjectMeta,
+			fetchCompatibleVersions: fetchCompatibleVersions,
+			processNode: processNode,
+			resolveJarDepsForNode: resolveJarDepsForNode,
+			nodeToPlanItem: nodeToPlanItem,
+			topoSortDependencyNodes: topoSortDependencyNodes
+		};
 	}
 
 	function resolveInstallPlan(opts) {
@@ -2914,212 +5310,181 @@
 		var rootType = String((opts && opts.projectType) || "mod");
 		var rootVersionId = String((opts && opts.versionId) || "");
 		var preferredLoader = String((opts && opts.loader) || (rootType === "mod" ? "fabric" : ""));
-		var installedTokens = Object.create(null);
-		var rawInstalled = (opts && Array.isArray(opts.installed)) ? opts.installed : [];
-		for (var ii = 0; ii < rawInstalled.length; ii++) {
-			var tok = String(rawInstalled[ii] || "").toLowerCase().replace(/[-_]/g, "");
-			if (tok) { installedTokens[tok] = true; }
-		}
-		function isAlreadyInstalled(pid, slug, filename) {
-			var p = String(pid || "").toLowerCase().replace(/[-_]/g, "");
-			var s = String(slug || "").toLowerCase().replace(/[-_]/g, "");
-			var f = String(filename || "").toLowerCase().replace(/[-_]/g, "");
-			if (p && installedTokens[p]) { return true; }
-			if (s && installedTokens[s]) { return true; }
-			if (f && installedTokens[f]) { return true; }
-			return false;
-		}
+		var inspectJars = (opts && opts.inspectJars !== undefined) ? !!opts.inspectJars : (rootType === "mod");
 
-		var MAX_DEPTH = 3;
-		var MAX_DEPS = 12;
-		var visitedProjects = Object.create(null);
-		var resolvedProjIds = Object.create(null);
-		var resolvedDeps = [];
-		var skippedDeps = [];
-		var warnings = [];
-		var projectMetaCache = Object.create(null);
+		var session = createResolverSession({
+			loader: preferredLoader,
+			mcVersions: opts && opts.mcVersions,
+			maxDepth: opts && opts.maxDepth,
+			maxDeps: opts && opts.maxDeps,
+			inspectJars: inspectJars,
+			installed: opts && opts.installed,
+			onProgress: opts && opts.onProgress
+		});
+
+		session.emitProg("Resolving dependencies for " + rootTitle + "...", 0, 1, 0, 0);
 
 		function loadRootVersion() {
 			if (rootVersionId) {
 				return getVersion(rootVersionId);
 			}
-			return getVersions(rootProjectId, preferredLoader ? { loader: preferredLoader } : {}).then(function (list) {
-				if (!list.length && preferredLoader) {
-					return getVersions(rootProjectId, {});
+			var targetId = rootProjectId || rootSlug;
+			if (!targetId) {
+				return Promise.reject(new Error("Missing Modrinth projectId or versionId"));
+			}
+			return session.fetchCompatibleVersions(targetId, preferredLoader).then(function (list) {
+				if (!list.length && preferredLoader && rootType !== "mod") {
+					return session.fetchCompatibleVersions(targetId, "");
 				}
 				return list;
 			}).then(function (list) {
 				if (!list.length) { throw new Error("No downloadable files found for " + rootTitle); }
-				return pickMatchingDepVersion(list, ["26.3", "26.2", "26.1.2", "26.1.1", "26.1"]);
-			});
-		}
-
-		function resolveOneDep(dep, parentVersion, depth) {
-			if (depth > MAX_DEPTH || resolvedDeps.length >= MAX_DEPS) {
-				return Promise.resolve();
-			}
-			var depProjId = dep.projectId || "";
-			if (depProjId) {
-				if (visitedProjects[depProjId]) {
-					return Promise.resolve();
-				}
-				visitedProjects[depProjId] = true;
-			}
-			var verPromise;
-			if (dep.versionId) {
-				verPromise = getVersion(dep.versionId).catch(function () { return null; });
-			} else {
-				verPromise = Promise.resolve(null);
-			}
-			return verPromise.then(function (exactVer) {
-				var pid = (exactVer && exactVer.projectId) || depProjId;
-				if (!pid) { return null; }
-				if (!depProjId) {
-					if (visitedProjects[pid]) { return null; }
-					visitedProjects[pid] = true;
-				}
-				var metaPromise = projectMetaCache[pid]
-					? Promise.resolve(projectMetaCache[pid])
-					: getProject(pid).then(function (m) { projectMetaCache[pid] = m; return m; }, function () {
-						return { id: pid, slug: pid, title: pid, projectType: "mod", loaders: [] };
-					});
-				return metaPromise.then(function (meta) {
-					// For universal multi-loader JARs (e.g. fabric+neoforge), skip Forge/NeoForge-only deps when targeting Fabric.
-					if (preferredLoader && meta.projectType === "mod" && Array.isArray(meta.loaders) && meta.loaders.length > 0) {
-						var hasLoader = false;
-						for (var li = 0; li < meta.loaders.length; li++) {
-							if (meta.loaders[li] === preferredLoader) { hasLoader = true; break; }
-						}
-						if (!hasLoader) {
-							return null;
-						}
-					}
-					if (isAlreadyInstalled(meta.id, meta.slug, exactVer ? exactVer.filename : "")) {
-						skippedDeps.push(meta.title || meta.slug || pid);
-						return null;
-					}
-					if (exactVer) {
-						if (preferredLoader && meta.projectType === "mod" && Array.isArray(exactVer.loaders) && exactVer.loaders.length > 0) {
-							var evHasLoader = false;
-							for (var eli = 0; eli < exactVer.loaders.length; eli++) {
-								if (exactVer.loaders[eli] === preferredLoader) { evHasLoader = true; break; }
-							}
-							if (!evHasLoader) {
-								return null;
-							}
-						}
-						return { meta: meta, version: exactVer };
-					}
-					var depLoader = (meta.projectType === "mod" && preferredLoader) ? preferredLoader : "";
-					return getVersions(pid, depLoader ? { loader: depLoader } : {}).then(function (vlist) {
-						var picked = pickMatchingDepVersion(vlist, parentVersion ? parentVersion.gameVersions : []);
-						if (!picked) {
-							if (!depLoader) {
-								warnings.push("No file for dependency " + (meta.title || pid));
-							}
-							return null;
-						}
-						if (isAlreadyInstalled(meta.id, meta.slug, picked.filename)) {
-							skippedDeps.push(meta.title || meta.slug || pid);
-							return null;
-						}
-						return { meta: meta, version: picked };
-					});
-				});
-			}).then(function (resolved) {
-				if (!resolved || !resolved.version) { return; }
-				// Recurse into transitive required dependencies first (bottom-up install order!)
-				return resolveChildren(resolved.version, depth + 1).then(function () {
-					var finalPid = resolved.meta.id || resolved.version.projectId;
-					if (resolvedDeps.length < MAX_DEPS && (!finalPid || !resolvedProjIds[finalPid])) {
-						if (finalPid) { resolvedProjIds[finalPid] = true; }
-						resolvedDeps.push({
-							projectId: finalPid,
-							slug: resolved.meta.slug || resolved.meta.id,
-							title: resolved.meta.title || resolved.meta.slug || resolved.version.filename,
-							projectType: resolved.meta.projectType || "mod",
-							versionId: resolved.version.id,
-							versionNumber: resolved.version.versionNumber,
-							filename: resolved.version.filename,
-							fileUrl: resolved.version.fileUrl,
-							fileSize: resolved.version.fileSize,
-							sha1: resolved.version.sha1 || "",
-							sha512: resolved.version.sha512 || "",
-							isDependency: true
-						});
-					}
-				});
-			}, function (err) {
-				warnings.push("Dependency lookup failed: " + String(err && err.message ? err.message : err));
-			});
-		}
-
-		function resolveChildren(versionObj, depth) {
-			if (!versionObj || !Array.isArray(versionObj.dependencies) || depth > MAX_DEPTH) {
-				return Promise.resolve();
-			}
-			var reqs = [];
-			var missingMetaIds = [];
-			for (var i = 0; i < versionObj.dependencies.length; i++) {
-				var d = versionObj.dependencies[i];
-				if (d && d.dependencyType === "required") {
-					reqs.push(d);
-					if (d.projectId && !projectMetaCache[d.projectId] && !visitedProjects[d.projectId]) {
-						missingMetaIds.push(d.projectId);
-					}
-				}
-			}
-			if (!reqs.length) { return Promise.resolve(); }
-			var preBatch = missingMetaIds.length > 1
-				? getProjectsBatch(missingMetaIds).then(function (arr) {
-					for (var m = 0; m < arr.length; m++) {
-						var p = arr[m];
-						if (p && p.id) {
-							projectMetaCache[p.id] = {
-								id: String(p.id),
-								slug: String(p.slug || p.id),
-								title: String(p.title || p.slug || p.id),
-								projectType: String(p.project_type || "mod"),
-								loaders: Array.isArray(p.loaders) ? p.loaders : []
-							};
-						}
-					}
-				})
-				: Promise.resolve();
-			return preBatch.then(function () {
-				return Promise.all(reqs.map(function (dep) {
-					return resolveOneDep(dep, versionObj, depth);
-				}));
+				var picked = pickMatchingDepVersion(list, session.defaultMcVersions, preferredLoader);
+				if (!picked) { throw new Error("No compatible " + (preferredLoader || "downloadable") + " version found for " + rootTitle); }
+				return picked;
 			});
 		}
 
 		return loadRootVersion().then(function (rootVer) {
 			if (!rootVer) { throw new Error("No downloadable version found for " + rootTitle); }
-			var rPid = rootProjectId || rootVer.projectId;
-			if (rPid) { visitedProjects[rPid] = true; }
-			return resolveChildren(rootVer, 1).then(function () {
-				var items = resolvedDeps.slice();
-				items.push({
-					projectId: rPid,
-					slug: rootSlug || rPid,
-					title: rootTitle,
-					projectType: rootType,
-					versionId: rootVer.id,
-					versionNumber: rootVer.versionNumber,
-					filename: rootVer.filename,
-					fileUrl: rootVer.fileUrl,
-					fileSize: rootVer.fileSize,
-					sha1: rootVer.sha1 || "",
-					sha512: rootVer.sha512 || "",
-					isDependency: false
-				});
+			var rPid = rootProjectId || rootVer.projectId || rootSlug;
+			if (rPid) { session.visitedPids[rPid] = true; }
+
+			var rootNode = {
+				key: rPid,
+				projectId: rPid,
+				slug: rootSlug || rPid,
+				title: rootTitle,
+				projectType: rootType,
+				version: rootVer,
+				isDependency: false,
+				source: "root",
+				depth: 0,
+				apiDepPids: [],
+				embeddedApiPids: Object.create(null),
+				modMeta: null,
+				cachedBytes: false,
+				inspected: false
+			};
+			if (rPid) { session.nodeByPid[rPid] = rootNode; }
+
+			return session.processNode(rootNode).then(function () {
+				var topo = session.topoSortDependencyNodes(rootNode);
+				var items = [];
+				var depNames = [];
+				for (var i = 0; i < topo.orderedNodes.length; i++) {
+					var depNode = topo.orderedNodes[i];
+					items.push(session.nodeToPlanItem(depNode));
+					depNames.push(depNode.title);
+				}
+				// Always keep root item last for ModrinthClient.java compatibility
+				items.push(session.nodeToPlanItem(rootNode));
+				var summaryText = formatInstallSummary(rootTitle, depNames);
+				session.emitProg(summaryText, items.length, items.length, 0, 0);
+
 				return {
 					items: items,
-					skippedDeps: skippedDeps,
-					warnings: warnings
+					skippedDeps: session.skippedDeps,
+					bundledDeps: session.bundledDeps,
+					optionalDeps: session.optionalDeps,
+					incompatibleDeps: session.incompatibleDeps,
+					warnings: session.warnings,
+					dependencyNames: depNames,
+					summaryText: summaryText,
+					cycles: topo.cycles,
+					graph: topo.graph
 				};
 			});
 		});
+	}
+
+	function resolveMissingJarDependencies(jarItems, opts) {
+		var list = Array.isArray(jarItems) ? jarItems : [];
+		var session = createResolverSession({
+			loader: (opts && opts.loader) || "fabric",
+			mcVersions: opts && opts.mcVersions,
+			maxDepth: opts && opts.maxDepth,
+			maxDeps: opts && opts.maxDeps,
+			inspectJars: (opts && opts.inspectJars !== undefined) ? !!opts.inspectJars : true,
+			installed: opts && opts.installed,
+			onProgress: opts && opts.onProgress
+		});
+
+		var inspectedMods = [];
+		var seedNodes = [];
+		for (var i = 0; i < list.length; i++) {
+			var raw = list[i] || {};
+			var meta = raw.modMeta || (raw.bytes ? inspectJarMetadata(raw.bytes, raw.filename || "") : null);
+			if (meta) {
+				inspectedMods.push(meta);
+				if (meta.ok) { session.installedReg.addMeta(meta); }
+			}
+			var pid = String(raw.projectId || (meta && meta.modId) || ("local_" + i));
+			session.visitedPids[pid] = true;
+			seedNodes.push({
+				key: pid,
+				projectId: pid,
+				slug: String(raw.slug || (meta && meta.modId) || pid),
+				title: String(raw.title || (meta && meta.name) || raw.filename || pid),
+				projectType: "mod",
+				version: { gameVersions: session.defaultMcVersions, dependencies: [] },
+				isDependency: false,
+				source: "local-jar",
+				depth: 0,
+				apiDepPids: [],
+				embeddedApiPids: Object.create(null),
+				modMeta: meta,
+				cachedBytes: false,
+				inspected: true
+			});
+		}
+
+		var chain = Promise.resolve();
+		for (var s = 0; s < seedNodes.length; s++) {
+			(function (sn) {
+				chain = chain.then(function () {
+					return session.resolveJarDepsForNode(sn, 1);
+				});
+			})(seedNodes[s]);
+		}
+
+		return chain.then(function () {
+			var topo = session.topoSortDependencyNodes(null);
+			var items = [];
+			var depNames = [];
+			for (var k = 0; k < topo.orderedNodes.length; k++) {
+				items.push(session.nodeToPlanItem(topo.orderedNodes[k]));
+				depNames.push(topo.orderedNodes[k].title);
+			}
+			var rootLabel = seedNodes.length === 1 ? seedNodes[0].title : (seedNodes.length + " mods");
+			return {
+				items: items,
+				dependencyNames: depNames,
+				summaryText: formatInstallSummary(rootLabel, depNames),
+				skippedDeps: session.skippedDeps,
+				bundledDeps: session.bundledDeps,
+				warnings: session.warnings,
+				missingUnresolved: session.missingUnresolved,
+				cycles: topo.cycles,
+				inspectedMods: inspectedMods
+			};
+		});
+	}
+
+	var thumbCanvasIdleTimer = 0;
+	function scheduleThumbCanvasRelease() {
+		if (thumbCanvasIdleTimer) { clearTimeout(thumbCanvasIdleTimer); thumbCanvasIdleTimer = 0; }
+		if (!thumbDecodeCanvas || typeof setTimeout !== "function") { return; }
+		thumbCanvasIdleTimer = setTimeout(function () {
+			thumbCanvasIdleTimer = 0;
+			if (thumbDecodeCanvas) {
+				try { thumbDecodeCanvas.width = 0; thumbDecodeCanvas.height = 0; } catch (e) {}
+				thumbDecodeCanvas = null;
+			}
+		}, 5000);
+		if (thumbCanvasIdleTimer && typeof thumbCanvasIdleTimer.unref === "function") {
+			thumbCanvasIdleTimer.unref();
+		}
 	}
 
 	function decodeImageToRgba(bytes, contentType, size) {
@@ -3129,6 +5494,7 @@
 		}
 		var blob = new Blob([bytes], { type: contentType || "image/png" });
 		function drawSource(src, sw, sh) {
+			if (thumbCanvasIdleTimer) { clearTimeout(thumbCanvasIdleTimer); thumbCanvasIdleTimer = 0; }
 			if (!thumbDecodeCanvas) {
 				thumbDecodeCanvas = document.createElement("canvas");
 			}
@@ -3145,6 +5511,7 @@
 			var dy = Math.floor((dim - dh) / 2);
 			ctx.drawImage(src, dx, dy, dw, dh);
 			var imgData = ctx.getImageData(0, 0, dim, dim);
+			scheduleThumbCanvasRelease();
 			return new Int8Array(imgData.data.buffer, imgData.data.byteOffset, imgData.data.byteLength);
 		}
 		function imageFallback() {
@@ -3223,15 +5590,16 @@
 		return p;
 	}
 
-	function downloadFile(urlStr, onProgress, expectedSha1, expectedSha512) {
+	function downloadFileInternal(urlStr, onProgress, wantSha1, wantSha512, shouldCache) {
 		if (!urlStr || !isAllowedUrl(urlStr)) {
 			return Promise.reject(new Error("Invalid Modrinth download URL"));
 		}
-		var wantSha1 = expectedSha1;
-		var wantSha512 = expectedSha512;
-		if (expectedSha1 && typeof expectedSha1 === "object") {
-			wantSha1 = expectedSha1.sha1 || "";
-			wantSha512 = expectedSha1.sha512 || "";
+		var cached = getCachedDownload(urlStr, wantSha1, wantSha512);
+		if (cached) {
+			if (onProgress) {
+				try { onProgress(cached.length, cached.length); } catch (e) {}
+			}
+			return Promise.resolve(cached);
 		}
 		return relayHttpGet(urlStr, {
 			accept: "application/java-archive,application/zip,application/octet-stream,*/*",
@@ -3245,8 +5613,23 @@
 				throw new Error("Modrinth download HTTP " + res.status);
 			}
 			return verifyArtifactHash(res.body, wantSha1, wantSha512).then(function () {
-				return new Int8Array(res.body.buffer, res.body.byteOffset, res.body.byteLength);
+				if (shouldCache) {
+					putCachedDownload(urlStr, wantSha1, wantSha512, res.body);
+				}
+				return res.body;
 			});
+		});
+	}
+
+	function downloadFile(urlStr, onProgress, expectedSha1, expectedSha512) {
+		var wantSha1 = expectedSha1;
+		var wantSha512 = expectedSha512;
+		if (expectedSha1 && typeof expectedSha1 === "object") {
+			wantSha1 = expectedSha1.sha1 || "";
+			wantSha512 = expectedSha1.sha512 || "";
+		}
+		return downloadFileInternal(urlStr, onProgress, wantSha1 || "", wantSha512 || "", false).then(function (u8) {
+			return new Int8Array(u8.buffer, u8.byteOffset, u8.byteLength);
 		});
 	}
 
@@ -3335,7 +5718,7 @@
 		});
 	}
 
-	G.MinecraftWebModrinth = {
+	var api = {
 		getRelayStatus: getRelayStatus,
 		getRouteMode: getRouteMode,
 		setRouteMode: setRouteMode,
@@ -3345,7 +5728,19 @@
 		getProjectNames: getProjectNames,
 		getVersion: getVersion,
 		getVersions: getVersions,
+		pickMatchingDepVersion: pickMatchingDepVersion,
 		resolveInstallPlan: resolveInstallPlan,
+		resolveMissingJarDependencies: resolveMissingJarDependencies,
+		inspectJarMetadata: inspectJarMetadata,
+		inspectJarMetadataJson: inspectJarMetadataJson,
+		sortModsTopologically: sortModsTopologically,
+		sortModsTopologicallyJson: sortModsTopologicallyJson,
+		isBuiltinDependency: isBuiltinDependency,
+		isFabricApiSubmodule: isFabricApiSubmodule,
+		mapModIdToModrinthSlug: mapModIdToModrinthSlug,
+		getCandidateModrinthSlugs: getCandidateModrinthSlugs,
+		formatInstallSummary: formatInstallSummary,
+		clearDownloadCache: clearDownloadCache,
 		fetchThumbnailRgba: fetchThumbnailRgba,
 		downloadFile: downloadFile,
 		downloadFiles: downloadFiles,
@@ -3371,8 +5766,11 @@
 			ecdsaDerToRaw: ecdsaDerToRaw,
 			verifyCertSignature: verifyCertSignature,
 			gunzip: gunzip,
+			inflateRaw: inflateRaw,
 			openTls13Connection: openTls13Connection,
 			relayHttpGetOnce: relayHttpGetOnce
 		}
 	};
+	G.MinecraftWebModrinth = api;
+	G.EaglerModrinth = api;
 })();

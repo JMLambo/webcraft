@@ -27,7 +27,7 @@
 	var killAfter = parseInt(param("meshkillafter") || "0", 10) || 0;
 
 	var workers = [], resBufs = [], resLens = [], resHead = 0, jobs = new Map(), references = new Map(), names = new Map();
-	var bufPool = [], MAX_POOL = Math.max(16, maxInflight * 2), MIN_POOL_BYTES = 4096, MAX_POOL_BYTES = 524288;
+	var bufPool = [], MAX_POOL = lowEnd ? Math.min(8, maxInflight) : Math.max(16, maxInflight * 2), MIN_POOL_BYTES = 4096, MAX_POOL_BYTES = lowEnd ? 131072 : 524288;
 	var cachedMem = null, cachedMemU8 = null, cachedMemI32 = null;
 	var kernelCaps = 0, kernelCapsHalo2 = 0, engineHalo = 20, ready = 0, dead = 0, kernelTags = false;
 	var lastTagBuf = null;
@@ -123,7 +123,7 @@
 	}
 
 	function start(index) {
-		var slot = { w: null, inflight: 0, ready: false, dead: false, sendNames: index === 0 };
+		var slot = { w: null, inflight: 0, ready: false, dead: false, sendNames: verify && index === 0 };
 		try {
 			slot.w = new Worker(new URL("minecraft-web-mesh-worker.js", location.href));
 		} catch (e) {
@@ -166,7 +166,7 @@
 			if (slot.w) {
 				try { slot.w.onmessage = null; slot.w.onerror = null; } catch (e1) {}
 			}
-			if (slot.sendNames) {
+			if (verify && slot.sendNames) {
 				slot.sendNames = false;
 				for (var wi = 0; wi < workers.length; wi++) {
 					if (!workers[wi].dead && workers[wi].w) {

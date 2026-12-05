@@ -1,0 +1,1360 @@
+package net.minecraft.client.web;
+
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Optional;
+import net.minecraft.client.web.lod.WebLodMaterials;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Holder;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerChunkCache;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.biome.BiomeResolver;
+import net.minecraft.world.level.biome.BiomeSpecialEffects;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.ChunkGenerator;
+import net.minecraft.world.level.levelgen.FlatLevelSource;
+import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.level.levelgen.RandomState;
+import net.minecraft.world.level.material.MapColor;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * Off-main-thread distant-terrain sampler running strictly in idle tails of the singleplayer
+ * server Web Worker ({@link WebServerMain}).
+ *
+ * <p>Samples seed-accurate distant heights and biome surface colors out to 256 chunks using the
+ * live {@link ServerLevel}'s {@link ChunkGenerator} and {@link BiomeResolver} (avoiding client-only
+ * {@code GrassColor}/{@code FoliageColor} PNG tables, which are uninitialized on the server
+ * worker), using 3 adaptive grids ({@code 4x4} near, {@code 2x2} mid, {@code 1x1} far &gt;64ch)
+ * and a compact lazily-allocated 2-bit/chunk detail map (~83 KB covering 576x576 chunks).
+ *
+ * <p><b>Zero overhead when disabled</b>: {@link #tickIdle()} exits on a single boolean check.
+ */
+public final class WebWorkerLodSampler {
+	private static final short EMPTY_Y = Short.MIN_VALUE;
+	private static final long IDLE_BUDGET_DESKTOP_NS = 3_000_000L; // 3.0 ms hard cap
+	private static final long IDLE_BUDGET_LOW_END_NS = 1_500_000L; // 1.5 ms hard cap (Chromebook)
+	private static final long TRICKLE_BUDGET_NS = 750_000L; // 0.75 ms hard cap while WebGenLane is busy
+	private static final int MAX_BATCH_CHUNKS_DESKTOP = 8;
+	private static final int MAX_BATCH_CHUNKS_LOW_END = 4;
+	private static final int MAX_FAR_BATCH_DESKTOP = 24;
+	private static final int MAX_FAR_BATCH_LOW_END = 12;
+	private static final int DETAIL_RING_DESKTOP = 24;
+	private static final int DETAIL_RING_LOW_END = 16;
+	private static final int MID_RING_MAX = 64;
+	private static final int MAX_RADIUS_CHUNKS = 256;
+
+	// Compact 2-bit-per-chunk detail map centered at (gridOriginCx, gridOriginCz):
+	// 0 = unsent, 1 = 1x1 sent, 2 = 2x2 sent, 3 = 4x4 sent.
+	// 576 x 576 chunks (radius 256 + 32-chunk walk margin) = 82,944 bytes, lazily allocated.
+	private static final int TRACK_HALF = MAX_RADIUS_CHUNKS + 32; // 288
+	private static final int TRACK_SIDE = TRACK_HALF * 2;         // 576
+	private static final int TRACK_RECENTER_DIST = 32;
+	private static final int TRACK_BYTES = (TRACK_SIDE * TRACK_SIDE + 3) >>> 2;
+
+	// Match WebLodEngine texture luminance scaling so procedural LODs blend seamlessly at vanilla border
+	private static final int GRASS_TEX_LUMA_256 = 220;
+	private static final int FOLIAGE_TEX_LUMA_256 = 188;
+	private static final int WATER_TEX_LUMA_256 = 212;
+
+	private static final int DEFAULT_WATER_RGB = 0x3F76E4;
+	private static final int SNOW_RGB = 0xEEF4F5;
+	private static final int ICE_RGB = 0x9BB7E8;
+	private static final int SAND_RGB = 0xDDD3A2;
+	private static final int RED_SAND_RGB = 0xB8622E;
+	private static final int GRAVEL_RGB = 0x8A8B84;
+	private static final int STONE_RGB = 0x83868A;
+	private static final int MYCELIUM_RGB = 0x7A6A72;
+	private static final int PODZOL_RGB = 0x6B4E2E;
+	private static final int MUD_RGB = 0x3C383C;
+	private static final int CALCITE_RGB = 0xDFE0DC;
+	private static final int END_STONE_RGB = 0xDBDE9E;
+	private static final int CHERRY_BLOSSOM_RGB = 0xF2A8C2;
+	private static final int[] BADLANDS_BANDS = {
+		0xB96739, 0xC77B46, 0x9B4E2D, 0xD49D6A, 0xA6522E, 0xC28B5B, 0x8B4227
+	};
+	private static final byte[] BADLANDS_MATS = {
+		WebLodMaterials.MAT_ORANGE_TERRACOTTA,
+		WebLodMaterials.MAT_TERRACOTTA,
+		WebLodMaterials.MAT_RED_TERRACOTTA,
+		WebLodMaterials.MAT_YELLOW_TERRACOTTA,
+		WebLodMaterials.MAT_TERRACOTTA,
+		WebLodMaterials.MAT_LIGHT_GRAY_TERRACOTTA,
+		WebLodMaterials.MAT_BROWN_TERRACOTTA
+	};
+
+	private static WebLifecycleMsg.@Nullable Pipe serverPipe;
+	private static boolean active;
+	private static boolean ringComplete;
+	private static int reqEpoch;
+	private static String reqDimKey = "";
+	private static byte[] reqDimBytes = new byte[0];
+	private static int reqCamCx;
+	private static int reqCamCz;
+	private static int reqVanillaRd = 4;
+	private static int reqLodDist = 48;
+	private static boolean reqLowEnd;
+
+	// Outward spiral ring state + lazily allocated 2-bit/chunk sent-detail tracker
+	private static int curRing;
+	private static int curEdge; // 0=North, 1=South, 2=West, 3=East
+	private static int curStep;
+	private static byte @Nullable [] sentDetailBits;
+	private static int trackOriginCx;
+	private static int trackOriginCz;
+	private static boolean trackOriginValid;
+
+	// Cached server-level resolver (reused across idle turns, invalidated on world/dim change)
+	private static @Nullable ServerLevel cachedLevel;
+	private static String cachedLevelDimKey = "";
+	private static @Nullable RandomState cachedRandomState;
+	private static @Nullable BiomeResolver cachedBiomeResolver;
+	private static boolean cachedIsFlat;
+	private static int cachedFlatY;
+	private static int cachedFlatRgb;
+	private static byte cachedFlatMat;
+
+	// Reusable sampling & packet serialization scratch buffers (zero steady-state GC churn)
+	private static final short[] sCornerY25 = new short[25];
+	private static final short[] sCornerY9 = new short[9];
+	private static final short[] sSolidY = new short[16];
+	private static final int[] sSolidRgb = new int[16];
+	private static final byte[] sSolidMat = new byte[16];
+	private static final short[] sWaterY = new short[16];
+	private static final int[] sWaterRgb = new int[16];
+	private static byte lastSampledMat;
+	private static final BlockPos.MutableBlockPos scratchPos = new BlockPos.MutableBlockPos();
+	private static byte[] packetBuf = new byte[4096];
+	private static int packetPos;
+	private static final IdentityHashMap<Biome, String> biomePathCache = new IdentityHashMap<>(128);
+	private static int sampleErrorCount;
+
+	private WebWorkerLodSampler() {
+	}
+
+	/** Attaches the worker-side transport pipe (called from {@link WebWorkerNet#startWorker()}). */
+	static void attachServer(final WebLifecycleMsg.@Nullable Pipe out) {
+		serverPipe = out;
+	}
+
+	/** Clears all active sampling state when a singleplayer world stops or LOD disables. */
+	public static void reset() {
+		active = false;
+		ringComplete = false;
+		reqDimKey = "";
+		reqDimBytes = new byte[0];
+		sentDetailBits = null;
+		trackOriginValid = false;
+		cachedLevel = null;
+		cachedLevelDimKey = "";
+		cachedRandomState = null;
+		cachedBiomeResolver = null;
+		biomePathCache.clear();
+		sampleErrorCount = 0;
+	}
+
+	private static void clearTrackAt(final int originCx, final int originCz) {
+		if (sentDetailBits == null) {
+			sentDetailBits = new byte[TRACK_BYTES];
+		} else {
+			Arrays.fill(sentDetailBits, (byte) 0);
+		}
+		trackOriginCx = originCx;
+		trackOriginCz = originCz;
+		trackOriginValid = true;
+	}
+
+	/**
+	 * Shifts the 2-bit-per-chunk {@code sentDetailBits} bitmap in-place to the new origin so
+	 * already-sampled chunks in the overlapping window stay marked sent (zero 83 KB reallocation
+	 * and avoids redundant full-horizon resampling every 32 chunks walked).
+	 */
+	static void recenterTrackAt(final int newOriginCx, final int newOriginCz) {
+		byte[] bits = sentDetailBits;
+		if (bits == null || !trackOriginValid) {
+			clearTrackAt(newOriginCx, newOriginCz);
+			return;
+		}
+		int dx = newOriginCx - trackOriginCx;
+		int dz = newOriginCz - trackOriginCz;
+		if (dx == 0 && dz == 0) {
+			return;
+		}
+		if (Math.abs(dx) >= TRACK_SIDE || Math.abs(dz) >= TRACK_SIDE) {
+			clearTrackAt(newOriginCx, newOriginCz);
+			return;
+		}
+		int deltaCell = dz * TRACK_SIDE + dx;
+		if (deltaCell > 0) {
+			for (int newLz = 0; newLz < TRACK_SIDE; newLz++) {
+				int oldLz = newLz + dz;
+				boolean zValid = oldLz >= 0 && oldLz < TRACK_SIDE;
+				int newRow = newLz * TRACK_SIDE;
+				int oldRow = oldLz * TRACK_SIDE;
+				for (int newLx = 0; newLx < TRACK_SIDE; newLx++) {
+					int oldLx = newLx + dx;
+					int level = 0;
+					if (zValid && oldLx >= 0 && oldLx < TRACK_SIDE) {
+						int oldCell = oldRow + oldLx;
+						level = (bits[oldCell >>> 2] >>> ((oldCell & 3) << 1)) & 3;
+					}
+					int newCell = newRow + newLx;
+					int byteIdx = newCell >>> 2;
+					int shift = (newCell & 3) << 1;
+					bits[byteIdx] = (byte) ((bits[byteIdx] & ~(3 << shift)) | (level << shift));
+				}
+			}
+		} else {
+			for (int newLz = TRACK_SIDE - 1; newLz >= 0; newLz--) {
+				int oldLz = newLz + dz;
+				boolean zValid = oldLz >= 0 && oldLz < TRACK_SIDE;
+				int newRow = newLz * TRACK_SIDE;
+				int oldRow = oldLz * TRACK_SIDE;
+				for (int newLx = TRACK_SIDE - 1; newLx >= 0; newLx--) {
+					int oldLx = newLx + dx;
+					int level = 0;
+					if (zValid && oldLx >= 0 && oldLx < TRACK_SIDE) {
+						int oldCell = oldRow + oldLx;
+						level = (bits[oldCell >>> 2] >>> ((oldCell & 3) << 1)) & 3;
+					}
+					int newCell = newRow + newLx;
+					int byteIdx = newCell >>> 2;
+					int shift = (newCell & 3) << 1;
+					bits[byteIdx] = (byte) ((bits[byteIdx] & ~(3 << shift)) | (level << shift));
+				}
+			}
+		}
+		trackOriginCx = newOriginCx;
+		trackOriginCz = newOriginCz;
+	}
+
+	static void initTrackForTest(final int originCx, final int originCz) {
+		clearTrackAt(originCx, originCz);
+	}
+
+	static int getSentDetailForTest(final int cx, final int cz) {
+		return getSentDetail(cx, cz);
+	}
+
+	static void setSentDetailForTest(final int cx, final int cz, final int level) {
+		setSentDetail(cx, cz, level);
+	}
+
+	private static int getSentDetail(final int cx, final int cz) {
+		byte[] bits = sentDetailBits;
+		if (bits == null || !trackOriginValid) {
+			return 0;
+		}
+		int lx = cx - trackOriginCx + TRACK_HALF;
+		int lz = cz - trackOriginCz + TRACK_HALF;
+		if (lx < 0 || lx >= TRACK_SIDE || lz < 0 || lz >= TRACK_SIDE) {
+			return 0;
+		}
+		int cell = lz * TRACK_SIDE + lx;
+		int byteIdx = cell >>> 2;
+		int shift = (cell & 3) << 1;
+		return (bits[byteIdx] >>> shift) & 3;
+	}
+
+	private static void setSentDetail(final int cx, final int cz, final int level) {
+		byte[] bits = sentDetailBits;
+		if (bits == null || !trackOriginValid) {
+			return;
+		}
+		int lx = cx - trackOriginCx + TRACK_HALF;
+		int lz = cz - trackOriginCz + TRACK_HALF;
+		if (lx < 0 || lx >= TRACK_SIDE || lz < 0 || lz >= TRACK_SIDE) {
+			return;
+		}
+		int cell = lz * TRACK_SIDE + lx;
+		int byteIdx = cell >>> 2;
+		int shift = (cell & 3) << 1;
+		int cur = (bits[byteIdx] >>> shift) & 3;
+		if (level > cur) {
+			bits[byteIdx] = (byte) ((bits[byteIdx] & ~(3 << shift)) | ((level & 3) << shift));
+		}
+	}
+
+	/** Handles {@code CH_LOD} control messages from the client page thread. */
+	static void receiveOnServer(final byte[] msg) {
+		if (msg == null || msg.length < 1) {
+			return;
+		}
+		byte op = msg[0];
+		if (op == WebWorkerLodBridge.OP_STOP) {
+			reset();
+			return;
+		}
+		if (op != WebWorkerLodBridge.OP_CONFIG || msg.length < 20) {
+			return;
+		}
+		int p = 1;
+		int epoch = WebWorkerLodBridge.readInt(msg, p);
+		p += 4;
+		int camCx = WebWorkerLodBridge.readInt(msg, p);
+		p += 4;
+		int camCz = WebWorkerLodBridge.readInt(msg, p);
+		p += 4;
+		int vanillaRd = Math.max(2, WebWorkerLodBridge.readUnsignedShort(msg, p));
+		p += 2;
+		int lodDist = Math.max(0, Math.min(MAX_RADIUS_CHUNKS, WebWorkerLodBridge.readUnsignedShort(msg, p)));
+		p += 2;
+		boolean lowEnd = msg[p++] != 0;
+		int dimLen = WebWorkerLodBridge.readUnsignedShort(msg, p);
+		p += 2;
+		if (p + dimLen > msg.length) {
+			return;
+		}
+		String dimKey = new String(msg, p, dimLen, StandardCharsets.UTF_8);
+
+		boolean sessionChanged = (epoch != reqEpoch) || !dimKey.equals(reqDimKey);
+		boolean movedOrResized = sessionChanged
+			|| camCx != reqCamCx
+			|| camCz != reqCamCz
+			|| vanillaRd != reqVanillaRd
+			|| lodDist != reqLodDist
+			|| lowEnd != reqLowEnd;
+
+		reqEpoch = epoch;
+		if (!dimKey.equals(reqDimKey)) {
+			reqDimKey = dimKey;
+			reqDimBytes = dimKey.getBytes(StandardCharsets.UTF_8);
+		}
+		reqCamCx = camCx;
+		reqCamCz = camCz;
+		reqVanillaRd = vanillaRd;
+		reqLodDist = lodDist;
+		reqLowEnd = lowEnd;
+		active = !dimKey.isEmpty() && lodDist > vanillaRd;
+
+		if (!active) {
+			ringComplete = true;
+			return;
+		}
+
+		if (sessionChanged || !trackOriginValid) {
+			clearTrackAt(camCx, camCz);
+			cachedLevel = null;
+			cachedRandomState = null;
+			cachedBiomeResolver = null;
+			biomePathCache.clear();
+		} else if (Math.abs(camCx - trackOriginCx) > TRACK_RECENTER_DIST
+			|| Math.abs(camCz - trackOriginCz) > TRACK_RECENTER_DIST) {
+			recenterTrackAt(camCx, camCz);
+		}
+
+		if (movedOrResized) {
+			curRing = computeStartRing(vanillaRd);
+			curEdge = 0;
+			curStep = 0;
+			ringComplete = false;
+		}
+	}
+
+	/**
+	 * Starting Chebyshev ring for outward procedural spiral. Strictly inside
+	 * {@code computeInnerSkipRadius(vanillaRd) / sqrt(2)} for all {@code vanillaRd >= 2} so
+	 * zero circle-vs-square diagonal moats or startup/teleport rings are ever left unsampled.
+	 */
+	static int computeStartRing(final int vanillaRd) {
+		return Math.max(1, Math.min(vanillaRd - 3, 4));
+	}
+
+	/**
+	 * Inner circular skip radius (chunks). Chunks strictly inside {@code r < innerSkip} are
+	 * skipped as immediately compiled vanilla terrain; everything at {@code r >= innerSkip}
+	 * receives procedural backstop coverage (cleanly overridden once real chunks compile/capture).
+	 */
+	static int computeInnerSkipRadius(final int vanillaRd) {
+		return Math.max(1, Math.min(vanillaRd - 2, 5));
+	}
+
+	/**
+	 * Outer ring for high-detail 5x5 bilinear corner sampling, aligned tightly to the near-ring
+	 * atlas reach so 2x2/1x1 full-360° distant horizons stream in rapidly.
+	 */
+	static int computeDetailRing(final int vanillaRd, final boolean lowEnd) {
+		return lowEnd
+			? Math.min(DETAIL_RING_LOW_END, Math.max(12, vanillaRd + 8))
+			: Math.min(DETAIL_RING_DESKTOP, Math.max(20, vanillaRd + 14));
+	}
+
+	static boolean isSurfaceWaterBiome(final String bPath) {
+		return bPath.contains("ocean");
+	}
+
+	/**
+	 * Runs a strictly budgeted idle sampling slice inside {@link WebServerMain#loop()}.
+	 * Returns {@code true} when work was performed and additional chunks remain in the current horizon.
+	 */
+	public static boolean tickIdle() {
+		return tickIdle(false);
+	}
+
+	/**
+	 * Runs a strictly budgeted sampling slice inside {@link WebServerMain#loop()}.
+	 * When {@code genBusy} is true (off-thread {@link WebGenLane} workers have chunks in flight while
+	 * the server worker itself is idle between ticks), uses a tiny {@code 0.75 ms} trickle cap so
+	 * distant horizons continue streaming smoothly during fast flight without delaying server ticks.
+	 */
+	public static boolean tickIdle(final boolean genBusy) {
+		if (!active || ringComplete || serverPipe == null) {
+			return false;
+		}
+		MinecraftServer server = WebWorkerServer.current();
+		if (server == null || server.isPaused()) {
+			return false;
+		}
+		ServerLevel level = resolveLevel(server, reqDimKey);
+		if (level == null) {
+			return false;
+		}
+		// Skip ceiling dimensions (e.g. Nether) where top-down OCEAN_FLOOR_WG hits the Y=127 bedrock roof
+		if (level.dimensionType().hasCeiling()) {
+			ringComplete = true;
+			return false;
+		}
+
+		ServerChunkCache scc = level.getChunkSource();
+		ChunkGenerator gen = scc.getGenerator();
+		RandomState rs = scc.randomState();
+		if (gen == null || rs == null) {
+			return false;
+		}
+		ensureCachedResolver(level, gen, rs);
+		if (cachedBiomeResolver == null) {
+			return false;
+		}
+
+		final boolean lowEnd = reqLowEnd;
+		final long budgetNs = genBusy
+			? TRICKLE_BUDGET_NS
+			: (lowEnd ? IDLE_BUDGET_LOW_END_NS : IDLE_BUDGET_DESKTOP_NS);
+		final long deadlineNs = System.nanoTime() + budgetNs;
+		final int maxR = Math.min(reqLodDist, MAX_RADIUS_CHUNKS);
+		final int maxRadSq = (maxR + 1) * (maxR + 1);
+		final int innerSkip = computeInnerSkipRadius(reqVanillaRd);
+		final int innerSkipSq = innerSkip * innerSkip;
+		final int detailRing = computeDetailRing(reqVanillaRd, lowEnd);
+		final int maxBatchNear = genBusy
+			? (lowEnd ? 1 : 2)
+			: (lowEnd ? MAX_BATCH_CHUNKS_LOW_END : MAX_BATCH_CHUNKS_DESKTOP);
+		final int maxBatchFar = genBusy
+			? (lowEnd ? 3 : 6)
+			: (lowEnd ? MAX_FAR_BATCH_LOW_END : MAX_FAR_BATCH_DESKTOP);
+		final int maxSkipCheck = genBusy ? 128 : 512;
+		final boolean isEnd = "minecraft:the_end".equals(reqDimKey);
+		final int seaLevel = gen.getSeaLevel();
+		final int minY = level.getMinY();
+
+		byte[] dimBytes = reqDimBytes;
+		int dimLen = Math.min(dimBytes.length, 0xFFFF);
+		int headerSize = 1 + 4 + 2 + dimLen + 2;
+		ensurePacketCap(headerSize + maxBatchFar * 32);
+		packetBuf[0] = WebWorkerLodBridge.OP_BATCH;
+		WebWorkerLodBridge.writeInt(packetBuf, 1, reqEpoch);
+		WebWorkerLodBridge.writeShort(packetBuf, 5, dimLen);
+		System.arraycopy(dimBytes, 0, packetBuf, 7, dimLen);
+		int countOffset = 7 + dimLen;
+		packetPos = headerSize;
+
+		int batchCount = 0;
+		int skippedThisTurn = 0;
+
+		while (curRing <= maxR) {
+			int curBatchCap = curRing > MID_RING_MAX ? maxBatchFar : maxBatchNear;
+			if (batchCount >= curBatchCap) {
+				break;
+			}
+			if (batchCount > 0 && System.nanoTime() >= deadlineNs) {
+				break;
+			}
+			// Guard against scanning thousands of already-sent ring coordinates in one turn
+			if (skippedThisTurn >= maxSkipCheck && System.nanoTime() >= deadlineNs) {
+				break;
+			}
+
+			int r = curRing;
+			int dx;
+			int dz;
+			if (curEdge == 0) {
+				// North edge: dz = -r, dx = -r .. +r
+				dx = -r + curStep;
+				dz = -r;
+				if (++curStep > 2 * r) {
+					curEdge = 1;
+					curStep = 0;
+				}
+			} else if (curEdge == 1) {
+				// South edge: dz = +r, dx = -r .. +r
+				dx = -r + curStep;
+				dz = r;
+				if (++curStep > 2 * r) {
+					curEdge = 2;
+					curStep = 0;
+				}
+			} else if (curEdge == 2) {
+				// West edge: dx = -r, dz = -(r-1) .. +(r-1)
+				dx = -r;
+				dz = -(r - 1) + curStep;
+				if (++curStep >= 2 * r - 1) {
+					curEdge = 3;
+					curStep = 0;
+				}
+			} else {
+				// East edge: dx = +r, dz = -(r-1) .. +(r-1)
+				dx = r;
+				dz = -(r - 1) + curStep;
+				if (++curStep >= 2 * r - 1) {
+					curRing++;
+					curEdge = 0;
+					curStep = 0;
+				}
+			}
+
+			final int distSq = dx * dx + dz * dz;
+			if (distSq < innerSkipSq || distSq > maxRadSq) {
+				skippedThisTurn++;
+				continue;
+			}
+			int cx = reqCamCx + dx;
+			int cz = reqCamCz + dz;
+
+			// 3 adaptive detail tiers: 5x5 bilinear corners near (<=detailRing), 3x3 bilinear mid (<=64), 1x1 far (>64..256)
+			int gridN;
+			int wantDetail;
+			boolean useBilinear5x5 = false;
+			boolean useBilinear3x3 = false;
+			if (cachedIsFlat) {
+				gridN = 1;
+				wantDetail = 3;
+			} else if (r <= detailRing) {
+				gridN = 4;
+				wantDetail = 3;
+				useBilinear5x5 = true;
+			} else if (r <= MID_RING_MAX) {
+				gridN = 2;
+				wantDetail = 2;
+				useBilinear3x3 = true;
+			} else {
+				gridN = 1;
+				wantDetail = 1;
+			}
+
+			if (getSentDetail(cx, cz) >= wantDetail) {
+				skippedThisTurn++;
+				continue;
+			}
+
+			try {
+				if (useBilinear5x5) {
+					boolean hasWater = sampleChunkBilinear5x5(level, gen, rs, cachedBiomeResolver, cx, cz, seaLevel, minY, isEnd);
+					appendBilinear5x5ToPacket(cx, cz, hasWater);
+				} else if (useBilinear3x3) {
+					boolean hasWater = sampleChunkBilinear3x3(level, gen, rs, cachedBiomeResolver, cx, cz, seaLevel, minY, isEnd);
+					appendBilinear3x3ToPacket(cx, cz, hasWater);
+				} else {
+					boolean hasWater = sampleChunk(level, gen, rs, cachedBiomeResolver, cx, cz, gridN, seaLevel, minY, isEnd);
+					appendChunkToPacket(cx, cz, gridN, hasWater);
+				}
+				setSentDetail(cx, cz, wantDetail);
+				batchCount++;
+			} catch (Throwable t) {
+				// Never disrupt server loop on a generator edge case, but log first 3 occurrences
+				if (sampleErrorCount < 3) {
+					sampleErrorCount++;
+					System.out.println("[weblod-srv] sample error at (" + cx + "," + cz + "): " + t);
+				}
+				setSentDetail(cx, cz, wantDetail);
+				break;
+			}
+		}
+
+		if (curRing > maxR) {
+			ringComplete = true;
+		}
+
+		if (batchCount > 0) {
+			WebWorkerLodBridge.writeShort(packetBuf, countOffset, batchCount);
+			serverPipe.post(packetBuf, 0, packetPos);
+		}
+		return !ringComplete && (batchCount > 0 || skippedThisTurn > 0);
+	}
+
+	private static @Nullable ServerLevel resolveLevel(final MinecraftServer server, final String dimKey) {
+		if (cachedLevel != null && cachedLevel.getServer() == server) {
+			if (dimKey.equals(cachedLevelDimKey)) {
+				return cachedLevel;
+			}
+		}
+		for (ServerLevel lvl : server.getAllLevels()) {
+			if (lvl != null) {
+				String key = lvl.dimension().identifier().toString();
+				if (dimKey.equals(key)) {
+					cachedLevelDimKey = key;
+					return lvl;
+				}
+			}
+		}
+		return null;
+	}
+
+	private static void ensureCachedResolver(final ServerLevel level, final ChunkGenerator gen, final RandomState rs) {
+		if (cachedLevel == level && cachedRandomState == rs && cachedBiomeResolver != null) {
+			return;
+		}
+		cachedLevel = level;
+		cachedRandomState = rs;
+		cachedBiomeResolver = gen.getBiomeSource().createCachingResolver(rs);
+		cachedIsFlat = gen instanceof FlatLevelSource;
+		if (cachedIsFlat) {
+			FlatLevelSource flat = (FlatLevelSource) gen;
+			List<BlockState> layers = flat.settings().getLayers();
+			int topIdx = -1;
+			BlockState topState = null;
+			for (int i = layers.size() - 1; i >= 0; i--) {
+				BlockState st = layers.get(i);
+				if (st != null && !st.isAir()) {
+					topIdx = i;
+					topState = st;
+					break;
+				}
+			}
+			cachedFlatY = topIdx >= 0 ? (level.getMinY() + topIdx) : EMPTY_Y;
+			cachedFlatRgb = resolveFlatTopRgb(level, topState, flat.settings().getBiome());
+			cachedFlatMat = WebLodMaterials.classifyBlockState(topState);
+		}
+	}
+
+	private static int resolveFlatTopRgb(
+		final ServerLevel level,
+		final @Nullable BlockState topState,
+		final @Nullable Holder<Biome> biomeHolder
+	) {
+		if (topState == null) {
+			return 0x79A64C;
+		}
+		if (topState.is(Blocks.GRASS_BLOCK)) {
+			Biome biome = biomeHolder != null ? biomeHolder.value() : null;
+			String path = biomeHolder != null ? biomePath(biomeHolder) : "plains";
+			return scaleRgb256(resolveGrassRgb(biome, path), GRASS_TEX_LUMA_256);
+		}
+		MapColor mc = topState.getMapColor(level, BlockPos.ZERO);
+		if (mc != null && mc != MapColor.NONE) {
+			return mc.col & 0xFFFFFF;
+		}
+		return 0x79A64C;
+	}
+
+	/**
+	 * Resolves safe water surface Y for a column whose {@code OCEAN_FLOOR_WG - 1} equals
+	 * {@code floorY} and whose {@code WORLD_SURFACE_WG - 1} at the <b>exact same (x, z)</b>
+	 * equals {@code rawSurfYAtFloor}. Clamps strictly to {@code seaLevel - 1} so cliff-adjacent
+	 * river/ocean cells can never synthesize water towers above sea level.
+	 */
+	static int resolveSubmergedSurfaceY(final int floorY, final int rawSurfYAtFloor, final int seaLevel) {
+		if (floorY >= seaLevel) {
+			return EMPTY_Y;
+		}
+		int clamped = Math.min(rawSurfYAtFloor, seaLevel - 1);
+		return clamped > floorY ? clamped : EMPTY_Y;
+	}
+
+	/**
+	 * Samples a chunk-border-continuous 5x5 corner height grid ({@code lx, lz in 0,4,8,12,16})
+	 * paired with 4x4 cell biome/material/water properties so {@code WebLodChunkData.fillFromBilinear5x5}
+	 * reconstructs smooth 1-block-per-step Minecraft mountain slopes with zero 4x4 pillars and zero
+	 * chunk-border cracks at only 25 {@code getBaseHeight} evaluations per chunk.
+	 */
+	private static boolean sampleChunkBilinear5x5(
+		final ServerLevel level,
+		final ChunkGenerator gen,
+		final RandomState rs,
+		final BiomeResolver biomeResolver,
+		final int cx,
+		final int cz,
+		final int seaLevel,
+		final int minY,
+		final boolean isEnd
+	) {
+		final int baseX = cx << 4;
+		final int baseZ = cz << 4;
+
+		// 1. Sample 5x5 exact corner heights (indices 0..4 => local 0, 4, 8, 12, 16)
+		for (int gz = 0; gz < 5; gz++) {
+			final int wz = baseZ + (gz << 2);
+			final int row = gz * 5;
+			for (int gx = 0; gx < 5; gx++) {
+				final int wx = baseX + (gx << 2);
+				final int h = gen.getBaseHeight(wx, wz, Heightmap.Types.OCEAN_FLOOR_WG, level, rs) - 1;
+				if (isEnd) {
+					sCornerY25[row + gx] = (h <= minY) ? EMPTY_Y : (short) h;
+				} else {
+					sCornerY25[row + gx] = (short) Math.max(minY, h);
+				}
+			}
+		}
+
+		// 2. Sample 4x4 cell biome / material / water using the 4 bounding corners (zero extra solid height calls!)
+		boolean hasWater = false;
+		for (int gz = 0; gz < 4; gz++) {
+			final int wz = baseZ + (gz << 2) + 2;
+			final int cRow0 = gz * 5;
+			final int cRow1 = cRow0 + 5;
+			final int dstRow = gz << 2;
+			for (int gx = 0; gx < 4; gx++) {
+				final int wx = baseX + (gx << 2) + 2;
+				final int idx = dstRow + gx;
+				final short c00 = sCornerY25[cRow0 + gx];
+				final short c10 = sCornerY25[cRow0 + gx + 1];
+				final short c01 = sCornerY25[cRow1 + gx];
+				final short c11 = sCornerY25[cRow1 + gx + 1];
+
+				if (isEnd) {
+					boolean anySolid = c00 != EMPTY_Y || c10 != EMPTY_Y || c01 != EMPTY_Y || c11 != EMPTY_Y;
+					sSolidRgb[idx] = anySolid ? END_STONE_RGB : 0;
+					sSolidMat[idx] = anySolid ? WebLodMaterials.MAT_END_STONE : WebLodMaterials.MAT_NONE;
+					sWaterY[idx] = EMPTY_Y;
+					sWaterRgb[idx] = 0;
+					continue;
+				}
+
+				int avgY = (c00 + c10 + c01 + c11 + 2) >> 2;
+				int minC = c00;
+				int lowWx = baseX + (gx << 2);
+				int lowWz = baseZ + (gz << 2);
+				if (c10 < minC) { minC = c10; lowWx = baseX + ((gx + 1) << 2); lowWz = baseZ + (gz << 2); }
+				if (c01 < minC) { minC = c01; lowWx = baseX + (gx << 2); lowWz = baseZ + ((gz + 1) << 2); }
+				if (c11 < minC) { minC = c11; lowWx = baseX + ((gx + 1) << 2); lowWz = baseZ + ((gz + 1) << 2); }
+
+				int sampleBiomeY = Math.max(avgY, seaLevel);
+				Holder<Biome> holder = biomeResolver.getNoiseBiome(wx >> 2, sampleBiomeY >> 2, wz >> 2);
+				Biome biome = holder != null ? holder.value() : null;
+				String bPath = holder != null ? biomePath(holder) : "";
+
+				if (minC < seaLevel) {
+					int surfY;
+					if (isSurfaceWaterBiome(bPath)) {
+						surfY = seaLevel - 1;
+					} else {
+						// Always compare WORLD_SURFACE_WG at (lowWx, lowWz) — the exact same (x, z)
+						// where minC (OCEAN_FLOOR_WG) was measured — and clamp <= seaLevel - 1 so
+						// cliff walls bordering rivers/bays never produce water towers.
+						int rawSurf = gen.getBaseHeight(lowWx, lowWz, Heightmap.Types.WORLD_SURFACE_WG, level, rs) - 1;
+						surfY = resolveSubmergedSurfaceY(minC, rawSurf, seaLevel);
+					}
+					if (surfY != EMPTY_Y && surfY > minC) {
+						hasWater = true;
+						sWaterY[idx] = (short) surfY;
+						int wRgb = biome != null ? (biome.getWaterColor() & 0xFFFFFF) : DEFAULT_WATER_RGB;
+						if (wRgb == 0) {
+							wRgb = DEFAULT_WATER_RGB;
+						}
+						sWaterRgb[idx] = scaleRgb256(wRgb, WATER_TEX_LUMA_256);
+						if (avgY < surfY) {
+							int depth = surfY - avgY;
+							if (bPath.contains("badlands")) {
+								sSolidRgb[idx] = RED_SAND_RGB;
+								sSolidMat[idx] = WebLodMaterials.MAT_RED_SAND;
+							} else if (depth <= 5 || bPath.contains("warm") || bPath.contains("beach") || bPath.contains("desert")) {
+								sSolidRgb[idx] = SAND_RGB;
+								sSolidMat[idx] = WebLodMaterials.MAT_SAND;
+							} else if (bPath.contains("mangrove") || bPath.contains("swamp")) {
+								sSolidRgb[idx] = MUD_RGB;
+								sSolidMat[idx] = WebLodMaterials.MAT_MUD;
+							} else {
+								sSolidRgb[idx] = GRAVEL_RGB;
+								sSolidMat[idx] = WebLodMaterials.MAT_GRAVEL;
+							}
+						} else {
+							// Mostly dry shoreline: keep natural shore material while submerged sub-blocks stay underwater
+							sSolidRgb[idx] = resolveOverworldSurfaceRgb(biome, bPath, wx, avgY, wz, seaLevel);
+							sSolidMat[idx] = lastSampledMat;
+						}
+					} else {
+						sWaterY[idx] = EMPTY_Y;
+						sWaterRgb[idx] = 0;
+						sSolidRgb[idx] = resolveOverworldSurfaceRgb(biome, bPath, wx, avgY, wz, seaLevel);
+						sSolidMat[idx] = lastSampledMat;
+					}
+				} else {
+					sWaterY[idx] = EMPTY_Y;
+					sWaterRgb[idx] = 0;
+					sSolidRgb[idx] = resolveOverworldSurfaceRgb(biome, bPath, wx, avgY, wz, seaLevel);
+					sSolidMat[idx] = lastSampledMat;
+				}
+			}
+		}
+		return hasWater;
+	}
+
+	/**
+	 * Samples a chunk-border-continuous 3x3 corner height grid ({@code lx, lz in 0, 8, 16})
+	 * paired with 2x2 cell biome/material/water properties for the mid-range ring
+	 * ({@code detailRing < r <= 64}) so {@code Mip 1} (2x2) and {@code Mip 2} (4x4) hills and
+	 * mountains interpolate smooth diagonal slopes instead of flat 8x8 monolith towers, while
+	 * sharing exact boundary corners with adjacent 5x5 and 3x3 chunks at only 9 height queries.
+	 */
+	private static boolean sampleChunkBilinear3x3(
+		final ServerLevel level,
+		final ChunkGenerator gen,
+		final RandomState rs,
+		final BiomeResolver biomeResolver,
+		final int cx,
+		final int cz,
+		final int seaLevel,
+		final int minY,
+		final boolean isEnd
+	) {
+		final int baseX = cx << 4;
+		final int baseZ = cz << 4;
+
+		// 1. Sample 3x3 exact corner heights (indices 0..2 => local 0, 8, 16)
+		for (int gz = 0; gz < 3; gz++) {
+			final int wz = baseZ + (gz << 3);
+			final int row = gz * 3;
+			for (int gx = 0; gx < 3; gx++) {
+				final int wx = baseX + (gx << 3);
+				final int h = gen.getBaseHeight(wx, wz, Heightmap.Types.OCEAN_FLOOR_WG, level, rs) - 1;
+				if (isEnd) {
+					sCornerY9[row + gx] = (h <= minY) ? EMPTY_Y : (short) h;
+				} else {
+					sCornerY9[row + gx] = (short) Math.max(minY, h);
+				}
+			}
+		}
+
+		// 2. Sample 2x2 cell biome / material / water using the 4 bounding corners
+		boolean hasWater = false;
+		for (int gz = 0; gz < 2; gz++) {
+			final int wz = baseZ + (gz << 3) + 4;
+			final int cRow0 = gz * 3;
+			final int cRow1 = cRow0 + 3;
+			final int dstRow = gz << 1;
+			for (int gx = 0; gx < 2; gx++) {
+				final int wx = baseX + (gx << 3) + 4;
+				final int idx = dstRow + gx;
+				final short c00 = sCornerY9[cRow0 + gx];
+				final short c10 = sCornerY9[cRow0 + gx + 1];
+				final short c01 = sCornerY9[cRow1 + gx];
+				final short c11 = sCornerY9[cRow1 + gx + 1];
+
+				if (isEnd) {
+					boolean anySolid = c00 != EMPTY_Y || c10 != EMPTY_Y || c01 != EMPTY_Y || c11 != EMPTY_Y;
+					sSolidRgb[idx] = anySolid ? END_STONE_RGB : 0;
+					sSolidMat[idx] = anySolid ? WebLodMaterials.MAT_END_STONE : WebLodMaterials.MAT_NONE;
+					sWaterY[idx] = EMPTY_Y;
+					sWaterRgb[idx] = 0;
+					continue;
+				}
+
+				int avgY = (c00 + c10 + c01 + c11 + 2) >> 2;
+				int minC = c00;
+				int lowWx = baseX + (gx << 3);
+				int lowWz = baseZ + (gz << 3);
+				if (c10 < minC) { minC = c10; lowWx = baseX + ((gx + 1) << 3); lowWz = baseZ + (gz << 3); }
+				if (c01 < minC) { minC = c01; lowWx = baseX + (gx << 3); lowWz = baseZ + ((gz + 1) << 3); }
+				if (c11 < minC) { minC = c11; lowWx = baseX + ((gx + 1) << 3); lowWz = baseZ + ((gz + 1) << 3); }
+
+				int sampleBiomeY = Math.max(avgY, seaLevel);
+				Holder<Biome> holder = biomeResolver.getNoiseBiome(wx >> 2, sampleBiomeY >> 2, wz >> 2);
+				Biome biome = holder != null ? holder.value() : null;
+				String bPath = holder != null ? biomePath(holder) : "";
+
+				if (minC < seaLevel) {
+					int surfY;
+					if (isSurfaceWaterBiome(bPath)) {
+						surfY = seaLevel - 1;
+					} else {
+						// Always compare WORLD_SURFACE_WG at (lowWx, lowWz) — the exact same (x, z)
+						// where minC (OCEAN_FLOOR_WG) was measured — and clamp <= seaLevel - 1 so
+						// cliff walls bordering rivers/bays never produce water towers.
+						int rawSurf = gen.getBaseHeight(lowWx, lowWz, Heightmap.Types.WORLD_SURFACE_WG, level, rs) - 1;
+						surfY = resolveSubmergedSurfaceY(minC, rawSurf, seaLevel);
+					}
+					if (surfY != EMPTY_Y && surfY > minC) {
+						hasWater = true;
+						sWaterY[idx] = (short) surfY;
+						int wRgb = biome != null ? (biome.getWaterColor() & 0xFFFFFF) : DEFAULT_WATER_RGB;
+						if (wRgb == 0) {
+							wRgb = DEFAULT_WATER_RGB;
+						}
+						sWaterRgb[idx] = scaleRgb256(wRgb, WATER_TEX_LUMA_256);
+						if (avgY < surfY) {
+							int depth = surfY - avgY;
+							if (bPath.contains("badlands")) {
+								sSolidRgb[idx] = RED_SAND_RGB;
+								sSolidMat[idx] = WebLodMaterials.MAT_RED_SAND;
+							} else if (depth <= 5 || bPath.contains("warm") || bPath.contains("beach") || bPath.contains("desert")) {
+								sSolidRgb[idx] = SAND_RGB;
+								sSolidMat[idx] = WebLodMaterials.MAT_SAND;
+							} else if (bPath.contains("mangrove") || bPath.contains("swamp")) {
+								sSolidRgb[idx] = MUD_RGB;
+								sSolidMat[idx] = WebLodMaterials.MAT_MUD;
+							} else {
+								sSolidRgb[idx] = GRAVEL_RGB;
+								sSolidMat[idx] = WebLodMaterials.MAT_GRAVEL;
+							}
+						} else {
+							sSolidRgb[idx] = resolveOverworldSurfaceRgb(biome, bPath, wx, avgY, wz, seaLevel);
+							sSolidMat[idx] = lastSampledMat;
+						}
+					} else {
+						sWaterY[idx] = EMPTY_Y;
+						sWaterRgb[idx] = 0;
+						sSolidRgb[idx] = resolveOverworldSurfaceRgb(biome, bPath, wx, avgY, wz, seaLevel);
+						sSolidMat[idx] = lastSampledMat;
+					}
+				} else {
+					sWaterY[idx] = EMPTY_Y;
+					sWaterRgb[idx] = 0;
+					sSolidRgb[idx] = resolveOverworldSurfaceRgb(biome, bPath, wx, avgY, wz, seaLevel);
+					sSolidMat[idx] = lastSampledMat;
+				}
+			}
+		}
+		return hasWater;
+	}
+
+	private static boolean sampleChunk(
+		final ServerLevel level,
+		final ChunkGenerator gen,
+		final RandomState rs,
+		final BiomeResolver biomeResolver,
+		final int cx,
+		final int cz,
+		final int gridN,
+		final int seaLevel,
+		final int minY,
+		final boolean isEnd
+	) {
+		final int cells = gridN * gridN;
+		if (cachedIsFlat) {
+			Arrays.fill(sSolidY, 0, cells, (short) cachedFlatY);
+			Arrays.fill(sSolidRgb, 0, cells, cachedFlatRgb);
+			Arrays.fill(sSolidMat, 0, cells, cachedFlatMat);
+			return false;
+		}
+
+		final int step = 16 / gridN;
+		final int halfStep = step >>> 1;
+		final int baseX = cx << 4;
+		final int baseZ = cz << 4;
+		boolean hasWater = false;
+
+		for (int gz = 0; gz < gridN; gz++) {
+			final int wz = baseZ + gz * step + halfStep;
+			final int row = gz * gridN;
+			for (int gx = 0; gx < gridN; gx++) {
+				final int wx = baseX + gx * step + halfStep;
+				final int idx = row + gx;
+				final int h = gen.getBaseHeight(wx, wz, Heightmap.Types.OCEAN_FLOOR_WG, level, rs) - 1;
+
+				if (isEnd) {
+					if (h <= minY) {
+						sSolidY[idx] = EMPTY_Y;
+						sSolidRgb[idx] = 0;
+						sSolidMat[idx] = WebLodMaterials.MAT_NONE;
+					} else {
+						sSolidY[idx] = (short) h;
+						sSolidRgb[idx] = END_STONE_RGB;
+						sSolidMat[idx] = WebLodMaterials.MAT_END_STONE;
+					}
+					sWaterY[idx] = EMPTY_Y;
+					sWaterRgb[idx] = 0;
+					continue;
+				}
+
+				int solidY = Math.max(minY, h);
+				int sampleBiomeY = Math.max(solidY, seaLevel);
+				Holder<Biome> holder = biomeResolver.getNoiseBiome(wx >> 2, sampleBiomeY >> 2, wz >> 2);
+				Biome biome = holder != null ? holder.value() : null;
+				String bPath = holder != null ? biomePath(holder) : "";
+
+				if (solidY < seaLevel) {
+					int surfY = isSurfaceWaterBiome(bPath)
+						? (seaLevel - 1)
+						: resolveSubmergedSurfaceY(solidY, gen.getBaseHeight(wx, wz, Heightmap.Types.WORLD_SURFACE_WG, level, rs) - 1, seaLevel);
+					if (surfY != EMPTY_Y && surfY > solidY) {
+						hasWater = true;
+						sWaterY[idx] = (short) surfY;
+						int wRgb = biome != null ? (biome.getWaterColor() & 0xFFFFFF) : DEFAULT_WATER_RGB;
+						if (wRgb == 0) {
+							wRgb = DEFAULT_WATER_RGB;
+						}
+						sWaterRgb[idx] = scaleRgb256(wRgb, WATER_TEX_LUMA_256);
+						int depth = surfY - solidY;
+						sSolidY[idx] = (short) solidY;
+						if (bPath.contains("badlands")) {
+							sSolidRgb[idx] = RED_SAND_RGB;
+							sSolidMat[idx] = WebLodMaterials.MAT_RED_SAND;
+						} else if (depth <= 5 || bPath.contains("warm") || bPath.contains("beach") || bPath.contains("desert")) {
+							sSolidRgb[idx] = SAND_RGB;
+							sSolidMat[idx] = WebLodMaterials.MAT_SAND;
+						} else if (bPath.contains("mangrove") || bPath.contains("swamp")) {
+							sSolidRgb[idx] = MUD_RGB;
+							sSolidMat[idx] = WebLodMaterials.MAT_MUD;
+						} else {
+							sSolidRgb[idx] = GRAVEL_RGB;
+							sSolidMat[idx] = WebLodMaterials.MAT_GRAVEL;
+						}
+					} else {
+						// Dry inland depression/ravine below sea level: render dry terrain, not fake water
+						sWaterY[idx] = EMPTY_Y;
+						sWaterRgb[idx] = 0;
+						sSolidY[idx] = (short) solidY;
+						sSolidRgb[idx] = resolveOverworldSurfaceRgb(biome, bPath, wx, solidY, wz, seaLevel);
+						sSolidMat[idx] = lastSampledMat;
+					}
+				} else {
+					sWaterY[idx] = EMPTY_Y;
+					sWaterRgb[idx] = 0;
+					sSolidY[idx] = (short) solidY;
+					sSolidRgb[idx] = resolveOverworldSurfaceRgb(biome, bPath, wx, solidY, wz, seaLevel);
+					sSolidMat[idx] = lastSampledMat;
+				}
+			}
+		}
+		return hasWater;
+	}
+
+	private static String biomePath(final Holder<Biome> holder) {
+		Biome b = holder.value();
+		if (b != null) {
+			String cached = biomePathCache.get(b);
+			if (cached != null) {
+				return cached;
+			}
+			String path = holder.unwrapKey().map(k -> k.identifier().getPath()).orElse("");
+			if (biomePathCache.size() < 256) {
+				biomePathCache.put(b, path);
+			}
+			return path;
+		}
+		return holder.unwrapKey().map(k -> k.identifier().getPath()).orElse("");
+	}
+
+	private static int resolveOverworldSurfaceRgb(
+		final @Nullable Biome biome,
+		final String path,
+		final int wx,
+		final int wy,
+		final int wz,
+		final int seaLevel
+	) {
+		if (path.contains("desert")) {
+			lastSampledMat = WebLodMaterials.MAT_SAND;
+			return SAND_RGB;
+		}
+		if (path.contains("badlands")) {
+			if (wy <= seaLevel + 10) {
+				lastSampledMat = WebLodMaterials.MAT_RED_SAND;
+				return RED_SAND_RGB;
+			}
+			int band = (wy + ((wx >> 4) ^ (wz >> 4))) % BADLANDS_BANDS.length;
+			if (band < 0) {
+				band += BADLANDS_BANDS.length;
+			}
+			lastSampledMat = BADLANDS_MATS[band];
+			return BADLANDS_BANDS[band];
+		}
+		if (path.contains("ice_spikes")) {
+			if ((hash2d(wx >> 2, wz >> 2) & 3) == 0) {
+				lastSampledMat = WebLodMaterials.MAT_ICE;
+				return ICE_RGB;
+			}
+			lastSampledMat = WebLodMaterials.MAT_SNOW;
+			return SNOW_RGB;
+		}
+		if (path.contains("stony")) {
+			if (path.contains("peaks") && wy >= 100 && ((hash2d(wx >> 3, wz >> 3) & 3) == 0)) {
+				lastSampledMat = WebLodMaterials.MAT_CALCITE;
+				return CALCITE_RGB;
+			}
+			lastSampledMat = WebLodMaterials.MAT_STONE;
+			return STONE_RGB;
+		}
+		if (path.contains("beach") && !path.contains("snowy")) {
+			lastSampledMat = WebLodMaterials.MAT_SAND;
+			return SAND_RGB;
+		}
+		if (path.contains("mushroom")) {
+			lastSampledMat = WebLodMaterials.MAT_MYCELIUM;
+			return MYCELIUM_RGB;
+		}
+
+		// High peaks / snowline check
+		boolean snowyBiome = path.contains("snowy") || path.contains("frozen")
+			|| path.contains("jagged_peaks") || path.contains("grove");
+		if (!snowyBiome && biome != null) {
+			scratchPos.set(wx, wy, wz);
+			try {
+				if (biome.coldEnoughToSnow(scratchPos, seaLevel)) {
+					snowyBiome = true;
+				}
+			} catch (Throwable ignored) {
+			}
+		}
+		if (snowyBiome) {
+			if (path.contains("jagged_peaks") && wy >= 132 && ((hash2d(wx >> 2, wz >> 2) & 3) == 0)) {
+				lastSampledMat = WebLodMaterials.MAT_STONE;
+				return STONE_RGB;
+			}
+			lastSampledMat = WebLodMaterials.MAT_SNOW;
+			return SNOW_RGB;
+		}
+		if (wy >= 126 || (path.contains("windswept") && wy >= 92)) {
+			if ((hash2d(wx >> 2, wz >> 2) & 3) == 0) {
+				lastSampledMat = WebLodMaterials.MAT_GRAVEL;
+				return GRAVEL_RGB;
+			}
+			lastSampledMat = WebLodMaterials.MAT_STONE;
+			return STONE_RGB;
+		}
+
+		if (path.contains("mangrove") && wy <= seaLevel + 2) {
+			lastSampledMat = WebLodMaterials.MAT_MUD;
+			return MUD_RGB;
+		}
+		if ((path.contains("old_growth_pine") || path.contains("old_growth_spruce")) && ((hash2d(wx >> 3, wz >> 3) & 3) == 0)) {
+			lastSampledMat = WebLodMaterials.MAT_PODZOL;
+			return PODZOL_RGB;
+		}
+
+		int grassRgb = scaleRgb256(resolveGrassRgb(biome, path), GRASS_TEX_LUMA_256);
+
+		// Subtle, cohesive wooded canopy tinting so distant forests blend naturally without noisy checkerboarding
+		int h = hash2d(wx >> 3, wz >> 3) & 7;
+		int canopyWeight = 96 + (h << 3); // ~38%..60% canopy blend
+		if (path.contains("cherry_grove")) {
+			lastSampledMat = WebLodMaterials.MAT_CHERRY_LEAVES;
+			return blendRgb256(grassRgb, CHERRY_BLOSSOM_RGB, 80 + (h << 3));
+		}
+		if (path.contains("pale_garden")) {
+			lastSampledMat = WebLodMaterials.MAT_PALE_OAK_LEAVES;
+			return blendRgb256(grassRgb, 0x6A7269, canopyWeight);
+		}
+		if (path.contains("birch")) {
+			lastSampledMat = WebLodMaterials.MAT_BIRCH_LEAVES;
+			return blendRgb256(grassRgb, scaleRgb256(0x80A755, FOLIAGE_TEX_LUMA_256), canopyWeight);
+		}
+		if (path.contains("dark_forest")) {
+			lastSampledMat = WebLodMaterials.MAT_DARK_OAK_LEAVES;
+			return blendRgb256(grassRgb, scaleRgb256(0x4A722F, FOLIAGE_TEX_LUMA_256), canopyWeight + 32);
+		}
+		if (path.contains("taiga")) {
+			lastSampledMat = WebLodMaterials.MAT_SPRUCE_LEAVES;
+			return blendRgb256(grassRgb, scaleRgb256(0x527549, FOLIAGE_TEX_LUMA_256), canopyWeight);
+		}
+		if (path.contains("jungle") || path.contains("bamboo")) {
+			lastSampledMat = WebLodMaterials.MAT_JUNGLE_LEAVES;
+			return blendRgb256(grassRgb, scaleRgb256(0x30BB0B, FOLIAGE_TEX_LUMA_256), canopyWeight + 24);
+		}
+		if (path.contains("mangrove")) {
+			lastSampledMat = WebLodMaterials.MAT_MANGROVE_LEAVES;
+			int foliageRgb = scaleRgb256(resolveFoliageRgb(biome, path), FOLIAGE_TEX_LUMA_256);
+			return blendRgb256(grassRgb, foliageRgb, canopyWeight);
+		}
+		if (path.contains("forest") || path.contains("swamp")) {
+			lastSampledMat = WebLodMaterials.MAT_OAK_LEAVES;
+			int foliageRgb = scaleRgb256(resolveFoliageRgb(biome, path), FOLIAGE_TEX_LUMA_256);
+			return blendRgb256(grassRgb, foliageRgb, canopyWeight);
+		}
+		lastSampledMat = WebLodMaterials.MAT_GRASS;
+		return grassRgb;
+	}
+
+	/**
+	 * Server-safe grass tint resolver: uses JSON {@code grassColorOverride} when present, then
+	 * exact vanilla biome palette + temperature fallback without touching client-only {@code GrassColor.pixels}.
+	 */
+	private static int resolveGrassRgb(final @Nullable Biome biome, final String path) {
+		if (biome != null) {
+			BiomeSpecialEffects fx = biome.getSpecialEffects();
+			if (fx != null) {
+				Optional<Integer> ov = fx.grassColorOverride();
+				if (ov != null && ov.isPresent()) {
+					return ov.get().intValue() & 0xFFFFFF;
+				}
+			}
+		}
+		if (path.contains("swamp") || path.contains("mangrove")) return 0x6A7039;
+		if (path.contains("savanna")) return 0xBFB755;
+		if (path.contains("jungle") || path.contains("bamboo")) return 0x59C93C;
+		if (path.contains("dark_forest")) return 0x507A32;
+		if (path.contains("birch")) return 0x88BB67;
+		if (path.contains("forest")) return 0x79C05A;
+		if (path.contains("meadow")) return 0x83BB6D;
+		if (path.contains("taiga") || path.contains("windswept") || path.contains("mountain")) return 0x86B783;
+		if (path.contains("plains") || path.contains("river") || path.contains("ocean")) return 0x91BD59;
+		float temp = biome != null ? biome.getBaseTemperature() : 0.8F;
+		if (temp <= 0.25F) return 0x80B497;
+		if (temp <= 0.55F) return 0x86B783;
+		if (temp >= 1.1F) return 0xBFB755;
+		return 0x91BD59;
+	}
+
+	private static int resolveFoliageRgb(final @Nullable Biome biome, final String path) {
+		if (biome != null) {
+			BiomeSpecialEffects fx = biome.getSpecialEffects();
+			if (fx != null) {
+				Optional<Integer> ov = fx.foliageColorOverride();
+				if (ov != null && ov.isPresent()) {
+					return ov.get().intValue() & 0xFFFFFF;
+				}
+			}
+		}
+		if (path.contains("swamp") || path.contains("mangrove")) return 0x6A7039;
+		if (path.contains("savanna")) return 0xAEA42A;
+		if (path.contains("jungle") || path.contains("bamboo")) return 0x30BB0B;
+		if (path.contains("forest")) return 0x59AE30;
+		return 0x68A842;
+	}
+
+	private static int hash2d(final int x, final int z) {
+		int h = x * 374761393 + z * 668265263;
+		h = (h ^ (h >>> 13)) * 1274126177;
+		return h ^ (h >>> 16);
+	}
+
+	private static int scaleRgb256(final int rgb, final int scale256) {
+		int r = Math.min(255, (((rgb >> 16) & 0xFF) * scale256) >> 8);
+		int g = Math.min(255, (((rgb >> 8) & 0xFF) * scale256) >> 8);
+		int b = Math.min(255, ((rgb & 0xFF) * scale256) >> 8);
+		return (r << 16) | (g << 8) | b;
+	}
+
+	private static int blendRgb256(final int rgbA, final int rgbB, final int weightB256) {
+		int wB = Math.max(0, Math.min(256, weightB256));
+		int wA = 256 - wB;
+		int r = ((((rgbA >> 16) & 0xFF) * wA) + (((rgbB >> 16) & 0xFF) * wB)) >> 8;
+		int g = ((((rgbA >> 8) & 0xFF) * wA) + (((rgbB >> 8) & 0xFF) * wB)) >> 8;
+		int b = (((rgbA & 0xFF) * wA) + ((rgbB & 0xFF) * wB)) >> 8;
+		return (r << 16) | (g << 8) | b;
+	}
+
+	private static void appendBilinear5x5ToPacket(final int cx, final int cz, final boolean hasWater) {
+		final int cells = 16;
+		final int recordBytes = 10 + 50 + cells * 4 + (hasWater ? cells * 5 : 0);
+		ensurePacketCap(packetPos + recordBytes);
+		int p = packetPos;
+		WebWorkerLodBridge.writeInt(packetBuf, p, cx);
+		p += 4;
+		WebWorkerLodBridge.writeInt(packetBuf, p, cz);
+		p += 4;
+		packetBuf[p++] = (byte) 4;
+		packetBuf[p++] = (byte) (WebWorkerLodBridge.FLAG_BILINEAR_5X5 | WebWorkerLodBridge.FLAG_HAS_MATERIALS | (hasWater ? WebWorkerLodBridge.FLAG_HAS_WATER : 0));
+		for (int i = 0; i < 25; i++) {
+			WebWorkerLodBridge.writeShort(packetBuf, p, sCornerY25[i]);
+			p += 2;
+		}
+		for (int i = 0; i < cells; i++) {
+			int rgb = sSolidRgb[i];
+			packetBuf[p++] = (byte) (rgb >>> 16);
+			packetBuf[p++] = (byte) (rgb >>> 8);
+			packetBuf[p++] = (byte) rgb;
+		}
+		System.arraycopy(sSolidMat, 0, packetBuf, p, cells);
+		p += cells;
+		if (hasWater) {
+			for (int i = 0; i < cells; i++) {
+				WebWorkerLodBridge.writeShort(packetBuf, p, sWaterY[i]);
+				p += 2;
+			}
+			for (int i = 0; i < cells; i++) {
+				int rgb = sWaterRgb[i];
+				packetBuf[p++] = (byte) (rgb >>> 16);
+				packetBuf[p++] = (byte) (rgb >>> 8);
+				packetBuf[p++] = (byte) rgb;
+			}
+		}
+		packetPos = p;
+	}
+
+	private static void appendBilinear3x3ToPacket(final int cx, final int cz, final boolean hasWater) {
+		final int cells = 4;
+		final int recordBytes = 10 + 18 + cells * 4 + (hasWater ? cells * 5 : 0);
+		ensurePacketCap(packetPos + recordBytes);
+		int p = packetPos;
+		WebWorkerLodBridge.writeInt(packetBuf, p, cx);
+		p += 4;
+		WebWorkerLodBridge.writeInt(packetBuf, p, cz);
+		p += 4;
+		packetBuf[p++] = (byte) 2;
+		packetBuf[p++] = (byte) (WebWorkerLodBridge.FLAG_BILINEAR_3X3 | WebWorkerLodBridge.FLAG_HAS_MATERIALS | (hasWater ? WebWorkerLodBridge.FLAG_HAS_WATER : 0));
+		for (int i = 0; i < 9; i++) {
+			WebWorkerLodBridge.writeShort(packetBuf, p, sCornerY9[i]);
+			p += 2;
+		}
+		for (int i = 0; i < cells; i++) {
+			int rgb = sSolidRgb[i];
+			packetBuf[p++] = (byte) (rgb >>> 16);
+			packetBuf[p++] = (byte) (rgb >>> 8);
+			packetBuf[p++] = (byte) rgb;
+		}
+		System.arraycopy(sSolidMat, 0, packetBuf, p, cells);
+		p += cells;
+		if (hasWater) {
+			for (int i = 0; i < cells; i++) {
+				WebWorkerLodBridge.writeShort(packetBuf, p, sWaterY[i]);
+				p += 2;
+			}
+			for (int i = 0; i < cells; i++) {
+				int rgb = sWaterRgb[i];
+				packetBuf[p++] = (byte) (rgb >>> 16);
+				packetBuf[p++] = (byte) (rgb >>> 8);
+				packetBuf[p++] = (byte) rgb;
+			}
+		}
+		packetPos = p;
+	}
+
+	private static void appendChunkToPacket(final int cx, final int cz, final int gridN, final boolean hasWater) {
+		int cells = gridN * gridN;
+		int recordBytes = 10 + cells * 6 + (hasWater ? cells * 5 : 0);
+		ensurePacketCap(packetPos + recordBytes);
+		int p = packetPos;
+		WebWorkerLodBridge.writeInt(packetBuf, p, cx);
+		p += 4;
+		WebWorkerLodBridge.writeInt(packetBuf, p, cz);
+		p += 4;
+		packetBuf[p++] = (byte) gridN;
+		packetBuf[p++] = (byte) (WebWorkerLodBridge.FLAG_HAS_MATERIALS | (hasWater ? WebWorkerLodBridge.FLAG_HAS_WATER : 0));
+		for (int i = 0; i < cells; i++) {
+			WebWorkerLodBridge.writeShort(packetBuf, p, sSolidY[i]);
+			p += 2;
+		}
+		for (int i = 0; i < cells; i++) {
+			int rgb = sSolidRgb[i];
+			packetBuf[p++] = (byte) (rgb >>> 16);
+			packetBuf[p++] = (byte) (rgb >>> 8);
+			packetBuf[p++] = (byte) rgb;
+		}
+		System.arraycopy(sSolidMat, 0, packetBuf, p, cells);
+		p += cells;
+		if (hasWater) {
+			for (int i = 0; i < cells; i++) {
+				WebWorkerLodBridge.writeShort(packetBuf, p, sWaterY[i]);
+				p += 2;
+			}
+			for (int i = 0; i < cells; i++) {
+				int rgb = sWaterRgb[i];
+				packetBuf[p++] = (byte) (rgb >>> 16);
+				packetBuf[p++] = (byte) (rgb >>> 8);
+				packetBuf[p++] = (byte) rgb;
+			}
+		}
+		packetPos = p;
+	}
+
+	private static void ensurePacketCap(final int need) {
+		if (packetBuf.length < need) {
+			packetBuf = Arrays.copyOf(packetBuf, Math.max(need, packetBuf.length << 1));
+		}
+	}
+}

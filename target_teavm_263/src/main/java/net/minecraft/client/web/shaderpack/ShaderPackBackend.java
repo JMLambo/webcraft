@@ -50,6 +50,9 @@ interface ShaderPackBackend {
 
 	Map<String, CachedPassSource> exportFinalPassSources();
 
+	/** Re-uploads {@code iris_BlockIdTable} after {@link ShaderBlockIds} rebuilds (e.g. world tags arrived). */
+	void refreshBlockIds();
+
 	// ---- incremental build, link, repair & warmup lifecycle ----
 
 	boolean buildBegin(PackPrograms programs, Map<String, byte[]> customTextureImages, Map<String, Integer> customTextureFlags);
@@ -127,6 +130,15 @@ interface ShaderPackBackend {
 	void render(GpuTexture mainColor, GpuTexture mainDepth, int width, int height, ShaderUniforms uniforms);
 
 	default void onPipelineBound(final Object pipeline) {
+	}
+
+	/** Toggles Distant Horizons / WebLOD draw mode (bypasses depth prepass and preserves grain REPEAT sampler). */
+	default void setLodDrawState(final boolean active, final boolean grainSampler) {
+	}
+
+	/** True when this backend compiles primary terrain/water shaders for slot-1 instanced chunk sections. */
+	default boolean isWebGpuInstancedTerrainActive() {
+		return false;
 	}
 
 	void close();

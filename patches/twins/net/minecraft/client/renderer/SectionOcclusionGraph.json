@@ -1,1 +1,2016 @@
-[{"start":80,"delete":41,"insert":""},{"start":603,"delete":0,"insert":"import java.util.Arrays;\n"},{"start":655,"delete":24,"insert":""},{"start":722,"delete":83,"insert":""},{"start":1415,"delete":0,"insert":"import net.minecraft.client.web.WebOcclusionProbe;\n"},{"start":1652,"delete":32,"insert":""},{"start":1808,"delete":26,"insert":""},{"start":2121,"delete":0,"insert":["   ",{"copy":2055,"length":33},"OPPOSITE_DIRECTIONS = new Direction[DIRECTIONS.length];\n   private static final int[] OPPOSITE_DIRECTION_BITS = new int[DIRECTIONS.length];\n"]},{"start":2388,"delete":3,"insert":["\n   static {\n      ",{"copy":14514,"length":45},"\n         Direction opposite = DIRECTIONS[i].getOpposite();\n         OPPOSITE_DIRECTIONS[i] = opposite;\n         OPPOSITE_DIRECTION_BITS[i] = 1 << opposite.ordinal();\n      }\n   }\n\n   "]},{"start":2442,"delete":0,"insert":"SectionOcclusionGraph."},{"start":2452,"delete":9,"insert":"PendingFullUpdate"},{"start":2462,"delete":14,"insert":"pendingFullUpdate;\n   private boolean graphIsBlank = true"},{"start":2856,"delete":0,"insert":["   private final SectionOcclusionGraph.SectionQueue fullUpdateQueue = new SectionOcclusionGraph.SectionQueue(4096);\n   private final SectionOcclusionGraph.SectionQueue partialUpdateQueue = new SectionOcclusionGraph.SectionQueue(256);\n   private",{"copy":18987,"length":33},"SectionToNodeMap spareSectionToNodeMap;\n   private @Nullable Long2ObjectMap<LongList> spareSectionsWaitingForChunkLoads;\n"]},{"start":3266,"delete":4,"insert":""},{"start":3275,"delete":111,"insert":"pendingFullUpdate"},{"start":3394,"delete":11,"insert":"\n      this.nextSectionsToPropagateFrom"},{"start":3406,"delete":5,"insert":"="},{"start":3412,"delete":0,"insert":"null;\n      this.fullUpdateQueue.clear"},{"start":3413,"delete":79,"insert":""},{"start":3494,"delete":11,"insert":""},{"start":3512,"delete":3,"insert":"this.partialUpdateQueue.clear();\n      this.spareSectionToNodeMap = null;\n      this.spareSectionsWaitingForChunkLoads = null;\n      this.graphIsBlank = true;\n"},{"start":3608,"delete":0,"insert":"\n            "},{"start":3645,"delete":0,"insert":"\n               "},{"start":3653,"delete":0,"insert":[",",{"copy":20629,"length":58}]},{"start":3654,"delete":0,"insert":"), new Long2ObjectOpenHashMap<>()\n            )\n         "},{"start":4272,"delete":0,"insert":"      if (cameraPos == null || !Double.isFinite(cameraPos.x) || !Double.isFinite(cameraPos.y) || !Double.isFinite(cameraPos.z)) {\n         return;\n      }\n"},{"start":5002,"delete":0,"insert":[{"copy":3875,"length":77},"if (graphState == null) {\n         return;\n      }\n      "]},{"start":5056,"delete":23,"insert":"graphState"},{"start":6814,"delete":1,"insert":""},{"start":6820,"delete":14,"insert":"pendingFullUpdate"},{"start":6842,"delete":33,"insert":""},{"start":6923,"delete":0,"insert":"\n         }\n\n         if (this.pendingFullUpdate != null) {\n            this.continueFullUpdate(camera);"},{"start":7147,"delete":35,"insert":"this.pendingFullUpdate"},{"start":7190,"delete":13,"insert":"startFullUpdate(camera"},{"start":7204,"delete":6,"insert":"blockPos, camera.pos, camera.smartCull, 0"},{"start":7212,"delete":0,"insert":["\n   }\n\n   private ",{"copy":20373,"length":39},"acquireSectionToNodeMap(final int sectionCount) {"]},{"start":7219,"delete":15,"insert":[{"copy":20373,"length":38}]},{"start":7235,"delete":18,"insert":"map"},{"start":7261,"delete":12,"insert":"spareSectionToNodeMap;\n      this"},{"start":7274,"delete":5,"insert":["spareSectionToNodeMap = null;\n      if (map != null && map.capacity() == sectionCount) {\n         map.reset();\n         return map",{"copy":18736,"length":33},"new SectionOcclusionGraph.SectionToNodeMap(sectionCount);\n      }\n   }\n\n   private Long2ObjectMap<LongList> acquireWaitingMap() {\n      Long2ObjectMap<LongList> map = this.spareSectionsWaitingForChunkLoads;\n      this.spareSectionsWaitingForChunkLoads = null;\n      if (map != null) {\n         map.clear();\n         return map;\n      } else {\n         return",{"copy":20877,"length":50},"private void recycleStorage(final SectionOcclusionGraph.GraphStorage storage) {\n      if (this.viewArea != null && storage.sectionToNodeMap.capacity() == this.viewArea.size()) {\n         this.spareSectionToNodeMap = storage.sectionToNodeMap;\n      }\n      storage.sectionsWaitingForChunkLoads.clear"]},{"start":7294,"delete":14,"insert":"spareSectionsWaitingForChunkLoads"},{"start":7311,"delete":17,"insert":"storage"},{"start":7329,"delete":8,"insert":"sectionsWaitingForChunkLoads;\n   }\n\n   private SectionOcclusionGraph.PendingFullUpdate startFullUpdate"},{"start":7338,"delete":0,"insert":"\n      final BlockPos cameraBlockPos, final Vec3 cameraPos, final boolean smartCull, final int restarts\n   ) {\n      SectionOcclusionGraph.SectionToNodeMap nodeMap = this.acquireSectionToNodeMap(this.viewArea.size"},{"start":7340,"delete":2,"insert":");\n      Long2ObjectMap<LongList"},{"start":7344,"delete":11,"insert":"waitingMap = this.acquireWaitingMap();\n      "},{"start":7449,"delete":0,"insert":", nodeMap, waitingMap"},{"start":7451,"delete":10,"insert":"\n      "},{"start":7529,"delete":16,"insert":"\n      "},{"start":7567,"delete":5,"insert":"SectionQueue"},{"start":7581,"delete":6,"insert":"this"},{"start":7588,"delete":13,"insert":"fullUpdateQueue;\n      queue.clear"},{"start":7604,"delete":10,"insert":"\n      "},{"start":7648,"delete":0,"insert":["cameraBlockPos, queue, nodeMap);\n      return new SectionOcclusionGraph.PendingFullUpdate(\n         newState, queue, cameraBlockPos, cameraPos, smartCull, this.viewArea.getCameraSectionPos(), restarts\n      );\n   }\n\n   private void continueFullUpdate",{"copy":7070,"length":41},"SectionOcclusionGraph.PendingFullUpdate pending = this.pendingFullUpdate;\n      if (!pending.viewCenter.equals(this.viewArea.getCameraSectionPos())) {\n         this.recycleStorage(pending.state.storage);\n         pending = this.startFullUpdate("]},{"start":7663,"delete":142,"insert":""},{"start":7819,"delete":7,"insert":""},{"start":7844,"delete":4,"insert":"Math.min(pending.restarts"},{"start":7849,"delete":2,"insert":"+"},{"start":7852,"delete":2,"insert":"1"},{"start":7856,"delete":39,"insert":"3)"},{"start":7912,"delete":0,"insert":["pendingFullUpdate = pending;\n      }\n\n      long budgetMicros = WebOcclusionProbe.budgetMicros;\n      long start = System.nanoTime();\n      long deadline;\n      if (budgetMicros <= 0L || this.graphIsBlank) {\n         deadline = Long.MAX_VALUE;\n      } else {\n         deadline = start + (budgetMicros << pending.restarts) * 1000L;\n      }\n\n      boolean done = this.runUpdates(\n         pending.state.storage, pending.cameraPos, pending.queue, pending.smartCull, null",{"copy":9655,"length":39},", deadline\n      );\n      WebOcclusionProbe.recordSlice((int)((System.nanoTime() - start) / 1000L), done);\n      if (done) {\n         this.pendingFullUpdate = null;\n         this.graphIsBlank = false;\n         SectionOcclusionGraph.GraphState previous = this."]},{"start":7925,"delete":3,"insert":"getAndSet"},{"start":7929,"delete":8,"insert":"pending.state"},{"start":8034,"delete":8,"insert":"         if"},{"start":8043,"delete":4,"insert":"(previous != null) {\n            this"},{"start":8048,"delete":18,"insert":"recycleStorage"},{"start":8067,"delete":1,"insert":"previous.storage"},{"start":8070,"delete":0,"insert":"\n         }\n      }"},{"start":8813,"delete":6,"insert":""},{"start":8841,"delete":5,"insert":"SectionQueue"},{"start":8855,"delete":6,"insert":"this"},{"start":8862,"delete":13,"insert":"partialUpdateQueue;\n         queue.clear"},{"start":8878,"delete":0,"insert":[{"copy":7345,"length":32},"SectionToNodeMap nodeMap",{"copy":9087,"length":33},";"]},{"start":9056,"delete":97,"insert":""},{"start":9157,"delete":4,"insert":"renderSection"},{"start":9173,"delete":4,"insert":"nodeMap"},{"start":9178,"delete":11,"insert":"containsExact("},{"start":9202,"delete":0,"insert":")"},{"start":9227,"delete":3,"insert":"enqueue"},{"start":9231,"delete":4,"insert":"renderSection"},{"start":9273,"delete":0,"insert":"if (!queue.isEmpty()) {\n            "},{"start":9331,"delete":10,"insert":"\n            "},{"start":9418,"delete":13,"insert":"\n               "},{"start":9487,"delete":16,"insert":"\n                  "},{"start":9537,"delete":0,"insert":"\n               }"},{"start":9551,"delete":11,"insert":""},{"start":9563,"delete":10,"insert":"\n            "},{"start":9694,"delete":0,"insert":", Long.MAX_VALUE"},{"start":9696,"delete":0,"insert":"\n         }"},{"start":9756,"delete":0,"insert":"\n      "},{"start":9786,"delete":1,"insert":"\n      "},{"start":9793,"delete":6,"insert":""},{"start":9821,"delete":5,"insert":"SectionQueue"},{"start":9832,"delete":0,"insert":[",\n      ",{"copy":20367,"length":61},"\n   "]},{"start":10365,"delete":21,"insert":"SectionRenderDispatcher"},{"start":10387,"delete":4,"insert":"RenderSection"},{"start":10549,"delete":0,"insert":["         ",{"copy":11068,"length":76},"\n         byte sourceDirBit = (byte)(1 << sourceDirection.ordinal());\n"]},{"start":11068,"delete":9,"insert":"byte"},{"start":11078,"delete":15,"insert":"dirs"},{"start":11096,"delete":240,"insert":"sourceDirBit"},{"start":11397,"delete":18,"insert":"dirs = "},{"start":11416,"delete":16,"insert":"byte)(dirs | 1 <<"},{"start":11447,"delete":0,"insert":".ordinal()"},{"start":11516,"delete":18,"insert":"dirs = "},{"start":11535,"delete":16,"insert":"byte)(dirs | 1 <<"},{"start":11566,"delete":0,"insert":".ordinal()"},{"start":11649,"delete":18,"insert":"dirs = "},{"start":11668,"delete":16,"insert":"byte)(dirs | 1 <<"},{"start":11700,"delete":0,"insert":".ordinal()"},{"start":11769,"delete":18,"insert":"dirs = "},{"start":11788,"delete":16,"insert":"byte)(dirs | 1 <<"},{"start":11820,"delete":0,"insert":".ordinal()"},{"start":11862,"delete":0,"insert":[{"copy":17759,"length":38},"sourceDirBit, dirs, 0);\n                  "]},{"start":11872,"delete":4,"insert":"renderSectionAt"},{"start":11931,"delete":0,"insert":"int camBlockX = cameraPosition.getX();\n         int camBlockY = cameraPosition.getY();\n         int camBlockZ = cameraPosition.getZ();\n         "},{"start":11969,"delete":1,"insert":"s"},{"start":11974,"delete":46,"insert":"{\n            long sn = s"},{"start":12037,"delete":0,"insert":";\n            double dx = camBlockX - ((SectionPos.x(sn"},{"start":12038,"delete":0,"insert":" << 4) + 8);\n            double dy = camBlockY - ((SectionPos"},{"start":12039,"delete":6,"insert":"y"},{"start":12046,"delete":0,"insert":"sn"},{"start":12047,"delete":0,"insert":" << 4"},{"start":12048,"delete":0,"insert":" + 8);\n            double dz = camBlockZ - ((SectionPos.z(sn) << 4) + 8);\n            return dx * dx + dy * dy + dz * dz;\n         }"},{"start":12061,"delete":0,"insert":"for (int i = 0, n = toAdd.size(); i < n; i++) {\n            "},{"start":12067,"delete":6,"insert":"enqueue"},{"start":12079,"delete":0,"insert":".get(i)"},{"start":12081,"delete":0,"insert":"\n         }"},{"start":12106,"delete":5,"insert":"sectionToNodeMap"},{"start":12112,"delete":34,"insert":"put"},{"start":12162,"delete":4,"insert":"(byte)0, (byte)0"},{"start":12170,"delete":0,"insert":";\n         queue.enqueue(cameraSection"},{"start":12198,"delete":4,"insert":"boolean"},{"start":12311,"delete":6,"insert":""},{"start":12339,"delete":5,"insert":"SectionQueue"},{"start":12394,"delete":0,"insert":" @Nullable"},{"start":12542,"delete":0,"insert":",\n      final long deadlineNanos"},{"start":12556,"delete":10,"insert":"double"},{"start":12567,"delete":16,"insert":"camX"},{"start":12586,"delete":10,"insert":"cameraPos"},{"start":12597,"delete":13,"insert":"x"},{"start":12618,"delete":4,"insert":"double"},{"start":12623,"delete":17,"insert":"camY"},{"start":12643,"delete":16,"insert":"cameraPos"},{"start":12660,"delete":6,"insert":"y;\n      double camZ = cameraPos.z;\n      int camSecX = Mth.floor(camX) >> 4;\n      int camSecY = Mth.floor(camY) >> 4;\n      int camSecZ = Mth.floor(camZ) >> 4;\n      int camCenterX = (camSecX << 4) + 8;\n      int camCenterY = (camSecY << 4) + 8;\n      int camCenterZ = (camSecZ << 4) + 8;\n      ViewArea viewArea = this.viewArea;\n      int viewDistance = viewArea.getViewDistance"},{"start":12676,"delete":8,"insert":"int"},{"start":12685,"delete":19,"insert":"viewMinY"},{"start":12707,"delete":16,"insert":"viewArea"},{"start":12724,"delete":6,"insert":"minY"},{"start":12733,"delete":0,"insert":"\n      int viewMaxY = viewArea.maxY();\n      SectionOcclusionGraph.SectionToNodeMap nodeMap = storage.sectionToNodeMap;\n      int sinceClockCheck = 0;"},{"start":12777,"delete":21,"insert":"if (deadlineNanos != Long"},{"start":12799,"delete":4,"insert":"MAX_VALUE"},{"start":12804,"delete":4,"insert":["&& ++sinceClockCheck >= 16) {\n            sinceClockCheck = 0;\n            if (System.nanoTime() >= deadlineNanos) {\n               return false",{"copy":9236,"length":37},{"copy":12834,"length":52}]},{"start":12834,"delete":37,"insert":"int"},{"start":12872,"delete":14,"insert":"nodeIndex"},{"start":12889,"delete":4,"insert":"currentSection"},{"start":12894,"delete":7,"insert":"index;\n         byte nodeSourceDirections = nodeMap.sourceDirections[nodeIndex];\n         byte nodeDirections = nodeMap.directions[nodeIndex];\n         int nodeStep = nodeMap.steps[nodeIndex]"},{"start":13260,"delete":29,"insert":"sectionNode"},{"start":13337,"delete":12,"insert":"currentSection"},{"start":13350,"delete":0,"insert":" && onSectionAdded != null"},{"start":13394,"delete":12,"insert":"currentSection"},{"start":13449,"delete":12,"insert":"currentSection"},{"start":13565,"delete":12,"insert":"currentSection"},{"start":13625,"delete":0,"insert":"int secX = SectionPos.x(sectionNode);\n            int secY = SectionPos.y(sectionNode);\n            int secZ = SectionPos.z(sectionNode);\n            "},{"start":13662,"delete":25,"insert":"secX"},{"start":13690,"delete":20,"insert":"camSecX"},{"start":13783,"delete":25,"insert":"secY"},{"start":13811,"delete":20,"insert":"camSecY"},{"start":13904,"delete":25,"insert":"secZ"},{"start":13932,"delete":20,"insert":"camSecZ"},{"start":13998,"delete":0,"insert":"\n            int renderSectionOriginX = secX << 4;\n            int renderSectionOriginY = secY << 4;\n            int renderSectionOriginZ = secZ << 4;\n            SectionMesh sectionMesh = smartCull && nodeSourceDirections != 0 ? currentSection.getSectionMesh() : null;"},{"start":14017,"delete":9,"insert":"int"},{"start":14027,"delete":9,"insert":"dirIdx"},{"start":14037,"delete":1,"insert":"= 0; dirIdx <"},{"start":14049,"delete":0,"insert":".length; dirIdx++"},{"start":14068,"delete":251,"insert":""},{"start":14336,"delete":24,"insert":""},{"start":14361,"delete":0,"insert":"nodeDirections & OPPOSITE_DIRECTION_BITS[dirIdx]"},{"start":14362,"delete":0,"insert":" != 0"},{"start":14365,"delete":33,"insert":"\n                  continue;\n               }\n\n               Direction"},{"start":14399,"delete":11,"insert":"direction"},{"start":14413,"delete":29,"insert":"DIRECTIONS[dirIdx];\n               if "},{"start":14443,"delete":0,"insert":"sectionMesh != null"},{"start":14444,"delete":23,"insert":" {\n                  "},{"start":14491,"delete":26,"insert":"\n                  int srcMask = nodeSourceDirections & 0x3F;\n                  while"},{"start":14519,"delete":0,"insert":"srcMask != 0) {\n                     "},{"start":14527,"delete":1,"insert":"Integer.numberOfTrailingZeros(srcMask)"},{"start":14529,"delete":0,"insert":"\n                     srcMask"},{"start":14530,"delete":1,"insert":"&="},{"start":14532,"delete":1,"insert":"srcMask"},{"start":14534,"delete":17,"insert":"- 1"},{"start":14552,"delete":32,"insert":"\n                     "},{"start":14588,"delete":30,"insert":""},{"start":14651,"delete":10,"insert":"OPPOSITE_DIRECTIONS"},{"start":14664,"delete":14,"insert":""},{"start":14693,"delete":28,"insert":"\n                        "},{"start":14736,"delete":28,"insert":"\n                        "},{"start":14770,"delete":121,"insert":""},{"start":14954,"delete":0,"insert":["if (!visible) {\n                     continue;\n                  }\n               }\n\n               int relX = secX + direction.getStepX();\n               int relY = secY + direction.getStepY();\n               int relZ = secZ + direction.getStepZ();\n               if (Mth.abs(camSecY - relY) > viewDistance\n                  || !ChunkTrackingView.isInViewDistance(camSecX, camSecZ, viewDistance, relX, relZ)) {\n                  continue;\n               }\n\n               ",{"copy":10736,"length":56},"viewArea",{"copy":10824,"length":36},"relX, relY, relZ",{"copy":10922,"length":39},"== null) {\n                  continue;\n               }\n\n               "]},{"start":14991,"delete":25,"insert":"\n                  Axis"},{"start":15017,"delete":329,"insert":"axis"},{"start":15368,"delete":0,"insert":";\n                  boolean maxX = axis"},{"start":15378,"delete":25,"insert":" "},{"start":15405,"delete":26,"insert":"camCenterX"},{"start":15454,"delete":25,"insert":" "},{"start":15481,"delete":26,"insert":"camCenterX"},{"start":15531,"delete":22,"insert":"\n                  "},{"start":15568,"delete":19,"insert":"axis"},{"start":15597,"delete":25,"insert":" "},{"start":15624,"delete":26,"insert":"camCenterY"},{"start":15673,"delete":25,"insert":" "},{"start":15700,"delete":26,"insert":"camCenterY"},{"start":15750,"delete":22,"insert":"\n                  "},{"start":15787,"delete":19,"insert":"axis"},{"start":15816,"delete":25,"insert":" "},{"start":15843,"delete":26,"insert":"camCenterZ"},{"start":15892,"delete":25,"insert":" "},{"start":15919,"delete":26,"insert":"camCenterZ"},{"start":15969,"delete":30,"insert":"\n                  double"},{"start":16000,"delete":8,"insert":"px"},{"start":16011,"delete":38,"insert":""},{"start":16087,"delete":1,"insert":";\n                  double py ="},{"start":16127,"delete":1,"insert":";\n                  double pz ="},{"start":16167,"delete":23,"insert":""},{"start":16191,"delete":30,"insert":"\n                  double"},{"start":16222,"delete":4,"insert":"dx"},{"start":16229,"delete":3,"insert":"camX"},{"start":16233,"delete":8,"insert":"- px;\n                  double dy = camY - py;\n                  double dz = camZ - pz;\n                  double invLength = 1.0 / Math.sqrt"},{"start":16242,"delete":12,"insert":"dx"},{"start":16255,"delete":12,"insert":"*"},{"start":16268,"delete":11,"insert":"dx + (dy * dy + dz * dz"},{"start":16280,"delete":54,"insert":""},{"start":16336,"delete":22,"insert":"\n                  double stepX = (dx * invLength) * CEILED_SECTION_DIAGONAL;\n                  double stepY = (dy * invLength) * CEILED_SECTION_DIAGONAL;\n                  double stepZ = (dz * invLength) * CEILED_SECTION_DIAGONAL;\n                  "},{"start":16381,"delete":23,"insert":"\n\n                  if (Double.isFinite(stepX) && Double.isFinite(stepY) && Double.isFinite(stepZ)) {\n                     int guard = 0;\n                     double rdx = px - camX;\n                     double rdy = py - camY;\n                     double rdz = pz - camZ;\n                     "},{"start":16411,"delete":24,"insert":"rdx * rdx + "},{"start":16436,"delete":12,"insert":"rdy"},{"start":16449,"delete":12,"insert":"*"},{"start":16462,"delete":11,"insert":"rdy + rdz * rdz"},{"start":16483,"delete":0,"insert":" && ++guard <= 64"},{"start":16511,"delete":18,"insert":"px += stepX;\n                        py += stepY;\n                        pz += stepZ"},{"start":16559,"delete":10,"insert":"py"},{"start":16572,"delete":20,"insert":"viewMaxY"},{"start":16596,"delete":10,"insert":"py"},{"start":16609,"delete":20,"insert":"viewMinY"},{"start":16771,"delete":4,"insert":"viewArea"},{"start":16776,"delete":8,"insert":"getRenderSection("},{"start":16812,"delete":0,"insert":"SectionPos"},{"start":16813,"delete":18,"insert":"asLong"},{"start":16832,"delete":8,"insert":"Mth"},{"start":16841,"delete":10,"insert":"floor"},{"start":16852,"delete":10,"insert":"px) >> 4"},{"start":16864,"delete":8,"insert":"Mth"},{"start":16873,"delete":1,"insert":"floor(py) >> 4"},{"start":16876,"delete":8,"insert":"Mth"},{"start":16885,"delete":1,"insert":"floor(pz"},{"start":16887,"delete":0,"insert":" >> 4)\n                        "},{"start":16942,"delete":7,"insert":"!nodeMap"},{"start":16950,"delete":20,"insert":"contains"},{"start":16984,"delete":8,"insert":""},{"start":17100,"delete":47,"insert":"\n                        rdx"},{"start":17148,"delete":10,"insert":"="},{"start":17159,"delete":1,"insert":"px - camX;"},{"start":17185,"delete":8,"insert":"rdy = py - camY;\n                        rdz = pz - camZ"},{"start":17257,"delete":107,"insert":""},{"start":17368,"delete":13,"insert":""},{"start":17382,"delete":6,"insert":"visible"},{"start":17413,"delete":12,"insert":["continue",{"copy":17805,"length":38},"\n\n               int dirBit = 1 << direction.ordinal();\n               if (nodeMap.contains(renderSectionAt)) {\n                  nodeMap"]},{"start":17445,"delete":9,"insert":"renderSectionAt.index, dirBit"},{"start":17456,"delete":19,"insert":"\n               "},{"start":17483,"delete":43,"insert":"\n                  nodeMap"},{"start":17527,"delete":45,"insert":"put"},{"start":17590,"delete":9,"insert":"(byte)dirBit"},{"start":17601,"delete":9,"insert":"(byte)(nodeDirections | dirBit), nodeStep"},{"start":17616,"delete":29,"insert":"\n                  queue"},{"start":17646,"delete":13,"insert":"enqueue"},{"start":17660,"delete":26,"insert":"renderSectionAt"},{"start":17688,"delete":138,"insert":""},{"start":17877,"delete":0,"insert":"\n      return true;\n"},{"start":17929,"delete":0,"insert":"@Nullable "},{"start":17947,"delete":0,"insert":"\n      if (frustum == null) {\n         return new Frustum(new org.joml.Matrix4f(), new org.joml.Matrix4f());\n      }"},{"start":18376,"delete":582,"insert":""},{"start":19094,"delete":6,"insert":[{"copy":8186,"length":40}]},{"start":19124,"delete":0,"insert":";\n      return state != null ? state"},{"start":19150,"delete":3,"insert":"createDebugNode"},{"start":19162,"delete":0,"insert":" : null"},{"start":20005,"delete":0,"insert":["private static final class PendingFullUpdate {",{"copy":12214,"length":35},"GraphState state;\n      final SectionOcclusionGraph.SectionQueue queue;\n      final BlockPos cameraBlockPos;\n      final Vec3 cameraPos;\n      final boolean smartCull;\n      final SectionPos viewCenter;\n      final int restarts;\n\n      PendingFullUpdate(\n         final SectionOcclusionGraph.GraphState state,\n         final SectionOcclusionGraph.SectionQueue queue,\n         final BlockPos cameraBlockPos,\n         final Vec3 cameraPos,\n         final boolean smartCull,\n         final SectionPos viewCenter,\n         final int restarts\n      ) {\n         this.state = state;\n         this.queue = queue;\n         this.cameraBlockPos = cameraBlockPos;\n         this.cameraPos = cameraPos;\n         this.smartCull = smartCull;\n         this.viewCenter = viewCenter;\n         this.restarts = restarts;\n      }\n   }\n\n   "]},{"start":20180,"delete":0,"insert":"\n         "},{"start":20203,"delete":0,"insert":[",\n         ",{"copy":20367,"length":61},",\n         ",{"copy":20482,"length":59},"\n      "]},{"start":20268,"delete":0,"insert":", sectionToNodeMap, sectionsWaitingForChunkLoads"},{"start":20570,"delete":0,"insert":"\n         "},{"start":20593,"delete":0,"insert":[",\n         ",{"copy":20367,"length":61},",\n         ",{"copy":20482,"length":59},"\n      "]},{"start":20630,"delete":59,"insert":"sectionToNodeMap"},{"start":20878,"delete":30,"insert":"sectionsWaitingForChunkLoads"},{"start":21265,"delete":9,"insert":"byte"},{"start":21275,"delete":9,"insert":"sourceDirections,"},{"start":21285,"delete":15,"insert":"final byte directions"},{"start":21362,"delete":2,"insert":"this.sourceDirections"},{"start":21365,"delete":18,"insert":""},{"start":21385,"delete":20,"insert":"sourceDirections;\n         "},{"start":21410,"delete":35,"insert":"directions = directions"},{"start":21456,"delete":12,"insert":""},{"start":21485,"delete":522,"insert":""},{"start":22179,"delete":99,"insert":""},{"start":22638,"delete":0,"insert":[" final class SectionQueue {\n      private SectionRenderDispatcher.RenderSection[] elements;\n      private int head;\n      private int tail;\n      private int mask;\n\n      SectionQueue(final int initialCapacity) {\n         int cap = Math.max(16, Integer.highestOneBit(Math.max(1, initialCapacity - 1)) << 1);\n         this.elements = new SectionRenderDispatcher.RenderSection[cap];\n         this.mask = cap - 1;\n      }\n\n      boolean isEmpty() {\n         return this.head == this.tail;\n      }\n\n      void enqueue",{"copy":5618,"length":55},"\n         int nextTail = (this.tail + 1) & this.mask;\n         if (nextTail == this.head) {\n            this.grow();\n            nextTail = (this.tail + 1) & this.mask;\n         }\n         this.elements[this.tail] = section;\n         this.tail = nextTail;\n      }\n\n      SectionRenderDispatcher.RenderSection poll() {\n         ",{"copy":8508,"length":53},"elements[this.head];\n         this.elements[this.head] = null;\n         this.head = (this.head + 1) & this.mask;\n         return section;\n      }\n\n      void clear() {\n         while (this.head != this.tail) {\n            this.elements[this.head] = null;\n            this.head = (this.head + 1) & this.mask;\n         }\n         this.head = 0;\n         this.tail =",{"copy":21813,"length":32},"grow() {\n         int oldCap = this.elements.length;\n         int newCap = oldCap << 1;\n         SectionRenderDispatcher.RenderSection[] next = new SectionRenderDispatcher.RenderSection[newCap];\n         int count = oldCap - 1;\n         int firstPart = oldCap - this.head;\n         if (firstPart >= count) {\n            System.arraycopy(this.elements, this.head, next, 0, count);\n         } else {\n            System.arraycopy(this.elements, this.head, next, 0, firstPart);\n            System.arraycopy(this.elements, 0, next, firstPart, count - firstPart);\n         }\n         this.elements = next;\n         this.head = 0;\n         this.tail = count;\n         this.mask = newCap - 1",{"copy":22605,"length":34},"final"]},{"start":22684,"delete":21,"insert":"SectionRenderDispatcher"},{"start":22706,"delete":4,"insert":"RenderSection"},{"start":22713,"delete":5,"insert":"sections;\n      final byte[] sourceDirections;\n      final byte[] directions;\n      final int[] steps;\n      private final int[] stamps;\n      private int stamp = 1"},{"start":22792,"delete":5,"insert":"sections"},{"start":22804,"delete":21,"insert":"SectionRenderDispatcher"},{"start":22826,"delete":4,"insert":["RenderSection[sectionCount];",{"copy":21892,"length":34},"new byte[sectionCount];\n         this.directions = new byte[sectionCount];\n         this.steps = new int[sectionCount];\n         this.stamps = new int"]},{"start":22861,"delete":6,"insert":"int"},{"start":22868,"delete":8,"insert":"capacity"},{"start":22877,"delete":96,"insert":""},{"start":22986,"delete":0,"insert":"return "},{"start":22991,"delete":19,"insert":"stamps"},{"start":23011,"delete":13,"insert":"length"},{"start":23041,"delete":6,"insert":"void"},{"start":23048,"delete":21,"insert":"reset() {\n         if (++this"},{"start":23070,"delete":9,"insert":"stamp"},{"start":23080,"delete":4,"insert":"=="},{"start":23085,"delete":3,"insert":["0) {\n            Arrays.fill(this.stamps, 0);\n            Arrays.fill(this.sections, null);\n            this.stamp = 1;\n         }\n      }\n\n      void put(\n         ",{"copy":18488,"length":58},"\n         final byte sourceDirMask,\n         final byte dirMask,\n         final int step\n      ",{"copy":23146,"length":55},"this.sections[index] = renderSection;\n         this.sourceDirections[index] = sourceDirMask;\n         this.directions[index] = dirMask;\n         this.steps[index] = step;\n         this.stamps[index] = this.stamp;\n      }\n\n      void addSourceDirection(final int index, final int dirBit) {\n         this.sourceDirections[index] = (byte)(this.sourceDirections[index] | dirBit);\n      }\n\n      boolean contains"]},{"start":23235,"delete":5,"insert":"stamps"},{"start":23248,"delete":1,"insert":"&&"},{"start":23255,"delete":5,"insert":"stamps"},{"start":23268,"delete":1,"insert":["== this.stamp;\n      }\n\n      boolean containsExact",{"copy":23088,"length":147},"stamps.length && this.stamps[index] == this.stamp && this.sections[index] == renderSection;\n      }\n\n      SectionOcclusionGraph.@Nullable Node createDebugNode(final SectionRenderDispatcher.RenderSection renderSection) {\n         int index = renderSection.index;\n         if (index >= 0 && index < this.stamps.length && this.stamps[index] == this.stamp && this.sections[index] == renderSection) {\n            return new SectionOcclusionGraph.Node(renderSection, this.sourceDirections[index], this.directions[index], this.steps[index]);\n         } else {\n            return"]},{"start":23275,"delete":0,"insert":"\n         }"}]
+[
+  {
+    "start": 80,
+    "delete": 41,
+    "insert": ""
+  },
+  {
+    "start": 603,
+    "delete": 0,
+    "insert": "import java.util.Arrays;\n"
+  },
+  {
+    "start": 655,
+    "delete": 24,
+    "insert": ""
+  },
+  {
+    "start": 722,
+    "delete": 83,
+    "insert": ""
+  },
+  {
+    "start": 1415,
+    "delete": 0,
+    "insert": "import net.minecraft.client.web.WebOcclusionProbe;\n"
+  },
+  {
+    "start": 1652,
+    "delete": 32,
+    "insert": ""
+  },
+  {
+    "start": 1808,
+    "delete": 26,
+    "insert": ""
+  },
+  {
+    "start": 2121,
+    "delete": 0,
+    "insert": [
+      "   ",
+      {
+        "copy": 2055,
+        "length": 33
+      },
+      "OPPOSITE_DIRECTIONS = new Direction[DIRECTIONS.length];\n   private static final int[] OPPOSITE_DIRECTION_BITS = new int[DIRECTIONS.length];\n"
+    ]
+  },
+  {
+    "start": 2388,
+    "delete": 3,
+    "insert": [
+      "\n   static {\n      ",
+      {
+        "copy": 14514,
+        "length": 45
+      },
+      "\n         Direction opposite = DIRECTIONS[i].getOpposite();\n         OPPOSITE_DIRECTIONS[i] = opposite;\n         OPPOSITE_DIRECTION_BITS[i] = 1 << opposite.ordinal();\n      }\n   }\n\n   "
+    ]
+  },
+  {
+    "start": 2442,
+    "delete": 0,
+    "insert": "SectionOcclusionGraph."
+  },
+  {
+    "start": 2452,
+    "delete": 9,
+    "insert": "PendingFullUpdate"
+  },
+  {
+    "start": 2462,
+    "delete": 14,
+    "insert": "pendingFullUpdate;\n   private boolean graphIsBlank = true"
+  },
+  {
+    "start": 2856,
+    "delete": 0,
+    "insert": [
+      "   private final SectionOcclusionGraph.SectionQueue fullUpdateQueue = new SectionOcclusionGraph.SectionQueue(4096);\n   private final SectionOcclusionGraph.SectionQueue partialUpdateQueue = new SectionOcclusionGraph.SectionQueue(256);\n   private",
+      {
+        "copy": 18987,
+        "length": 33
+      },
+      "SectionToNodeMap spareSectionToNodeMap;\n   private @Nullable Long2ObjectMap<LongList> spareSectionsWaitingForChunkLoads;\n"
+    ]
+  },
+  {
+    "start": 3266,
+    "delete": 4,
+    "insert": ""
+  },
+  {
+    "start": 3275,
+    "delete": 111,
+    "insert": "pendingFullUpdate"
+  },
+  {
+    "start": 3394,
+    "delete": 11,
+    "insert": "\n      this.nextSectionsToPropagateFrom"
+  },
+  {
+    "start": 3406,
+    "delete": 5,
+    "insert": "="
+  },
+  {
+    "start": 3412,
+    "delete": 0,
+    "insert": "null;\n      this.fullUpdateQueue.clear"
+  },
+  {
+    "start": 3413,
+    "delete": 79,
+    "insert": ""
+  },
+  {
+    "start": 3494,
+    "delete": 11,
+    "insert": ""
+  },
+  {
+    "start": 3512,
+    "delete": 3,
+    "insert": "this.partialUpdateQueue.clear();\n      this.spareSectionToNodeMap = null;\n      this.spareSectionsWaitingForChunkLoads = null;\n      this.graphIsBlank = true;\n"
+  },
+  {
+    "start": 3608,
+    "delete": 0,
+    "insert": "\n            "
+  },
+  {
+    "start": 3645,
+    "delete": 0,
+    "insert": "\n               "
+  },
+  {
+    "start": 3653,
+    "delete": 0,
+    "insert": [
+      ",",
+      {
+        "copy": 20629,
+        "length": 58
+      }
+    ]
+  },
+  {
+    "start": 3654,
+    "delete": 0,
+    "insert": "), new Long2ObjectOpenHashMap<>()\n            )\n         "
+  },
+  {
+    "start": 4272,
+    "delete": 0,
+    "insert": "      if (cameraPos == null || !Double.isFinite(cameraPos.x) || !Double.isFinite(cameraPos.y) || !Double.isFinite(cameraPos.z)) {\n         return;\n      }\n"
+  },
+  {
+    "start": 4773,
+    "delete": 0,
+    "insert": [
+      "   private final Web263FrustumVisitor web263FrustumVisitor = new Web263FrustumVisitor();\n   private final Frustum web263OffsetFrustum = new Frustum(new org.joml.Matrix4f(), new org.joml.Matrix4f());\n   private @Nullable Frustum web263ActiveOffsetFrustum;\n   private final ",
+      {
+        "copy": 9341,
+        "length": 48
+      },
+      "web263PartialOnAdded = section -> {\n      if (this.web263ActiveOffsetFrustum",
+      {
+        "copy": 9448,
+        "length": 39
+      },
+      "\n         ",
+      {
+        "copy": 9503,
+        "length": 34
+      },
+      "\n      }\n   };\n\n   private static final class Web263FrustumVisitor implements Octree.OctreeVisitor {\n      @Nullable",
+      {
+        "copy": 4850,
+        "length": 60
+      },
+      ";\n      @Nullable",
+      {
+        "copy": 4923,
+        "length": 65
+      },
+      ";\n\n      @Override\n      public void visit(final Octree.Node node, final boolean fullyVisible, final int depth, final boolean isClose)",
+      {
+        "copy": 5152,
+        "length": 135
+      },
+      "this.",
+      {
+        "copy": 5287,
+        "length": 78
+      },
+      "this.",
+      {
+        "copy": 5365,
+        "length": 73
+      },
+      "\n   }\n\n"
+    ]
+  },
+  {
+    "start": 5002,
+    "delete": 0,
+    "insert": [
+      {
+        "copy": 3875,
+        "length": 77
+      },
+      "if (graphState == null) {\n         return;\n      }\n      "
+    ]
+  },
+  {
+    "start": 5026,
+    "delete": 0,
+    "insert": "this.web263OffsetFrustum;\n      "
+  },
+  {
+    "start": 5039,
+    "delete": 0,
+    "insert": ".set"
+  },
+  {
+    "start": 5049,
+    "delete": 0,
+    "insert": [
+      "\n      offsetFrustum",
+      {
+        "copy": 17981,
+        "length": 35
+      }
+    ]
+  },
+  {
+    "start": 5056,
+    "delete": 23,
+    "insert": "Web263FrustumVisitor visitor = this.web263FrustumVisitor;\n      visitor.visibleSections = visibleSections;\n      visitor.nearbyVisibleSection = nearbyVisibleSection;\n      try {\n         graphState"
+  },
+  {
+    "start": 5113,
+    "delete": 325,
+    "insert": "visitor"
+  },
+  {
+    "start": 5459,
+    "delete": 0,
+    "insert": "\n      } finally {\n         visitor.visibleSections = null;\n         visitor.nearbyVisibleSection = null;\n      }"
+  },
+  {
+    "start": 6814,
+    "delete": 1,
+    "insert": ""
+  },
+  {
+    "start": 6820,
+    "delete": 14,
+    "insert": "pendingFullUpdate"
+  },
+  {
+    "start": 6842,
+    "delete": 33,
+    "insert": ""
+  },
+  {
+    "start": 6923,
+    "delete": 0,
+    "insert": "\n         }\n\n         if (this.pendingFullUpdate != null) {\n            this.continueFullUpdate(camera);"
+  },
+  {
+    "start": 7147,
+    "delete": 35,
+    "insert": "this.pendingFullUpdate"
+  },
+  {
+    "start": 7190,
+    "delete": 13,
+    "insert": "startFullUpdate(camera"
+  },
+  {
+    "start": 7204,
+    "delete": 6,
+    "insert": "blockPos, camera.pos, camera.smartCull, 0"
+  },
+  {
+    "start": 7212,
+    "delete": 0,
+    "insert": [
+      "\n   }\n\n   private ",
+      {
+        "copy": 20373,
+        "length": 39
+      },
+      "acquireSectionToNodeMap(final int sectionCount) {"
+    ]
+  },
+  {
+    "start": 7219,
+    "delete": 15,
+    "insert": [
+      {
+        "copy": 20373,
+        "length": 38
+      }
+    ]
+  },
+  {
+    "start": 7235,
+    "delete": 18,
+    "insert": "map"
+  },
+  {
+    "start": 7261,
+    "delete": 12,
+    "insert": "spareSectionToNodeMap;\n      this"
+  },
+  {
+    "start": 7274,
+    "delete": 5,
+    "insert": [
+      "spareSectionToNodeMap = null;\n      if (map != null && map.capacity() == sectionCount) {\n         map.reset();\n         return map",
+      {
+        "copy": 18736,
+        "length": 33
+      },
+      "new SectionOcclusionGraph.SectionToNodeMap(sectionCount);\n      }\n   }\n\n   private Long2ObjectMap<LongList> acquireWaitingMap() {\n      Long2ObjectMap<LongList> map = this.spareSectionsWaitingForChunkLoads;\n      this.spareSectionsWaitingForChunkLoads = null;\n      if (map != null) {\n         map.clear();\n         return map;\n      } else {\n         return",
+      {
+        "copy": 20877,
+        "length": 50
+      },
+      "private void recycleStorage(final SectionOcclusionGraph.GraphStorage storage) {\n      if (this.viewArea != null && storage.sectionToNodeMap.capacity() == this.viewArea.size()) {\n         this.spareSectionToNodeMap = storage.sectionToNodeMap;\n      }\n      storage.sectionsWaitingForChunkLoads.clear"
+    ]
+  },
+  {
+    "start": 7294,
+    "delete": 14,
+    "insert": "spareSectionsWaitingForChunkLoads"
+  },
+  {
+    "start": 7311,
+    "delete": 17,
+    "insert": "storage"
+  },
+  {
+    "start": 7329,
+    "delete": 8,
+    "insert": "sectionsWaitingForChunkLoads;\n   }\n\n   private SectionOcclusionGraph.PendingFullUpdate startFullUpdate"
+  },
+  {
+    "start": 7338,
+    "delete": 0,
+    "insert": "\n      final BlockPos cameraBlockPos, final Vec3 cameraPos, final boolean smartCull, final int restarts\n   ) {\n      SectionOcclusionGraph.SectionToNodeMap nodeMap = this.acquireSectionToNodeMap(this.viewArea.size"
+  },
+  {
+    "start": 7340,
+    "delete": 2,
+    "insert": ");\n      Long2ObjectMap<LongList"
+  },
+  {
+    "start": 7344,
+    "delete": 11,
+    "insert": "waitingMap = this.acquireWaitingMap();\n      "
+  },
+  {
+    "start": 7449,
+    "delete": 0,
+    "insert": ", nodeMap, waitingMap"
+  },
+  {
+    "start": 7451,
+    "delete": 10,
+    "insert": "\n      "
+  },
+  {
+    "start": 7529,
+    "delete": 16,
+    "insert": "\n      "
+  },
+  {
+    "start": 7567,
+    "delete": 5,
+    "insert": "SectionQueue"
+  },
+  {
+    "start": 7581,
+    "delete": 6,
+    "insert": "this"
+  },
+  {
+    "start": 7588,
+    "delete": 13,
+    "insert": "fullUpdateQueue;\n      queue.clear"
+  },
+  {
+    "start": 7604,
+    "delete": 10,
+    "insert": "\n      "
+  },
+  {
+    "start": 7648,
+    "delete": 0,
+    "insert": [
+      "cameraBlockPos, queue, nodeMap);\n      return new SectionOcclusionGraph.PendingFullUpdate(\n         newState, queue, cameraBlockPos, cameraPos, smartCull, this.viewArea.getCameraSectionPos(), restarts\n      );\n   }\n\n   private void continueFullUpdate",
+      {
+        "copy": 7070,
+        "length": 41
+      },
+      "SectionOcclusionGraph.PendingFullUpdate pending = this.pendingFullUpdate;\n      if (!pending.viewCenter.equals(this.viewArea.getCameraSectionPos())) {\n         this.recycleStorage(pending.state.storage);\n         pending = this.startFullUpdate("
+    ]
+  },
+  {
+    "start": 7663,
+    "delete": 142,
+    "insert": ""
+  },
+  {
+    "start": 7819,
+    "delete": 7,
+    "insert": ""
+  },
+  {
+    "start": 7844,
+    "delete": 4,
+    "insert": "Math.min(pending.restarts"
+  },
+  {
+    "start": 7849,
+    "delete": 2,
+    "insert": "+"
+  },
+  {
+    "start": 7852,
+    "delete": 2,
+    "insert": "1"
+  },
+  {
+    "start": 7856,
+    "delete": 39,
+    "insert": "3)"
+  },
+  {
+    "start": 7912,
+    "delete": 0,
+    "insert": [
+      "pendingFullUpdate = pending;\n      }\n\n      long budgetMicros = WebOcclusionProbe.budgetMicros;\n      long start = System.nanoTime();\n      long deadline;\n      if (budgetMicros <= 0L || this.graphIsBlank) {\n         deadline = Long.MAX_VALUE;\n      } else {\n         deadline = start + (budgetMicros << pending.restarts) * 1000L;\n      }\n\n      boolean done = this.runUpdates(\n         pending.state.storage, pending.cameraPos, pending.queue, pending.smartCull, null",
+      {
+        "copy": 9655,
+        "length": 39
+      },
+      ", deadline\n      );\n      WebOcclusionProbe.recordSlice((int)((System.nanoTime() - start) / 1000L), done);\n      if (done) {\n         this.pendingFullUpdate = null;\n         this.graphIsBlank = false;\n         SectionOcclusionGraph.GraphState previous = this."
+    ]
+  },
+  {
+    "start": 7925,
+    "delete": 3,
+    "insert": "getAndSet"
+  },
+  {
+    "start": 7929,
+    "delete": 8,
+    "insert": "pending.state"
+  },
+  {
+    "start": 8034,
+    "delete": 8,
+    "insert": "         if"
+  },
+  {
+    "start": 8043,
+    "delete": 4,
+    "insert": "(previous != null) {\n            this"
+  },
+  {
+    "start": 8048,
+    "delete": 18,
+    "insert": "recycleStorage"
+  },
+  {
+    "start": 8067,
+    "delete": 1,
+    "insert": "previous.storage"
+  },
+  {
+    "start": 8070,
+    "delete": 0,
+    "insert": "\n         }\n      }"
+  },
+  {
+    "start": 8258,
+    "delete": 0,
+    "insert": "if (!"
+  },
+  {
+    "start": 8279,
+    "delete": 7,
+    "insert": "isEmpty"
+  },
+  {
+    "start": 8287,
+    "delete": 12,
+    "insert": "))"
+  },
+  {
+    "start": 8311,
+    "delete": 0,
+    "insert": "LongIterator chunkIt = loadedExpectedChunks.iterator();\n         while (chunkIt.hasNext()) {\n            long chunkNode = chunkIt.nextLong();\n            "
+  },
+  {
+    "start": 8409,
+    "delete": 0,
+    "insert": "   "
+  },
+  {
+    "start": 8452,
+    "delete": 0,
+    "insert": "   for (int i = 0, n = "
+  },
+  {
+    "start": 8468,
+    "delete": 7,
+    "insert": "size"
+  },
+  {
+    "start": 8476,
+    "delete": 11,
+    "insert": ");"
+  },
+  {
+    "start": 8488,
+    "delete": 2,
+    "insert": "i < n; i++)"
+  },
+  {
+    "start": 8508,
+    "delete": 0,
+    "insert": "   "
+  },
+  {
+    "start": 8587,
+    "delete": 11,
+    "insert": "waitingSections.getLong(i)"
+  },
+  {
+    "start": 8616,
+    "delete": 0,
+    "insert": "   "
+  },
+  {
+    "start": 8657,
+    "delete": 0,
+    "insert": "   "
+  },
+  {
+    "start": 8695,
+    "delete": 0,
+    "insert": "\n                  }"
+  },
+  {
+    "start": 8726,
+    "delete": 2,
+    "insert": ""
+  },
+  {
+    "start": 8747,
+    "delete": 2,
+    "insert": ""
+  },
+  {
+    "start": 8813,
+    "delete": 6,
+    "insert": ""
+  },
+  {
+    "start": 8841,
+    "delete": 5,
+    "insert": "SectionQueue"
+  },
+  {
+    "start": 8855,
+    "delete": 6,
+    "insert": "this"
+  },
+  {
+    "start": 8862,
+    "delete": 13,
+    "insert": "partialUpdateQueue;\n         queue.clear"
+  },
+  {
+    "start": 8878,
+    "delete": 0,
+    "insert": [
+      {
+        "copy": 7345,
+        "length": 32
+      },
+      "SectionToNodeMap nodeMap",
+      {
+        "copy": 9087,
+        "length": 33
+      },
+      ";"
+    ]
+  },
+  {
+    "start": 9056,
+    "delete": 97,
+    "insert": ""
+  },
+  {
+    "start": 9157,
+    "delete": 4,
+    "insert": "renderSection"
+  },
+  {
+    "start": 9173,
+    "delete": 4,
+    "insert": "nodeMap"
+  },
+  {
+    "start": 9178,
+    "delete": 11,
+    "insert": "containsExact("
+  },
+  {
+    "start": 9202,
+    "delete": 0,
+    "insert": ")"
+  },
+  {
+    "start": 9227,
+    "delete": 3,
+    "insert": "enqueue"
+  },
+  {
+    "start": 9231,
+    "delete": 4,
+    "insert": "renderSection"
+  },
+  {
+    "start": 9273,
+    "delete": 0,
+    "insert": "if (!queue.isEmpty()) {\n            "
+  },
+  {
+    "start": 9297,
+    "delete": 0,
+    "insert": "this.web263OffsetFrustum;\n            "
+  },
+  {
+    "start": 9310,
+    "delete": 0,
+    "insert": ".set"
+  },
+  {
+    "start": 9331,
+    "delete": 42,
+    "insert": "\n            offsetFrustum"
+  },
+  {
+    "start": 9374,
+    "delete": 29,
+    "insert": [
+      {
+        "copy": 17982,
+        "length": 34
+      },
+      "\n            this.web263ActiveOffsetFrustum"
+    ]
+  },
+  {
+    "start": 9406,
+    "delete": 10,
+    "insert": "offsetFrustum;\n            try"
+  },
+  {
+    "start": 9418,
+    "delete": 155,
+    "insert": "\n               "
+  },
+  {
+    "start": 9641,
+    "delete": 8,
+    "insert": "this.web263PartialO"
+  },
+  {
+    "start": 9694,
+    "delete": 0,
+    "insert": ", Long.MAX_VALUE"
+  },
+  {
+    "start": 9696,
+    "delete": 0,
+    "insert": "\n            } finally {\n               this.web263ActiveOffsetFrustum = null;\n            }\n         }"
+  },
+  {
+    "start": 9756,
+    "delete": 0,
+    "insert": "\n      "
+  },
+  {
+    "start": 9786,
+    "delete": 1,
+    "insert": "\n      "
+  },
+  {
+    "start": 9793,
+    "delete": 6,
+    "insert": ""
+  },
+  {
+    "start": 9821,
+    "delete": 5,
+    "insert": "SectionQueue"
+  },
+  {
+    "start": 9832,
+    "delete": 0,
+    "insert": [
+      ",\n      ",
+      {
+        "copy": 20367,
+        "length": 61
+      },
+      "\n   "
+    ]
+  },
+  {
+    "start": 10365,
+    "delete": 21,
+    "insert": "SectionRenderDispatcher"
+  },
+  {
+    "start": 10387,
+    "delete": 4,
+    "insert": "RenderSection"
+  },
+  {
+    "start": 10549,
+    "delete": 0,
+    "insert": [
+      "         ",
+      {
+        "copy": 11068,
+        "length": 76
+      },
+      "\n         byte sourceDirBit = (byte)(1 << sourceDirection.ordinal());\n"
+    ]
+  },
+  {
+    "start": 11068,
+    "delete": 9,
+    "insert": "byte"
+  },
+  {
+    "start": 11078,
+    "delete": 15,
+    "insert": "dirs"
+  },
+  {
+    "start": 11096,
+    "delete": 240,
+    "insert": "sourceDirBit"
+  },
+  {
+    "start": 11397,
+    "delete": 18,
+    "insert": "dirs = "
+  },
+  {
+    "start": 11416,
+    "delete": 16,
+    "insert": "byte)(dirs | 1 <<"
+  },
+  {
+    "start": 11447,
+    "delete": 0,
+    "insert": ".ordinal()"
+  },
+  {
+    "start": 11516,
+    "delete": 18,
+    "insert": "dirs = "
+  },
+  {
+    "start": 11535,
+    "delete": 16,
+    "insert": "byte)(dirs | 1 <<"
+  },
+  {
+    "start": 11566,
+    "delete": 0,
+    "insert": ".ordinal()"
+  },
+  {
+    "start": 11649,
+    "delete": 18,
+    "insert": "dirs = "
+  },
+  {
+    "start": 11668,
+    "delete": 16,
+    "insert": "byte)(dirs | 1 <<"
+  },
+  {
+    "start": 11700,
+    "delete": 0,
+    "insert": ".ordinal()"
+  },
+  {
+    "start": 11769,
+    "delete": 18,
+    "insert": "dirs = "
+  },
+  {
+    "start": 11788,
+    "delete": 16,
+    "insert": "byte)(dirs | 1 <<"
+  },
+  {
+    "start": 11820,
+    "delete": 0,
+    "insert": ".ordinal()"
+  },
+  {
+    "start": 11862,
+    "delete": 0,
+    "insert": [
+      {
+        "copy": 17759,
+        "length": 38
+      },
+      "sourceDirBit, dirs, 0);\n                  "
+    ]
+  },
+  {
+    "start": 11872,
+    "delete": 4,
+    "insert": "renderSectionAt"
+  },
+  {
+    "start": 11931,
+    "delete": 0,
+    "insert": "int camBlockX = cameraPosition.getX();\n         int camBlockY = cameraPosition.getY();\n         int camBlockZ = cameraPosition.getZ();\n         "
+  },
+  {
+    "start": 11969,
+    "delete": 1,
+    "insert": "s"
+  },
+  {
+    "start": 11974,
+    "delete": 46,
+    "insert": "{\n            long sn = s"
+  },
+  {
+    "start": 12037,
+    "delete": 0,
+    "insert": ";\n            double dx = camBlockX - ((SectionPos.x(sn"
+  },
+  {
+    "start": 12038,
+    "delete": 0,
+    "insert": " << 4) + 8);\n            double dy = camBlockY - ((SectionPos"
+  },
+  {
+    "start": 12039,
+    "delete": 6,
+    "insert": "y"
+  },
+  {
+    "start": 12046,
+    "delete": 0,
+    "insert": "sn"
+  },
+  {
+    "start": 12047,
+    "delete": 0,
+    "insert": " << 4"
+  },
+  {
+    "start": 12048,
+    "delete": 0,
+    "insert": " + 8);\n            double dz = camBlockZ - ((SectionPos.z(sn) << 4) + 8);\n            return dx * dx + dy * dy + dz * dz;\n         }"
+  },
+  {
+    "start": 12061,
+    "delete": 0,
+    "insert": "for (int i = 0, n = toAdd.size(); i < n; i++) {\n            "
+  },
+  {
+    "start": 12067,
+    "delete": 6,
+    "insert": "enqueue"
+  },
+  {
+    "start": 12079,
+    "delete": 0,
+    "insert": ".get(i)"
+  },
+  {
+    "start": 12081,
+    "delete": 0,
+    "insert": "\n         }"
+  },
+  {
+    "start": 12106,
+    "delete": 5,
+    "insert": "sectionToNodeMap"
+  },
+  {
+    "start": 12112,
+    "delete": 34,
+    "insert": "put"
+  },
+  {
+    "start": 12162,
+    "delete": 4,
+    "insert": "(byte)0, (byte)0"
+  },
+  {
+    "start": 12170,
+    "delete": 0,
+    "insert": ";\n         queue.enqueue(cameraSection"
+  },
+  {
+    "start": 12198,
+    "delete": 4,
+    "insert": "boolean"
+  },
+  {
+    "start": 12311,
+    "delete": 6,
+    "insert": ""
+  },
+  {
+    "start": 12339,
+    "delete": 5,
+    "insert": "SectionQueue"
+  },
+  {
+    "start": 12394,
+    "delete": 0,
+    "insert": " @Nullable"
+  },
+  {
+    "start": 12542,
+    "delete": 0,
+    "insert": ",\n      final long deadlineNanos"
+  },
+  {
+    "start": 12556,
+    "delete": 10,
+    "insert": "double"
+  },
+  {
+    "start": 12567,
+    "delete": 16,
+    "insert": "camX"
+  },
+  {
+    "start": 12586,
+    "delete": 10,
+    "insert": "cameraPos"
+  },
+  {
+    "start": 12597,
+    "delete": 13,
+    "insert": "x"
+  },
+  {
+    "start": 12618,
+    "delete": 4,
+    "insert": "double"
+  },
+  {
+    "start": 12623,
+    "delete": 17,
+    "insert": "camY"
+  },
+  {
+    "start": 12643,
+    "delete": 16,
+    "insert": "cameraPos"
+  },
+  {
+    "start": 12660,
+    "delete": 6,
+    "insert": "y;\n      double camZ = cameraPos.z;\n      int camSecX = Mth.floor(camX) >> 4;\n      int camSecY = Mth.floor(camY) >> 4;\n      int camSecZ = Mth.floor(camZ) >> 4;\n      int camCenterX = (camSecX << 4) + 8;\n      int camCenterY = (camSecY << 4) + 8;\n      int camCenterZ = (camSecZ << 4) + 8;\n      ViewArea viewArea = this.viewArea;\n      int viewDistance = viewArea.getViewDistance"
+  },
+  {
+    "start": 12676,
+    "delete": 8,
+    "insert": "int"
+  },
+  {
+    "start": 12685,
+    "delete": 19,
+    "insert": "viewMinY"
+  },
+  {
+    "start": 12707,
+    "delete": 16,
+    "insert": "viewArea"
+  },
+  {
+    "start": 12724,
+    "delete": 6,
+    "insert": "minY"
+  },
+  {
+    "start": 12733,
+    "delete": 0,
+    "insert": "\n      int viewMaxY = viewArea.maxY();\n      SectionOcclusionGraph.SectionToNodeMap nodeMap = storage.sectionToNodeMap;\n      int sinceClockCheck = 0;"
+  },
+  {
+    "start": 12777,
+    "delete": 21,
+    "insert": "if (deadlineNanos != Long"
+  },
+  {
+    "start": 12799,
+    "delete": 4,
+    "insert": "MAX_VALUE"
+  },
+  {
+    "start": 12804,
+    "delete": 4,
+    "insert": [
+      "&& ++sinceClockCheck >= 16) {\n            sinceClockCheck = 0;\n            if (System.nanoTime() >= deadlineNanos) {\n               return false",
+      {
+        "copy": 9236,
+        "length": 37
+      },
+      {
+        "copy": 12834,
+        "length": 52
+      }
+    ]
+  },
+  {
+    "start": 12834,
+    "delete": 37,
+    "insert": "int"
+  },
+  {
+    "start": 12872,
+    "delete": 14,
+    "insert": "nodeIndex"
+  },
+  {
+    "start": 12889,
+    "delete": 4,
+    "insert": "currentSection"
+  },
+  {
+    "start": 12894,
+    "delete": 7,
+    "insert": "index;\n         byte nodeSourceDirections = nodeMap.sourceDirections[nodeIndex];\n         byte nodeDirections = nodeMap.directions[nodeIndex];\n         int nodeStep = nodeMap.steps[nodeIndex]"
+  },
+  {
+    "start": 13260,
+    "delete": 29,
+    "insert": "sectionNode"
+  },
+  {
+    "start": 13337,
+    "delete": 12,
+    "insert": "currentSection"
+  },
+  {
+    "start": 13350,
+    "delete": 0,
+    "insert": " && onSectionAdded != null"
+  },
+  {
+    "start": 13394,
+    "delete": 12,
+    "insert": "currentSection"
+  },
+  {
+    "start": 13449,
+    "delete": 12,
+    "insert": "currentSection"
+  },
+  {
+    "start": 13565,
+    "delete": 12,
+    "insert": "currentSection"
+  },
+  {
+    "start": 13625,
+    "delete": 0,
+    "insert": "int secX = SectionPos.x(sectionNode);\n            int secY = SectionPos.y(sectionNode);\n            int secZ = SectionPos.z(sectionNode);\n            "
+  },
+  {
+    "start": 13662,
+    "delete": 25,
+    "insert": "secX"
+  },
+  {
+    "start": 13690,
+    "delete": 20,
+    "insert": "camSecX"
+  },
+  {
+    "start": 13783,
+    "delete": 25,
+    "insert": "secY"
+  },
+  {
+    "start": 13811,
+    "delete": 20,
+    "insert": "camSecY"
+  },
+  {
+    "start": 13904,
+    "delete": 25,
+    "insert": "secZ"
+  },
+  {
+    "start": 13932,
+    "delete": 20,
+    "insert": "camSecZ"
+  },
+  {
+    "start": 13998,
+    "delete": 0,
+    "insert": "\n            int renderSectionOriginX = secX << 4;\n            int renderSectionOriginY = secY << 4;\n            int renderSectionOriginZ = secZ << 4;\n            SectionMesh sectionMesh = smartCull && nodeSourceDirections != 0 ? currentSection.getSectionMesh() : null;"
+  },
+  {
+    "start": 14017,
+    "delete": 9,
+    "insert": "int"
+  },
+  {
+    "start": 14027,
+    "delete": 9,
+    "insert": "dirIdx"
+  },
+  {
+    "start": 14037,
+    "delete": 1,
+    "insert": "= 0; dirIdx <"
+  },
+  {
+    "start": 14049,
+    "delete": 0,
+    "insert": ".length; dirIdx++"
+  },
+  {
+    "start": 14068,
+    "delete": 251,
+    "insert": ""
+  },
+  {
+    "start": 14336,
+    "delete": 24,
+    "insert": ""
+  },
+  {
+    "start": 14361,
+    "delete": 0,
+    "insert": "nodeDirections & OPPOSITE_DIRECTION_BITS[dirIdx]"
+  },
+  {
+    "start": 14362,
+    "delete": 0,
+    "insert": " != 0"
+  },
+  {
+    "start": 14365,
+    "delete": 33,
+    "insert": "\n                  continue;\n               }\n\n               Direction"
+  },
+  {
+    "start": 14399,
+    "delete": 11,
+    "insert": "direction"
+  },
+  {
+    "start": 14413,
+    "delete": 29,
+    "insert": "DIRECTIONS[dirIdx];\n               if "
+  },
+  {
+    "start": 14443,
+    "delete": 0,
+    "insert": "sectionMesh != null"
+  },
+  {
+    "start": 14444,
+    "delete": 23,
+    "insert": " {\n                  "
+  },
+  {
+    "start": 14491,
+    "delete": 26,
+    "insert": "\n                  int srcMask = nodeSourceDirections & 0x3F;\n                  while"
+  },
+  {
+    "start": 14519,
+    "delete": 0,
+    "insert": "srcMask != 0) {\n                     "
+  },
+  {
+    "start": 14527,
+    "delete": 1,
+    "insert": "Integer.numberOfTrailingZeros(srcMask)"
+  },
+  {
+    "start": 14529,
+    "delete": 0,
+    "insert": "\n                     srcMask"
+  },
+  {
+    "start": 14530,
+    "delete": 1,
+    "insert": "&="
+  },
+  {
+    "start": 14532,
+    "delete": 1,
+    "insert": "srcMask"
+  },
+  {
+    "start": 14534,
+    "delete": 17,
+    "insert": "- 1"
+  },
+  {
+    "start": 14552,
+    "delete": 32,
+    "insert": "\n                     "
+  },
+  {
+    "start": 14588,
+    "delete": 30,
+    "insert": ""
+  },
+  {
+    "start": 14651,
+    "delete": 10,
+    "insert": "OPPOSITE_DIRECTIONS"
+  },
+  {
+    "start": 14664,
+    "delete": 14,
+    "insert": ""
+  },
+  {
+    "start": 14693,
+    "delete": 28,
+    "insert": "\n                        "
+  },
+  {
+    "start": 14736,
+    "delete": 28,
+    "insert": "\n                        "
+  },
+  {
+    "start": 14770,
+    "delete": 121,
+    "insert": ""
+  },
+  {
+    "start": 14954,
+    "delete": 0,
+    "insert": [
+      "if (!visible) {\n                     continue;\n                  }\n               }\n\n               int relX = secX + direction.getStepX();\n               int relY = secY + direction.getStepY();\n               int relZ = secZ + direction.getStepZ();\n               if (Mth.abs(camSecY - relY) > viewDistance\n                  || !ChunkTrackingView.isInViewDistance(camSecX, camSecZ, viewDistance, relX, relZ)) {\n                  continue;\n               }\n\n               ",
+      {
+        "copy": 10736,
+        "length": 56
+      },
+      "viewArea",
+      {
+        "copy": 10824,
+        "length": 36
+      },
+      "relX, relY, relZ",
+      {
+        "copy": 10922,
+        "length": 39
+      },
+      "== null) {\n                  continue;\n               }\n\n               "
+    ]
+  },
+  {
+    "start": 14991,
+    "delete": 25,
+    "insert": "\n                  Axis"
+  },
+  {
+    "start": 15017,
+    "delete": 329,
+    "insert": "axis"
+  },
+  {
+    "start": 15368,
+    "delete": 0,
+    "insert": ";\n                  boolean maxX = axis"
+  },
+  {
+    "start": 15378,
+    "delete": 25,
+    "insert": " "
+  },
+  {
+    "start": 15405,
+    "delete": 26,
+    "insert": "camCenterX"
+  },
+  {
+    "start": 15454,
+    "delete": 25,
+    "insert": " "
+  },
+  {
+    "start": 15481,
+    "delete": 26,
+    "insert": "camCenterX"
+  },
+  {
+    "start": 15531,
+    "delete": 22,
+    "insert": "\n                  "
+  },
+  {
+    "start": 15568,
+    "delete": 19,
+    "insert": "axis"
+  },
+  {
+    "start": 15597,
+    "delete": 25,
+    "insert": " "
+  },
+  {
+    "start": 15624,
+    "delete": 26,
+    "insert": "camCenterY"
+  },
+  {
+    "start": 15673,
+    "delete": 25,
+    "insert": " "
+  },
+  {
+    "start": 15700,
+    "delete": 26,
+    "insert": "camCenterY"
+  },
+  {
+    "start": 15750,
+    "delete": 22,
+    "insert": "\n                  "
+  },
+  {
+    "start": 15787,
+    "delete": 19,
+    "insert": "axis"
+  },
+  {
+    "start": 15816,
+    "delete": 25,
+    "insert": " "
+  },
+  {
+    "start": 15843,
+    "delete": 26,
+    "insert": "camCenterZ"
+  },
+  {
+    "start": 15892,
+    "delete": 25,
+    "insert": " "
+  },
+  {
+    "start": 15919,
+    "delete": 26,
+    "insert": "camCenterZ"
+  },
+  {
+    "start": 15969,
+    "delete": 30,
+    "insert": "\n                  double"
+  },
+  {
+    "start": 16000,
+    "delete": 8,
+    "insert": "px"
+  },
+  {
+    "start": 16011,
+    "delete": 38,
+    "insert": ""
+  },
+  {
+    "start": 16087,
+    "delete": 1,
+    "insert": ";\n                  double py ="
+  },
+  {
+    "start": 16127,
+    "delete": 1,
+    "insert": ";\n                  double pz ="
+  },
+  {
+    "start": 16167,
+    "delete": 23,
+    "insert": ""
+  },
+  {
+    "start": 16191,
+    "delete": 30,
+    "insert": "\n                  double"
+  },
+  {
+    "start": 16222,
+    "delete": 4,
+    "insert": "dx"
+  },
+  {
+    "start": 16229,
+    "delete": 3,
+    "insert": "camX"
+  },
+  {
+    "start": 16233,
+    "delete": 8,
+    "insert": "- px;\n                  double dy = camY - py;\n                  double dz = camZ - pz;\n                  double invLength = 1.0 / Math.sqrt"
+  },
+  {
+    "start": 16242,
+    "delete": 12,
+    "insert": "dx"
+  },
+  {
+    "start": 16255,
+    "delete": 12,
+    "insert": "*"
+  },
+  {
+    "start": 16268,
+    "delete": 11,
+    "insert": "dx + (dy * dy + dz * dz"
+  },
+  {
+    "start": 16280,
+    "delete": 54,
+    "insert": ""
+  },
+  {
+    "start": 16336,
+    "delete": 22,
+    "insert": "\n                  double stepX = (dx * invLength) * CEILED_SECTION_DIAGONAL;\n                  double stepY = (dy * invLength) * CEILED_SECTION_DIAGONAL;\n                  double stepZ = (dz * invLength) * CEILED_SECTION_DIAGONAL;\n                  "
+  },
+  {
+    "start": 16381,
+    "delete": 23,
+    "insert": "\n\n                  if (Double.isFinite(stepX) && Double.isFinite(stepY) && Double.isFinite(stepZ)) {\n                     int guard = 0;\n                     double rdx = px - camX;\n                     double rdy = py - camY;\n                     double rdz = pz - camZ;\n                     "
+  },
+  {
+    "start": 16411,
+    "delete": 24,
+    "insert": "rdx * rdx + "
+  },
+  {
+    "start": 16436,
+    "delete": 12,
+    "insert": "rdy"
+  },
+  {
+    "start": 16449,
+    "delete": 12,
+    "insert": "*"
+  },
+  {
+    "start": 16462,
+    "delete": 11,
+    "insert": "rdy + rdz * rdz"
+  },
+  {
+    "start": 16483,
+    "delete": 0,
+    "insert": " && ++guard <= 64"
+  },
+  {
+    "start": 16511,
+    "delete": 18,
+    "insert": "px += stepX;\n                        py += stepY;\n                        pz += stepZ"
+  },
+  {
+    "start": 16559,
+    "delete": 10,
+    "insert": "py"
+  },
+  {
+    "start": 16572,
+    "delete": 20,
+    "insert": "viewMaxY"
+  },
+  {
+    "start": 16596,
+    "delete": 10,
+    "insert": "py"
+  },
+  {
+    "start": 16609,
+    "delete": 20,
+    "insert": "viewMinY"
+  },
+  {
+    "start": 16771,
+    "delete": 4,
+    "insert": "viewArea"
+  },
+  {
+    "start": 16776,
+    "delete": 8,
+    "insert": "getRenderSection("
+  },
+  {
+    "start": 16812,
+    "delete": 0,
+    "insert": "SectionPos"
+  },
+  {
+    "start": 16813,
+    "delete": 18,
+    "insert": "asLong"
+  },
+  {
+    "start": 16832,
+    "delete": 8,
+    "insert": "Mth"
+  },
+  {
+    "start": 16841,
+    "delete": 10,
+    "insert": "floor"
+  },
+  {
+    "start": 16852,
+    "delete": 10,
+    "insert": "px) >> 4"
+  },
+  {
+    "start": 16864,
+    "delete": 8,
+    "insert": "Mth"
+  },
+  {
+    "start": 16873,
+    "delete": 1,
+    "insert": "floor(py) >> 4"
+  },
+  {
+    "start": 16876,
+    "delete": 8,
+    "insert": "Mth"
+  },
+  {
+    "start": 16885,
+    "delete": 1,
+    "insert": "floor(pz"
+  },
+  {
+    "start": 16887,
+    "delete": 0,
+    "insert": " >> 4)\n                        "
+  },
+  {
+    "start": 16942,
+    "delete": 7,
+    "insert": "!nodeMap"
+  },
+  {
+    "start": 16950,
+    "delete": 20,
+    "insert": "contains"
+  },
+  {
+    "start": 16984,
+    "delete": 8,
+    "insert": ""
+  },
+  {
+    "start": 17100,
+    "delete": 47,
+    "insert": "\n                        rdx"
+  },
+  {
+    "start": 17148,
+    "delete": 10,
+    "insert": "="
+  },
+  {
+    "start": 17159,
+    "delete": 1,
+    "insert": "px - camX;"
+  },
+  {
+    "start": 17185,
+    "delete": 8,
+    "insert": "rdy = py - camY;\n                        rdz = pz - camZ"
+  },
+  {
+    "start": 17257,
+    "delete": 107,
+    "insert": ""
+  },
+  {
+    "start": 17368,
+    "delete": 13,
+    "insert": ""
+  },
+  {
+    "start": 17382,
+    "delete": 6,
+    "insert": "visible"
+  },
+  {
+    "start": 17413,
+    "delete": 12,
+    "insert": [
+      "continue",
+      {
+        "copy": 17805,
+        "length": 38
+      },
+      "\n\n               int dirBit = 1 << direction.ordinal();\n               if (nodeMap.contains(renderSectionAt)) {\n                  nodeMap"
+    ]
+  },
+  {
+    "start": 17445,
+    "delete": 9,
+    "insert": "renderSectionAt.index, dirBit"
+  },
+  {
+    "start": 17456,
+    "delete": 19,
+    "insert": "\n               "
+  },
+  {
+    "start": 17483,
+    "delete": 43,
+    "insert": "\n                  nodeMap"
+  },
+  {
+    "start": 17527,
+    "delete": 45,
+    "insert": "put"
+  },
+  {
+    "start": 17590,
+    "delete": 9,
+    "insert": "(byte)dirBit"
+  },
+  {
+    "start": 17601,
+    "delete": 9,
+    "insert": "(byte)(nodeDirections | dirBit), nodeStep"
+  },
+  {
+    "start": 17616,
+    "delete": 29,
+    "insert": "\n                  queue"
+  },
+  {
+    "start": 17646,
+    "delete": 13,
+    "insert": "enqueue"
+  },
+  {
+    "start": 17660,
+    "delete": 26,
+    "insert": "renderSectionAt"
+  },
+  {
+    "start": 17688,
+    "delete": 138,
+    "insert": ""
+  },
+  {
+    "start": 17877,
+    "delete": 0,
+    "insert": "\n      return true;\n"
+  },
+  {
+    "start": 17929,
+    "delete": 0,
+    "insert": "@Nullable "
+  },
+  {
+    "start": 17947,
+    "delete": 0,
+    "insert": "\n      if (frustum == null) {\n         return new Frustum(new org.joml.Matrix4f(), new org.joml.Matrix4f());\n      }"
+  },
+  {
+    "start": 18376,
+    "delete": 582,
+    "insert": ""
+  },
+  {
+    "start": 19094,
+    "delete": 6,
+    "insert": [
+      {
+        "copy": 8186,
+        "length": 40
+      }
+    ]
+  },
+  {
+    "start": 19124,
+    "delete": 0,
+    "insert": ";\n      return state != null ? state"
+  },
+  {
+    "start": 19150,
+    "delete": 3,
+    "insert": "createDebugNode"
+  },
+  {
+    "start": 19162,
+    "delete": 0,
+    "insert": " : null"
+  },
+  {
+    "start": 20005,
+    "delete": 0,
+    "insert": [
+      "private static final class PendingFullUpdate {",
+      {
+        "copy": 12214,
+        "length": 35
+      },
+      "GraphState state;\n      final SectionOcclusionGraph.SectionQueue queue;\n      final BlockPos cameraBlockPos;\n      final Vec3 cameraPos;\n      final boolean smartCull;\n      final SectionPos viewCenter;\n      final int restarts;\n\n      PendingFullUpdate(\n         final SectionOcclusionGraph.GraphState state,\n         final SectionOcclusionGraph.SectionQueue queue,\n         final BlockPos cameraBlockPos,\n         final Vec3 cameraPos,\n         final boolean smartCull,\n         final SectionPos viewCenter,\n         final int restarts\n      ) {\n         this.state = state;\n         this.queue = queue;\n         this.cameraBlockPos = cameraBlockPos;\n         this.cameraPos = cameraPos;\n         this.smartCull = smartCull;\n         this.viewCenter = viewCenter;\n         this.restarts = restarts;\n      }\n   }\n\n   "
+    ]
+  },
+  {
+    "start": 20180,
+    "delete": 0,
+    "insert": "\n         "
+  },
+  {
+    "start": 20203,
+    "delete": 0,
+    "insert": [
+      ",\n         ",
+      {
+        "copy": 20367,
+        "length": 61
+      },
+      ",\n         ",
+      {
+        "copy": 20482,
+        "length": 59
+      },
+      "\n      "
+    ]
+  },
+  {
+    "start": 20268,
+    "delete": 0,
+    "insert": ", sectionToNodeMap, sectionsWaitingForChunkLoads"
+  },
+  {
+    "start": 20570,
+    "delete": 0,
+    "insert": "\n         "
+  },
+  {
+    "start": 20593,
+    "delete": 0,
+    "insert": [
+      ",\n         ",
+      {
+        "copy": 20367,
+        "length": 61
+      },
+      ",\n         ",
+      {
+        "copy": 20482,
+        "length": 59
+      },
+      "\n      "
+    ]
+  },
+  {
+    "start": 20630,
+    "delete": 59,
+    "insert": "sectionToNodeMap"
+  },
+  {
+    "start": 20878,
+    "delete": 30,
+    "insert": "sectionsWaitingForChunkLoads"
+  },
+  {
+    "start": 21265,
+    "delete": 9,
+    "insert": "byte"
+  },
+  {
+    "start": 21275,
+    "delete": 9,
+    "insert": "sourceDirections,"
+  },
+  {
+    "start": 21285,
+    "delete": 15,
+    "insert": "final byte directions"
+  },
+  {
+    "start": 21362,
+    "delete": 2,
+    "insert": "this.sourceDirections"
+  },
+  {
+    "start": 21365,
+    "delete": 18,
+    "insert": ""
+  },
+  {
+    "start": 21385,
+    "delete": 20,
+    "insert": "sourceDirections;\n         "
+  },
+  {
+    "start": 21410,
+    "delete": 35,
+    "insert": "directions = directions"
+  },
+  {
+    "start": 21456,
+    "delete": 12,
+    "insert": ""
+  },
+  {
+    "start": 21485,
+    "delete": 522,
+    "insert": ""
+  },
+  {
+    "start": 22179,
+    "delete": 99,
+    "insert": ""
+  },
+  {
+    "start": 22638,
+    "delete": 0,
+    "insert": [
+      " final class SectionQueue {\n      private SectionRenderDispatcher.RenderSection[] elements;\n      private int head;\n      private int tail;\n      private int mask;\n\n      SectionQueue(final int initialCapacity) {\n         int cap = Math.max(16, Integer.highestOneBit(Math.max(1, initialCapacity - 1)) << 1);\n         this.elements = new SectionRenderDispatcher.RenderSection[cap];\n         this.mask = cap - 1;\n      }\n\n      boolean isEmpty() {\n         return this.head == this.tail;\n      }\n\n      void enqueue",
+      {
+        "copy": 5618,
+        "length": 55
+      },
+      "\n         int nextTail = (this.tail + 1) & this.mask;\n         if (nextTail == this.head) {\n            this.grow();\n            nextTail = (this.tail + 1) & this.mask;\n         }\n         this.elements[this.tail] = section;\n         this.tail = nextTail;\n      }\n\n      SectionRenderDispatcher.RenderSection poll() {\n         ",
+      {
+        "copy": 8508,
+        "length": 53
+      },
+      "elements[this.head];\n         this.elements[this.head] = null;\n         this.head = (this.head + 1) & this.mask;\n         return section;\n      }\n\n      void clear() {\n         while (this.head != this.tail) {\n            this.elements[this.head] = null;\n            this.head = (this.head + 1) & this.mask;\n         }\n         this.head = 0;\n         this.tail =",
+      {
+        "copy": 21813,
+        "length": 32
+      },
+      "grow() {\n         int oldCap = this.elements.length;\n         int newCap = oldCap << 1;\n         SectionRenderDispatcher.RenderSection[] next = new SectionRenderDispatcher.RenderSection[newCap];\n         int count = oldCap - 1;\n         int firstPart = oldCap - this.head;\n         if (firstPart >= count) {\n            System.arraycopy(this.elements, this.head, next, 0, count);\n         } else {\n            System.arraycopy(this.elements, this.head, next, 0, firstPart);\n            System.arraycopy(this.elements, 0, next, firstPart, count - firstPart);\n         }\n         this.elements = next;\n         this.head = 0;\n         this.tail = count;\n         this.mask = newCap - 1",
+      {
+        "copy": 22605,
+        "length": 34
+      },
+      "final"
+    ]
+  },
+  {
+    "start": 22684,
+    "delete": 21,
+    "insert": "SectionRenderDispatcher"
+  },
+  {
+    "start": 22706,
+    "delete": 4,
+    "insert": "RenderSection"
+  },
+  {
+    "start": 22713,
+    "delete": 5,
+    "insert": "sections;\n      final byte[] sourceDirections;\n      final byte[] directions;\n      final int[] steps;\n      private final int[] stamps;\n      private int stamp = 1"
+  },
+  {
+    "start": 22792,
+    "delete": 5,
+    "insert": "sections"
+  },
+  {
+    "start": 22804,
+    "delete": 21,
+    "insert": "SectionRenderDispatcher"
+  },
+  {
+    "start": 22826,
+    "delete": 4,
+    "insert": [
+      "RenderSection[sectionCount];",
+      {
+        "copy": 21892,
+        "length": 34
+      },
+      "new byte[sectionCount];\n         this.directions = new byte[sectionCount];\n         this.steps = new int[sectionCount];\n         this.stamps = new int"
+    ]
+  },
+  {
+    "start": 22861,
+    "delete": 6,
+    "insert": "int"
+  },
+  {
+    "start": 22868,
+    "delete": 8,
+    "insert": "capacity"
+  },
+  {
+    "start": 22877,
+    "delete": 96,
+    "insert": ""
+  },
+  {
+    "start": 22986,
+    "delete": 0,
+    "insert": "return "
+  },
+  {
+    "start": 22991,
+    "delete": 19,
+    "insert": "stamps"
+  },
+  {
+    "start": 23011,
+    "delete": 13,
+    "insert": "length"
+  },
+  {
+    "start": 23041,
+    "delete": 6,
+    "insert": "void"
+  },
+  {
+    "start": 23048,
+    "delete": 21,
+    "insert": "reset() {\n         if (++this"
+  },
+  {
+    "start": 23070,
+    "delete": 9,
+    "insert": "stamp"
+  },
+  {
+    "start": 23080,
+    "delete": 4,
+    "insert": "=="
+  },
+  {
+    "start": 23085,
+    "delete": 3,
+    "insert": [
+      "0) {\n            Arrays.fill(this.stamps, 0);\n            Arrays.fill(this.sections, null);\n            this.stamp = 1;\n         }\n      }\n\n      void put(\n         ",
+      {
+        "copy": 18488,
+        "length": 58
+      },
+      "\n         final byte sourceDirMask,\n         final byte dirMask,\n         final int step\n      ",
+      {
+        "copy": 23146,
+        "length": 55
+      },
+      "this.sections[index] = renderSection;\n         this.sourceDirections[index] = sourceDirMask;\n         this.directions[index] = dirMask;\n         this.steps[index] = step;\n         this.stamps[index] = this.stamp;\n      }\n\n      void addSourceDirection(final int index, final int dirBit) {\n         this.sourceDirections[index] = (byte)(this.sourceDirections[index] | dirBit);\n      }\n\n      boolean contains"
+    ]
+  },
+  {
+    "start": 23235,
+    "delete": 5,
+    "insert": "stamps"
+  },
+  {
+    "start": 23248,
+    "delete": 1,
+    "insert": "&&"
+  },
+  {
+    "start": 23255,
+    "delete": 5,
+    "insert": "stamps"
+  },
+  {
+    "start": 23268,
+    "delete": 1,
+    "insert": [
+      "== this.stamp;\n      }\n\n      boolean containsExact",
+      {
+        "copy": 23088,
+        "length": 147
+      },
+      "stamps.length && this.stamps[index] == this.stamp && this.sections[index] == renderSection;\n      }\n\n      SectionOcclusionGraph.@Nullable Node createDebugNode(final SectionRenderDispatcher.RenderSection renderSection) {\n         int index = renderSection.index;\n         if (index >= 0 && index < this.stamps.length && this.stamps[index] == this.stamp && this.sections[index] == renderSection) {\n            return new SectionOcclusionGraph.Node(renderSection, this.sourceDirections[index], this.directions[index], this.steps[index]);\n         } else {\n            return"
+    ]
+  },
+  {
+    "start": 23275,
+    "delete": 0,
+    "insert": "\n         }"
+  }
+]

@@ -72,8 +72,13 @@ public final class ShaderPacks {
 	private static Runnable onAdded;
 	private static boolean targetBytesLogged;
 	private static final String LS_RENDER_SCALE = "minecraft.shaderpack.renderScale";
+	public static final float LOW_END_DEFAULT_RENDER_SCALE = 0.75F;
 	private static float renderScale = 1.0F;
 	private static boolean renderScaleLoaded;
+	private static boolean renderScaleUserSet;
+	private static boolean explicitShadowInterval;
+	private static boolean shadowGeometryDirty;
+	private static byte cachedLowEndGpu = -1;
 
 	private ShaderPacks() {
 	}
@@ -81,8 +86,10 @@ public final class ShaderPacks {
 	/** Install the hidden file input. Call once after the client exists. */
 	public static void install() {
 		installFileInput(ShaderPacks::accept);
-		// ?shadowevery=N: redraw the shadow map every N frames (default 1 = every frame)
+		// ?shadowevery=N: redraw the shadow map every N frames (default 1 desktop; adaptive 2-4 on Chromebooks/weak GPUs)
+		explicitShadowInterval = hasQueryParam("shadowevery");
 		ShaderPackRuntime.shadowInterval = Math.max(1, Math.min(8, queryInt("shadowevery", ShaderPackRuntime.shadowInterval)));
+		ShaderPackRuntime.effectiveShadowInterval = ShaderPackRuntime.shadowInterval;
 		// ?packprepass=0: no depth pre-pass for a pack's opaque terrain (ShaderPackRuntime.depthPrepass);
 		// ?packprepassmin=N: only for terrain fragment shaders of at least N characters.
 		ShaderPackRuntime.depthPrepass = queryInt("packprepass", 1) != 0;
@@ -97,8 +104,8 @@ public final class ShaderPacks {
 		// ?noshadercache: bypass IndexedDB & in-memory translated shader-pack cache (default ON)
 		shaderCacheEnabled = !queryFlag("noshadercache");
 		ShaderPackRuntime.prepassMinChars = Math.max(0, queryInt("packprepassmin", ShaderPackRuntime.prepassMinChars));
-		// Apply persisted render scale from localStorage unless ?renderscale= was explicitly set in URL
-		if (!hasQueryParam("renderscale")) {
+		// Apply persisted or low-end default render scale unless ?renderscale= / ?shaderscale= was explicitly set in URL
+		if (!hasQueryParam("renderscale") && !hasQueryParam("shaderscale")) {
 			float savedScale = renderScale();
 			if (savedScale < 1.0F) {
 				Web263SceneScale.set(savedScale);
@@ -205,6 +212,12 @@ public final class ShaderPacks {
 		lsSet(LS_SELECTED, name == null ? "" : name);
 		ramCache.clear();
 		unload();
+		if (name != null && !renderScaleUserSet && !hasQueryParam("renderscale") && !hasQueryParam("shaderscale")) {
+			float scale = renderScale();
+			if (scale < 1.0F) {
+				Web263SceneScale.set(scale);
+			}
+		}
 		status = name == null ? "" : "Loads when the world is drawn";
 	}
 
@@ -238,20 +251,30 @@ public final class ShaderPacks {
 		}
 	}
 
-	/** Current persisted shader-pack scene render scale (0.5..1.0; default 1.0). */
+	static float defaultRenderScaleForGpu(final boolean lowEnd) {
+		return lowEnd ? LOW_END_DEFAULT_RENDER_SCALE : 1.0F;
+	}
+
+	/** Current shader-pack scene render scale (0.5..1.0; defaults to 0.75 on low-end/Chromebook GPUs, 1.0 on desktop). */
 	public static float renderScale() {
 		if (!renderScaleLoaded) {
 			renderScaleLoaded = true;
+			boolean loaded = false;
 			try {
 				String v = lsGet(LS_RENDER_SCALE);
 				if (v != null && !v.isEmpty()) {
 					float parsed = Float.parseFloat(v.trim());
 					if (parsed >= 0.5F && parsed <= 1.0F) {
 						renderScale = parsed;
+						renderScaleUserSet = true;
+						loaded = true;
 					}
 				}
 			} catch (Throwable ignored) {
-				// keep 1.0F
+				// fall back to GPU default
+			}
+			if (!loaded) {
+				renderScale = defaultRenderScaleForGpu(isLowEndGpu());
 			}
 		}
 		return renderScale;
@@ -262,6 +285,7 @@ public final class ShaderPacks {
 		float clamped = Math.max(0.5F, Math.min(1.0F, value));
 		renderScale = clamped;
 		renderScaleLoaded = true;
+		renderScaleUserSet = true;
 		lsSetRaw(LS_RENDER_SCALE, Float.toString(clamped));
 		return Web263SceneScale.set(clamped);
 	}
@@ -462,10 +486,127 @@ public final class ShaderPacks {
 		return rt != null && rt.isShadowMode();
 	}
 
+	/** True when an active shader pack has a ready shadow map pass. */
+	public static boolean hasShadowPass() {
+		ShaderPackBackend rt = runtime;
+		return rt != null && !rt.broken() && rt.hasShadowPass();
+	}
+
+	/**
+	 * True when the active shader pack will render a fresh shadow map on this frame (not reusing a
+	 * cached shadow map from a previous frame). Valid after {@link #beforeLevel}.
+	 */
+	public static boolean willRenderShadowThisFrame() {
+		ShaderPackBackend rt = runtime;
+		ShaderUniforms u = uniforms;
+		return rt != null && !rt.broken() && rt.hasShadowPass() && (u == null || !u.reuseShadow);
+	}
+
+	/** Active shadow map width/height in texels (0 if inactive or no shadow pass). */
+	public static int shadowResolution() {
+		ShaderPackBackend rt = runtime;
+		return rt != null && !rt.broken() ? rt.shadowResolution() : 0;
+	}
+
 	/** Current active shader pack's configured {@code shadowDistance} in blocks (0 if inactive). */
 	public static float shadowDistance() {
 		ShaderPackBackend rt = runtime;
 		return rt != null ? rt.shadowDistance() : 0.0F;
+	}
+
+	/** Effective shadow culling half-width in blocks ({@code shadowDistance} scaled by clamped {@code shadowDistanceRenderMul}). */
+	public static float shadowCullDistance() {
+		ShaderUniforms u = uniforms;
+		if (u != null) {
+			return u.shadowCullHalfWidth();
+		}
+		ShaderPackBackend rt = runtime;
+		return rt != null ? rt.shadowDistance() : 0.0F;
+	}
+
+	/**
+	 * Globally monotonic version of the active shadow frustum cache key. Stays constant while rotating
+	 * the camera or walking inside a 4x4x4 cell so shadow section lists can be reused at near-zero CPU cost.
+	 */
+	public static int shadowFrustumVersion() {
+		ShaderUniforms u = uniforms;
+		return u != null ? u.shadowFrustumVersion() : 0;
+	}
+
+	/**
+	 * Writes {@code [minSecX, minSecY, minSecZ, maxSecX, maxSecY, maxSecZ]} enclosing the current
+	 * light-space shadow frustum in world section coordinates. Returns {@code false} if unavailable.
+	 */
+	public static boolean shadowFrustumSectionBounds(final int[] out6) {
+		ShaderUniforms u = uniforms;
+		return u != null && u.shadowFrustumSectionBounds(out6);
+	}
+
+	/**
+	 * Zero-allocation 3D light-space SAT AABB test for a 16x16x16 chunk section at block origin {@code (ox, oy, oz)}.
+	 * Includes conservative padding for quantized caching, grid snapping, and extended sun-ward Z depth.
+	 */
+	public static boolean isSectionInShadowFrustum(final int ox, final int oy, final int oz) {
+		ShaderUniforms u = uniforms;
+		return u == null || u.isSectionInShadowFrustum(ox, oy, oz);
+	}
+
+	@JSBody(script = "try { if (typeof window.__minecraftWebWeakGpu === 'function' ? !!window.__minecraftWebWeakGpu() : !!window.__minecraftWebWeakGpu) { return true; }"
+		+ " if (typeof navigator !== 'undefined') {"
+		+ "  var ua = navigator.userAgent || '';"
+		+ "  if (/\\bCrOS\\b/.test(ua)) { return true; }"
+		+ "  if (navigator.deviceMemory > 0 && navigator.deviceMemory <= 4) { return true; }"
+		+ "  if (navigator.hardwareConcurrency > 0 && navigator.hardwareConcurrency <= 4) { return true; }"
+		+ " }"
+		+ " return false; } catch (e) { return false; }")
+	private static native boolean detectLowEndGpuJs();
+
+	@JSBody(script = "try { var r = window.__minecraftWebWeakGpuReady; return typeof r === 'function' ? !!r() : (typeof r === 'boolean' ? r : true); } catch (e) { return true; }")
+	private static native boolean weakGpuProbeReadyJs();
+
+	/**
+	 * Cached low-end / Chromebook GPU flag backed by {@code window.__minecraftWebWeakGpu} plus
+	 * {@code CrOS}, {@code deviceMemory <= 4}, and {@code hardwareConcurrency <= 4}.
+	 * Cached in Java once resolved (and after GPU probe readiness) so hot render-loop callers
+	 * incur zero WasmGC->JS crossings.
+	 */
+	public static boolean isLowEndGpu() {
+		byte c = cachedLowEndGpu;
+		if (c >= 0) {
+			return c != 0;
+		}
+		boolean weak;
+		boolean probeReady;
+		try {
+			weak = detectLowEndGpuJs();
+			probeReady = weak || weakGpuProbeReadyJs();
+		} catch (Throwable ignored) {
+			weak = false;
+			probeReady = false;
+		}
+		if (weak || (probeReady && (runtime != null || job != null || RenderSystem.tryGetDevice() != null))) {
+			cachedLowEndGpu = (byte) (weak ? 1 : 0);
+		}
+		return weak;
+	}
+
+	/** Bounded per-frame behind-camera shadow caster compile budget (2 on Chromebooks/weak GPUs, 4 on desktop). */
+	public static int shadowBackgroundCompileBudget() {
+		return isLowEndGpu() ? 2 : 4;
+	}
+
+	/**
+	 * Marks shadow-casting terrain geometry dirty so adaptive shadow reuse on low-end GPUs
+	 * triggers an immediate fresh shadow draw on the very next frame (0-frame lag on block edits).
+	 */
+	public static void notifyShadowGeometryChanged() {
+		shadowGeometryDirty = true;
+	}
+
+	private static boolean isShadowDistanceOptionKey(final String k) {
+		return k.equalsIgnoreCase("shadowDistance") || k.equalsIgnoreCase("SHADOW_DISTANCE")
+			|| k.equalsIgnoreCase("SHADOW_DIST") || k.equalsIgnoreCase("SHADOW_RANGE")
+			|| k.equalsIgnoreCase("SHADOW_DISTANCE_SLIDER");
 	}
 
 	/** Unloads the active shader pack runtime and releases all GPU resources cleanly. */
@@ -485,6 +626,7 @@ public final class ShaderPacks {
 		targetBytesLogged = false;
 		atlasSampler = 0;
 		shadowScissor = 0;
+		shadowGeometryDirty = false;
 		rebind = false;
 		dirtyPass = false;
 		try {
@@ -618,6 +760,9 @@ public final class ShaderPacks {
 		if (mc.level == null || mc.level.dimension() != builtForDimension) {
 			return; // a dimension change rebuilds in afterLevel first
 		}
+		if (ShaderBlockIds.hasPendingTags() && ShaderBlockIds.rebuildIfTagsArrived(lastLog)) {
+			refreshBlockIdsAndSections();
+		}
 		com.mojang.blaze3d.pipeline.RenderTarget main = gameRenderer.mainRenderTarget();
 		GpuTexture color = main.getColorTexture();
 		GpuTexture depth = main.getDepthTexture();
@@ -627,7 +772,22 @@ public final class ShaderPacks {
 		if (!WebGpuBackend.live() && (!(color instanceof GlTexture) || !(depth instanceof GlTexture))) {
 			return;
 		}
-		uniforms.reuseShadow = runtime.reuseShadowThisFrame();
+		int shadowInt;
+		if (explicitShadowInterval) {
+			shadowInt = ShaderPackRuntime.shadowInterval;
+		} else if (isLowEndGpu() && runtime.hasShadowPass()) {
+			net.minecraft.world.phys.Vec3 camPos = state.levelRenderState.cameraRenderState.pos;
+			float skyAngle = ShaderUniforms.computeSkyAngle(state.levelRenderState.skyRenderState);
+			shadowInt = uniforms.computeAdaptiveShadowInterval(camPos.x, camPos.y, camPos.z, skyAngle, shadowGeometryDirty);
+		} else {
+			shadowInt = ShaderPackRuntime.shadowInterval;
+		}
+		ShaderPackRuntime.effectiveShadowInterval = shadowInt;
+		boolean reuse = runtime.reuseShadowThisFrame();
+		if (!reuse) {
+			shadowGeometryDirty = false;
+		}
+		uniforms.reuseShadow = reuse;
 		uniforms.update(mc, state, projection, main.width, main.height);
 		uniformsUpdatedBeforeLevel = true;
 		runtime.beginWorld(color, depth, main.width, main.height, uniforms);
@@ -638,11 +798,40 @@ public final class ShaderPacks {
 	 * program draws terrain. Switching rebuilds every section: vanilla's terrain shader must not
 	 * see the extra lightmap bits, and the pack's program needs them on every section.
 	 */
+	/**
+	 * Called when world block tags sync from the server (or automatically on first world frame
+	 * if {@code block.properties} tags were empty at boot): rebuilds {@link ShaderBlockIds},
+	 * re-uploads {@code iris_BlockIdTable}, and triggers section re-tagging without recompiling shaders.
+	 */
+	public static void onTagsUpdated() {
+		if (ShaderBlockIds.rebuildOnTagsUpdated(lastLog)) {
+			refreshBlockIdsAndSections();
+		}
+	}
+
+	private static void refreshBlockIdsAndSections() {
+		ShaderPackBackend rt = runtime;
+		if (rt != null && !rt.broken()) {
+			try {
+				rt.refreshBlockIds();
+			} catch (RuntimeException e) {
+				lastLog.add("block id texture refresh failed: " + e);
+			}
+		}
+		if (ShaderBlockIds.active) {
+			Minecraft mc = Minecraft.getInstance();
+			if (mc != null && mc.levelExtractor != null) {
+				mc.levelExtractor.allChanged();
+			}
+		}
+	}
+
 	private static void setTagging(final boolean on) {
 		if (ShaderBlockIds.active == on) {
 			return;
 		}
 		ShaderBlockIds.active = on;
+		ShaderBlockIds.version++;
 		Minecraft mc = Minecraft.getInstance();
 		if (mc.levelExtractor != null) {
 			mc.levelExtractor.allChanged();
@@ -665,7 +854,9 @@ public final class ShaderPacks {
 			return false;
 		}
 		rebind = true;
-		shadowScissor = rt.shadowResolution();
+		// Keep shadowScissor = 0 so GlCommandEncoder respects the 1px border-inset scissor set by
+		// ChunkSectionsToRender / ShaderPackRuntime (preventing CLAMP_TO_EDGE rim smearing).
+		shadowScissor = 0;
 		return true;
 	}
 
@@ -732,6 +923,42 @@ public final class ShaderPacks {
 		rebind = true;
 	}
 
+	/**
+	 * Marks the start of a Distant Horizons / WebLOD draw bucket. Bypasses opaque depth-prepass
+	 * {@code EQUAL} shading (LODs did not run in the vanilla prepass) and, when {@code grainSampler}
+	 * is true, preserves the tiled {@code REPEAT} pixel-grain sampler on {@code Sampler0}.
+	 */
+	public static void beginLodDraw(final boolean grainSampler) {
+		ShaderPackBackend rt = runtime;
+		if (rt != null) {
+			rt.setLodDrawState(true, grainSampler);
+			rebind = true;
+			if (grainSampler) {
+				// Force GlCommandEncoder to rebind Sampler0 (grainSampler) even when FrontendRenderPass
+				// deduplicates identical (grainView, grainSampler) across Grain Opaque -> Grain Water.
+				dirtyPass = true;
+			}
+		}
+	}
+
+	/** Restores normal shader-pack terrain/sampler state after a WebLOD draw bucket finishes. */
+	public static void endLodDraw() {
+		ShaderPackBackend rt = runtime;
+		if (rt != null) {
+			rt.setLodDrawState(false, false);
+			rebind = true;
+		}
+	}
+
+	/**
+	 * True when the active WebGPU shader pack expects per-instance chunk section transforms on
+	 * vertex buffer slot 1 ({@code SOLID_TERRAIN_MULTIDRAW} / {@code TRANSLUCENT_TERRAIN_MULTIDRAW}).
+	 */
+	public static boolean isWebGpuInstancedTerrainActive() {
+		ShaderPackBackend rt = runtime;
+		return rt != null && !rt.broken() && rt.isWebGpuInstancedTerrainActive();
+	}
+
 	/** Called by the GlCommandEncoder twin whenever a pipeline is bound for drawing. */
 	public static void onPipelineBound(final com.mojang.renderpearl.backend.opengl.GlRenderPipeline pipeline) {
 		ShaderPackBackend rt = runtime;
@@ -775,6 +1002,7 @@ public final class ShaderPacks {
 		boolean repairing;
 		boolean streamingStarted;
 		boolean userSetShadowRes;
+		boolean userSetShadowDist;
 	}
 
 	private static Job job;
@@ -788,7 +1016,7 @@ public final class ShaderPacks {
 	public static boolean shaderCacheEnabled = true;
 	private static final String SHADER_CACHE_DB = "minecraft-web-shader-cache";
 	private static final int SHADER_CACHE_DB_VERSION = 1;
-	private static final String TRANSLATOR_SCHEMA_VERSION = "mw-sp-v6";
+	private static final String TRANSLATOR_SCHEMA_VERSION = "mw-sp-v8";
 	private static final int SHADER_CACHE_MAGIC = 0x4D575343;
 	private static final int SHADER_CACHE_FORMAT = 2;
 	private static final int RAM_CACHE_MAX_ENTRIES = 3;
@@ -796,11 +1024,11 @@ public final class ShaderPacks {
 	private static final long IDB_LOOKUP_TIMEOUT_MS = 1500L;
 	private static int nextIdbToken;
 
-	/** Small in-memory LRU cache (Overworld/Nether/End) so dimension switches hit RAM in ~1 ms. */
+	/** Small in-memory LRU cache (Overworld/Nether/End; capped to 1 on low-end/Chromebook) so dimension switches hit RAM in ~1 ms. */
 	private static final LinkedHashMap<String, CachedPackData> ramCache = new LinkedHashMap<String, CachedPackData>(4, 0.75F, true) {
 		@Override
 		protected boolean removeEldestEntry(final Map.Entry<String, CachedPackData> eldest) {
-			return this.size() > RAM_CACHE_MAX_ENTRIES;
+			return this.size() > (isLowEndGpu() ? 1 : RAM_CACHE_MAX_ENTRIES);
 		}
 	};
 
@@ -826,6 +1054,7 @@ public final class ShaderPacks {
 		}
 		byte[] optBytes = WebSaves.readFile(optionsFile(name));
 		boolean userSetShadowRes = false;
+		boolean userSetShadowDist = false;
 		if (optBytes != null && optBytes.length > 0) {
 			try {
 				Map<String, String> saved = PackOptions.readValues(new String(optBytes, StandardCharsets.UTF_8));
@@ -833,7 +1062,8 @@ public final class ShaderPacks {
 					if (k.equalsIgnoreCase("shadowMapResolution") || k.equalsIgnoreCase("SHADOW_QUALITY")
 						|| k.equalsIgnoreCase("SHADOW_RES") || k.equalsIgnoreCase("shadowResolution")) {
 						userSetShadowRes = true;
-						break;
+					} else if (isShadowDistanceOptionKey(k)) {
+						userSetShadowDist = true;
 					}
 				}
 			} catch (RuntimeException ignored) {
@@ -847,9 +1077,10 @@ public final class ShaderPacks {
 		j.startedMs = System.currentTimeMillis();
 		j.zipBytes = zip;
 		j.userSetShadowRes = userSetShadowRes;
+		j.userSetShadowDist = userSetShadowDist;
 
 		if (shaderCacheEnabled) {
-			j.cacheKey = buildCacheKey(name, zip, optBytes, dimension, userSetShadowRes);
+			j.cacheKey = buildCacheKey(name, zip, optBytes, dimension, userSetShadowRes, userSetShadowDist);
 			CachedPackData ramHit = ramCache.get(j.cacheKey);
 			if (ramHit != null) {
 				j.cacheHit = true;
@@ -897,6 +1128,7 @@ public final class ShaderPacks {
 		PackOptions packOptions = null;
 		Set<String> disabledPrograms = Collections.emptySet();
 		boolean userSetShadowRes = false;
+		boolean userSetShadowDist = false;
 		try {
 			packOptions = packOptions(j.name, pack);
 			Map<String, String> saved = optionValues(j.name);
@@ -905,7 +1137,8 @@ public final class ShaderPacks {
 					if (k.equalsIgnoreCase("shadowMapResolution") || k.equalsIgnoreCase("SHADOW_QUALITY")
 						|| k.equalsIgnoreCase("SHADOW_RES") || k.equalsIgnoreCase("shadowResolution")) {
 						userSetShadowRes = true;
-						break;
+					} else if (isShadowDistanceOptionKey(k)) {
+						userSetShadowDist = true;
 					}
 				}
 			}
@@ -931,7 +1164,9 @@ public final class ShaderPacks {
 		programs.webgpuMode = webgpu;
 		programs.webgpuInstancedTerrain = webgpu && isWebGpuInstancedTerrain();
 		programs.terrainMultiDraw = !webgpu && GlslTranslator.terrainMultiDraw && GlApi.terrainMultiDrawAvailable();
-		programs.maxShadowResolution = (!userSetShadowRes && ShaderPackRuntime.isWeakGpu()) ? 1024 : 0;
+		boolean lowEnd = isLowEndGpu();
+		programs.maxShadowResolution = (!userSetShadowRes && lowEnd) ? 1024 : 0;
+		programs.maxShadowDistance = (!userSetShadowDist && lowEnd) ? 96.0F : 0.0F;
 		// Iris's BIOME_* macros, numbered like the biome uniform
 		programs.macros.putAll(ShaderUniforms.biomeMacros(Minecraft.getInstance().level));
 		try {
@@ -943,6 +1178,7 @@ public final class ShaderPacks {
 		}
 		j.programs = programs;
 		j.userSetShadowRes = userSetShadowRes;
+		j.userSetShadowDist = userSetShadowDist;
 		j.phase = 0;
 		progress(j, "Loading: reading the pack");
 		return true;
@@ -968,16 +1204,19 @@ public final class ShaderPacks {
 			if (programs == null) {
 				return false;
 			}
+			boolean lowEnd = isLowEndGpu();
 			Map<String, Integer> textureFlags = cached.ramCustomFlags;
 			Map<String, byte[]> images = cached.ramCustomImages;
 			if (images == null || textureFlags == null) {
 				textureFlags = new HashMap<>();
 				images = customTextures(tempPack, programs, textureFlags);
-				cached.ramCustomImages = images;
-				cached.ramCustomFlags = textureFlags;
+				if (!lowEnd) {
+					cached.ramCustomImages = images;
+					cached.ramCustomFlags = textureFlags;
+				}
 			}
-			j.ramCustomImages = images;
-			j.ramCustomFlags = textureFlags;
+			j.ramCustomImages = lowEnd ? null : images;
+			j.ramCustomFlags = lowEnd ? null : textureFlags;
 			try {
 				ShaderBlockIds.build(programs.blockProperties, lastLog);
 			} catch (RuntimeException e) {
@@ -997,6 +1236,8 @@ public final class ShaderPacks {
 			j.programs = programs;
 			j.runtime = rt;
 			j.zipBytes = null;
+			j.ramCustomImages = null;
+			j.ramCustomFlags = null;
 			j.phase = 1;
 			long hitMs = System.currentTimeMillis() - j.startedMs;
 			System.out.println("[shaderpack] cache hit (" + j.cacheSource + ") for " + j.name + " [" + j.dimension
@@ -1132,10 +1373,11 @@ public final class ShaderPacks {
 	 */
 	private static boolean startCompileStreaming(final Job j) {
 		PackPrograms programs = j.programs;
+		boolean lowEnd = isLowEndGpu();
 		Map<String, Integer> textureFlags = new HashMap<>();
 		Map<String, byte[]> images = customTextures(programs.pack, programs, textureFlags);
-		j.ramCustomImages = images;
-		j.ramCustomFlags = textureFlags;
+		j.ramCustomImages = lowEnd ? null : images;
+		j.ramCustomFlags = lowEnd ? null : textureFlags;
 		try {
 			ShaderBlockIds.build(programs.blockProperties, lastLog);
 		} catch (RuntimeException e) {
@@ -1168,10 +1410,11 @@ public final class ShaderPacks {
 	private static void startCompile(final Job j) {
 		PackPrograms programs = j.programs;
 		lastLog.addAll(programs.log);
+		boolean lowEnd = isLowEndGpu();
 		Map<String, Integer> textureFlags = new HashMap<>();
 		Map<String, byte[]> images = customTextures(programs.pack, programs, textureFlags);
-		j.ramCustomImages = images;
-		j.ramCustomFlags = textureFlags;
+		j.ramCustomImages = lowEnd ? null : images;
+		j.ramCustomFlags = lowEnd ? null : textureFlags;
 		try {
 			ShaderBlockIds.build(programs.blockProperties, lastLog);
 		} catch (RuntimeException e) {
@@ -1237,8 +1480,9 @@ public final class ShaderPacks {
 		setTagging(rt.hasWorldProgram());
 		if (!j.cacheHit && shaderCacheEnabled && j.cacheKey != null) {
 			try {
+				boolean lowEnd = isLowEndGpu();
 				CachedPackData cached = CachedPackData.from(j.name, programs, rt.exportFinalPassSources(),
-					j.ramCustomImages, j.ramCustomFlags);
+					lowEnd ? null : j.ramCustomImages, lowEnd ? null : j.ramCustomFlags);
 				ramCache.put(j.cacheKey, cached);
 				byte[] payload = cached.serialize();
 				if (payload != null && payload.length > 0) {
@@ -1249,6 +1493,8 @@ public final class ShaderPacks {
 				System.out.println("[shaderpack] could not store shader cache: " + e);
 			}
 		}
+		j.ramCustomImages = null;
+		j.ramCustomFlags = null;
 		long ms = System.currentTimeMillis() - j.startedMs;
 		StringBuilder logMsg = new StringBuilder();
 		logMsg.append(programs.programs.size()).append(" passes ready in ").append(ms).append(" ms");
@@ -1383,7 +1629,7 @@ public final class ShaderPacks {
 	}
 
 	private static String buildCacheKey(final String name, final byte[] zip, final byte[] optBytes,
-		final String dimension, final boolean userSetShadowRes) {
+		final String dimension, final boolean userSetShadowRes, final boolean userSetShadowDist) {
 		StringBuilder sb = new StringBuilder(192);
 		boolean webgpu = WebGpuBackend.live();
 		String backend = webgpu ? "webgpu" : "webgl2";
@@ -1395,6 +1641,7 @@ public final class ShaderPacks {
 			.append(dimension).append('|');
 		Map<String, String> biomes = ShaderUniforms.biomeMacros(Minecraft.getInstance().level);
 		sb.append("bm=").append(hashStringMap(biomes)).append('|');
+		boolean lowEnd = isLowEndGpu();
 		if (webgpu) {
 			GpuDevice device = RenderSystem.tryGetDevice();
 			int maxDb = device != null ? Math.min(8, Math.max(4, device.getDeviceInfo().limits().maxColorAttachments())) : 8;
@@ -1403,7 +1650,7 @@ public final class ShaderPacks {
 				.append(",ho=").append(ShaderPackRuntime.derivativeHoist ? 1 : 0)
 				.append(",dp=").append(ShaderPackRuntime.depthPrepass ? 1 : 0).append(':').append(ShaderPackRuntime.prepassMinChars)
 				.append(",db=").append(maxDb)
-				.append(",wg=").append(ShaderPackRuntime.isWeakGpu() ? 1 : 0).append(':').append(userSetShadowRes ? 1 : 0);
+				.append(",wg=").append(lowEnd ? 1 : 0).append(':').append(userSetShadowRes ? 1 : 0).append(':').append(userSetShadowDist ? 1 : 0);
 		} else {
 			boolean md = GlslTranslator.terrainMultiDraw && GlApi.terrainMultiDrawAvailable();
 			boolean ft = GlApi.hasColorBufferFloat();
@@ -1416,7 +1663,7 @@ public final class ShaderPacks {
 				.append(",nn=").append(ShaderPackRuntime.nativeNorm ? 1 : 0).append(':').append(ShaderPackRuntime.normExtensionFlags())
 				.append(",ft=").append(ft ? 1 : 0).append(':').append(f32 ? 1 : 0)
 				.append(",db=").append(maxDb)
-				.append(",wg=").append(ShaderPackRuntime.isWeakGpu() ? 1 : 0).append(':').append(userSetShadowRes ? 1 : 0);
+				.append(",wg=").append(lowEnd ? 1 : 0).append(':').append(userSetShadowRes ? 1 : 0).append(':').append(userSetShadowDist ? 1 : 0);
 		}
 		return sb.toString();
 	}

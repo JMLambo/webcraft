@@ -108,6 +108,7 @@ public final class WebServerMain {
 	private static void loop() {
 		boolean more = false;
 		boolean hold = false;
+		boolean lodFollowup = false;
 		long turnStart = System.nanoTime();
 		try {
 			long deadline = turnStart + INLINE_BUDGET_NANOS;
@@ -145,6 +146,18 @@ public final class WebServerMain {
 			more = hold ? WebServerPump.drainHeld(HELD_DRAIN_NANOS) : WebServerPump.drainIdle(IDLE_DRAIN_NANOS);
 			if (!more && WebWorkerServer.current() == null) {
 				more = WebWorkerServer.tickPrewarm(PREWARM_SLICE_NANOS);
+			} else if (!hold && !more && WebWorkerServer.current() != null
+				&& net.minecraft.server.Web263Lan.ticketsInExecution == 0) {
+				MinecraftServer srv = WebWorkerServer.current();
+				boolean inWorld = srv != null && srv.getPlayerList() != null && srv.getPlayerList().getPlayerCount() > 0;
+				if (inWorld) {
+					int genInflight = WebGenLane.inflightCount();
+					if (genInflight == 0) {
+						lodFollowup = WebWorkerLodSampler.tickIdle(false);
+					} else if (WebServerPump.millisUntilNextTick(MAX_POLL_MS) >= 4) {
+						WebWorkerLodSampler.tickIdle(true);
+					}
+				}
 			}
 			if (share > 0) {
 				genCreditNanos = Math.max(GEN_CREDIT_MIN_NANOS, genCreditNanos - (System.nanoTime() - afterPump));
@@ -154,12 +167,20 @@ public final class WebServerMain {
 			org.slf4j.LoggerFactory.getLogger("26.3-server").error("server loop turn failed", e);
 		}
 		busyNanos += System.nanoTime() - turnStart;
-		scheduleNextTurn(more, hold);
+		scheduleNextTurn(more, hold, lodFollowup);
 	}
 
-	private static void scheduleNextTurn(final boolean more, final boolean hold) {
+	private static void scheduleNextTurn(final boolean more, final boolean hold, final boolean lodFollowup) {
 		// While held with nothing runnable, the next turn comes with the next worker result (wake) or the poll timer.
-		int delayMillis = more ? 0 : hold ? MAX_POLL_MS : WebServerPump.millisUntilNextTick(MAX_POLL_MS);
+		int delayMillis;
+		if (more) {
+			delayMillis = 0;
+		} else if (hold) {
+			delayMillis = MAX_POLL_MS;
+		} else {
+			int until = WebServerPump.millisUntilNextTick(MAX_POLL_MS);
+			delayMillis = (lodFollowup && until >= 3) ? 1 : until;
+		}
 		scheduleTurn(LOOP, delayMillis);
 	}
 

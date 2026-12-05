@@ -10,9 +10,11 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.PriorityQueue;
 import java.util.Set;
 import java.util.zip.DataFormatException;
 import java.util.zip.Inflater;
@@ -97,6 +99,9 @@ public final class ModJarInspector {
 		public final boolean hasMixins;
 		public final List<String> entrypoints;
 		public final String compatibilitySummary;
+		public final List<String> depends;
+		public final List<String> provides;
+		public final List<String> embeddedIds;
 
 		public ModInfo(
 				final String filename,
@@ -116,6 +121,32 @@ public final class ModJarInspector {
 				final boolean hasMixins,
 				final List<String> entrypoints,
 				final String compatibilitySummary) {
+			this(filename, kind, id, name, version, description, author, loader, jsEntrypoint,
+				classCount, assetFileCount, dataFileCount, nestedJarCount, hasPackMcmeta, hasMixins,
+				entrypoints, compatibilitySummary, Collections.emptyList(), Collections.emptyList(), Collections.emptyList());
+		}
+
+		public ModInfo(
+				final String filename,
+				final ModKind kind,
+				final String id,
+				final String name,
+				final String version,
+				final String description,
+				final String author,
+				final String loader,
+				final String jsEntrypoint,
+				final int classCount,
+				final int assetFileCount,
+				final int dataFileCount,
+				final int nestedJarCount,
+				final boolean hasPackMcmeta,
+				final boolean hasMixins,
+				final List<String> entrypoints,
+				final String compatibilitySummary,
+				final List<String> depends,
+				final List<String> provides,
+				final List<String> embeddedIds) {
 			this.filename = filename == null ? "" : filename;
 			this.kind = kind;
 			this.id = id == null ? "" : id;
@@ -135,6 +166,15 @@ public final class ModJarInspector {
 				? Collections.emptyList()
 				: Collections.unmodifiableList(new ArrayList<>(entrypoints));
 			this.compatibilitySummary = compatibilitySummary == null ? "" : compatibilitySummary;
+			this.depends = depends == null || depends.isEmpty()
+				? Collections.emptyList()
+				: Collections.unmodifiableList(new ArrayList<>(depends));
+			this.provides = provides == null || provides.isEmpty()
+				? Collections.emptyList()
+				: Collections.unmodifiableList(new ArrayList<>(provides));
+			this.embeddedIds = embeddedIds == null || embeddedIds.isEmpty()
+				? Collections.emptyList()
+				: Collections.unmodifiableList(new ArrayList<>(embeddedIds));
 		}
 
 		public boolean canRunInBrowser() {
@@ -336,7 +376,8 @@ public final class ModJarInspector {
 			return new ModInfo(
 				filename, ModKind.FABRIC_NEEDS_BAKE, meta.id, meta.name, meta.version, meta.description,
 				meta.author, loader, "", totalClasses, assetCount, dataCount, nestedJarCount,
-				hasPackMcmeta, hasMixins, meta.entrypoints, s.toString());
+				hasPackMcmeta, hasMixins, meta.entrypoints, s.toString(),
+				new ArrayList<>(meta.depends), new ArrayList<>(meta.provides), new ArrayList<>(nestedStats.embeddedIds));
 		}
 
 		if (hasNeoForge || hasForge) {
@@ -1526,10 +1567,38 @@ public final class ModJarInspector {
 		String author = "";
 		boolean hasMixins;
 		final List<String> entrypoints = new ArrayList<>();
+		final Set<String> depends = new LinkedHashSet<>();
+		final Set<String> provides = new LinkedHashSet<>();
 
 		ParsedMeta(final String fallbackId, final String fallbackName) {
 			this.id = fallbackId;
 			this.name = fallbackName;
+		}
+	}
+
+	private static boolean isBuiltinDepId(final String id) {
+		return id.isEmpty() || "minecraft".equals(id) || "java".equals(id)
+			|| "fabricloader".equals(id) || "quilt_loader".equals(id)
+			|| "modloader".equals(id) || "forge".equals(id) || "neoforge".equals(id);
+	}
+
+	private static void addNormalizedDep(final Set<String> target, final String raw) {
+		if (raw == null) {
+			return;
+		}
+		String id = raw.trim().toLowerCase(Locale.ROOT);
+		if (!isBuiltinDepId(id)) {
+			target.add(id);
+		}
+	}
+
+	private static void addNormalizedProvide(final Set<String> target, final String raw) {
+		if (raw == null) {
+			return;
+		}
+		String id = raw.trim().toLowerCase(Locale.ROOT);
+		if (!id.isEmpty()) {
+			target.add(id);
 		}
 	}
 
@@ -1581,6 +1650,22 @@ public final class ModJarInspector {
 					out.entrypoints.add(key + ":" + s);
 				}
 			}
+		}
+
+		Object depsObj = map.get("depends");
+		if (depsObj instanceof Map<?, ?> depMap) {
+			for (Object k : depMap.keySet()) {
+				addNormalizedDep(out.depends, asString(k));
+			}
+		}
+
+		Object provObj = map.get("provides");
+		if (provObj instanceof List<?> provList) {
+			for (Object item : provList) {
+				addNormalizedProvide(out.provides, asString(item));
+			}
+		} else if (provObj instanceof String s) {
+			addNormalizedProvide(out.provides, s);
 		}
 	}
 
@@ -1636,6 +1721,30 @@ public final class ModJarInspector {
 						}
 					} else if (val instanceof String s && !s.isEmpty()) {
 						out.entrypoints.add(key + ":" + s);
+					}
+				}
+			}
+			Object depsObj = loader.get("depends");
+			if (depsObj instanceof List<?> depList) {
+				for (Object item : depList) {
+					if (item instanceof String s) {
+						addNormalizedDep(out.depends, s);
+					} else if (item instanceof Map<?, ?> dm) {
+						Object opt = dm.get("optional");
+						if (opt instanceof Boolean b && b.booleanValue()) {
+							continue;
+						}
+						addNormalizedDep(out.depends, asString(dm.get("id")));
+					}
+				}
+			}
+			Object provObj = loader.get("provides");
+			if (provObj instanceof List<?> provList) {
+				for (Object item : provList) {
+					if (item instanceof String s) {
+						addNormalizedProvide(out.provides, s);
+					} else if (item instanceof Map<?, ?> pm) {
+						addNormalizedProvide(out.provides, asString(pm.get("id")));
 					}
 				}
 			}
@@ -2120,6 +2229,7 @@ public final class ModJarInspector {
 		int assetCount;
 		int dataCount;
 		boolean hasMixins;
+		final Set<String> embeddedIds = new LinkedHashSet<>();
 	}
 
 	private static void inspectNestedJar(
@@ -2127,7 +2237,7 @@ public final class ModJarInspector {
 			final NestedJarStats stats,
 			final int[] nestedCountRef,
 			final int depth) {
-		if (jarBytes == null || !isZipMagic(jarBytes) || depth > 2) {
+		if (jarBytes == null || !isZipMagic(jarBytes) || depth > 3) {
 			return;
 		}
 		Map<String, LazyZipEntry> nestedIndex = indexZipSafe(jarBytes);
@@ -2137,13 +2247,34 @@ public final class ModJarInspector {
 		for (Map.Entry<String, LazyZipEntry> entry : nestedIndex.entrySet()) {
 			String p = entry.getKey();
 			String pLower = p.toLowerCase(Locale.ROOT);
+			if (p.equals("fabric.mod.json")) {
+				byte[] fBytes = readLazyEntry(jarBytes, entry.getValue());
+				if (fBytes != null) {
+					ParsedMeta nestedMeta = new ParsedMeta("", "");
+					parseFabricJson(fBytes, nestedMeta);
+					addNormalizedProvide(stats.embeddedIds, nestedMeta.id);
+					for (String prov : nestedMeta.provides) {
+						addNormalizedProvide(stats.embeddedIds, prov);
+					}
+				}
+			} else if (p.equals("quilt.mod.json")) {
+				byte[] qBytes = readLazyEntry(jarBytes, entry.getValue());
+				if (qBytes != null) {
+					ParsedMeta nestedMeta = new ParsedMeta("", "");
+					parseQuiltJson(qBytes, nestedMeta);
+					addNormalizedProvide(stats.embeddedIds, nestedMeta.id);
+					for (String prov : nestedMeta.provides) {
+						addNormalizedProvide(stats.embeddedIds, prov);
+					}
+				}
+			}
 			if (pLower.endsWith(".class") && !isNonExecutableClass(pLower)) {
 				stats.classCount++;
 			} else if (p.startsWith("assets/") && p.length() > "assets/".length()) {
 				stats.assetCount++;
 			} else if (p.startsWith("data/") && p.length() > "data/".length()) {
 				stats.dataCount++;
-			} else if (depth < 2 && pLower.startsWith("meta-inf/jars/") && pLower.endsWith(".jar")) {
+			} else if (depth < 3 && pLower.startsWith("meta-inf/jars/") && pLower.endsWith(".jar")) {
 				nestedCountRef[0]++;
 				if (nestedCountRef[0] <= MAX_NESTED_JARS) {
 					byte[] subJar = readLazyEntry(jarBytes, entry.getValue());
@@ -2155,6 +2286,413 @@ public final class ModJarInspector {
 			if ((pLower.endsWith(".mixins.json") || (pLower.contains("mixins.") && pLower.endsWith(".json")))
 					&& !p.startsWith("assets/") && !p.startsWith("data/")) {
 				stats.hasMixins = true;
+			}
+		}
+	}
+
+	/** Canonical dependency alias matching {@code minecraft-web-modrinth.js} topological sort. */
+	public static String canonicalDepAlias(final String rawId) {
+		if (rawId == null) {
+			return "";
+		}
+		String id = rawId.trim().toLowerCase(Locale.ROOT);
+		if (id.isEmpty()) {
+			return "";
+		}
+		String dash = id.replace('_', '-');
+		if (dash.equals("fabric") || dash.equals("fabric-api") || dash.equals("fabric-api-base")
+				|| (dash.startsWith("fabric-") && !dash.startsWith("fabric-language-"))) {
+			return "fabric-api";
+		}
+		if (dash.equals("fabric-language-kotlin") || dash.equals("flk")) {
+			return "fabric-language-kotlin";
+		}
+		if (dash.equals("cloth-config") || dash.equals("cloth-config2") || dash.equals("cloth-basic-math")) {
+			return "cloth-config";
+		}
+		if (dash.equals("yacl") || dash.equals("yet-another-config-lib")
+				|| dash.equals("yet-another-config-lib-v3") || dash.startsWith("yet-another-config-lib")) {
+			return "yacl";
+		}
+		if (dash.equals("architectury") || dash.equals("architectury-api")) {
+			return "architectury";
+		}
+		if (dash.equals("cicada") || dash.equals("cicada-lib")) {
+			return "cicada";
+		}
+		if (dash.equals("malilib") || dash.equals("ma-li-lib")) {
+			return "malilib";
+		}
+		if (dash.equals("placeholder-api")) {
+			return "placeholder-api";
+		}
+		if (dash.equals("owo") || dash.equals("owo-lib")) {
+			return "owo";
+		}
+		if (dash.equals("cardinal-components") || dash.startsWith("cardinal-components-")) {
+			return "cardinal-components";
+		}
+		if (dash.equals("badpackets") || dash.equals("bad-packets")) {
+			return "badpackets";
+		}
+		if (dash.equals("xaerominimap") || dash.equals("xaerominimapfair") || dash.equals("xaeros-minimap")) {
+			return "xaerominimap";
+		}
+		if (dash.equals("xaeroworldmap") || dash.equals("xaeros-world-map")) {
+			return "xaeroworldmap";
+		}
+		if (dash.equals("midnightlib") || dash.equals("midnight-lib")) {
+			return "midnightlib";
+		}
+		if (dash.equals("fzzy-config")) {
+			return "fzzy_config";
+		}
+		if (dash.equals("forgeconfigapiport") || dash.equals("forge-config-api-port")) {
+			return "forgeconfigapiport";
+		}
+		if (dash.equals("puzzleslib") || dash.equals("puzzles-lib")) {
+			return "puzzleslib";
+		}
+		if (dash.equals("resourcefullib") || dash.equals("resourceful-lib")) {
+			return "resourcefullib";
+		}
+		if (dash.equals("completeconfig") || dash.equals("complete-config")) {
+			return "completeconfig";
+		}
+		if (dash.equals("supermartijn642configlib") || dash.equals("supermartijn642-config-lib")) {
+			return "supermartijn642configlib";
+		}
+		if (dash.equals("supermartijn642corelib") || dash.equals("supermartijn642-core-lib")) {
+			return "supermartijn642corelib";
+		}
+		return id;
+	}
+
+	private static int libraryTier(final ModInfo info, final boolean isDependedOn) {
+		if (info == null) {
+			return 2;
+		}
+		String id = info.id == null ? "" : info.id.trim().toLowerCase(Locale.ROOT);
+		if (id.equals("fabric-api") || id.equals("fabric") || id.startsWith("fabric-language-")) {
+			return 0;
+		}
+		if (isDependedOn
+				|| id.equals("glitchcore") || id.equals("terrablender") || id.equals("balm")
+				|| id.equals("lithostitched") || id.equals("shogi") || id.equals("sodium")
+				|| id.equals("entity_texture_features") || id.equals("cloth-config") || id.startsWith("cloth-config")
+				|| id.equals("architectury") || id.startsWith("yet_another_config_lib")
+				|| id.equals("yacl") || id.equals("malilib") || id.equals("collective")
+				|| id.startsWith("owo") || id.equals("midnightlib") || id.equals("fzzy_config")
+				|| id.startsWith("cardinal-components") || id.equals("trinkets") || id.equals("cicada")
+				|| id.equals("searchables") || id.equals("bookshelf") || id.equals("badpackets")
+				|| id.equals("creativecore") || id.equals("libipn") || id.equals("placeholder-api")
+				|| id.equals("prickle") || id.equals("supermartijn642configlib")
+				|| info.nestedJarCount > 0) {
+			return 1;
+		}
+		return 2;
+	}
+
+	/**
+	 * Deterministic, cycle-safe Kahn topological sort of mod indices so dependencies (including
+	 * {@code provides}, {@code embeddedIds}, and Fabric/Cloth/YACL aliases) always activate before
+	 * their dependents.
+	 */
+	public static List<Integer> topoSortIndices(final List<ModInfo> infos) {
+		int n = infos == null ? 0 : infos.size();
+		List<Integer> result = new ArrayList<>(n);
+		if (n == 0) {
+			return result;
+		}
+		if (n == 1) {
+			result.add(0);
+			return result;
+		}
+
+		// Map every provided/embedded mod ID (and canonical alias) -> list of provider indices
+		Map<String, List<Integer>> providers = new LinkedHashMap<>();
+		for (int i = 0; i < n; i++) {
+			ModInfo info = infos.get(i);
+			if (info == null) {
+				continue;
+			}
+			registerProviderToken(providers, info.id, i);
+			for (String p : info.provides) {
+				registerProviderToken(providers, p, i);
+			}
+			for (String emb : info.embeddedIds) {
+				registerProviderToken(providers, emb, i);
+			}
+		}
+
+		// Build dependency DAG edges: provider -> dependent
+		List<Set<Integer>> adj = new ArrayList<>(n);
+		int[] inDegree = new int[n];
+		boolean[] dependedOn = new boolean[n];
+		for (int i = 0; i < n; i++) {
+			adj.add(new LinkedHashSet<>());
+		}
+		for (int depIdx = 0; depIdx < n; depIdx++) {
+			ModInfo info = infos.get(depIdx);
+			if (info == null || info.depends.isEmpty()) {
+				continue;
+			}
+			// Collect self-provided tokens so a mod that embeds its own lib doesn't depend on external copies unnecessarily
+			Set<String> selfTokens = new HashSet<>();
+			addSelfToken(selfTokens, info.id);
+			for (String p : info.provides) {
+				addSelfToken(selfTokens, p);
+			}
+			for (String emb : info.embeddedIds) {
+				addSelfToken(selfTokens, emb);
+			}
+			for (String rawDep : info.depends) {
+				String depId = rawDep == null ? "" : rawDep.trim().toLowerCase(Locale.ROOT);
+				if (isBuiltinDepId(depId) || selfTokens.contains(depId)) {
+					continue;
+				}
+				String alias = canonicalDepAlias(depId);
+				if (selfTokens.contains(alias)) {
+					continue;
+				}
+				List<Integer> matched = providers.get(depId);
+				if (matched == null || matched.isEmpty()) {
+					matched = providers.get(alias);
+				}
+				if (matched == null) {
+					continue;
+				}
+				for (int provIdx : matched) {
+					if (provIdx != depIdx && adj.get(provIdx).add(depIdx)) {
+						inDegree[depIdx]++;
+						dependedOn[provIdx] = true;
+					}
+				}
+			}
+		}
+
+		int[] tiers = new int[n];
+		for (int i = 0; i < n; i++) {
+			tiers[i] = libraryTier(infos.get(i), dependedOn[i]);
+		}
+
+		boolean[] emitted = new boolean[n];
+		PriorityQueue<Integer> ready = new PriorityQueue<>((a, b) -> {
+			int cmp = Integer.compare(tiers[a], tiers[b]);
+			return cmp != 0 ? cmp : Integer.compare(a, b);
+		});
+		for (int i = 0; i < n; i++) {
+			if (inDegree[i] == 0) {
+				ready.add(i);
+			}
+		}
+
+		while (result.size() < n) {
+			if (ready.isEmpty()) {
+				// Cycle fallback: pick unemitted node with lowest (inDegree, tier, index)
+				int pick = -1;
+				for (int i = 0; i < n; i++) {
+					if (emitted[i]) {
+						continue;
+					}
+					if (pick < 0
+							|| inDegree[i] < inDegree[pick]
+							|| (inDegree[i] == inDegree[pick] && tiers[i] < tiers[pick])) {
+						pick = i;
+					}
+				}
+				if (pick < 0) {
+					break;
+				}
+				ready.add(pick);
+			}
+			int u = ready.poll();
+			if (emitted[u]) {
+				continue;
+			}
+			emitted[u] = true;
+			result.add(u);
+			for (int v : adj.get(u)) {
+				if (!emitted[v]) {
+					inDegree[v]--;
+					if (inDegree[v] <= 0) {
+						ready.add(v);
+					}
+				}
+			}
+		}
+		return result;
+	}
+
+	/**
+	 * Cycle-safe transitive required dependency resolver over {@code infos} starting at
+	 * {@code targetIndex}. Prefers primary providers ({@code id}/{@code provides}) over nested
+	 * {@code embeddedIds} so standalone libraries are chosen without pulling unrelated mods that
+	 * merely embed a copy. Returns dependency indices in topological activation order (excluding
+	 * {@code targetIndex}).
+	 */
+	public static List<Integer> resolveTransitiveRequiredDepIndices(final List<ModInfo> infos, final int targetIndex) {
+		int n = infos == null ? 0 : infos.size();
+		if (n <= 1 || targetIndex < 0 || targetIndex >= n || infos.get(targetIndex) == null) {
+			return Collections.emptyList();
+		}
+
+		Map<String, List<Integer>> primaryProviders = new LinkedHashMap<>();
+		Map<String, List<Integer>> embeddedProviders = new LinkedHashMap<>();
+		for (int i = 0; i < n; i++) {
+			ModInfo info = infos.get(i);
+			if (info == null) {
+				continue;
+			}
+			registerProviderToken(primaryProviders, info.id, i);
+			for (String p : info.provides) {
+				registerProviderToken(primaryProviders, p, i);
+			}
+			for (String emb : info.embeddedIds) {
+				registerProviderToken(embeddedProviders, emb, i);
+			}
+		}
+
+		boolean[] visited = new boolean[n];
+		int[] queue = new int[n];
+		int head = 0;
+		int tail = 0;
+		visited[targetIndex] = true;
+		queue[tail++] = targetIndex;
+
+		Set<Integer> depIndices = new LinkedHashSet<>();
+		while (head < tail) {
+			int cur = queue[head++];
+			ModInfo info = infos.get(cur);
+			if (info == null || info.depends.isEmpty()) {
+				continue;
+			}
+			Set<String> selfTokens = new HashSet<>();
+			addSelfToken(selfTokens, info.id);
+			for (String p : info.provides) {
+				addSelfToken(selfTokens, p);
+			}
+			for (String emb : info.embeddedIds) {
+				addSelfToken(selfTokens, emb);
+			}
+			for (String rawDep : info.depends) {
+				String depId = rawDep == null ? "" : rawDep.trim().toLowerCase(Locale.ROOT);
+				if (isBuiltinDepId(depId) || selfTokens.contains(depId)) {
+					continue;
+				}
+				String dash = depId.replace('_', '-');
+				String alias = canonicalDepAlias(depId);
+				if (selfTokens.contains(dash) || selfTokens.contains(alias)) {
+					continue;
+				}
+				List<Integer> matched = lookupProviders(primaryProviders, depId, dash, alias);
+				if (matched == null || matched.isEmpty()) {
+					matched = lookupProviders(embeddedProviders, depId, dash, alias);
+				}
+				if (matched == null) {
+					continue;
+				}
+				for (int provIdx : matched) {
+					if (provIdx != cur && !visited[provIdx]) {
+						visited[provIdx] = true;
+						queue[tail++] = provIdx;
+						if (provIdx != targetIndex) {
+							depIndices.add(provIdx);
+						}
+					}
+				}
+			}
+		}
+
+		if (depIndices.isEmpty()) {
+			return Collections.emptyList();
+		}
+		if (depIndices.size() == 1) {
+			return new ArrayList<>(depIndices);
+		}
+		List<Integer> subsetIndices = new ArrayList<>(depIndices);
+		List<ModInfo> subsetInfos = new ArrayList<>(subsetIndices.size());
+		for (int idx : subsetIndices) {
+			subsetInfos.add(infos.get(idx));
+		}
+		List<Integer> sortedLocal = topoSortIndices(subsetInfos);
+		List<Integer> ordered = new ArrayList<>(sortedLocal.size());
+		for (int localIdx : sortedLocal) {
+			if (localIdx >= 0 && localIdx < subsetIndices.size()) {
+				ordered.add(subsetIndices.get(localIdx));
+			}
+		}
+		return ordered;
+	}
+
+	private static List<Integer> lookupProviders(
+			final Map<String, List<Integer>> providers,
+			final String depId,
+			final String dash,
+			final String alias) {
+		List<Integer> matched = providers.get(depId);
+		if (matched != null && !matched.isEmpty()) {
+			return matched;
+		}
+		if (!dash.equals(depId)) {
+			matched = providers.get(dash);
+			if (matched != null && !matched.isEmpty()) {
+				return matched;
+			}
+		}
+		if (!alias.isEmpty() && !alias.equals(depId) && !alias.equals(dash)) {
+			matched = providers.get(alias);
+			if (matched != null && !matched.isEmpty()) {
+				return matched;
+			}
+		}
+		return null;
+	}
+
+	private static void registerProviderToken(final Map<String, List<Integer>> map, final String raw, final int idx) {
+		if (raw == null) {
+			return;
+		}
+		String id = raw.trim().toLowerCase(Locale.ROOT);
+		if (id.isEmpty()) {
+			return;
+		}
+		addProviderIndex(map, id, idx);
+		String dash = id.replace('_', '-');
+		if (!dash.equals(id)) {
+			addProviderIndex(map, dash, idx);
+		}
+		String alias = canonicalDepAlias(id);
+		if (!alias.isEmpty() && !alias.equals(id) && !alias.equals(dash)) {
+			addProviderIndex(map, alias, idx);
+		}
+	}
+
+	private static void addProviderIndex(final Map<String, List<Integer>> map, final String key, final int idx) {
+		List<Integer> list = map.get(key);
+		if (list == null) {
+			list = new ArrayList<>(2);
+			map.put(key, list);
+		}
+		if (!list.contains(idx)) {
+			list.add(idx);
+		}
+	}
+
+	private static void addSelfToken(final Set<String> set, final String raw) {
+		if (raw == null) {
+			return;
+		}
+		String id = raw.trim().toLowerCase(Locale.ROOT);
+		if (!id.isEmpty()) {
+			set.add(id);
+			String dash = id.replace('_', '-');
+			if (!dash.equals(id)) {
+				set.add(dash);
+			}
+			String alias = canonicalDepAlias(id);
+			if (!alias.isEmpty()) {
+				set.add(alias);
 			}
 		}
 	}

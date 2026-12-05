@@ -4,9 +4,23 @@
 	var g = typeof window !== "undefined" ? window : (typeof globalThis !== "undefined" ? globalThis : this);
 	if (g.__mcwgsl) { return; }
 
-	var WORKER_COUNT = 2;
+	var isLowEndHost = (function () {
+		try {
+			if (g && typeof g.__minecraftWebWeakGpu === "function" && g.__minecraftWebWeakGpu()) { return true; }
+			var nav = typeof navigator !== "undefined" ? navigator : null;
+			if (!nav) { return false; }
+			if (/\bCrOS\b/i.test(String(nav.userAgent || ""))) { return true; }
+			if (typeof nav.deviceMemory === "number" && nav.deviceMemory > 0 && nav.deviceMemory <= 4) { return true; }
+			if (typeof nav.hardwareConcurrency === "number" && nav.hardwareConcurrency > 0 && nav.hardwareConcurrency <= 4) { return true; }
+		} catch (eLow) {}
+		return false;
+	})();
+	var WORKER_COUNT = isLowEndHost ? 1 : 2;
 	var DEFAULT_WASM_PATH = "wasm-gc/minecraft_web_wgsl.wasm";
-	var MAX_WASM_HEAP_BYTES = 24 * 1024 * 1024;
+	var MAX_WASM_HEAP_BYTES = (isLowEndHost ? 16 : 24) * 1024 * 1024;
+	var IDLE_RELEASE_MS = 20000;
+	var idleReleaseTimer = 0;
+	var inflightCount = 0;
 
 	var compiledModule = null;
 	var compilePromise = null;
@@ -102,6 +116,7 @@
 		var i;
 		if (ok) {
 			for (i = 0; i < okList.length; i++) { invokeSafe(okList[i]); }
+			if (inflightCount === 0) { scheduleIdleRelease(); }
 		} else {
 			for (i = 0; i < errList.length; i++) { invokeSafe(errList[i], errMsg); }
 		}
@@ -234,15 +249,31 @@
 			mainExports = new WebAssembly.Instance(compiledModule, {}).exports;
 		}
 		try {
-			var va = encodeUtf8(vs || "");
-			var fb = encodeUtf8(fs || "");
-			ensureMainIn(va.length + fb.length);
-			syncMainMem();
-			var pa = mainInPtr;
-			var pb = pa + va.length;
-			mainMemU8.set(va, pa);
-			mainMemU8.set(fb, pb);
-			var r = mainExports.mcw_translate(2, pa, va.length, pb, fb.length);
+			var s1 = vs || "", s2 = fs || "";
+			var vaLen, fbLen, pa, pb;
+			if (textEncoder && typeof textEncoder.encodeInto === "function") {
+				var maxNeed = (s1.length + s2.length) * 3 + 16;
+				ensureMainIn(maxNeed);
+				syncMainMem();
+				pa = mainInPtr;
+				var r1 = textEncoder.encodeInto(s1, mainMemU8.subarray(pa, pa + s1.length * 3 + 4));
+				vaLen = r1.written;
+				pb = pa + vaLen;
+				var r2 = textEncoder.encodeInto(s2, mainMemU8.subarray(pb, pb + s2.length * 3 + 4));
+				fbLen = r2.written;
+			} else {
+				var va = encodeUtf8(s1);
+				var fb = encodeUtf8(s2);
+				vaLen = va.length;
+				fbLen = fb.length;
+				ensureMainIn(vaLen + fbLen);
+				syncMainMem();
+				pa = mainInPtr;
+				pb = pa + vaLen;
+				mainMemU8.set(va, pa);
+				mainMemU8.set(fb, pb);
+			}
+			var r = mainExports.mcw_translate(2, pa, vaLen, pb, fbLen);
 			syncMainMem();
 			var len = mainMemDv.getUint32(r, true);
 			var json = decodeUtf8(mainMemU8.subarray(r + 4, r + 4 + len));
@@ -347,6 +378,29 @@
 		return compilePromise;
 	}
 
+	function clearIdleReleaseTimer() {
+		if (idleReleaseTimer) {
+			clearTimeout(idleReleaseTimer);
+			idleReleaseTimer = 0;
+		}
+	}
+
+	function scheduleIdleRelease() {
+		clearIdleReleaseTimer();
+		if (inflightCount > 0 || typeof setTimeout !== "function") { return; }
+		idleReleaseTimer = setTimeout(function () {
+			idleReleaseTimer = 0;
+			if (inflightCount > 0) { return; }
+			destroyWorkersOnly();
+			resetMainInstance();
+			useMainThread = false;
+			if (initState === 2) { initState = 0; }
+		}, IDLE_RELEASE_MS);
+		if (idleReleaseTimer && typeof idleReleaseTimer.unref === "function") {
+			idleReleaseTimer.unref();
+		}
+	}
+
 	function destroyWorkersOnly() {
 		for (var i = 0; i < workers.length; i++) {
 			var slot = workers[i];
@@ -420,6 +474,7 @@
 		setTimeout(function () {
 			if (!inflight[job.seq]) { return; }
 			delete inflight[job.seq];
+			if (inflightCount > 0) { inflightCount--; }
 			var json;
 			if (!compiledModule) {
 				json = errorJson("WGSL translator not initialized");
@@ -428,6 +483,7 @@
 			}
 			job.vs = null;
 			job.fs = null;
+			if (inflightCount === 0) { scheduleIdleRelease(); }
 			invokeSafe(job.cb, job.id, json);
 		}, 0);
 	}
@@ -530,6 +586,8 @@
 						var job = inflight[d.seq];
 						if (!job) { return; }
 						delete inflight[d.seq];
+						if (inflightCount > 0) { inflightCount--; }
+						if (inflightCount === 0) { scheduleIdleRelease(); }
 						invokeSafe(job.cb, job.id, d.json);
 					}
 				};
@@ -584,6 +642,7 @@
 	}
 
 	function translateProgram(id, vsGlsl, fsGlsl, callback) {
+		clearIdleReleaseTimer();
 		var seq = nextSeq++;
 		var job = {
 			seq: seq,
@@ -594,6 +653,7 @@
 			slot: null
 		};
 		inflight[seq] = job;
+		inflightCount++;
 		if (isReady()) {
 			dispatchJob(job);
 			return;
@@ -604,11 +664,15 @@
 		}, function (errMsg) {
 			if (!inflight[seq]) { return; }
 			delete inflight[seq];
+			if (inflightCount > 0) { inflightCount--; }
+			if (inflightCount === 0) { scheduleIdleRelease(); }
 			invokeSafe(callback, id, errorJson(errMsg));
 		});
 	}
 
 	function releaseWorkers() {
+		clearIdleReleaseTimer();
+		inflightCount = 0;
 		var seqKeys = Object.keys(inflight);
 		for (var i = 0; i < seqKeys.length; i++) {
 			var job = inflight[seqKeys[i]];

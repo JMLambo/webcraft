@@ -152,6 +152,8 @@ public final class PackPrograms {
 	public boolean webgpuInstancedTerrain;
 	// 0 = uncapped
 	public int maxShadowResolution;
+	// 0 = uncapped (locks pack shadowDistance fade, shadowProjection & frustum cull together on low-end GPUs)
+	public float maxShadowDistance;
 
 	private final Map<String, PackExpression> dynamicEnabled = new HashMap<>();
 	private final Set<String> customUniformNames = new HashSet<>();
@@ -162,6 +164,13 @@ public final class PackPrograms {
 	private int propertiesMipmapMask;
 	private boolean directivesReady;
 	private final List<BuiltEntry> streamed = new ArrayList<>();
+	private static final String[] SHADOW_CONST_KEYS = {
+		"shadowDistance", "shadowMapResolution", "shadowIntervalSize", "shadowDistanceRenderMul", "sunPathRotation"
+	};
+	private final Map<String, Integer> shadowConstPriority = new HashMap<>();
+	private final int[] shadowHwFilterPrio = new int[2];
+	private final int[] shadowTexNearestPrio = new int[2];
+	private final int[] shadowTexMipmapPrio = new int[2];
 
 	public boolean directivesReady() {
 		return this.directivesReady;
@@ -269,6 +278,13 @@ public final class PackPrograms {
 		this.programs.clear();
 		this.splitCache.clear();
 		this.streamed.clear();
+		this.shadowConstPriority.clear();
+		this.shadowHwFilterPrio[0] = 0;
+		this.shadowHwFilterPrio[1] = 0;
+		this.shadowTexNearestPrio[0] = 0;
+		this.shadowTexNearestPrio[1] = 0;
+		this.shadowTexMipmapPrio[0] = 0;
+		this.shadowTexMipmapPrio[1] = 0;
 		this.propertiesMipmapMask = 0;
 		this.directivesReady = false;
 
@@ -361,6 +377,16 @@ public final class PackPrograms {
 			} else {
 				this.sceneTarget = this.findSceneTargetFallback();
 			}
+			// Translate shadow before directivesReady so shadowDistance/shadowMapResolution/shadowHardwareFiltering
+			// declared in shadow.vsh/shadow.fsh are complete before streaming runtime creation begins.
+			if (this.terrain != null && this.hasProgramFiles("shadow") && this.enabled("shadow")) {
+				this.shadow = this.buildCachedWorld("shadow", false);
+				this.worldPrograms.put("shadow", this.shadow);
+				this.log.add("shadow program: shadow");
+				if (this.shadow != null) {
+					this.streamed.add(new BuiltEntry("shadow", true, true, this.shadow));
+				}
+			}
 			this.applyPropertyBufferOverrides();
 			this.directivesReady = true;
 		});
@@ -377,17 +403,6 @@ public final class PackPrograms {
 				} else {
 					this.worldPrograms.put("gbuffers_water", this.terrain);
 					this.streamed.add(new BuiltEntry("gbuffers_water", true, false, this.terrain));
-				}
-			}
-		});
-
-		this.steps.add(() -> {
-			if (this.terrain != null && this.hasProgramFiles("shadow") && this.enabled("shadow")) {
-				this.shadow = this.buildCachedWorld("shadow", false);
-				this.worldPrograms.put("shadow", this.shadow);
-				this.log.add("shadow program: shadow");
-				if (this.shadow != null) {
-					this.streamed.add(new BuiltEntry("shadow", true, true, this.shadow));
 				}
 			}
 		});
@@ -497,7 +512,10 @@ public final class PackPrograms {
 				incCache.put(path, Collections.emptyList());
 				return false;
 			}
-			boolean hit = text.contains("Format") || text.contains("noiseTextureResolution");
+			boolean hit = text.contains("Format") || text.contains("noiseTextureResolution")
+				|| text.contains("shadowDistance") || text.contains("shadowMapResolution")
+				|| text.contains("shadowIntervalSize") || text.contains("shadowHardwareFiltering")
+				|| text.contains("shadowtex") || text.contains("sunPathRotation");
 			hasCache.put(path, hit);
 			direct = hit;
 			if (text.contains("#include") || text.contains("# include")) {
@@ -594,6 +612,7 @@ public final class PackPrograms {
 				GlslPreprocessor.Result r = new GlslPreprocessor(this::loadFile, new LinkedHashMap<>(this.macros), this.options)
 					.withSplitCache(this.splitCache)
 					.withMaxShadowResolution(this.maxShadowResolution)
+					.withMaxShadowDistance(this.maxShadowDistance)
 					.process(fsh);
 				return firstValidTarget(ShaderPack.drawBuffers(r));
 			} catch (RuntimeException e) {
@@ -638,14 +657,42 @@ public final class PackPrograms {
 						this.directives.oldHandLight = v.equals("true");
 					}
 					break;
-				case "shadowFrustumCulling":
-					this.directives.shadowFrustumCulling = v.equals("true");
-					break;
 				case "particles.before.deferred":
 					this.directives.particlesBeforeDeferred = v.equals("true");
 					break;
 				case "separateHardwareSamplers":
 					this.directives.separateHardwareSamplers = v.equals("true");
+					break;
+				default:
+					break;
+			}
+			if (k.startsWith("size.buffer.")) {
+				int idx = ShaderPack.colorTargetIndex(k.substring("size.buffer.".length()));
+				if (idx >= 0) {
+					ShaderPack.BufferSize bs = parseBufferSize(v);
+					if (bs != null) {
+						this.directives.bufferSizes[idx] = bs;
+					}
+				}
+			}
+		}
+	}
+
+	private void applyPropertyShadowOverrides() {
+		for (Map.Entry<String, String> e : this.properties.asMap().entrySet()) {
+			String k = e.getKey();
+			String v = e.getValue().trim();
+			switch (k) {
+				case "shadowFrustumCulling":
+					this.directives.shadowFrustumCulling = v.equals("true");
+					break;
+				case "shadowCulling":
+					this.directives.consts.put("shadowCulling", v);
+					if (v.equals("disabled") || v.equals("distance")) {
+						this.directives.shadowFrustumCulling = false;
+					} else if (v.equals("reversed") || v.equals("advanced")) {
+						this.directives.shadowFrustumCulling = true;
+					}
 					break;
 				case "shadowHardwareFiltering":
 					this.directives.shadowHardwareFiltering[0] = v.equals("true");
@@ -673,15 +720,6 @@ public final class PackPrograms {
 					break;
 				default:
 					break;
-			}
-			if (k.startsWith("size.buffer.")) {
-				int idx = ShaderPack.colorTargetIndex(k.substring("size.buffer.".length()));
-				if (idx >= 0) {
-					ShaderPack.BufferSize bs = parseBufferSize(v);
-					if (bs != null) {
-						this.directives.bufferSizes[idx] = bs;
-					}
-				}
 			}
 		}
 	}
@@ -749,6 +787,7 @@ public final class PackPrograms {
 				}
 			}
 		}
+		this.applyPropertyShadowOverrides();
 	}
 
 	private static ShaderPack.BufferSize parseBufferSize(final String v) {
@@ -920,18 +959,21 @@ public final class PackPrograms {
 		GlslPreprocessor.Result frag = new GlslPreprocessor(this::loadFile, new LinkedHashMap<>(this.macros), this.options)
 			.withSplitCache(this.splitCache)
 			.withMaxShadowResolution(this.maxShadowResolution)
+			.withMaxShadowDistance(this.maxShadowDistance)
 			.process(fsh);
 		GlslPreprocessor.Result vert;
 		if (vsh != null) {
 			vert = new GlslPreprocessor(this::loadFile, new LinkedHashMap<>(this.macros), this.options)
 				.withSplitCache(this.splitCache)
 				.withMaxShadowResolution(this.maxShadowResolution)
+				.withMaxShadowDistance(this.maxShadowDistance)
 				.process(vsh);
 		} else {
 			this.virtualFiles.put("/__default.vsh", DEFAULT_VERTEX);
 			vert = new GlslPreprocessor(this::loadFile, new LinkedHashMap<>(this.macros), this.options)
 				.withSplitCache(this.splitCache)
 				.withMaxShadowResolution(this.maxShadowResolution)
+				.withMaxShadowDistance(this.maxShadowDistance)
 				.process("/__default.vsh");
 			p.notes.add("no vertex shader; using a generated one");
 		}
@@ -947,8 +989,7 @@ public final class PackPrograms {
 		if (!p.errors.isEmpty()) {
 			return p;
 		}
-		ShaderPack.collectDirectives(vert, this.directives);
-		ShaderPack.collectDirectives(frag, this.directives);
+		this.collectDirectivesWithShadowPriority(name, vert, frag);
 		int[] draw = ShaderPack.drawBuffers(frag);
 		String fragCode = frag.code.toString();
 		String vertCode = vert.code.toString();
@@ -989,6 +1030,82 @@ public final class PackPrograms {
 			| (declaredMask & implicitSampleMask)
 			| (this.propertiesMipmapMask & nonUnitImplicitMask);
 		return p;
+	}
+
+	private static int shadowDirectivePriority(final String name) {
+		if (name == null) {
+			return 1;
+		}
+		if (name.equals("shadow") || name.startsWith("shadow_")) {
+			return 4;
+		}
+		if (name.equals("composite") || name.equals("composite1") || name.equals("deferred") || name.equals("deferred1")) {
+			return 3;
+		}
+		if (name.equals("gbuffers_terrain") || name.startsWith("gbuffers_terrain_")
+			|| name.equals("gbuffers_textured") || name.equals("gbuffers_water")) {
+			return 2;
+		}
+		return 1;
+	}
+
+	private void collectDirectivesWithShadowPriority(final String name, final GlslPreprocessor.Result vert,
+		final GlslPreprocessor.Result frag) {
+		int prio = shadowDirectivePriority(name);
+		String[] prevConsts = new String[SHADOW_CONST_KEYS.length];
+		for (int i = 0; i < SHADOW_CONST_KEYS.length; i++) {
+			prevConsts[i] = this.directives.consts.get(SHADOW_CONST_KEYS[i]);
+		}
+		boolean prevHw0 = this.directives.shadowHardwareFiltering[0];
+		boolean prevHw1 = this.directives.shadowHardwareFiltering[1];
+		boolean prevNear0 = this.directives.shadowTexNearest[0];
+		boolean prevNear1 = this.directives.shadowTexNearest[1];
+		boolean prevMip0 = this.directives.shadowTexMipmap[0];
+		boolean prevMip1 = this.directives.shadowTexMipmap[1];
+
+		ShaderPack.collectDirectives(vert, this.directives);
+		ShaderPack.collectDirectives(frag, this.directives);
+
+		String vc = vert.code.toString();
+		String fc = frag.code.toString();
+		for (int i = 0; i < SHADOW_CONST_KEYS.length; i++) {
+			String k = SHADOW_CONST_KEYS[i];
+			String prev = prevConsts[i];
+			String now = this.directives.consts.get(k);
+			int prevPrio = this.shadowConstPriority.getOrDefault(k, 0);
+			if (now != null && !now.equals(prev)) {
+				if (prio >= prevPrio) {
+					this.shadowConstPriority.put(k, prio);
+				} else if (prev != null) {
+					this.directives.consts.put(k, prev);
+				} else {
+					this.directives.consts.remove(k);
+				}
+			} else if (now != null && prio > prevPrio && (vc.contains(k) || fc.contains(k))) {
+				this.shadowConstPriority.put(k, prio);
+			}
+		}
+
+		mergeShadowBoolDirective(this.directives.shadowHardwareFiltering, this.shadowHwFilterPrio, 0, prevHw0, prio, vc, fc, "shadowHardwareFiltering");
+		mergeShadowBoolDirective(this.directives.shadowHardwareFiltering, this.shadowHwFilterPrio, 1, prevHw1, prio, vc, fc, "shadowHardwareFiltering");
+		mergeShadowBoolDirective(this.directives.shadowTexNearest, this.shadowTexNearestPrio, 0, prevNear0, prio, vc, fc, "shadowtex");
+		mergeShadowBoolDirective(this.directives.shadowTexNearest, this.shadowTexNearestPrio, 1, prevNear1, prio, vc, fc, "shadowtex");
+		mergeShadowBoolDirective(this.directives.shadowTexMipmap, this.shadowTexMipmapPrio, 0, prevMip0, prio, vc, fc, "shadowtex");
+		mergeShadowBoolDirective(this.directives.shadowTexMipmap, this.shadowTexMipmapPrio, 1, prevMip1, prio, vc, fc, "shadowtex");
+	}
+
+	private static void mergeShadowBoolDirective(final boolean[] arr, final int[] prios, final int idx,
+		final boolean prev, final int prio, final String vc, final String fc, final String token) {
+		boolean now = arr[idx];
+		if (now != prev) {
+			if (prio >= prios[idx]) {
+				prios[idx] = prio;
+			} else {
+				arr[idx] = prev;
+			}
+		} else if (prio > prios[idx] && (vc.contains(token) || fc.contains(token))) {
+			prios[idx] = prio;
+		}
 	}
 
 	private void applyPassProperties(final Program p, final String name) {

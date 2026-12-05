@@ -5,9 +5,31 @@
     "insert": "import net.minecraft.util.Mth;\n"
   },
   {
+    "start": 6274,
+    "delete": 0,
+    "insert": "   public interface WebLodPrepareHook {\n      void prepare(CameraRenderState cameraState, Matrix4fc viewRotMatrix, Matrix4fc projectionMatrix);\n   }\n\n   public interface WebLodRenderHook {\n      void render(RenderPass renderPass);\n   }\n\n   public interface Web3DCaptureHook {\n      void onCapture(CameraRenderState cameraState, RenderTarget mainTarget);\n   }\n\n   public interface Web3DRenderHook {\n      void onRender(CameraRenderState cameraState, RenderTarget mainTarget);\n   }\n\n   public static @Nullable WebLodPrepareHook webLodPrepareHook;\n   public static @Nullable WebLodRenderHook webLodRenderHook;\n   public static @Nullable WebLodRenderHook webLodWaterRenderHook;\n   public static @Nullable Web3DCaptureHook web3DCaptureHook;\n   public static @Nullable Web3DRenderHook web3DRenderHook;\n"
+  },
+  {
     "start": 6374,
     "delete": 19,
     "insert": "8"
+  },
+  {
+    "start": 6913,
+    "delete": 0,
+    "insert": [
+      "   private static final java.util.function.Supplier<String> WEB263_PASS_SOLID = () -> \"Solid\";\n   private static final java.util.function.Supplier<String> WEB263_PASS_MAIN = () -> \"Main\";\n   private static final java.util.function.Supplier<String> WEB263_PASS_SEE_THROUGH = () -> \"See through features\";\n   private static final java.util.function.Supplier<String> WEB263_PASS_ALWAYS_ON_TOP = () -> \"Always on top features\";\n   private static final java.util.function.Supplier<String> WEB263_PASS_INTEGRATE_DEPTH = ",
+      {
+        "copy": 26348,
+        "length": 37
+      },
+      ";\n   private static final java.util.function.Supplier<String> WEB263_PASS_OIT_FEATURES =",
+      {
+        "copy": 31576,
+        "length": 40
+      },
+      ";\n   private static final java.util.function.Supplier<String> WEB263_PASS_OIT_COMPOSITE = () -> \"OIT Composite\";\n   private static final java.util.function.Supplier<String> WEB263_PASS_OIT_CULL = () -> \"OIT cull Depth Bounds\";\n   private static final java.util.function.Supplier<String> WEB263_PASS_WATER_MASK = () -> \"Water mask\";\n   private static final java.util.function.Supplier<String> WEB263_PASS_OUTLINE = () -> \"Outline\";\n"
+    ]
   },
   {
     "start": 8204,
@@ -38,7 +60,7 @@
         "copy": 46833,
         "length": 84
       },
-      "web263ReusableIndirectDraws = web263NewIndirectDrawMap();\n   private @Nullable MappableRingBuffer web263IndirectCmdRing;\n   private int web263IndirectCmdCap;\n   private final @Nullable GpuBuffer[] web263IndirectSecRing = new GpuBuffer[3];\n   private int web263IndirectSecSlot;\n   private java.nio.@Nullable ByteBuffer web263IndirectSecCpu;\n   private int web263IndirectSecCap;\n   private @Nullable GpuBufferSlice web263CachedIndirectSectionSlice;\n   private long web263CachedIndirectGen;\n   private boolean web263CachedIndirectRespectTranslucent;\n   private boolean web263CachedIndirectGpuValid;\n   private int[] web263VisOriginX = new int[0];\n   private int[] web263VisOriginY = new int[0];\n   private int[] web263VisOriginZ = new int[0];\n   private int web263VisOriginsStamp = -1;\n   private int web263VisOriginsCount;\n   private int[] web263SecX = new int[512];\n   private int[] web263SecY = new int[512];\n   private int[] web263SecZ = new int[512];\n   private float[] web263SecVis = new float[512];\n   private int web263SectionCount;\n   private long web263ExtractCacheGen;\n   private boolean web263ExtractCacheValid;\n   private int web263SectionMeshVersion;\n   private int web263VisibleListVersion;\n   private int web263CachedSectionMeshVersion;\n   private int web263CachedMeshSeq;\n   private int web263CachedVisibleListVersion = -1;\n   private int web263CachedVisibleStamp;\n   private int web263CachedVisibleCount;\n   private int web263CachedLargestIndexCount;\n   private int web263CachedFogCulledCount;\n   private boolean web263CachedRespectTranslucentOrder;\n   private boolean web263CachedFogCullEnabled;\n   private boolean web263CachedFrustumCaptured;\n   private int web263CachedFov;\n   private int web263CachedRenderDistance;\n   private long web263CachedFadeDuration;\n   private double web263CachedCamX;\n   private double web263CachedCamY;\n   private double web263CachedCamZ;\n   private float web263CachedCamXRot;\n   private float web263CachedCamYRot;\n   private final Matrix4f web263CachedViewRot = new Matrix4f();\n   private float web263CachedFogEnvStart;\n   private float web263CachedFogEnvEnd;\n   private float web263CachedFogRdStart;\n   private float web263CachedFogRdEnd",
+      "web263ReusableIndirectDraws = web263NewIndirectDrawMap();\n   private @Nullable MappableRingBuffer web263IndirectCmdRing;\n   private int web263IndirectCmdCap;\n   private final @Nullable GpuBuffer[] web263IndirectSecRing = new GpuBuffer[3];\n   private int web263IndirectSecSlot;\n   private java.nio.@Nullable ByteBuffer web263IndirectSecCpu;\n   private int web263IndirectSecCap;\n   private @Nullable GpuBufferSlice web263CachedIndirectSectionSlice;\n   private long web263CachedIndirectGen;\n   private boolean web263CachedIndirectRespectTranslucent;\n   private boolean web263CachedIndirectGpuValid;\n   private int[] web263VisOriginX = new int[0];\n   private int[] web263VisOriginY = new int[0];\n   private int[] web263VisOriginZ = new int[0];\n   private int web263VisOriginsStamp = -1;\n   private int web263VisOriginsCount;\n   private int[] web263SecX = new int[512];\n   private int[] web263SecY = new int[512];\n   private int[] web263SecZ = new int[512];\n   private float[] web263SecVis = new float[512];\n   private int web263SectionCount;\n   private final ChunkSectionsToRender.Web263SectionUboRing web263SecUboRing = new ChunkSectionsToRender.Web263SectionUboRing(\n      () -> \"Web263 Chunk Sections UBO\"\n   );\n   private long web263ExtractCacheGen;\n   private boolean web263ExtractCacheValid;\n   private int web263SectionMeshVersion;\n   private int web263VisibleListVersion;\n   private int web263CachedSectionMeshVersion;\n   private int web263CachedMeshSeq;\n   private int web263CachedVisibleListVersion = -1;\n   private int web263CachedVisibleStamp;\n   private int web263CachedVisibleCount;\n   private int web263CachedLargestIndexCount;\n   private int web263CachedFogCulledCount;\n   private boolean web263CachedRespectTranslucentOrder;\n   private boolean web263CachedFogCullEnabled;\n   private boolean web263CachedFrustumCaptured;\n   private int web263CachedFov;\n   private int web263CachedRenderDistance;\n   private long web263CachedFadeDuration;\n   private double web263CachedCamX;\n   private double web263CachedCamY;\n   private double web263CachedCamZ;\n   private float web263CachedCamXRot;\n   private float web263CachedCamYRot;\n   private final Matrix4f web263CachedViewRot = new Matrix4f();\n   private float web263CachedFogEnvStart;\n   private float web263CachedFogEnvEnd;\n   private float web263CachedFogRdStart;\n   private float web263CachedFogRdEnd",
       {
         "copy": 8590,
         "length": 47
@@ -62,7 +84,22 @@
         "copy": 50241,
         "length": 38
       },
-      "[0];\n   private SectionMesh[] web263SnapMeshes = new SectionMesh[0];\n   private int[] web263SnapReadyMasks = new int[0];\n   private int[] web263SnapLayerSig = new int[0];\n   private CompiledSectionMesh[] web263CachedAnimMeshes = new CompiledSectionMesh[0];\n   private int web263CachedAnimMeshCount;\n"
+      "[0];\n   private SectionMesh[] web263SnapMeshes = new SectionMesh[0];\n   private int[] web263SnapReadyMasks = new int[0];\n   private int[] web263SnapLayerSig = new int[0];\n   private CompiledSectionMesh[] web263CachedAnimMeshes = new CompiledSectionMesh[0];\n   private int web263CachedAnimMeshCount;\n   private int @Nullable [] web263ShadowBoundsScratch;\n   private @Nullable Int2ObjectOpenHashMap<LevelRenderer.Web263PrimitiveDrawGroup> web263ShadowDrawGroupCache;\n   private LevelRenderer.Web263PrimitiveDrawGroup @Nullable [][] web263ShadowPrimGroupsByLayer;\n   private int @Nullable [] web263ShadowPrimGroupCounts;\n   private int @Nullable [] web263ShadowSecX;\n   private int @Nullable [] web263ShadowSecY;\n   private int @Nullable [] web263ShadowSecZ;\n   private float @Nullable [] web263ShadowSecVis;\n   private int web263ShadowSectionCount;\n   private final ChunkSectionsToRender.Web263SectionUboRing web263ShadowSecUboRing = new ChunkSectionsToRender.Web263SectionUboRing(\n      () -> \"Web263 Shadow Chunk Sections UBO\"\n   );\n   private long web263ShadowExtractCacheGen;\n   private boolean web263ShadowCacheValid;\n   private int web263ShadowMeshVersion;\n   private int web263ShadowCachedFrustumVer = Integer.MIN_VALUE;\n   private int web263ShadowCachedMeshVer = -1;\n   private int web263ShadowCachedResetSeq = -1;\n   private int web263ShadowObservedResetSeq = -1",
+      {
+        "copy": 8429,
+        "length": 32
+      },
+      "web263ShadowCachedViewArea",
+      {
+        "copy": 8590,
+        "length": 47
+      },
+      "web263ShadowCachedDispatcher;\n   private long web263ShadowCachedCamSection = Long.MIN_VALUE;\n   private int web263ShadowCachedLargestIndexCount;\n   private @Nullable ",
+      {
+        "copy": 46833,
+        "length": 84
+      },
+      "web263ShadowReusableIndirectDraws;\n   private @Nullable MappableRingBuffer web263ShadowIndirectCmdRing;\n   private int web263ShadowIndirectCmdCap;\n   private @Nullable GpuBuffer @Nullable [] web263ShadowIndirectSecRing;\n   private int web263ShadowIndirectSecSlot;\n   private java.nio.@Nullable ByteBuffer web263ShadowIndirectSecCpu;\n   private int web263ShadowIndirectSecCap;\n   private @Nullable GpuBufferSlice web263ShadowCachedIndirectSectionSlice;\n   private long web263ShadowCachedIndirectGen;\n   private boolean web263ShadowCachedIndirectGpuValid;\n"
     ]
   },
   {
@@ -176,7 +213,14 @@
   {
     "start": 11532,
     "delete": 7,
-    "insert": "\n         "
+    "insert": [
+      "\n         if (web3DCaptureHook != null) {\n            web3DCaptureHook.onCapture(cameraState",
+      {
+        "copy": 20559,
+        "length": 51
+      },
+      "\n         "
+    ]
   },
   {
     "start": 11603,
@@ -607,7 +651,23 @@
   {
     "start": 16026,
     "delete": 7,
-    "insert": "\n            "
+    "insert": [
+      "\n            }\n            if (net.minecraft.client.web.shaderpack.ShaderPacks.willRenderShadowThisFrame() && ",
+      {
+        "copy": 59525,
+        "length": 34
+      },
+      "      ChunkSectionsToRender shadowSections = this.prepareShadowChunkRenders(\n                  chunkSectionsToRender.terrainTransformUBO(),",
+      {
+        "copy": 10854,
+        "length": 38
+      },
+      "\n               );\n               if (shadowSections != null) {\n                  chunkSectionsToRender.setShadowSections(shadowSection",
+      {
+        "copy": 24458,
+        "length": 33
+      }
+    ]
   },
   {
     "start": 16034,
@@ -800,7 +860,7 @@
   {
     "start": 19907,
     "delete": 0,
-    "insert": "         this.web263VisOriginsStamp = -1;\n         this.simdFogBoxesStamp = -1;\n         this.invalidateExtractCache();\n"
+    "insert": "         this.web263VisOriginsStamp = -1;\n         this.simdFogBoxesStamp = -1;\n         this.invalidateExtractCache();\n         this.invalidateShadowCache();\n"
   },
   {
     "start": 21381,
@@ -877,6 +937,18 @@
     "insert": "magFilter"
   },
   {
+    "start": 23534,
+    "delete": 0,
+    "insert": [
+      "            boolean skipLodForLoad = Minecraft.getInstance().gui.screen() instanceof net.minecraft.client.gui.screens.LevelLoadingScreen;\n            if (webLodPrepareHook != null && !skipLodForLoad) {\n               CameraRenderState cam",
+      {
+        "copy": 28546,
+        "length": 55
+      },
+      "         webLodPrepareHook.prepare(camState, camState.viewRotationMatrix, camState.projectionMatrix);\n            }\n\n"
+    ]
+  },
+  {
     "start": 23751,
     "delete": 0,
     "insert": "try {\n               "
@@ -893,8 +965,18 @@
   },
   {
     "start": 23883,
-    "delete": 22,
-    "insert": "\n                        "
+    "delete": 27,
+    "insert": "\n                       "
+  },
+  {
+    "start": 23937,
+    "delete": 7,
+    "insert": "WEB263_PASS_SOLID"
+  },
+  {
+    "start": 23947,
+    "delete": 6,
+    "insert": "WEB263_PASS_MAIN"
   },
   {
     "start": 23954,
@@ -934,12 +1016,46 @@
   {
     "start": 24314,
     "delete": 16,
-    "insert": "\n                  "
+    "insert": [
+      "\n                  if (webLodRenderHook != null && !skipLodForLoad) {\n                     webLodRenderHook.render(renderPass);\n         ",
+      {
+        "copy": 22772,
+        "length": 63
+      },
+      "      }\n                  "
+    ]
+  },
+  {
+    "start": 24334,
+    "delete": 1,
+    "insert": ""
   },
   {
     "start": 24361,
     "delete": 19,
-    "insert": "\n                     if (!this.levelRenderState.renderWireframeTerrain) {\n                        net.minecraft.client.web.shaderpack.ShaderPacks.beforeTranslucent();\n                     }\n                     "
+    "insert": [
+      "\n                     if (webLodWaterRenderHook != null && !skipLodForLoad) {\n                        webLodWaterRenderHook.render(renderPass);\n            ",
+      {
+        "copy": 22772,
+        "length": 63
+      },
+      "         }\n                  } else {\n                     if (!",
+      {
+        "copy": 27596,
+        "length": 44
+      },
+      ") {\n                        net.minecraft.client.web.shaderpack.ShaderPacks.beforeTranslucent();\n   ",
+      {
+        "copy": 41771,
+        "length": 35
+      },
+      "      "
+    ]
+  },
+  {
+    "start": 24459,
+    "delete": 0,
+    "insert": ", terrainFog, skipLodForLoad"
   },
   {
     "start": 24461,
@@ -952,9 +1068,94 @@
     "insert": "\n            } finally {\n               net.minecraft.client.web.shaderpack.ShaderPacks.endWorldPass();"
   },
   {
+    "start": 24606,
+    "delete": 0,
+    "insert": [
+      "            }\n\n            if (web3DRenderHook != null) {\n               web3DRenderHook.onRender",
+      {
+        "copy": 15459,
+        "length": 40
+      },
+      ", mainTarget);\n"
+    ]
+  },
+  {
+    "start": 25164,
+    "delete": 28,
+    "insert": "WEB263_PASS_SEE_THROUGH"
+  },
+  {
+    "start": 25978,
+    "delete": 30,
+    "insert": "WEB263_PASS_ALWAYS_ON_TOP"
+  },
+  {
+    "start": 26348,
+    "delete": 37,
+    "insert": "WEB263_PASS_INTEGRATE_DEPTH"
+  },
+  {
+    "start": 31577,
+    "delete": 39,
+    "insert": "WEB263_PASS_OIT_FEATURES"
+  },
+  {
+    "start": 32823,
+    "delete": 21,
+    "insert": "WEB263_PASS_OIT_COMPOSITE"
+  },
+  {
+    "start": 34005,
+    "delete": 29,
+    "insert": "WEB263_PASS_OIT_CULL"
+  },
+  {
+    "start": 35209,
+    "delete": 18,
+    "insert": "WEB263_PASS_WATER_MASK"
+  },
+  {
+    "start": 35860,
+    "delete": 0,
+    "insert": "\n     "
+  },
+  {
+    "start": 35918,
+    "delete": 0,
+    "insert": "\n     "
+  },
+  {
+    "start": 35946,
+    "delete": 0,
+    "insert": [
+      {
+        "copy": 11090,
+        "length": 53
+      },
+      "boolean skipLodForLoad"
+    ]
+  },
+  {
+    "start": 36385,
+    "delete": 0,
+    "insert": [
+      "      if (webLodWaterRenderHook != null && !skipLodForLoad) {\n         webLodWaterRenderHook.render(renderPass);\n",
+      {
+        "copy": 22775,
+        "length": 54
+      },
+      "}\n"
+    ]
+  },
+  {
     "start": 37347,
     "delete": 0,
     "insert": " && this.entityOutlineTarget != null"
+  },
+  {
+    "start": 37486,
+    "delete": 15,
+    "insert": "WEB263_PASS_OUTLINE"
   },
   {
     "start": 37762,
@@ -979,7 +1180,7 @@
   {
     "start": 37985,
     "delete": 17,
-    "insert": "= false;\n      this.web263CachedIndirectGpuValid = false;\n      this.web263SectionMeshVersion++;\n   }\n\n   private void clearExtractCacheRefs() {\n      this.invalidateExtractCache();\n      this.web263CachedDispatcher = null;\n      this.web263CachedDrawGroups = null;\n      this.web263CachedVisibleCount"
+    "insert": "= false;\n      this.web263CachedIndirectGpuValid = false;\n      this.web263SectionMeshVersion++;\n   }\n\n   private void invalidateShadowCache() {\n      this.web263ShadowCacheValid = false;\n      this.web263ShadowCachedIndirectGpuValid = false;\n      this.web263ShadowMeshVersion++;\n   }\n\n   private void clearExtractCacheRefs() {\n      this.invalidateExtractCache();\n      this.invalidateShadowCache();\n      this.web263CachedDispatcher = null;\n      this.web263CachedDrawGroups = null;\n      this.web263CachedVisibleCount"
   },
   {
     "start": 38014,
@@ -999,7 +1200,7 @@
   {
     "start": 38120,
     "delete": 0,
-    "insert": "this.web263CachedMeshSeq = 0;\n      this.web263CachedVisibleListVersion = -1;\n      this.web263CachedIndirectSectionSlice = null;\n      this.web263CachedIndirectGen = 0L;\n      this.web263VisOriginsStamp = -1;\n      this.web263VisOriginsCount = 0;\n      this.simdFogBoxesStamp = -1;\n      this.simdFogBoxesCount = 0;\n      for (int li = 0; li < CompiledSectionMesh.WEB263_LAYER_COUNT; li++) {\n         this.web263PrimGroupCounts[li] = 0;\n         LevelRenderer.Web263PrimitiveDrawGroup[] arr = this.web263PrimGroupsByLayer[li];\n         "
+    "insert": "this.web263CachedMeshSeq = 0;\n      this.web263CachedVisibleListVersion = -1;\n      this.web263CachedIndirectSectionSlice = null;\n      this.web263CachedIndirectGen = 0L;\n      this.web263ShadowCachedViewArea = null;\n      this.web263ShadowCachedDispatcher = null;\n      this.web263ShadowCachedFrustumVer = Integer.MIN_VALUE;\n      this.web263ShadowCachedMeshVer = -1;\n      this.web263ShadowCachedResetSeq = -1;\n      this.web263ShadowCachedCamSection = Long.MIN_VALUE;\n      this.web263ShadowCachedIndirectSectionSlice = null;\n      this.web263ShadowCachedIndirectGen = 0L;\n      this.web263ShadowSectionCount = 0;\n      this.web263VisOriginsStamp = -1;\n      this.web263VisOriginsCount = 0;\n      this.simdFogBoxesStamp = -1;\n      this.simdFogBoxesCount = 0;\n      for (int li = 0; li < CompiledSectionMesh.WEB263_LAYER_COUNT; li++) {\n         this.web263PrimGroupCounts[li] = 0;\n         LevelRenderer.Web263PrimitiveDrawGroup[] arr = this.web263PrimGroupsByLayer[li];\n         "
   },
   {
     "start": 38124,
@@ -1073,20 +1274,30 @@
   },
   {
     "start": 38570,
-    "delete": 113,
+    "delete": 107,
     "insert": [
       "}",
       {
         "copy": 44131,
-        "length": 33
+        "length": 26
       },
-      "\n      "
+      "         if (this.web263ShadowPrimGroupCounts != null) {\n            this.web263ShadowPrimGroupCounts[li] = 0;\n         }\n         if (this.web263ShadowPrimGroupsByLayer != null) {\n            LevelRenderer.Web263PrimitiveDrawGroup[] sArr = this.web263ShadowPrimGroupsByLayer[li];\n            if (sArr != null) {\n               for (int i = 0; i < sArr.length; i++) {\n                  if (sArr[i] != null) {\n                     sArr[i].releaseRefs()",
+      {
+        "copy": 41769,
+        "length": 63
+      },
+      "\n",
+      {
+        "copy": 44157,
+        "length": 7
+      },
+      "\n"
     ]
   },
   {
     "start": 38743,
     "delete": 139,
-    "insert": "\n         this.web263ReusableIndirectDraws.get(layer).clear();\n      }\n      this.web263BufferSliceCache.clear();\n      java.util.Arrays.fill(this.web263SnapSections, null);\n      java.util.Arrays.fill(this.web263SnapMeshes, null);\n      java.util.Arrays.fill(this.web263CachedAnimMeshes, null);\n   }\n\n   private GpuBufferSlice web263CachedSlice(final GpuBuffer buffer) {\n      GpuBufferSlice"
+    "insert": "\n         this.web263ReusableIndirectDraws.get(layer).clear();\n         if (this.web263ShadowReusableIndirectDraws != null) {\n            this.web263ShadowReusableIndirectDraws.get(layer).clear();\n         }\n      }\n      this.web263BufferSliceCache.clear();\n      java.util.Arrays.fill(this.web263SnapSections, null);\n      java.util.Arrays.fill(this.web263SnapMeshes, null);\n      java.util.Arrays.fill(this.web263CachedAnimMeshes, null);\n   }\n\n   private GpuBufferSlice web263CachedSlice(final GpuBuffer buffer) {\n      GpuBufferSlice"
   },
   {
     "start": 38896,
@@ -1799,14 +2010,9 @@
     "insert": "boolean deferSectionUbo = ChunkSectionsToRender.DrawSeparate.web263MultiDraw\n         && com.mojang.renderpearl.backend.opengl.GlApi.ready()\n         && !com.mojang.blaze3d.webgpu.WebGpuBackend.live();\n      "
   },
   {
-    "start": 44345,
-    "delete": 0,
-    "insert": "chunkSectionInfos;\n      if (deferSectionUbo) {\n         chunkSectionInfos = null;\n      } else if (this.web263SectionCount == 0) {\n         chunkSectionInfos = new GpuBufferSlice[0];\n      } else {\n         int count = this.web263SectionCount;\n         ChunkSectionInfo[] arr = new ChunkSectionInfo[count];\n         for (int i = 0; i < count; i++) {\n            arr[i] = new ChunkSectionInfo(this.web263SecX[i], this.web263SecY[i], this.web263SecZ[i], this.web263SecVis[i]);\n         }\n         "
-  },
-  {
-    "start": 44418,
-    "delete": 45,
-    "insert": "arr"
+    "start": 44362,
+    "delete": 101,
+    "insert": ";\n      if (deferSectionUbo) {\n         chunkSectionInfos = null;\n      } else {\n         chunkSectionInfos = this.web263SecUboRing.write(\n            this.web263SecX,\n            this.web263SecY,\n            this.web263SecZ,\n            this.web263SecVis,\n            this.web263SectionCount,\n            this.web263ExtractCacheGen\n         "
   },
   {
     "start": 44465,
@@ -1842,7 +2048,7 @@
   {
     "start": 44797,
     "delete": 0,
-    "insert": "\n      separate.setPrimitiveDrawGroups(this.web263PrimGroupsByLayer, this.web263PrimGroupCounts);\n      separate.setSectionStaging(this.web263SecX, this.web263SecY, this.web263SecZ, this.web263SecVis, this.web263SectionCount);\n      separate.setSectionDataVersion(this.web263ExtractCacheGen);\n      return separate;"
+    "insert": "\n      separate.setPrimitiveDrawGroups(this.web263PrimGroupsByLayer, this.web263PrimGroupCounts);\n      separate.setSectionStaging(this.web263SecX, this.web263SecY, this.web263SecZ, this.web263SecVis, this.web263SectionCount);\n      separate.setSectionDataVersion(this.web263ExtractCacheGen);\n      separate.setSectionUboRing(this.web263SecUboRing);\n      return separate;"
   },
   {
     "start": 46170,
@@ -2235,6 +2441,347 @@
     "insert": "      this.web263CachedIndirectSectionSlice = chunkSectionInfos;\n      this.web263CachedIndirectGen = this.web263ExtractCacheGen;\n      this.web263CachedIndirectRespectTranslucent = respectTranslucentOrder;\n      this.web263CachedIndirectGpuValid = this.web263ExtractCacheValid && gpuIndirectLive;\n"
   },
   {
+    "start": 49381,
+    "delete": 0,
+    "insert": [
+      "   public boolean web263ShadowViewBounds(final int[] out6) {\n      ViewArea va = this.viewArea;\n      if (va == null || !net.minecraft.client.web.shaderpack.ShaderPacks.shadowFrustumSectionBounds(out6)",
+      {
+        "copy": 62841,
+        "length": 34
+      },
+      "\n      SectionPos cam = va.getCameraSectionPos();\n      int vd = va.getViewDistance();\n      int minX = Math.max(out6[0], cam.x() - vd);\n      int minY = Math.max(out6[1], va.minSectionY());\n      int minZ = Math.max(out6[2], cam.z() - vd);\n      int maxX = Math.min(out6[3], cam.x() + vd);\n      int maxY = Math.min(out6[4], va.maxSectionY());\n      int maxZ = Math.min(out6[5], cam.z() + vd);\n      if (minX > maxX || minY > maxY || minZ > maxZ",
+      {
+        "copy": 62841,
+        "length": 34
+      },
+      "\n      out6[0] = minX;\n      out6[1] = minY;\n      out6[2] = minZ;\n      out6[3] = maxX;\n      out6[4] = maxY;\n      out6[5] = maxZ;\n      return true;\n   }\n\n   @Nullable\n   public",
+      {
+        "copy": 50241,
+        "length": 39
+      },
+      "web263GetRenderSection(final long sectionNode) {\n      ViewArea va = this.viewArea;\n      return va != null ? va.getRenderSection(sectionNode) : null;\n   }\n\n   private LevelRenderer.Web263PrimitiveDrawGroup web263AcquireShadowPrimGroup(\n      final int layerIdx, final GpuBufferSlice vertexBuffer, final",
+      {
+        "copy": 65566,
+        "length": 39
+      },
+      "final @Nullable IndexType indexType\n   ) {\n      int idx = this.web263ShadowPrimGroupCounts[layerIdx]++;\n      LevelRenderer.Web263PrimitiveDrawGroup[] arr = this.web263ShadowPrimGroupsByLayer[layerIdx];\n      if (arr == null) {\n         arr = new LevelRenderer.Web263PrimitiveDrawGroup[4];\n         this.web263ShadowPrimGroupsByLayer[layerIdx] = arr;\n      } else if (idx >= arr.length) {\n         arr = java.util.Arrays.copyOf(arr, arr.length << 1);\n         this.web263ShadowPrimGroupsByLayer[layerIdx] = arr;\n      }\n      LevelRenderer.Web263PrimitiveDrawGroup group = arr[idx];\n      if (group == null) {\n         group = new LevelRenderer.Web263PrimitiveDrawGroup();\n         arr[idx] = group;\n      }\n      group.reset(vertexBuffer, indexBuffer, indexType);\n      return group;\n   }\n\n   private void ensureWeb263ShadowStorage(final boolean indirect) {\n      if (this.web263ShadowBoundsScratch == null) {\n         this.web263ShadowBoundsScratch = new int[6];\n      }\n      if (this.web263ShadowDrawGroupCache == null) {\n         this.web263ShadowDrawGroupCache = new Int2ObjectOpenHashMap<>(16);\n      }\n      if (this.web263ShadowPrimGroupsByLayer == null) {\n         this.web263ShadowPrimGroupsByLayer = new LevelRenderer.Web263PrimitiveDrawGroup[CompiledSectionMesh.WEB263_LAYER_COUNT][];\n         this.web263ShadowPrimGroupCounts = new int[CompiledSectionMesh.WEB263_LAYER_COUNT];\n      }\n      if (this.web263ShadowSecX == null) {\n         this.web263ShadowSecX = new int[512];\n         this.web263ShadowSecY = new int[512];\n         this.web263ShadowSecZ = new int[512];\n         this.web263ShadowSecVis = new float[512];\n      }\n      if (indirect) {\n         if (this.web263ShadowReusableIndirectDraws == null) {\n            this.web263ShadowReusableIndirectDraws = web263NewIndirectDrawMap();\n         }\n         if (this.web263ShadowIndirectSecRing == null) {\n            this.web263ShadowIndirectSecRing = new GpuBuffer[3]",
+      {
+        "copy": 26937,
+        "length": 46
+      },
+      "web263ShadowPrimSlicesAlive() {\n      if (this.web263ShadowPrimGroupsByLayer == null || this.web263ShadowPrimGroupCounts",
+      {
+        "copy": 62833,
+        "length": 42
+      },
+      "\n      for (int li = 0; li < CompiledSectionMesh.WEB263_LAYER_COUNT; li++) {\n         int count = this.web263ShadowPrimGroupCounts[li];\n         if (count == 0) {\n            continue;\n         }\n         LevelRenderer.Web263PrimitiveDrawGroup[] groups = this.web263ShadowPrimGroupsByLayer[li];\n         if (groups == null) {\n            return false;\n         }\n         for (int gi = 0; gi < count; gi++) {\n            LevelRenderer.Web263PrimitiveDrawGroup g = groups[gi];\n            if (g == null || !web263IsSliceAlive(g.vertexBuffer)\n               || (g.indexBuffer != null && !web263IsSliceAlive(g.indexBuffer))) {\n               return false",
+      {
+        "copy": 45995,
+        "length": 38
+      },
+      "   return true;\n   }\n\n   public void web263CheckShadowResets() {\n      int resetSeq = SectionRenderDispatcher.web263ResetSeq();\n      if (resetSeq != this.web263ShadowObservedResetSeq) {\n         this.web263ShadowObservedResetSeq = resetSeq;\n         this.invalidateShadowCache();\n         if (net.minecraft.client.web.shaderpack.ShaderPacks.hasShadowPass()) {\n            net.minecraft.client.web.shaderpack.ShaderPacks.notifyShadowGeometryChanged",
+      {
+        "copy": 54786,
+        "length": 32
+      },
+      "@Nullable\n   private ChunkSectionsToRender prepareShadowChunkRenders(final",
+      {
+        "copy": 48773,
+        "length": 35
+      },
+      ", final boolean indirect) {\n      ViewArea va = this.viewArea;\n      SectionRenderDispatcher dispatcher =",
+      {
+        "copy": 63303,
+        "length": 34
+      },
+      "   if (va == null || dispatcher == null) {\n         return null;\n      }\n      this.ensureWeb263ShadowStorage(indirect);\n      this.web263CheckShadowResets();\n      int shadowFrustumVer = net.minecraft.client.web.shaderpack.ShaderPacks.shadowFrustumVersion();\n      int curShadowMeshVer = this.web263ShadowMeshVersion;\n      int curResetSeq = SectionRenderDispatcher.web263ResetSeq();\n      long camSectionLong = va.getCameraSectionPos().asLong();\n      boolean reusedExtract = this.web263ShadowCacheValid\n         && this.web263ShadowCachedFrustumVer == shadowFrustumVer\n         && this.web263ShadowCachedMeshVer == curShadowMeshVer\n         && this.web263ShadowCachedResetSeq == curResetSeq\n         && this.web263ShadowCachedViewArea == va\n         && this.web263ShadowCachedDispatcher == dispatcher\n         && this.web263ShadowCachedCamSection == camSectionLong\n         && this.web263ShadowPrimSlicesAlive();\n      int largestIndexCount;\n      if (reusedExtract) {\n         largestIndexCount = this.web263ShadowCachedLargestIndexCount;\n      } else {\n         int[] bounds = this.web263ShadowBoundsScratch;\n         if (!this.web263ShadowViewBounds(bounds)) {\n            return null;\n         }\n         int minX = bounds[0];\n         int minY = bounds[1];\n         int minZ = bounds[2];\n         int maxX = bounds[3];\n         int maxY = bounds[4];\n         int maxZ = bounds[5];\n\n         this.web263ShadowCacheValid = false;\n         this.web263ShadowCachedIndirectGpuValid = false;\n         this.web263ShadowExtractCacheGen++;\n         this.web263ShadowSectionCount = 0;\n         for (int li = 0; li < CompiledSectionMesh.WEB263_LAYER_COUNT; li++) {\n            this.web263ShadowPrimGroupCounts[li] = 0;\n         }\n         ChunkSectionLayer[] allLayers = ChunkSectionLayer.values();\n         int opaqueMask = 0;\n         for (int li = 0; li < allLayers.length && li < CompiledSectionMesh.WEB263_LAYER_COUNT; li++) {\n            if (!allLayers[li].translucent()) {\n               opaqueMask |= (1 << li",
+      {
+        "copy": 24927,
+        "length": 34
+      },
+      "   largestIndexCount = 0;\n         Int2ObjectOpenHashMap<LevelRenderer.Web263PrimitiveDrawGroup> drawGroupCache = this.web263ShadowDrawGroupCache;\n         dispatcher.lock();\n         try {\n            int startShadowMeshVer = this.web263ShadowMeshVersion;\n            for (int sy = minY; sy <= maxY; sy++) {\n               int oy = sy << 4;\n               for (int sz = minZ; sz <= maxZ; sz++) {\n                  int oz = sz << 4;\n                  for (int sx = minX; sx <= maxX; sx++) {\n                     int ox = sx << 4;\n                     if (!net.minecraft.client.web.shaderpack.ShaderPacks.isSectionInShadowFrustum(ox, oy, oz)) {\n                        continue;\n   ",
+      {
+        "copy": 41771,
+        "length": 35
+      },
+      "      long secNode = SectionPos.asLong(sx, sy, sz);\n            ",
+      {
+        "copy": 50233,
+        "length": 57
+      },
+      "va.getRenderSection(secNode);\n                     if (section == null || section.getSectionNode() != secNode) {\n                        continue;\n   ",
+      {
+        "copy": 41771,
+        "length": 35
+      },
+      {
+        "copy": 38497,
+        "length": 73
+      },
+      "      if (!(sectionMesh instanceof CompiledSectionMesh compiled)) {\n                        continue;\n   ",
+      {
+        "copy": 41771,
+        "length": 35
+      },
+      "      int readyMask = compiled.web263ReadyLayerMask & opaqueMask;\n                     if (readyMask == 0) {\n                        continue;\n   ",
+      {
+        "copy": 41771,
+        "length": 35
+      },
+      {
+        "copy": 38630,
+        "length": 37
+      },
+      "                     for (int li = 0; li < CompiledSectionMesh.WEB263_LAYER_COUNT; li++) {\n                        if ((readyMask & (1 << li)) == 0) {\n                           continue;\n      ",
+      {
+        "copy": 41771,
+        "length": 35
+      },
+      "         ",
+      {
+        "copy": 39104,
+        "length": 33
+      },
+      "\n                           sectionInfoDataIndex = this.web263ShadowSectionCount++;\n                           if (sectionInfoDataIndex >= this.web263ShadowSecX.length) {\n                              int nextCap = Math.max(512, this.web263ShadowSecX.length << 1);\n                              this.web263ShadowSecX = java.util.Arrays.copyOf(this.web263ShadowSecX, nextCap);\n                              this.web263ShadowSecY = java.util.Arrays.copyOf(this.web263ShadowSecY, nextCap);\n                              this.web263ShadowSecZ = java.util.Arrays.copyOf(this.web263ShadowSecZ, nextCap);\n                              this.web263ShadowSecVis = java.util.Arrays.copyOf(this.web263ShadowSecVis, nextCap);\n         ",
+      {
+        "copy": 41771,
+        "length": 35
+      },
+      "            this.web263ShadowSecX[sectionInfoDataIndex] = ox;\n                           this.web263ShadowSecY[sectionInfoDataIndex] = oy;\n                           this.web263ShadowSecZ[sectionInfoDataIndex] = oz;\n                           this.web263ShadowSecVis[sectionInfoDataIndex] = 1.0F;\n      ",
+      {
+        "copy": 41771,
+        "length": 35
+      },
+      "         GpuBuffer vertexBuffer = compiled.web263VertexBuffers[li];\n                        GpuBuffer indexBuffer = compiled.web263IndexBuffers[li];\n                        IndexType indexType = compiled.web263IndexTypes[li];\n                        int firstIndex = compiled.web263FirstIndices[li];\n                        int baseVertex = compiled.web263BaseVertices[li];\n                        int indexCount = compiled.web263IndexCounts[li];\n                        int combinedHash = compiled.web263CombinedHashes[li];\n                        if (indexBuffer == null) {\n                           int req = firstIndex + indexCount;\n                           if (req > largestIndexCount) {\n                              largestIndexCount = req;\n         ",
+      {
+        "copy": 41771,
+        "length": 35
+      },
+      "         }\n                        LevelRenderer.Web263PrimitiveDrawGroup ",
+      {
+        "copy": 41133,
+        "length": 60
+      },
+      "\n                        if (drawGroup == null) {\n   ",
+      {
+        "copy": 41489,
+        "length": 33
+      },
+      " = this.web263AcquireShadowPrimGroup(\n                              li,\n                              this.web263CachedSlice(vertexBuffer),\n                              indexBuffer != null ? this.web263CachedSlice(indexBuffer) : null,\n                              indexType\n         ",
+      {
+        "copy": 23498,
+        "length": 33
+      },
+      {
+        "copy": 41498,
+        "length": 59
+      },
+      "\n      ",
+      {
+        "copy": 41771,
+        "length": 35
+      },
+      "         drawGroup.add(indexCount",
+      {
+        "copy": 41721,
+        "length": 47
+      },
+      ";\n   ",
+      {
+        "copy": 41771,
+        "length": 35
+      },
+      {
+        "copy": 41786,
+        "length": 45
+      },
+      "   if (this.web263ShadowMeshVersion == startShadowMeshVer && SectionRenderDispatcher.web263ResetSeq() == curResetSeq) {\n               this.web263ShadowCachedFrustumVer = shadowFrustumVer;\n               this.web263ShadowCachedMeshVer = startShadowMeshVer;\n               this.web263ShadowCachedResetSeq = curResetSeq;\n               this.web263ShadowCachedViewArea = va;\n               this.web263ShadowCachedDispatcher = dispatcher;\n               this.web263ShadowCachedCamSection = camSectionLong;\n               this.web263ShadowCachedLargestIndexCount = largestIndexCount;\n               this.web263ShadowCacheValid = true;",
+      {
+        "copy": 41807,
+        "length": 48
+      },
+      "drawGroupCache.clear();\n            d",
+      {
+        "copy": 41874,
+        "length": 46
+      },
+      "if (indirect) {\n         boolean gpuIndirectLive = com.mojang.blaze3d.webgpu.WebGpuBackend.live();\n         if (reusedExtract\n            && gpuIndirectLive\n            && this.web263ShadowCachedIndirectGpuValid\n            && this.web263ShadowCachedIndirectGen == this.web263ShadowExtractCacheGen\n            && web263IndirectSlicesAlive(this.web263ShadowReusableIndirectDraws, this.web263ShadowCachedIndirectSectionSlice)) {\n      ",
+      {
+        "copy": 44466,
+        "length": 108
+      },
+      {
+        "copy": 44568,
+        "length": 45
+      },
+      {
+        "copy": 44607,
+        "length": 62
+      },
+      "      }\n      ",
+      {
+        "copy": 49248,
+        "length": 52
+      },
+      "\n               terrainTransformUbo, this.web263ShadowReusableI",
+      {
+        "copy": 49322,
+        "length": 33
+      },
+      "this.web263ShadowCachedIndirectSectionSlice",
+      {
+        "copy": 57513,
+        "length": 33
+      },
+      "   ChunkSectionLayer[] layers = ChunkSectionLayer.values();\n         int totalDraws = 0;\n         for (int li = 0; li < layers.length; li++) {\n            int groupCount = this.web263ShadowPrimGroupCounts[li];\n            if (groupCount == 0 || layers[li].translucent()) {\n               continue;\n            }\n            LevelRenderer.Web263PrimitiveDrawGroup[] layerGroups = this.web263ShadowPrimGroupsByLayer[li];\n            for (int gi = 0; gi < groupCount; gi++) {\n               totalDraws += layerGroups[gi].count",
+      {
+        "copy": 24928,
+        "length": 33
+      },
+      {
+        "copy": 46830,
+        "length": 103
+      },
+      "this.web263ShadowReusableIndirectDraws;\n         if (totalDraws > 0) {\n            if (this.web263ShadowIndirectCmdRing == null || this.web263ShadowIndirectCmdCap < totalDraws) {\n               if (this.web263ShadowIndirectCmdRing",
+      {
+        "copy": 22968,
+        "length": 35
+      },
+      "web263ShadowIndirectCmdRing.close(",
+      {
+        "copy": 24459,
+        "length": 32
+      },
+      "   int newCap = Math.max(256, Mth.smallestEncompassingPowerOfTwo(totalDraws));\n               this.web263ShadowIndirectCmdRing = new MappableRingBuffer(\n                  () -> \"Web263 Shadow Indirect Commands\", GpuBuffer.USAGE_INDIRECT_PARAMETERS | GpuBuffer.USAGE_MAP_WRITE, newCap * 20\n               );\n               this.web263ShadowIndirectCmdCap = newCap;\n            } else {\n               this.web263ShadowIndirectCmdRing.rotate();\n            }\n            GpuBuffer cmdBuffer = this.web263ShadowIndirectCmdRing.currentBuffer();\n            int drawOffset = 0;\n            try (GpuBufferSlice.MappedView view = cmdBuffer.slice(0L, totalDraws * 20L).map(false, true)) {\n               java.nio.ByteBuffer data = view.data();\n               long baseAddr = org.lwjgl.system.MemoryUtil.memLinearAddress(data);\n               long p = baseAddr;\n               for (int li = 0; li < layers.length; li++) {\n                  ChunkSectionLayer layer = layers[li];\n                 ",
+      {
+        "copy": 46859,
+        "length": 56
+      },
+      " layerOut = indirectDraws.get(layer);\n                  layerOut.clear();\n                  int groupCount = this.web263ShadowPrimGroupCounts[li];\n                  if (groupCount == 0 || layer.translucent()) {\n                     continue",
+      {
+        "copy": 41769,
+        "length": 37
+      },
+      "   LevelRenderer.Web263PrimitiveDrawGroup[] layerGroups = this.web263ShadowPrimGroupsByLayer[li];\n                  for (int gi = 0; gi < groupCount; gi++) {\n                     LevelRenderer.Web263PrimitiveDrawGroup group = layerGroups[gi];\n                     int drawCount = group.count;\n                     int[] counts = group.indexCounts;\n                     int[] firsts = group.firstIndices;\n                     int[] bases = group.baseVertices;\n                     int[] insts = group.baseInstances;\n                     if (baseAddr >= 0L) {\n                        for (int di = 0; di < drawCount; di++) {\n                           org.lwjgl.system.MemoryUtil.memPutInt(p, counts[di]);\n                           org.lwjgl.system.MemoryUtil.memPutInt(p + 4L, 1);\n                           org.lwjgl.system.MemoryUtil.memPutInt(p + 8L, firsts[di]);\n                           org.lwjgl.system.MemoryUtil.memPutInt(p + 12L, bases[di]);\n                           org.lwjgl.system.MemoryUtil.memPutInt(p + 16L, insts[di]);\n                           p += 20L;\n      ",
+      {
+        "copy": 41771,
+        "length": 35
+      },
+      "      } else {\n                        for (int di = 0; di < drawCount; di++) {\n                           data.putInt(counts[di]).putInt(1).putInt(firsts[di]).putInt(bases[di]).putInt(insts[di]);\n      ",
+      {
+        "copy": 41771,
+        "length": 35
+      },
+      "      }\n         ",
+      {
+        "copy": 48371,
+        "length": 35
+      },
+      "Slice = cmdBuffer.slice(drawOffset * 20L, drawCount * 20L);\n                     drawOffset += drawCount;\n                     layerOut.add(\n                        ",
+      {
+        "copy": 48522,
+        "length": 54
+      },
+      "\n                           group.vertexBuffer, group.indexBuffer, group.indexType, indirectSlice, drawCount\n                        )\n   ",
+      {
+        "copy": 23498,
+        "length": 33
+      },
+      {
+        "copy": 41783,
+        "length": 50
+      },
+      "else {\n            for (int li = 0; li < layers.length; li++) {\n               indirectDraws.get(layers[li]).clear",
+      {
+        "copy": 45993,
+        "length": 35
+      },
+      {
+        "copy": 48927,
+        "length": 35
+      },
+      ";\n         int secCount = this.web263ShadowSectionCount;\n         if (secCount <= 0) {\n            chunkSectionInfos = new GpuBufferSlice(null, 0L, 0L",
+      {
+        "copy": 50503,
+        "length": 33
+      },
+      "if (this.web263ShadowIndirectSecCpu == null || this.web263ShadowIndirectSecCap < secCount) {\n               for (int ri = 0; ri < this.web263ShadowIndirectSecRing.length; ri++) {\n                  if (this.web263ShadowIndirectSecRing[ri] != null) {\n                     this.web263ShadowIndirectSecRing[ri].close();\n                     this.web263ShadowIndirectSecRing[ri] = null",
+      {
+        "copy": 41769,
+        "length": 51
+      },
+      "   int newCap = Math.max(256, Mth.smallestEncompassingPowerOfTwo(secCount));\n               this.web263ShadowIndirectSecCpu = this.web263ShadowIndirectSecCpu == null\n                  ? org.lwjgl.system.MemoryUtil.memAlloc(newCap * 16)\n                  : org.lwjgl.system.MemoryUtil.memRealloc(this.web263ShadowIndirectSecCpu, newCap * 16);\n               this.web263ShadowIndirectSecCap = newCap;\n               this.web263ShadowIndirectSecSlot = 0;\n            }\n            int secSlot = this.web263ShadowIndirectSecSlot;\n            this.web263ShadowIndirectSecSlot = (secSlot + 1) % this.web263ShadowIndirectSecRing.length;\n            GpuBuffer secGpu = this.web263ShadowIndirectSecRing[secSlot];\n            if (secGpu == null) {\n               secGpu",
+      {
+        "copy": 25310,
+        "length": 34
+      },
+      "Buffer(\n                  () -> \"Web263 Shadow Sections Instanced\", GpuBuffer.USAGE_VERTEX | GpuBuffer.USAGE_COPY_DST, this.web263ShadowIndirectSecCap * 16L\n               );\n               this.web263ShadowIndirectSecRing[secSlot] = secGpu;\n            }\n            java.nio.ByteBuffer secCpu = this.web263ShadowIndirectSecCpu;\n            int[] xs = this.web263ShadowSecX;\n            int[] ys = this.web263ShadowSecY;\n            int[] zs = this.web263ShadowSecZ;\n            float[] vis = this.web263ShadowSecVis;\n            long secAddr = org.lwjgl.system.MemoryUtil.memLinearAddress(secCpu);\n            if (secAddr >= 0L) {\n               long p = secAddr;\n               for (int i = 0; i < secCount; i++) {\n                  org.lwjgl.system.MemoryUtil.memPutInt(p, xs[i]);\n                  org.lwjgl.system.MemoryUtil.memPutInt(p + 4L, ys[i]);\n                  org.lwjgl.system.MemoryUtil.memPutInt(p + 8L, zs[i]);\n                  org.lwjgl.system.MemoryUtil.memPutInt(p + 12L, Float.floatToRawIntBits(vis[i]));\n                  p += 16L",
+      {
+        "copy": 24460,
+        "length": 32
+      },
+      " else {\n               secCpu.clear();\n               for (int i = 0; i < secCount; i++) {\n                  secCpu.putInt(xs[i]).putInt(ys[i]).putInt(zs[i]).putFloat(vis[i]",
+      {
+        "copy": 24459,
+        "length": 33
+      },
+      "\n            int secBytes = secCount * 16;\n            secCpu.position(0).limit(secBytes);\n            chunkSectionInfos = secGpu.slice(0L, secBytes);\n            ",
+      {
+        "copy": 25313,
+        "length": 48
+      },
+      "writeToBuffer(chunkSectionInfos, secCpu);\n            secCpu.clear();\n         }\n         this.web263ShadowCachedIndirectSectionSlice = chunkSectionInfos;\n         this.web263ShadowCachedIndirectGen = this.web263ShadowExtractCacheGen;\n         this.web263ShadowCachedIndirectGpuValid = this.web263ShadowCacheValid && gpuIndirectLive;\n   ",
+      {
+        "copy": 44466,
+        "length": 108
+      },
+      {
+        "copy": 44571,
+        "length": 42
+      },
+      {
+        "copy": 44610,
+        "length": 59
+      },
+      "   }\n   ",
+      {
+        "copy": 49248,
+        "length": 130
+      },
+      "   }\n\n      boolean deferSectionUbo =",
+      {
+        "copy": 44688,
+        "length": 35
+      },
+      ".web263MultiDraw\n         && com.mojang.renderpearl.backend.opengl.GlApi.ready()\n         && !com.mojang.blaze3d.webgpu.WebGpuBackend.live(",
+      {
+        "copy": 44319,
+        "length": 43
+      },
+      ";\n      if (deferSectionUbo) {\n         chunkSectionInfos = null;\n      } else {\n         chunkSectionInfos = this.web263ShadowSecUboRing.write(\n            this.web263ShadowSecX,\n            this.web263ShadowSecY,\n            this.web263ShadowSecZ,\n            this.web263ShadowSecVis,\n            this.web263ShadowSectionCount,\n            this.web263ShadowExtractCacheGen\n         );\n      }",
+      {
+        "copy": 44465,
+        "length": 205
+      },
+      "\n     ",
+      {
+        "copy": 44688,
+        "length": 35
+      },
+      " separate =",
+      {
+        "copy": 44684,
+        "length": 40
+      },
+      "\n         terrainTransformUbo, this.web263EmptyDrawGroups, false",
+      {
+        "copy": 44757,
+        "length": 38
+      },
+      "\n      );\n      separate.setPrimitiveDrawGroups(this.web263ShadowPrimGroupsByLayer, this.web263ShadowPrimGroupCounts);\n      separate.setSectionStaging(\n         this.web263ShadowSecX, this.web263ShadowSecY, this.web263ShadowSecZ, this.web263ShadowSecVis, this.web263ShadowSectionCount\n      );\n      separate.setSectionDataVersion(this.web263ShadowExtractCacheGen);\n      separate.setSectionUboRing(this.web263ShadowSecUboRing);\n      separate.setShadowDedicated(true);\n      return separate;\n   }\n\n"
+    ]
+  },
+  {
     "start": 49594,
     "delete": 0,
     "insert": [
@@ -2244,6 +2791,17 @@
         "length": 47
       },
       ".isEmpty()) {\n         this.invalidateExtractCache();\n      }\n"
+    ]
+  },
+  {
+    "start": 50506,
+    "delete": 0,
+    "insert": [
+      "            if (net.minecraft.client.web.shaderpack.ShaderPacks.hasShadowPass()) {\n               BlockPos origin = section.getRenderOrigin();\n               if (net.minecraft.client.web.shaderpack.ShaderPacks.isSectionInShadowFrustum(origin.getX(), origin.getY(), origin.getZ())) {\n                  this.invalidateShadowCache();\n                  net.minecraft.client.web.shaderpack.ShaderPacks.notifyShadowGeometryChanged(",
+      {
+        "copy": 24459,
+        "length": 34
+      }
     ]
   },
   {
@@ -2431,7 +2989,14 @@
   {
     "start": 59300,
     "delete": 0,
-    "insert": "(section);\n               this.visibleBlockEntitySectionsDirty = true;\n               this.invalidateExtractCache();\n            },\n            effectiveRenderDistance,\n            cutoutLeaves,\n            graphicsPreset"
+    "insert": [
+      "(section);\n               this.visibleBlockEntitySectionsDirty = true;\n               this.invalidateExtractCache();\n               if (net.minecraft.client.web.shaderpack.ShaderPacks.hasShadowPass()) {\n                  BlockPos origin = section.getRenderOrigin();\n                  if (net.minecraft.client.web.shaderpack.ShaderPacks.isSectionInShadowFrustum(origin.getX(), origin.getY(), origin.getZ())) {\n                     this.invalidateShadowCache();\n                     net.minecraft.client.web.shaderpack.ShaderPacks.notifyShadowGeometryChanged()",
+      {
+        "copy": 41769,
+        "length": 52
+      },
+      ",\n            effectiveRenderDistance,\n            cutoutLeaves,\n            graphicsPreset"
+    ]
   },
   {
     "start": 59404,
@@ -2575,7 +3140,17 @@
         "copy": 45062,
         "length": 39
       },
-      "clear();\n      this.web263LastAnimationMarkTick = Long.MIN_VALUE;\n      if (this.simdFogBoxesPtr != 0L) {\n         org.lwjgl.system.MemoryUtil.nmemFree(this.simdFogBoxesPtr);\n         this.simdFogBoxesPtr = 0L;\n         this.simdFogBoxesCap = 0;\n         this.simdFogBoxesStamp = -1;\n         this.simdFogBoxesCount = 0;\n      }\n      if (this.simdFogMaskPtr != 0L) {\n         org.lwjgl.system.MemoryUtil.nmemFree(this.simdFogMaskPtr);\n         this.simdFogMaskPtr = 0L;\n         this.simdFogMaskWordsCap = 0;\n      }\n      if (this.web263IndirectCmdRing != null) {\n         this.web263IndirectCmdRing.close();\n         this.web263IndirectCmdRing = null;\n         this.web263IndirectCmdCap = 0;\n      }\n      for (int ri = 0; ri < this.web263IndirectSecRing.length; ri++) {\n         if (this.web263IndirectSecRing[ri] != null) {\n            this.web263IndirectSecRing[ri].close();\n            this.web263IndirectSecRing[ri] = null;\n         }\n      }\n      this.web263IndirectSecCap = 0;\n      this.web263IndirectSecSlot = 0;\n      if (this.web263IndirectSecCpu != null) {\n         org.lwjgl.system.MemoryUtil.memFree(this.web263IndirectSecCpu);\n         this.web263IndirectSecCpu = null;\n      }\n      if (this.entityOutlineTarget != null",
+      "clear();\n      this.web263LastAnimationMarkTick = Long.MIN_VALUE;\n      if (this.simdFogBoxesPtr != 0L) {\n         org.lwjgl.system.MemoryUtil.nmemFree(this.simdFogBoxesPtr);\n         this.simdFogBoxesPtr = 0L;\n         this.simdFogBoxesCap = 0;\n         this.simdFogBoxesStamp = -1;\n         this.simdFogBoxesCount = 0;\n      }\n      if (this.simdFogMaskPtr != 0L) {\n         org.lwjgl.system.MemoryUtil.nmemFree(this.simdFogMaskPtr);\n         this.simdFogMaskPtr = 0L;\n         this.simdFogMaskWordsCap = 0;\n      }\n      if (this.web263IndirectCmdRing != null) {\n         this.web263IndirectCmdRing.close();\n         this.web263IndirectCmdRing = null;\n         this.web263IndirectCmdCap = 0;\n      }\n      for (int ri = 0; ri < this.web263IndirectSecRing.length; ri++) {\n         if (this.web263IndirectSecRing[ri] != null) {\n            this.web263IndirectSecRing[ri].close();\n            this.web263IndirectSecRing[ri] = null;\n         }\n      }\n      this.web263IndirectSecCap = 0;\n      this.web263IndirectSecSlot = 0;\n      if (this.web263IndirectSecCpu != null) {\n         org.lwjgl.system.MemoryUtil.memFree(this.web263IndirectSecCpu);\n         this.web263IndirectSecCpu = null;\n      }\n      this.web263SecUboRing.close();\n      this.web263ShadowSecUboRing.close();\n      if (this.web263ShadowIndirectCmdRing != null) {\n         this.web263ShadowIndirectCmdRing.close();\n         this.web263ShadowIndirectCmdRing = null;\n         this.web263ShadowIndirectCmdCap = 0;\n      }\n      if (this.web263ShadowIndirectSecRing != null) {\n         for (int ri = 0; ri < this.web263ShadowIndirectSecRing.length; ri++) {\n            if (this.web263ShadowIndirectSecRing[ri]",
+      {
+        "copy": 20406,
+        "length": 32
+      },
+      "web263ShadowIndirectSecRing[ri].close();\n               this.web263ShadowIndirectSecRing[ri] = null",
+      {
+        "copy": 45995,
+        "length": 38
+      },
+      "   this.web263ShadowIndirectSecCap = 0;\n      this.web263ShadowIndirectSecSlot = 0;\n      if (this.web263ShadowIndirectSecCpu != null) {\n         org.lwjgl.system.MemoryUtil.memFree(this.web263ShadowIndirectSecCpu);\n         this.web263ShadowIndirectSecCpu = null;\n      }\n      if (this.entityOutlineTarget != null",
       {
         "copy": 58425,
         "length": 37

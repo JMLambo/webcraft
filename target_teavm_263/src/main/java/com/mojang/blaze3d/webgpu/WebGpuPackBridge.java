@@ -50,6 +50,10 @@ public final class WebGpuPackBridge {
 		return WebGpuIds.closeGeneration;
 	}
 
+	public static int packCloseGeneration() {
+		return WebGpuIds.packCloseGeneration;
+	}
+
 	public static boolean handleAlive(int handle) {
 		return handle > 0 && isLive() && WebGpuNatives.packHandleAlive(handle);
 	}
@@ -135,6 +139,42 @@ public final class WebGpuPackBridge {
 		return backendPipeline instanceof WebGpuPipeline p && p.info.cull();
 	}
 
+	public static boolean pipelineDepthWrite(Object backendPipeline) {
+		if (!(backendPipeline instanceof WebGpuPipeline p)) {
+			return true;
+		}
+		com.mojang.renderpearl.api.pipeline.DepthStencilState ds = p.info.depthStencilState();
+		return ds != null && ds.writeDepth();
+	}
+
+	public static String pipelineDepthCompare(Object backendPipeline) {
+		if (!(backendPipeline instanceof WebGpuPipeline p)) {
+			return "greater-equal";
+		}
+		com.mojang.renderpearl.api.pipeline.DepthStencilState ds = p.info.depthStencilState();
+		return ds != null ? WebGpuPipeline.compare(ds.depthTest()) : "always";
+	}
+
+	public static int pipelineDepthBias(Object backendPipeline) {
+		if (!(backendPipeline instanceof WebGpuPipeline p)) {
+			return 0;
+		}
+		com.mojang.renderpearl.api.pipeline.DepthStencilState ds = p.info.depthStencilState();
+		return ds != null ? (int) ds.depthBiasConstant() : 0;
+	}
+
+	public static float pipelineDepthSlope(Object backendPipeline) {
+		if (!(backendPipeline instanceof WebGpuPipeline p)) {
+			return 0.0F;
+		}
+		com.mojang.renderpearl.api.pipeline.DepthStencilState ds = p.info.depthStencilState();
+		return ds != null ? ds.depthBiasScaleFactor() : 0.0F;
+	}
+
+	public static float pipelineDepthBiasSlope(Object backendPipeline) {
+		return pipelineDepthSlope(backendPipeline);
+	}
+
 	public static int createBuffer(int size, int usage, String label) {
 		if (!isLive() || size <= 0) {
 			return 0;
@@ -191,6 +231,13 @@ public final class WebGpuPackBridge {
 			return 0;
 		}
 		return WebGpuNatives.packBindGroup(layoutHandle, entriesJson);
+	}
+
+	public static int createBindGroupMem(int layoutHandle, long memAddr, int count) {
+		if (!isLive() || layoutHandle <= 0 || memAddr == 0L || count <= 0) {
+			return 0;
+		}
+		return WebGpuNatives.packBindGroupMem(layoutHandle, (int) memAddr, count);
 	}
 
 	public static void createPipelineAsync(
@@ -368,6 +415,18 @@ public final class WebGpuPackBridge {
 			WebGpuDevice.current.encoder.endActivePhysicalPass();
 		} else if (WebGpuBackend.live()) {
 			WebGpuNatives.passEnd();
+		}
+	}
+
+	public static void setActivePassScissor(int x, int y, int w, int h) {
+		if (isLive()) {
+			WebGpuDevice.current.encoder.setActivePassScissor(x, y, w, h);
+		}
+	}
+
+	public static void clearActivePassScissor() {
+		if (isLive()) {
+			WebGpuDevice.current.encoder.clearActivePassScissor();
 		}
 	}
 

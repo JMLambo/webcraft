@@ -17,7 +17,41 @@
   {
     "start": 2559,
     "delete": 0,
-    "insert": "   private @Nullable GlRenderPass web263ReusablePass;\n   private boolean web263PassInUse;\n"
+    "insert": [
+      "   ",
+      {
+        "copy": 2462,
+        "length": 52
+      },
+      "singleColorScratch = new ArrayList<>(1);\n   private final int[][] drawBufScratch = new int[9][]",
+      {
+        "copy": 2361,
+        "length": 32
+      },
+      "ass web263ReusablePass;\n   private boolean web263PassInUse;\n"
+    ]
+  },
+  {
+    "start": 2643,
+    "delete": 0,
+    "insert": "      this.singleColorScratch.add(null);\n"
+  },
+  {
+    "start": 3019,
+    "delete": 0,
+    "insert": [
+      "   }\n\n   private int getSingleColorFbo(final GlTexture colorTexture, final @Nullable GlTexture depthTexture",
+      {
+        "copy": 14508,
+        "length": 35
+      },
+      "singleColorScratch.set(0, colorTexture);\n      int fbo = this.device.frameBufferCache()",
+      {
+        "copy": 5453,
+        "length": 46
+      },
+      "singleColorScratch, depthTexture, mipLevel);\n      this.singleColorScratch.set(0, null);\n      return fbo;\n"
+    ]
   },
   {
     "start": 3063,
@@ -54,7 +88,57 @@
   {
     "start": 4887,
     "delete": 0,
-    "insert": "      net.minecraft.client.web.shaderpack.ShaderPacks.currentPassLabel = descriptor.label() == null ? \"\" : descriptor.label().get();\n"
+    "insert": "      net.minecraft.client.web.shaderpack.ShaderPacks.currentPassLabel =\n         net.minecraft.client.web.shaderpack.ShaderPacks.isActive() && descriptor.label() != null ? descriptor.label().get() : \"\";\n"
+  },
+  {
+    "start": 5100,
+    "delete": 0,
+    "insert": "int colorAttachmentCount = colorAttachments.size();\n      "
+  },
+  {
+    "start": 5105,
+    "delete": 0,
+    "insert": "int i = 0; i < colorAttachmentCount; i++) {\n         "
+  },
+  {
+    "start": 5153,
+    "delete": 1,
+    "insert": "="
+  },
+  {
+    "start": 5171,
+    "delete": 0,
+    "insert": ".get(i"
+  },
+  {
+    "start": 5172,
+    "delete": 2,
+    "insert": ";"
+  },
+  {
+    "start": 5710,
+    "delete": 27,
+    "insert": "colorAttachmentCount > 0"
+  },
+  {
+    "start": 5755,
+    "delete": 0,
+    "insert": "int i = 0; i < colorAttachmentCount; i++) {\n            "
+  },
+  {
+    "start": 5803,
+    "delete": 1,
+    "insert": "="
+  },
+  {
+    "start": 5821,
+    "delete": 0,
+    "insert": ".get(i"
+  },
+  {
+    "start": 5822,
+    "delete": 2,
+    "insert": ";"
   },
   {
     "start": 7216,
@@ -71,7 +155,7 @@
   {
     "start": 7222,
     "delete": 0,
-    "insert": "drawBuffers;\n      if (colorCount == 1) {\n         drawBuffers = colorAttachments.get(0) != null ? DRAW_BUF_0 : DRAW_BUF_NONE;\n      } else if (colorCount == 0) {\n         drawBuffers = DRAW_BUF_EMPTY;\n      } else {\n         "
+    "insert": "drawBuffers;\n      if (colorCount == 1) {\n         drawBuffers = colorAttachments.get(0) != null ? DRAW_BUF_0 : DRAW_BUF_NONE;\n      } else if (colorCount == 0) {\n         drawBuffers = DRAW_BUF_EMPTY;\n      } else {\n         if (colorCount < this.drawBufScratch.length) {\n            drawBuffers = this.drawBufScratch[colorCount];\n            if (drawBuffers == null) {\n               "
   },
   {
     "start": 7244,
@@ -81,7 +165,7 @@
   {
     "start": 7281,
     "delete": 8,
-    "insert": "\n         "
+    "insert": "\n               this.drawBufScratch[colorCount] = drawBuffers;\n            }\n         } else {\n            drawBuffers = new int[colorCount];\n         }\n         "
   },
   {
     "start": 7311,
@@ -181,6 +265,16 @@
     "insert": "GlApi"
   },
   {
+    "start": 8999,
+    "delete": 117,
+    "insert": "getSingleColorFbo"
+  },
+  {
+    "start": 9140,
+    "delete": 1,
+    "insert": ""
+  },
+  {
     "start": 9282,
     "delete": 0,
     "insert": "if (!net.minecraft.client.renderer.Web263RenderFlags.TBDR_FUSE || net.minecraft.client.web.shaderpack.ShaderPacks.isActive()) {\n         "
@@ -199,6 +293,16 @@
     "start": 9835,
     "delete": 5,
     "insert": "GlApi"
+  },
+  {
+    "start": 10016,
+    "delete": 111,
+    "insert": "getSingleColorFbo"
+  },
+  {
+    "start": 10151,
+    "delete": 1,
+    "insert": ""
   },
   {
     "start": 10285,
@@ -264,14 +368,24 @@
       "      if (net.minecraft.client.renderer.Web263RenderFlags.TBDR_FUSE) {\n         int srcFbo",
       {
         "copy": 8991,
-        "length": 137
+        "length": 8
       },
-      "textureView.texture()), null, 0",
+      "getSingleColorFbo",
+      {
+        "copy": 9116,
+        "length": 12
+      },
+      "textureView.texture(), null, 0",
       {
         "copy": 9169,
         "length": 46
       },
-      "36008, srcFbo);\n         GlStateManager._glBindFramebuffer(36009, 0);\n         GlApi.glBlitFramebuffer(",
+      "36008, srcFbo",
+      {
+        "copy": 9169,
+        "length": 46
+      },
+      "36009, 0);\n         GlApi.glBlitFramebuffer(",
       {
         "copy": 18272,
         "length": 83
