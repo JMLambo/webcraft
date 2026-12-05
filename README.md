@@ -80,10 +80,6 @@ Open `http://127.0.0.1:8262`. To pack a finished build into a single offline HTM
   <em>127 FPS in the same spot with Complementary Unbound r5.10 on WebGPU</em>
 </p>
 
-## Contributors
-
-- [@JMLambo](https://github.com/JMLambo)
-
 ## Legal
 
 There is no Minecraft code and there are no Minecraft assets in this repository. It only holds the browser platform layer, build tooling, and patches; the build reads your own 26.3 install from the official launcher. Don't host your build for other people, since it contains Mojang's game. This project is not affiliated with Mojang or Microsoft.
