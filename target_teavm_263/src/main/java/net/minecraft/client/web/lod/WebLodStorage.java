@@ -26,7 +26,7 @@ import org.teavm.runtime.fs.VirtualFileSystemProvider;
 final class WebLodStorage {
 	private static final String ROOT_DIR = "/config/weblod";
 	private static final int MAGIC = 0x574C4F44; // "WLOD"
-	private static final int FORMAT_VERSION = 5; // v5: adds optional overhang/cave-mouth solidBottomY + subSolid layer
+	private static final int FORMAT_VERSION = 6; // v6: real 3D trees, snowy leaves, cyan ice & iceberg snow materials
 	private static final int REGION_SHIFT = 4; // 16x16 chunks per storage region
 	private static final int REGION_SIZE = 1 << REGION_SHIFT;
 	private static final int MAX_STORED_REGIONS_DESKTOP = 64;

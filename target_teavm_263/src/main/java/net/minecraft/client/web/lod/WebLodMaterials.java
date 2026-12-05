@@ -93,8 +93,13 @@ public final class WebLodMaterials {
 	public static final byte MAT_OBSIDIAN = 55;
 	public static final byte MAT_RED_MUSHROOM = 56;
 	public static final byte MAT_BROWN_MUSHROOM = 57;
+	public static final byte MAT_SNOWY_GRASS = 58;
+	public static final byte MAT_SNOWY_LEAVES = 59;
+	public static final byte MAT_BLUE_ICE = 60;
+	public static final byte MAT_SPRUCE_LOG = 61;
+	public static final byte MAT_BIRCH_LOG = 62;
 
-	public static final int MATERIAL_COUNT = 58;
+	public static final int MATERIAL_COUNT = 63;
 
 	// Inverse luminance scaling factors to recover exact raw vanilla biome tint for grayscale atlas sprites:
 	// grass_block_top average luma = 220/256 -> inverse = 298/256
@@ -131,7 +136,7 @@ public final class WebLodMaterials {
 		reg(MAT_DEEPSLATE, "block/deepslate", "block/deepslate", "block/deepslate");
 		reg(MAT_GRAVEL, "block/gravel", "block/gravel", "block/stone");
 		reg(MAT_CLAY, "block/clay", "block/clay", "block/clay");
-		reg(MAT_SNOW, "block/snow", "block/grass_block_snow", "block/stone");
+		reg(MAT_SNOW, "block/snow", "block/snow", "block/snow");
 		reg(MAT_ICE, "block/packed_ice", "block/packed_ice", "block/packed_ice");
 		reg(MAT_MUD, "block/mud", "block/mud", "block/mud");
 		reg(MAT_SOUL_SAND, "block/soul_sand", "block/soul_sand", "block/soul_sand");
@@ -147,16 +152,16 @@ public final class WebLodMaterials {
 		reg(MAT_LIGHT_GRAY_TERRACOTTA, "block/light_gray_terracotta", "block/light_gray_terracotta", "block/terracotta");
 		reg(MAT_WHITE_TERRACOTTA, "block/white_terracotta", "block/white_terracotta", "block/terracotta");
 
-		// Canopy-covered ground uses opaque grass_block_top tinted with sunlit canopy color (0 alpha holes)
-		reg(MAT_OAK_LEAVES, "block/grass_block_top", "block/dirt", "block/stone");
-		reg(MAT_SPRUCE_LEAVES, "block/grass_block_top", "block/dirt", "block/stone");
-		reg(MAT_BIRCH_LEAVES, "block/grass_block_top", "block/dirt", "block/stone");
-		reg(MAT_JUNGLE_LEAVES, "block/grass_block_top", "block/dirt", "block/stone");
-		reg(MAT_ACACIA_LEAVES, "block/grass_block_top", "block/dirt", "block/stone");
-		reg(MAT_DARK_OAK_LEAVES, "block/grass_block_top", "block/dirt", "block/stone");
-		reg(MAT_CHERRY_LEAVES, "block/grass_block_top", "block/dirt", "block/stone");
-		reg(MAT_PALE_OAK_LEAVES, "block/grass_block_top", "block/dirt", "block/stone");
-		reg(MAT_MANGROVE_LEAVES, "block/grass_block_top", "block/mud", "block/mud");
+		// 3D tree canopies use opaque biome-tinted grass_block_top on all faces (0 alpha holes, never dirt/stone sides)
+		reg(MAT_OAK_LEAVES, "block/grass_block_top", "block/grass_block_top", "block/grass_block_top");
+		reg(MAT_SPRUCE_LEAVES, "block/grass_block_top", "block/grass_block_top", "block/grass_block_top");
+		reg(MAT_BIRCH_LEAVES, "block/grass_block_top", "block/grass_block_top", "block/grass_block_top");
+		reg(MAT_JUNGLE_LEAVES, "block/grass_block_top", "block/grass_block_top", "block/grass_block_top");
+		reg(MAT_ACACIA_LEAVES, "block/grass_block_top", "block/grass_block_top", "block/grass_block_top");
+		reg(MAT_DARK_OAK_LEAVES, "block/grass_block_top", "block/grass_block_top", "block/grass_block_top");
+		reg(MAT_CHERRY_LEAVES, "block/grass_block_top", "block/grass_block_top", "block/grass_block_top");
+		reg(MAT_PALE_OAK_LEAVES, "block/grass_block_top", "block/grass_block_top", "block/grass_block_top");
+		reg(MAT_MANGROVE_LEAVES, "block/grass_block_top", "block/grass_block_top", "block/grass_block_top");
 
 		reg(MAT_END_STONE, "block/end_stone", "block/end_stone", "block/end_stone");
 		reg(MAT_NETHERRACK, "block/netherrack", "block/netherrack", "block/netherrack");
@@ -178,8 +183,13 @@ public final class WebLodMaterials {
 		reg(MAT_TINTED_CONCRETE, "block/white_concrete", "block/white_concrete", "block/white_concrete");
 		reg(MAT_SCULK, "block/sculk", "block/sculk", "block/sculk");
 		reg(MAT_OBSIDIAN, "block/obsidian", "block/obsidian", "block/obsidian");
-		reg(MAT_RED_MUSHROOM, "block/red_mushroom_block", "block/red_mushroom_block", "block/stone");
-		reg(MAT_BROWN_MUSHROOM, "block/brown_mushroom_block", "block/brown_mushroom_block", "block/stone");
+		reg(MAT_RED_MUSHROOM, "block/red_mushroom_block", "block/red_mushroom_block", "block/red_mushroom_block");
+		reg(MAT_BROWN_MUSHROOM, "block/brown_mushroom_block", "block/brown_mushroom_block", "block/brown_mushroom_block");
+		reg(MAT_SNOWY_GRASS, "block/snow", "block/grass_block_snow", "block/stone");
+		reg(MAT_SNOWY_LEAVES, "block/snow", "block/grass_block_top", "block/grass_block_top");
+		reg(MAT_BLUE_ICE, "block/blue_ice", "block/blue_ice", "block/blue_ice");
+		reg(MAT_SPRUCE_LOG, "block/spruce_log_top", "block/spruce_log", "block/spruce_log");
+		reg(MAT_BIRCH_LOG, "block/birch_log_top", "block/birch_log", "block/birch_log");
 	}
 
 	private static void reg(final byte mat, final String top, final String cliffTop, final String cliffDeep) {
@@ -207,6 +217,34 @@ public final class WebLodMaterials {
 
 	static String cliffDeepSpritePath(final byte mat) {
 		return CLIFF_DEEP_SPRITE_NAMES[clampIndex(mat)];
+	}
+
+	/**
+	 * Returns {@code true} if the material represents a 3D tree canopy leaf surface (including
+	 * snow-topped conifer leaves) whose sides and undersides render foliage instead of dirt/stone.
+	 */
+	public static boolean isLeafMaterial(final byte mat) {
+		return (mat >= MAT_OAK_LEAVES && mat <= MAT_MANGROVE_LEAVES) || mat == MAT_SNOWY_LEAVES;
+	}
+
+	/**
+	 * Returns the matching trunk/stem bark material for a solid vertical column directly underneath
+	 * an overhanging tree canopy or giant mushroom cap.
+	 */
+	public static byte trunkMatForLeaf(final byte mat) {
+		if (mat == MAT_SPRUCE_LEAVES || mat == MAT_SNOWY_LEAVES || mat == MAT_DARK_OAK_LEAVES) {
+			return MAT_SPRUCE_LOG;
+		}
+		if (mat == MAT_BIRCH_LEAVES || mat == MAT_PALE_OAK_LEAVES) {
+			return MAT_BIRCH_LOG;
+		}
+		if (mat == MAT_RED_MUSHROOM || mat == MAT_BROWN_MUSHROOM) {
+			return MAT_WHITE_TERRACOTTA;
+		}
+		if (mat >= MAT_OAK_LEAVES && mat <= MAT_MANGROVE_LEAVES) {
+			return MAT_OAK_LOG;
+		}
+		return mat;
 	}
 
 	/**
@@ -248,10 +286,13 @@ public final class WebLodMaterials {
 
 	/**
 	 * Computes the vertex RGB24 tint for a near-ring {@code AtlasIds.BLOCKS} vertical cliff quad.
-	 * Grass/canopy cliffs and {@link #MAT_NONE} deep cliffs use untinted {@code dirt}/{@code stone}/{@code mud}
-	 * sprites ({@code 0xFFFFFF}) so no unclassified surface block can ever extrude a flat solid-colored spire.
+	 * Tree leaf canopies tint their grayscale foliage sides/undersides with live biome/canopy RGB,
+	 * while soil/stone cliffs and {@link #MAT_NONE} deep cliffs use untinted {@code 0xFFFFFF}.
 	 */
 	public static int atlasCliffTintFor(final byte mat, final int storedRgb, final boolean deep) {
+		if (isLeafMaterial(mat)) {
+			return scaleRgbClamp256(storedRgb, GRASS_UNSCALE_256);
+		}
 		if (mat == MAT_NONE) {
 			return deep ? 0xFFFFFF : (storedRgb & 0xFFFFFF);
 		}
@@ -262,23 +303,21 @@ public final class WebLodMaterials {
 	}
 
 	/**
-	 * Returns {@code true} for organic/soil/fallback surface materials whose steep cliffs
+	 * Returns {@code true} for soil/grass/fallback surface materials whose steep cliffs
 	 * ({@code drop >= 3} blocks) should expose bare {@code block/stone} all the way up rather than
 	 * pasting brown {@code dirt} caps onto every step of a sheer rocky mountain wall.
 	 */
 	public static boolean usesStoneOnSteepCliff(final byte mat) {
 		return mat == MAT_NONE
 			|| mat == MAT_GRASS
+			|| mat == MAT_SNOWY_GRASS
 			|| mat == MAT_DIRT
 			|| mat == MAT_COARSE_DIRT
 			|| mat == MAT_PODZOL
 			|| mat == MAT_MYCELIUM
 			|| mat == MAT_MOSS
 			|| mat == MAT_DIRT_PATH
-			|| mat == MAT_FARMLAND
-			|| mat == MAT_RED_MUSHROOM
-			|| mat == MAT_BROWN_MUSHROOM
-			|| (mat >= MAT_OAK_LEAVES && mat <= MAT_PALE_OAK_LEAVES);
+			|| mat == MAT_FARMLAND;
 	}
 
 	/**
@@ -319,7 +358,8 @@ public final class WebLodMaterials {
 		if (b == Blocks.RED_SANDSTONE || b == Blocks.SMOOTH_RED_SANDSTONE || b == Blocks.CUT_RED_SANDSTONE || b == Blocks.CHISELED_RED_SANDSTONE) return MAT_RED_SANDSTONE;
 		if (b == Blocks.DEEPSLATE) return MAT_DEEPSLATE;
 		if (b == Blocks.CLAY) return MAT_CLAY;
-		if (b == Blocks.ICE || b == Blocks.PACKED_ICE || b == Blocks.BLUE_ICE || b == Blocks.FROSTED_ICE) return MAT_ICE;
+		if (b == Blocks.BLUE_ICE) return MAT_BLUE_ICE;
+		if (b == Blocks.ICE || b == Blocks.PACKED_ICE || b == Blocks.FROSTED_ICE) return MAT_ICE;
 		if (b == Blocks.MUD || b == Blocks.PACKED_MUD || b == Blocks.MUDDY_MANGROVE_ROOTS) return MAT_MUD;
 		if (b == Blocks.SOUL_SAND) return MAT_SOUL_SAND;
 		if (b == Blocks.MOSS_BLOCK) return MAT_MOSS;
@@ -358,6 +398,8 @@ public final class WebLodMaterials {
 		if (b == Blocks.BRICKS || b == Blocks.NETHER_BRICKS || b == Blocks.MUD_BRICKS || b == Blocks.RESIN_BRICKS) return MAT_BRICKS;
 		if (state.is(BlockTags.STONE_BRICKS)) return MAT_STONE_BRICKS;
 		if (state.is(BlockTags.PLANKS)) return MAT_OAK_PLANKS;
+		if (b == Blocks.SPRUCE_LOG || b == Blocks.SPRUCE_WOOD || b == Blocks.DARK_OAK_LOG || b == Blocks.DARK_OAK_WOOD) return MAT_SPRUCE_LOG;
+		if (b == Blocks.BIRCH_LOG || b == Blocks.BIRCH_WOOD || b == Blocks.PALE_OAK_LOG || b == Blocks.PALE_OAK_WOOD) return MAT_BIRCH_LOG;
 		if (state.is(BlockTags.LOGS)) return MAT_OAK_LOG;
 		if (state.is(BlockTags.WOOL)) return MAT_TINTED_WOOL;
 		if (state.is(BlockTags.CONCRETE)) return MAT_TINTED_CONCRETE;

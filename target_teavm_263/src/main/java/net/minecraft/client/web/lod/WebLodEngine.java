@@ -178,9 +178,6 @@ public final class WebLodEngine {
 	private static final int[] solidTintGen64 = new int[64];
 	private static final int[] solidTintRgb64 = new int[64];
 	private static final @Nullable BlockState[] solidTintState64 = new BlockState[64];
-	private static final int[] canopyTintGen64 = new int[64];
-	private static final int[] canopyTintRgb64 = new int[64];
-	private static final @Nullable BlockState[] canopyTintState64 = new BlockState[64];
 	private static int captureTintEpoch;
 
 	// Active world/dimension session & camera tracking
@@ -1471,7 +1468,6 @@ public final class WebLodEngine {
 		}
 		clearRegionLists();
 		Arrays.fill(solidTintState64, null);
-		Arrays.fill(canopyTintState64, null);
 		if (chunkCache != null) {
 			chunkCache.clear();
 		}
@@ -1530,7 +1526,6 @@ public final class WebLodEngine {
 			}
 			clearRegionLists();
 			Arrays.fill(solidTintState64, null);
-			Arrays.fill(canopyTintState64, null);
 			if (chunkCache != null) {
 				chunkCache.clear();
 			}
@@ -1831,17 +1826,11 @@ public final class WebLodEngine {
 		boolean lastTintIsGrass = false;
 		boolean lastTintIsLeaves = false;
 		byte lastSolidMat = WebLodMaterials.MAT_NONE;
-		BlockState lastCanopyTintState = null;
-		BlockTintSource lastCanopyTintSource = null;
-		boolean lastCanopyIsGrass = false;
-		boolean lastCanopyIsLeaves = false;
-		byte lastCanopyMat = WebLodMaterials.MAT_OAK_LEAVES;
 
 		int tintEpoch = ++captureTintEpoch;
 		if (tintEpoch == 0) {
 			Arrays.fill(waterTintGen64, 0);
 			Arrays.fill(solidTintGen64, 0);
-			Arrays.fill(canopyTintGen64, 0);
 			tintEpoch = 1;
 			captureTintEpoch = 1;
 		}
@@ -1900,13 +1889,9 @@ public final class WebLodEngine {
 				int foundWaterY = WebLodChunkData.EMPTY_Y;
 				int waterScanLimitY = minY;
 
-				// Descend through floating tree canopies, giant mushrooms, bee nests & tree trunks to true
-				// terrain ground so tall forest trees and dark-forest mushrooms never extrude into solid
-				// vertical skyscrapers, while preserving sunlit canopy tint and thin snow on dry ground.
-				BlockState canopyState = null;
-				MapColor canopyMapColor = MapColor.NONE;
-				int canopyY = WebLodChunkData.EMPTY_Y;
-				boolean sawMushroomCap = false;
+				// Capture real 3D trees, giant mushrooms, logs, and terrain surfaces at their true height.
+				// Floating leaf crowns & mushroom caps are cut cleanly by the overhang scanner below
+				// (solidBottomY + subSolidY) so trees keep real 3D silhouettes with zero vertical skyscrapers.
 				boolean sawSnowLayer = false;
 
 				int y = startY;
@@ -1958,52 +1943,6 @@ public final class WebLodEngine {
 							y--;
 							continue;
 						}
-						if (st.is(BlockTags.LEAVES) || st.is(Blocks.MANGROVE_ROOTS)) {
-							if (canopyState == null && foundWaterY == WebLodChunkData.EMPTY_Y) {
-								MapColor leafCol = st.getMapColor(level, pos);
-								if (leafCol != null && leafCol != MapColor.NONE) {
-									canopyState = st;
-									canopyMapColor = leafCol;
-									canopyY = y;
-								}
-							}
-							y--;
-							continue;
-						}
-						if (st.is(Blocks.RED_MUSHROOM_BLOCK)
-							|| st.is(Blocks.BROWN_MUSHROOM_BLOCK)
-							|| st.is(Blocks.NETHER_WART_BLOCK)
-							|| st.is(Blocks.WARPED_WART_BLOCK)
-							|| st.is(Blocks.SHROOMLIGHT)) {
-							sawMushroomCap = true;
-							if (canopyState == null && foundWaterY == WebLodChunkData.EMPTY_Y) {
-								MapColor capCol = st.getMapColor(level, pos);
-								if (capCol != null && capCol != MapColor.NONE) {
-									canopyState = st;
-									canopyMapColor = capCol;
-									canopyY = y;
-								}
-							}
-							y--;
-							continue;
-						}
-						if (st.is(Blocks.MUSHROOM_STEM)) {
-							if (sawMushroomCap || canopyState != null
-								|| isLikelyMushroomStem(sections, minSectionY, sectionCount, lx, y, lz)) {
-								y--;
-								continue;
-							}
-						}
-						if (st.is(Blocks.BEE_NEST)) {
-							y--;
-							continue;
-						}
-						if (st.is(BlockTags.LOGS)) {
-							if (canopyState != null || isLikelyTreeLog(sections, minSectionY, sectionCount, lx, y, lz)) {
-								y--;
-								continue;
-							}
-						}
 						if (st == lastSolidTerrainState) {
 							foundSolidY = y;
 							foundSolidState = st;
@@ -2028,18 +1967,15 @@ public final class WebLodEngine {
 					y--;
 				}
 
-				// Fallback for skyblock/void-overhanging leaf platforms with no terrain underneath
-				if (foundSolidY == WebLodChunkData.EMPTY_Y && canopyState != null) {
-					foundSolidY = canopyY;
-					foundSolidState = canopyState;
-					foundSolidMapColor = canopyMapColor;
-					canopyState = null;
-					canopyY = WebLodChunkData.EMPTY_Y;
-				}
-
 				final boolean topIsDry = (foundWaterY == WebLodChunkData.EMPTY_Y);
-				// Detect exposed overhangs, cave mouths, arches, and protruding cliff ledges on dry columns
-				// so LOD meshing cuts out caves cleanly instead of extruding solid vertical curtains/pillars.
+				final boolean isCanopySurface = foundSolidState != null
+					&& (foundSolidState.is(BlockTags.LEAVES)
+						|| foundSolidState.is(Blocks.RED_MUSHROOM_BLOCK)
+						|| foundSolidState.is(Blocks.BROWN_MUSHROOM_BLOCK)
+						|| foundSolidState.is(Blocks.NETHER_WART_BLOCK)
+						|| foundSolidState.is(Blocks.WARPED_WART_BLOCK));
+				// Detect exposed overhangs, cave mouths, arches, floating tree canopies, and protruding
+				// cliff ledges on dry columns so LOD meshing cuts them cleanly with zero solid curtains/pillars.
 				if (!hasCeiling && topIsDry && !foundLava && foundSolidY != WebLodChunkData.EMPTY_Y && foundSolidY > minY + 2) {
 					final int scanMinY = Math.max(minY, foundSolidY - maxOverhangScan);
 					int curSecIdx = -999;
@@ -2058,6 +1994,17 @@ public final class WebLodEngine {
 						}
 						BlockState ost = curSec.getBlockState(lx, oy & 15, lz);
 						if (ost.isAir()) {
+							// Bridge 1-block air slits between multi-tier conifer leaf whorls so tall spruce
+							// trees still locate the true under-canopy air gap above the forest floor.
+							if (isCanopySurface && oy > scanMinY) {
+								int belowY = oy - 1;
+								int bSecIdx = (belowY >> 4) - minSectionY;
+								LevelChunkSection bSec = (bSecIdx >= 0 && bSecIdx < sectionCount) ? sections[bSecIdx] : null;
+								if (bSec != null && !bSec.hasOnlyAir() && bSec.getBlockState(lx, belowY & 15, lz).is(BlockTags.LEAVES)) {
+									oy--;
+									continue;
+								}
+							}
 							gapTop = oy;
 							break;
 						}
@@ -2087,6 +2034,7 @@ public final class WebLodEngine {
 						BlockState subState = null;
 						MapColor subMapColor = MapColor.NONE;
 						boolean subLava = false;
+						boolean subSawSnow = false;
 						int underWaterY = WebLodChunkData.EMPTY_Y;
 						int underWaterLimitY = caveMinY;
 
@@ -2126,13 +2074,20 @@ public final class WebLodEngine {
 										break;
 									}
 								}
+								pos.set(wx, cy, wz);
+								if (cst.is(Blocks.SNOW) && !cst.isCollisionShapeFullBlock(level, pos)) {
+									if (underWaterY == WebLodChunkData.EMPTY_Y) {
+										subSawSnow = true;
+									}
+									cy--;
+									continue;
+								}
 								if (cst == lastSubSolidState) {
 									subY = cy;
 									subState = cst;
 									subMapColor = lastSubSolidMapColor;
 									break;
 								}
-								pos.set(wx, cy, wz);
 								if (isSolidTerrainBlock(level, cst, pos)) {
 									MapColor subCol = cst.getMapColor(level, pos);
 									if (subCol != null && subCol != MapColor.NONE) {
@@ -2164,7 +2119,7 @@ public final class WebLodEngine {
 								}
 							}
 							final int roofThick = foundSolidY - bottomSolidY + 1;
-							if (gapSky > 0 || roofThick <= 6 || underWaterY != WebLodChunkData.EMPTY_Y) {
+							if (gapSky > 0 || roofThick <= 6 || underWaterY != WebLodChunkData.EMPTY_Y || isCanopySurface) {
 								chunkHasOverhangs = true;
 								data.ensureOverhangArrays();
 								data.solidBottomY[colIdx] = (short) bottomSolidY;
@@ -2188,12 +2143,26 @@ public final class WebLodEngine {
 										subMat = WebLodMaterials.MAT_STONE;
 									} else {
 										pos.set(wx, subY, wz);
-										BlockTintSource subTint = blockColors != null ? blockColors.getTintSource(subState, 0) : null;
-										subRgb = resolveSurfaceColor(level, subState, subMapColor, pos,
-											subTint, subState.is(BlockTags.GRASS_BLOCKS), subState.is(BlockTags.LEAVES));
-										subMat = (subState == lastSubSolidState)
-											? lastSubSolidMat
-											: WebLodMaterials.classifyBlockState(subState);
+										if (subSawSnow && underWaterY == WebLodChunkData.EMPTY_Y) {
+											if (subState.is(BlockTags.LEAVES)) {
+												BlockTintSource subTint = blockColors != null ? blockColors.getTintSource(subState, 0) : null;
+												subRgb = resolveSurfaceColor(level, subState, subMapColor, pos, subTint, false, true);
+												subMat = WebLodMaterials.MAT_SNOWY_LEAVES;
+											} else if (isSoilForSnowyGrass(subState)) {
+												subRgb = MapColor.SNOW.col & 0xFFFFFF;
+												subMat = WebLodMaterials.MAT_SNOWY_GRASS;
+											} else {
+												subRgb = MapColor.SNOW.col & 0xFFFFFF;
+												subMat = WebLodMaterials.MAT_SNOW;
+											}
+										} else {
+											BlockTintSource subTint = blockColors != null ? blockColors.getTintSource(subState, 0) : null;
+											subRgb = resolveSurfaceColor(level, subState, subMapColor, pos,
+												subTint, subState.is(BlockTags.GRASS_BLOCKS), subState.is(BlockTags.LEAVES));
+											subMat = (subState == lastSubSolidState)
+												? lastSubSolidMat
+												: WebLodMaterials.classifyBlockState(subState);
+										}
 										int subLightY = Math.min(maxY, subY + 1);
 										lightPos.set(wx, subLightY, wz);
 										subBlk = blockLightListener != null ? (blockLightListener.getLightValue(lightPos) & 0xF) : 0;
@@ -2267,17 +2236,35 @@ public final class WebLodEngine {
 						sSky = Math.max(0, defaultSky - 4);
 						mat = WebLodMaterials.MAT_STONE;
 					} else {
+						if (foundSolidState != lastTintState) {
+							lastTintState = foundSolidState;
+							lastTintSource = blockColors != null ? blockColors.getTintSource(foundSolidState, 0) : null;
+							lastTintIsGrass = foundSolidState.is(BlockTags.GRASS_BLOCKS);
+							lastTintIsLeaves = foundSolidState.is(BlockTags.LEAVES);
+							lastSolidMat = WebLodMaterials.classifyBlockState(foundSolidState);
+						}
 						if (sawSnowLayer && topIsDry) {
-							rgb = MapColor.SNOW.col & 0xFFFFFF;
-							mat = WebLodMaterials.MAT_SNOW;
-						} else {
-							if (foundSolidState != lastTintState) {
-								lastTintState = foundSolidState;
-								lastTintSource = blockColors != null ? blockColors.getTintSource(foundSolidState, 0) : null;
-								lastTintIsGrass = foundSolidState.is(BlockTags.GRASS_BLOCKS);
-								lastTintIsLeaves = foundSolidState.is(BlockTags.LEAVES);
-								lastSolidMat = WebLodMaterials.classifyBlockState(foundSolidState);
+							if (lastTintIsLeaves) {
+								// Snow layer on top of spruce/forest leaves: white snow cap + real foliage sides!
+								if (solidTintGen64[qIdx] == tintEpoch && solidTintState64[qIdx] == foundSolidState) {
+									rgb = solidTintRgb64[qIdx];
+								} else {
+									pos.set(wx, foundSolidY, wz);
+									rgb = resolveSurfaceColor(level, foundSolidState, foundSolidMapColor, pos,
+										lastTintSource, false, true);
+									solidTintGen64[qIdx] = tintEpoch;
+									solidTintState64[qIdx] = foundSolidState;
+									solidTintRgb64[qIdx] = rgb;
+								}
+								mat = WebLodMaterials.MAT_SNOWY_LEAVES;
+							} else if (isSoilForSnowyGrass(foundSolidState)) {
+								rgb = MapColor.SNOW.col & 0xFFFFFF;
+								mat = WebLodMaterials.MAT_SNOWY_GRASS;
+							} else {
+								rgb = MapColor.SNOW.col & 0xFFFFFF;
+								mat = WebLodMaterials.MAT_SNOW;
 							}
+						} else {
 							if (solidTintGen64[qIdx] == tintEpoch && solidTintState64[qIdx] == foundSolidState) {
 								rgb = solidTintRgb64[qIdx];
 							} else {
@@ -2288,35 +2275,9 @@ public final class WebLodEngine {
 								solidTintState64[qIdx] = foundSolidState;
 								solidTintRgb64[qIdx] = rgb;
 							}
-							if (canopyState != null && topIsDry) {
-								if (canopyState != lastCanopyTintState) {
-									lastCanopyTintState = canopyState;
-									lastCanopyTintSource = blockColors != null ? blockColors.getTintSource(canopyState, 0) : null;
-									lastCanopyIsGrass = canopyState.is(BlockTags.GRASS_BLOCKS);
-									lastCanopyIsLeaves = canopyState.is(BlockTags.LEAVES);
-									lastCanopyMat = WebLodMaterials.classifyCanopyState(canopyState);
-								}
-								int leafRgb;
-								if (canopyTintGen64[qIdx] == tintEpoch && canopyTintState64[qIdx] == canopyState) {
-									leafRgb = canopyTintRgb64[qIdx];
-								} else {
-									pos.set(wx, canopyY, wz);
-									leafRgb = resolveSurfaceColor(level, canopyState, canopyMapColor, pos,
-										lastCanopyTintSource, lastCanopyIsGrass, lastCanopyIsLeaves);
-									canopyTintGen64[qIdx] = tintEpoch;
-									canopyTintState64[qIdx] = canopyState;
-									canopyTintRgb64[qIdx] = leafRgb;
-								}
-								rgb = blendRgb256(rgb, leafRgb, 166); // ~65% sunlit canopy foliage, ~35% ground
-								mat = lastCanopyMat;
-							} else {
-								mat = lastSolidMat;
-							}
+							mat = lastSolidMat;
 						}
-						int lightBaseY = (canopyY != WebLodChunkData.EMPTY_Y && topIsDry)
-							? canopyY
-							: foundSolidY;
-						int sampleY = Math.min(maxY, lightBaseY + 1);
+						int sampleY = Math.min(maxY, foundSolidY + 1);
 						lightPos.set(wx, sampleY, wz);
 						sBlk = blockLightListener != null ? (blockLightListener.getLightValue(lightPos) & 0xF) : 0;
 						sSky = skyLightListener != null ? (skyLightListener.getLightValue(lightPos) & 0xF) : defaultSky;
@@ -2369,6 +2330,27 @@ public final class WebLodEngine {
 		return true;
 	}
 
+	private static boolean isSoilForSnowyGrass(final BlockState state) {
+		return state.is(Blocks.GRASS_BLOCK)
+			|| state.is(Blocks.DIRT)
+			|| state.is(Blocks.COARSE_DIRT)
+			|| state.is(Blocks.PODZOL)
+			|| state.is(Blocks.MYCELIUM);
+	}
+
+	static int resolveIceBlockRgb(final BlockState state) {
+		if (state.is(Blocks.PACKED_ICE)) {
+			return 0x8DB4FA;
+		}
+		if (state.is(Blocks.BLUE_ICE)) {
+			return 0x74A7FD;
+		}
+		if (state.is(Blocks.ICE) || state.is(Blocks.FROSTED_ICE)) {
+			return 0x91B7FA;
+		}
+		return -1;
+	}
+
 	private static int resolveSurfaceColor(
 		final ClientLevel level,
 		final BlockState state,
@@ -2378,6 +2360,11 @@ public final class WebLodEngine {
 		final boolean stateIsGrassTag,
 		final boolean isLeaves
 	) {
+		// Override MapColor.ICE (0xA0A0FF lavender-purple) with authentic cyan-blue vanilla texture averages
+		int iceRgb = resolveIceBlockRgb(state);
+		if (iceRgb >= 0) {
+			return iceRgb;
+		}
 		int rgb = mapColor.col & 0xFFFFFF;
 		boolean isGrass = mapColor == MapColor.GRASS || stateIsGrassTag;
 		boolean isPlant = mapColor == MapColor.PLANT;
@@ -2426,98 +2413,14 @@ public final class WebLodEngine {
 		if (state.isCollisionShapeFullBlock(level, pos)) {
 			return true;
 		}
-		return state.is(Blocks.DIRT_PATH)
+		return state.is(BlockTags.LEAVES)
+			|| state.is(Blocks.DIRT_PATH)
 			|| state.is(Blocks.FARMLAND)
 			|| state.is(Blocks.SOUL_SAND)
 			|| state.is(Blocks.MUD)
 			|| state.is(Blocks.POWDER_SNOW)
 			|| state.is(BlockTags.SLABS)
 			|| state.is(BlockTags.STAIRS);
-	}
-
-	/**
-	 * Zero-allocation check for an exposed tree trunk or branch: returns {@code true} if any
-	 * {@link BlockTags#LEAVES} block sits immediately adjacent at {@code y .. y + 4} within the chunk,
-	 * distinguishing natural trees (including tall birch and diagonal acacia trunks) from player-built
-	 * log cabins/bridges.
-	 */
-	private static boolean isLikelyTreeLog(
-		final LevelChunkSection[] sections,
-		final int minSectionY,
-		final int sectionCount,
-		final int lx,
-		final int y,
-		final int lz
-	) {
-		final int x0 = Math.max(0, lx - 1);
-		final int x1 = Math.min(15, lx + 1);
-		final int z0 = Math.max(0, lz - 1);
-		final int z1 = Math.min(15, lz + 1);
-		for (int dy = 0; dy <= 4; dy++) {
-			int ny = y + dy;
-			int secIdx = (ny >> 4) - minSectionY;
-			if (secIdx < 0 || secIdx >= sectionCount) {
-				continue;
-			}
-			LevelChunkSection sec = sections[secIdx];
-			if (sec == null || sec.hasOnlyAir()) {
-				continue;
-			}
-			int ly = ny & 15;
-			for (int nz = z0; nz <= z1; nz++) {
-				for (int nx = x0; nx <= x1; nx++) {
-					if (dy == 0 && nx == lx && nz == lz) {
-						continue;
-					}
-					if (sec.getBlockState(nx, ly, nz).is(BlockTags.LEAVES)) {
-						return true;
-					}
-				}
-			}
-		}
-		return false;
-	}
-
-	/**
-	 * Zero-allocation check for a giant mushroom stem whose overhanging red/brown cap sits in an
-	 * adjacent column at {@code y .. y + 4}.
-	 */
-	private static boolean isLikelyMushroomStem(
-		final LevelChunkSection[] sections,
-		final int minSectionY,
-		final int sectionCount,
-		final int lx,
-		final int y,
-		final int lz
-	) {
-		final int x0 = Math.max(0, lx - 1);
-		final int x1 = Math.min(15, lx + 1);
-		final int z0 = Math.max(0, lz - 1);
-		final int z1 = Math.min(15, lz + 1);
-		for (int dy = 0; dy <= 4; dy++) {
-			int ny = y + dy;
-			int secIdx = (ny >> 4) - minSectionY;
-			if (secIdx < 0 || secIdx >= sectionCount) {
-				continue;
-			}
-			LevelChunkSection sec = sections[secIdx];
-			if (sec == null || sec.hasOnlyAir()) {
-				continue;
-			}
-			int ly = ny & 15;
-			for (int nz = z0; nz <= z1; nz++) {
-				for (int nx = x0; nx <= x1; nx++) {
-					if (dy == 0 && nx == lx && nz == lz) {
-						continue;
-					}
-					BlockState adj = sec.getBlockState(nx, ly, nz);
-					if (adj.is(Blocks.RED_MUSHROOM_BLOCK) || adj.is(Blocks.BROWN_MUSHROOM_BLOCK)) {
-						return true;
-					}
-				}
-			}
-		}
-		return false;
 	}
 
 	static int blendRgb256(final int baseRgb, final int topRgb, final int topWeight256) {

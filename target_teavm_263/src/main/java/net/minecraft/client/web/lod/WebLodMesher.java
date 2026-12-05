@@ -1243,7 +1243,8 @@ final class WebLodMesher {
 				final int caveBot = Math.max(myFloor, nbFloorTop);
 				if (caveBot < caveTop) {
 					int wallLight = (myBot == EMPTY_Y) ? capPackedLightSky(light, 7) : light;
-					emitAtlasCliffFace(dir, bx0, bx1, bz0, bz1, caveBot, caveTop, cellSize, sinkOff, mat, rawRgb, wallLight, 0, maxCliffTiles, atlas);
+					byte wallMat = (myBot == EMPTY_Y) ? WebLodMaterials.trunkMatForLeaf(mat) : mat;
+					emitAtlasCliffFace(dir, bx0, bx1, bz0, bz1, caveBot, caveTop, cellSize, sinkOff, wallMat, rawRgb, wallLight, 0, maxCliffTiles, atlas);
 				}
 			}
 		}
@@ -1259,8 +1260,7 @@ final class WebLodMesher {
 
 	private static boolean isGrassOrLeafMaterial(final byte mat) {
 		return mat == WebLodMaterials.MAT_GRASS
-			|| mat == WebLodMaterials.MAT_MOSS
-			|| (mat >= WebLodMaterials.MAT_OAK_LEAVES && mat <= WebLodMaterials.MAT_PALE_OAK_LEAVES);
+			|| mat == WebLodMaterials.MAT_MOSS;
 	}
 
 	/**
@@ -1771,7 +1771,7 @@ final class WebLodMesher {
 				int top = sy + 1;
 				int baseTopRgb = topRgbArr[idx];
 				int drop = top - bottom;
-				int rgb = cliffColor(baseTopRgb, drop);
+				int rgb = cliffColor(baseTopRgb, drop, top);
 				int lightBits = sCL[idx] & 0xFF000000;
 				int w = 1;
 				while (gx + w < dim) {
@@ -1786,7 +1786,7 @@ final class WebLodMesher {
 					if (nBot != bottom) break;
 					if ((sCL[nIdx] & 0xFF000000) != lightBits) break;
 					int nTopRgb = topRgbArr[nIdx];
-					if (nTopRgb != baseTopRgb && cliffColor(nTopRgb, drop) != rgb) break;
+					if (nTopRgb != baseTopRgb && cliffColor(nTopRgb, drop, top) != rgb) break;
 					w++;
 				}
 				float x0 = (float) (gx * cellSize);
@@ -1823,7 +1823,7 @@ final class WebLodMesher {
 				int top = sy + 1;
 				int baseTopRgb = topRgbArr[idx];
 				int drop = top - bottom;
-				int rgb = cliffColor(baseTopRgb, drop);
+				int rgb = cliffColor(baseTopRgb, drop, top);
 				int lightBits = sCL[idx] & 0xFF000000;
 				int w = 1;
 				while (gx + w < dim) {
@@ -1838,7 +1838,7 @@ final class WebLodMesher {
 					if (nBot != bottom) break;
 					if ((sCL[nIdx] & 0xFF000000) != lightBits) break;
 					int nTopRgb = topRgbArr[nIdx];
-					if (nTopRgb != baseTopRgb && cliffColor(nTopRgb, drop) != rgb) break;
+					if (nTopRgb != baseTopRgb && cliffColor(nTopRgb, drop, top) != rgb) break;
 					w++;
 				}
 				float x0 = (float) (gx * cellSize);
@@ -1882,7 +1882,7 @@ final class WebLodMesher {
 				int top = sy + 1;
 				int baseTopRgb = topRgbArr[idx];
 				int drop = top - bottom;
-				int rgb = cliffColor(baseTopRgb, drop);
+				int rgb = cliffColor(baseTopRgb, drop, top);
 				int lightBits = sCL[idx] & 0xFF000000;
 				int h = 1;
 				while (gz + h < dim) {
@@ -1898,7 +1898,7 @@ final class WebLodMesher {
 					if (nBot != bottom) break;
 					if ((sCL[nIdx] & 0xFF000000) != lightBits) break;
 					int nTopRgb = topRgbArr[nIdx];
-					if (nTopRgb != baseTopRgb && cliffColor(nTopRgb, drop) != rgb) break;
+					if (nTopRgb != baseTopRgb && cliffColor(nTopRgb, drop, top) != rgb) break;
 					h++;
 				}
 				float x = (float) (gx * cellSize);
@@ -1936,7 +1936,7 @@ final class WebLodMesher {
 				int top = sy + 1;
 				int baseTopRgb = topRgbArr[idx];
 				int drop = top - bottom;
-				int rgb = cliffColor(baseTopRgb, drop);
+				int rgb = cliffColor(baseTopRgb, drop, top);
 				int lightBits = sCL[idx] & 0xFF000000;
 				int h = 1;
 				while (gz + h < dim) {
@@ -1952,7 +1952,7 @@ final class WebLodMesher {
 					if (nBot != bottom) break;
 					if ((sCL[nIdx] & 0xFF000000) != lightBits) break;
 					int nTopRgb = topRgbArr[nIdx];
-					if (nTopRgb != baseTopRgb && cliffColor(nTopRgb, drop) != rgb) break;
+					if (nTopRgb != baseTopRgb && cliffColor(nTopRgb, drop, top) != rgb) break;
 					h++;
 				}
 				float x = (float) ((gx + 1) * cellSize);
@@ -2054,7 +2054,7 @@ final class WebLodMesher {
 					emitBottomQuadOpaqueBits(bx0, bx1, byUnder, bz0, bz1,
 						deepU0Bits[m], deepV0Bits[m], deepU1Bits[m], deepV1Bits[m], underAbgr, underLight);
 				} else {
-					final int underRgb = cliffColor(this.solidTopRgb[idx], 4);
+					final int underRgb = cliffColor(this.solidTopRgb[idx], 4, sBot);
 					final int underAbgr = rgbToAbgrShaded(underRgb, 255, SHADE_BOTTOM);
 					emitBottomQuadOpaqueBits(bx0, bx1, byUnder, bz0, bz1,
 						Float.floatToRawIntBits(fx0 * GRAIN_UV_SCALE), Float.floatToRawIntBits(fz0 * GRAIN_UV_SCALE),
@@ -2104,7 +2104,7 @@ final class WebLodMesher {
 								subMat, subRawRgb, subLight, 0, maxCliffTiles, atlas);
 						} else {
 							final int shade = (dir < 2) ? SHADE_NS : SHADE_EW;
-							final int fRgb = cliffColor(subRawRgb, subTop - fBot);
+							final int fRgb = cliffColor(subRawRgb, subTop - fBot, subTop);
 							final int fAbgr = rgbToAbgrShaded(fRgb, 255, shade);
 							final float fy0 = (float) fBot - sinkOff;
 							final float fy1 = (float) subTop - sinkOff;
@@ -2158,7 +2158,7 @@ final class WebLodMesher {
 			return;
 		}
 		final int shade = (dir < 2) ? SHADE_NS : SHADE_EW;
-		final int abgr = rgbToAbgrShaded(cliffColor(baseRgb, caveTop - caveBot), 255, shade);
+		final int abgr = rgbToAbgrShaded(cliffColor(baseRgb, caveTop - caveBot, caveTop), 255, shade);
 		final float fy0 = (float) caveBot - sinkOff;
 		final float fy1 = (float) caveTop - sinkOff;
 		if (dir == 0) {
@@ -2345,13 +2345,23 @@ final class WebLodMesher {
 	}
 
 	static int cliffColor(final int topRgb, final int dropHeight) {
+		return cliffColor(topRgb, dropHeight, 140);
+	}
+
+	static int cliffColor(final int topRgb, final int dropHeight, final int topY) {
 		if (dropHeight <= 1) {
 			return topRgb;
 		}
 		int r = (topRgb >> 16) & 0xFF;
 		int g = (topRgb >> 8) & 0xFF;
 		int b = topRgb & 0xFF;
-		// Steep cliff below lush green grass/foliage OR yellow-olive savanna/swamp grass:
+		// Preserve dark blue-green conifer canopies (spruce / snowy taiga) on distant hills so 3D pine
+		// crowns standing above white snow never turn into grey stone pillars.
+		boolean isDarkConifer = (g >= r + 14) && (g >= b + 14) && (g <= 128) && (Math.abs(r - b) <= 8);
+		if (isDarkConifer) {
+			return topRgb;
+		}
+		// Steep cliff below lush green grass OR yellow-olive savanna/swamp grass:
 		// expose crisp Minecraft stone grey on drops >= 3 (earth dirt on gentle drop == 2),
 		// while preserving bright desert sand, End stone, red sand, and badlands terracotta.
 		boolean isGreenGrass = (g >= r + 6) && (g >= b + 8);
@@ -2359,8 +2369,9 @@ final class WebLodMesher {
 		if (isGreenGrass || isSavannaGrass) {
 			return dropHeight >= 3 ? 0x7F8286 : 0x886346;
 		}
-		// Steep alpine rock face beneath snow-capped mountain peaks
-		if (dropHeight >= 4 && r >= 220 && g >= 225 && b >= 225) {
+		// Steep alpine rock face beneath high-altitude snow-capped mountain peaks ONLY (topY >= 120),
+		// so sea-level snow-capped Frozen Ocean icebergs (Y = 63..105) stay crisp white snow!
+		if (topY >= 120 && dropHeight >= 4 && r >= 220 && g >= 225 && b >= 225) {
 			return 0x82868B;
 		}
 		return topRgb;

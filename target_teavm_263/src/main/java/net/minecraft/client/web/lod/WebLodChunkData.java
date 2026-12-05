@@ -345,8 +345,13 @@ final class WebLodChunkData {
 		if (gridN == 1) {
 			final int clampedSky = skyLight & 0xF;
 			final short sy = srcSolidY[0];
-			final int scl = sy != EMPTY_Y ? packColorLight(srcSolidRgb[0] & 0xFFFFFF, 0, clampedSky) : 0;
 			final byte smat = (sy != EMPTY_Y && hasMat) ? srcSolidMat[0] : WebLodMaterials.MAT_NONE;
+			int l4Rgb = srcSolidRgb[0] & 0xFFFFFF;
+			if (smat == WebLodMaterials.MAT_SNOWY_LEAVES) {
+				// Blend snowy conifer forest canopy with snowy ground (~40% snow) on far 16x16 L4 horizon
+				l4Rgb = blendRgb256(l4Rgb, 0xEEF4F5, 104);
+			}
+			final int scl = sy != EMPTY_Y ? packColorLight(l4Rgb, 0, clampedSky) : 0;
 			final short wy = (srcWaterY != null && srcWaterRgb != null && srcWaterY.length >= 1 && srcWaterRgb.length >= 1)
 				? srcWaterY[0]
 				: EMPTY_Y;
@@ -519,6 +524,228 @@ final class WebLodChunkData {
 		return best == Short.MAX_VALUE ? EMPTY_Y : best;
 	}
 
+	private static int blendRgb256(final int baseRgb, final int topRgb, final int topWeight256) {
+		final int w = Math.max(0, Math.min(256, topWeight256));
+		final int inv = 256 - w;
+		final int r = ((((baseRgb >> 16) & 0xFF) * inv) + (((topRgb >> 16) & 0xFF) * w)) >> 8;
+		final int g = ((((baseRgb >> 8) & 0xFF) * inv) + (((topRgb >> 8) & 0xFF) * w)) >> 8;
+		final int b = (((baseRgb & 0xFF) * inv) + ((topRgb & 0xFF) * w)) >> 8;
+		return (r << 16) | (g << 8) | b;
+	}
+
+	private static int hashTreeCell(final int cellX, final int cellZ) {
+		int h = cellX * 374761393 + cellZ * 668265263;
+		h = (h ^ (h >>> 13)) * 1274126177;
+		return h ^ (h >>> 16);
+	}
+
+	private static byte forestGroundMat(final byte leafMat) {
+		if (leafMat == WebLodMaterials.MAT_SNOWY_LEAVES) {
+			return WebLodMaterials.MAT_SNOW;
+		}
+		if (leafMat == WebLodMaterials.MAT_MANGROVE_LEAVES) {
+			return WebLodMaterials.MAT_MUD;
+		}
+		return WebLodMaterials.MAT_GRASS;
+	}
+
+	private static int forestGroundRgb(final byte leafMat) {
+		switch (leafMat) {
+			case WebLodMaterials.MAT_SNOWY_LEAVES:
+				return 0xEEF4F5;
+			case WebLodMaterials.MAT_MANGROVE_LEAVES:
+				return 0x3C383C;
+			case WebLodMaterials.MAT_SPRUCE_LEAVES:
+				return 0x6B9468;
+			case WebLodMaterials.MAT_DARK_OAK_LEAVES:
+				return 0x466B2C;
+			case WebLodMaterials.MAT_JUNGLE_LEAVES:
+				return 0x4CAD34;
+			case WebLodMaterials.MAT_BIRCH_LEAVES:
+				return 0x75A058;
+			case WebLodMaterials.MAT_CHERRY_LEAVES:
+				return 0x71A05E;
+			case WebLodMaterials.MAT_PALE_OAK_LEAVES:
+				return 0x646E64;
+			default:
+				return 0x68A54D;
+		}
+	}
+
+	private static int forestDensityThreshold16(final byte leafMat) {
+		if (leafMat == WebLodMaterials.MAT_DARK_OAK_LEAVES || leafMat == WebLodMaterials.MAT_JUNGLE_LEAVES) {
+			return 12;
+		}
+		if (leafMat == WebLodMaterials.MAT_SNOWY_LEAVES
+			|| leafMat == WebLodMaterials.MAT_SPRUCE_LEAVES
+			|| leafMat == WebLodMaterials.MAT_MANGROVE_LEAVES) {
+			return 10;
+		}
+		if (leafMat == WebLodMaterials.MAT_CHERRY_LEAVES) {
+			return 7;
+		}
+		return 9;
+	}
+
+	/**
+	 * Deterministically stamps a miniature 3D tree strictly inside one 4x4 cell ({@code gx, gz in 0..3})
+	 * at Mip 0 using the overhang layer ({@code solidBottomY} + {@code subSolidY}) so tree crowns float
+	 * cleanly over real snow/grass ground with matching wood trunks and zero chunk-seam clipping.
+	 */
+	private void stampProceduralTree4x4Mip0(
+		final int gx,
+		final int gz,
+		final byte leafMat,
+		final int leafRgb,
+		final byte groundMat,
+		final int groundRgb,
+		final int clampedSky,
+		final boolean anyWater
+	) {
+		final int h = hashTreeCell((this.chunkX << 2) + gx, (this.chunkZ << 2) + gz);
+		if ((h & 15) >= forestDensityThreshold16(leafMat)) {
+			return;
+		}
+		final int xBase = gx << 2;
+		final int zBase = gz << 2;
+		final int tx = 1 + ((h >>> 4) & 1);
+		final int tz = 1 + ((h >>> 5) & 1);
+		final int cIdx = ((zBase + tz) << 4) | (xBase + tx);
+		final short[] dstSY = this.solidY;
+		final short[] dstWY = this.waterY;
+		final short baseY = dstSY[cIdx];
+		if (baseY == EMPTY_Y || (anyWater && dstWY != null && dstWY[cIdx] != EMPTY_Y)) {
+			return;
+		}
+
+		final int[] dstSCL = this.solidColorLight;
+		final byte[] dstSMat = this.solidMat;
+		final int leafCL = packColorLight(leafRgb, 0, clampedSky);
+		final int shadedGroundCL = packColorLight(groundRgb, 0, Math.max(4, clampedSky - 5));
+		final boolean conifer = (leafMat == WebLodMaterials.MAT_SNOWY_LEAVES
+			|| leafMat == WebLodMaterials.MAT_SPRUCE_LEAVES);
+
+		final int tipH;
+		final int cardH;
+		final int diagH;
+		final int crownBotOff;
+		if (conifer) {
+			tipH = 6 + ((h >>> 6) & 3);
+			cardH = tipH - 2;
+			diagH = 3 + ((h >>> 8) & 1);
+			crownBotOff = 2;
+		} else {
+			int baseTall = leafMat == WebLodMaterials.MAT_JUNGLE_LEAVES ? 7
+				: (leafMat == WebLodMaterials.MAT_DARK_OAK_LEAVES ? 6 : 5);
+			tipH = baseTall + ((h >>> 6) & 1) * 2;
+			cardH = tipH - 1;
+			diagH = Math.max(4, tipH - 2);
+			crownBotOff = Math.max(3, tipH - 3);
+		}
+
+		ensureOverhangArrays();
+		final short[] dstBot = this.solidBottomY;
+		final short[] dstSubY = this.subSolidY;
+		final int[] dstSubCL = this.subSolidCL;
+		final byte[] dstSubMat = this.subSolidMat;
+
+		// Center trunk + spire top (solid down to ground -> mesher renders matching wood bark trunk!)
+		dstSY[cIdx] = (short) (baseY + tipH);
+		dstSCL[cIdx] = leafCL;
+		dstSMat[cIdx] = leafMat;
+		dstBot[cIdx] = EMPTY_Y;
+		dstSubY[cIdx] = EMPTY_Y;
+
+		final short crownBot = (short) (baseY + crownBotOff);
+		for (int dz = -1; dz <= 1; dz++) {
+			final int lz = zBase + tz + dz;
+			final int row = lz << 4;
+			for (int dx = -1; dx <= 1; dx++) {
+				if (dx == 0 && dz == 0) {
+					continue;
+				}
+				final int nIdx = row | (xBase + tx + dx);
+				final short gY = dstSY[nIdx];
+				if (gY == EMPTY_Y || (anyWater && dstWY != null && dstWY[nIdx] != EMPTY_Y)) {
+					continue;
+				}
+				final boolean cardinal = (dx == 0 || dz == 0);
+				final short topY = (short) (baseY + (cardinal ? cardH : diagH));
+				if (topY <= gY + 1) {
+					continue;
+				}
+				dstSY[nIdx] = topY;
+				dstSCL[nIdx] = leafCL;
+				dstSMat[nIdx] = leafMat;
+				if (crownBot >= gY + 2 && topY >= crownBot) {
+					dstBot[nIdx] = crownBot;
+					dstSubY[nIdx] = gY;
+					dstSubCL[nIdx] = shadedGroundCL;
+					dstSubMat[nIdx] = groundMat;
+				}
+			}
+		}
+	}
+
+	/**
+	 * Deterministically stamps compact 2x2 tree crowns inside one 4x4 cell ({@code gx, gz in 0..3})
+	 * on Mip 1 (8x8 grid) using the exact same cell hash as Mip 0 and ZERO overhang array allocations.
+	 */
+	private void stampProceduralTree4x4Mip1(
+		final int gx,
+		final int gz,
+		final byte leafMat,
+		final int leafRgb,
+		final int clampedSky,
+		final boolean anyWater
+	) {
+		final int h = hashTreeCell((this.chunkX << 2) + gx, (this.chunkZ << 2) + gz);
+		if ((h & 15) >= forestDensityThreshold16(leafMat)) {
+			return;
+		}
+		final short[] dstSY = this.mip1SolidY;
+		final int[] dstSCL = this.mip1SolidCL;
+		final byte[] dstSMat = this.mip1SolidMat;
+		final short[] dstWY = this.mip1WaterY;
+		if (dstSY == null || dstSCL == null) {
+			return;
+		}
+		final int mxBase = gx << 1;
+		final int mzBase = gz << 1;
+		final int pick = (h >>> 4) & 3;
+		final int sx = pick & 1;
+		final int sz = (pick >>> 1) & 1;
+		final int dIdx = ((mzBase + sz) << 3) | (mxBase + sx);
+		final short gY = dstSY[dIdx];
+		if (gY == EMPTY_Y || (anyWater && dstWY != null && dstWY[dIdx] != EMPTY_Y)) {
+			return;
+		}
+		final boolean tall = (leafMat == WebLodMaterials.MAT_SNOWY_LEAVES
+			|| leafMat == WebLodMaterials.MAT_SPRUCE_LEAVES
+			|| leafMat == WebLodMaterials.MAT_JUNGLE_LEAVES
+			|| leafMat == WebLodMaterials.MAT_DARK_OAK_LEAVES);
+		final int addH = (tall ? 4 : 3) + ((h >>> 6) & 3);
+		final int leafCL = packColorLight(leafRgb, 0, clampedSky);
+		dstSY[dIdx] = (short) (gY + addH);
+		dstSCL[dIdx] = leafCL;
+		if (dstSMat != null) {
+			dstSMat[dIdx] = leafMat;
+		}
+		// Dense forests add a lower secondary crown shoulder on an adjacent 2x2 sub-cell
+		if (tall && ((h >>> 8) & 1) == 0) {
+			final int sx2 = sx ^ 1;
+			final int dIdx2 = ((mzBase + sz) << 3) | (mxBase + sx2);
+			final short gY2 = dstSY[dIdx2];
+			if (gY2 != EMPTY_Y && (!anyWater || dstWY == null || dstWY[dIdx2] == EMPTY_Y)) {
+				dstSY[dIdx2] = (short) (gY2 + 2 + ((h >>> 9) & 1));
+				dstSCL[dIdx2] = leafCL;
+				if (dstSMat != null) {
+					dstSMat[dIdx2] = leafMat;
+				}
+			}
+		}
+	}
+
 	boolean fillFromBilinear5x5(
 		final short[] cornerY25,
 		final int[] cellRgb16,
@@ -538,6 +765,7 @@ final class WebLodChunkData {
 		final boolean anyWater = minChunkWaterY != EMPTY_Y;
 
 		ensureBaseArrays();
+		clearOverhangArrays();
 		final short[] dstSY = this.solidY;
 		final int[] dstSCL = this.solidColorLight;
 		final byte[] dstSMat = this.solidMat;
@@ -578,9 +806,11 @@ final class WebLodChunkData {
 				final int cellSpan = validCount >= 2 ? (maxC - minC) : 0;
 				final int baseRgb = cellRgb16[sIdx] & 0xFFFFFF;
 				final byte baseMat = hasMat ? cellMat16[sIdx] : WebLodMaterials.MAT_NONE;
+				final boolean isForestCell = WebLodMaterials.isLeafMaterial(baseMat);
 				final boolean steepDryStone = (cellSpan >= 6)
 					&& (baseMat != WebLodMaterials.MAT_NONE)
-					&& WebLodMaterials.usesStoneOnSteepCliff(baseMat);
+					&& (WebLodMaterials.usesStoneOnSteepCliff(baseMat)
+						|| (isForestCell && baseMat != WebLodMaterials.MAT_SNOWY_LEAVES));
 
 				final short cellWY = anyWater
 					? sanitizeProceduralCellWaterY(cellWaterY16[sIdx], minC, maxC, validCount, minChunkWaterY)
@@ -625,8 +855,8 @@ final class WebLodChunkData {
 					}
 				}
 
-				final int dryRgb = steepDryStone ? 0x7F8286 : baseRgb;
-				final byte dryMat = steepDryStone ? WebLodMaterials.MAT_STONE : baseMat;
+				final int dryRgb = steepDryStone ? 0x7F8286 : (isForestCell ? forestGroundRgb(baseMat) : baseRgb);
+				final byte dryMat = steepDryStone ? WebLodMaterials.MAT_STONE : (isForestCell ? forestGroundMat(baseMat) : baseMat);
 				final int dryCL = packColorLight(dryRgb, 0, clampedSky);
 				final int wetCL = packColorLight(baseRgb, 0, clampedSky);
 
@@ -693,6 +923,9 @@ final class WebLodChunkData {
 						}
 					}
 				}
+				if (isForestCell && !steepDryStone && cellSpan <= 4) {
+					stampProceduralTree4x4Mip0(gx, gz, baseMat, baseRgb, dryMat, dryRgb, clampedSky, anyWater);
+				}
 			}
 		}
 
@@ -734,6 +967,7 @@ final class WebLodChunkData {
 		final boolean anyWater = minChunkWaterY != EMPTY_Y;
 
 		ensureBaseArrays();
+		clearOverhangArrays();
 		final short[] dstSY = this.solidY;
 		final int[] dstSCL = this.solidColorLight;
 		final byte[] dstSMat = this.solidMat;
@@ -774,10 +1008,12 @@ final class WebLodChunkData {
 				final int cellSpan = validCount >= 2 ? (maxC - minC) : 0;
 				final int baseRgb = cellRgb4[sIdx] & 0xFFFFFF;
 				final byte baseMat = hasMat ? cellMat4[sIdx] : WebLodMaterials.MAT_NONE;
+				final boolean isForestCell = WebLodMaterials.isLeafMaterial(baseMat);
 				// Scaled for 8x8 cell width (slope >= ~1.38 blocks/block) so rolling hills stay green
 				final boolean steepDryStone = (cellSpan >= 11)
 					&& (baseMat != WebLodMaterials.MAT_NONE)
-					&& WebLodMaterials.usesStoneOnSteepCliff(baseMat);
+					&& (WebLodMaterials.usesStoneOnSteepCliff(baseMat)
+						|| (isForestCell && baseMat != WebLodMaterials.MAT_SNOWY_LEAVES));
 
 				final short cellWY = anyWater
 					? sanitizeProceduralCellWaterY(cellWaterY4[sIdx], minC, maxC, validCount, minChunkWaterY)
@@ -819,8 +1055,8 @@ final class WebLodChunkData {
 					}
 				}
 
-				final int dryRgb = steepDryStone ? 0x7F8286 : baseRgb;
-				final byte dryMat = steepDryStone ? WebLodMaterials.MAT_STONE : baseMat;
+				final int dryRgb = steepDryStone ? 0x7F8286 : (isForestCell ? forestGroundRgb(baseMat) : baseRgb);
+				final byte dryMat = steepDryStone ? WebLodMaterials.MAT_STONE : (isForestCell ? forestGroundMat(baseMat) : baseMat);
 				final int dryCL = packColorLight(dryRgb, 0, clampedSky);
 				final int wetCL = packColorLight(baseRgb, 0, clampedSky);
 
@@ -886,6 +1122,14 @@ final class WebLodChunkData {
 							dstSMat[dIdx] = dryMat;
 						}
 					}
+				}
+				if (isForestCell && !steepDryStone && cellSpan <= 8) {
+					final int cgx0 = gx << 1;
+					final int cgz0 = gz << 1;
+					stampProceduralTree4x4Mip0(cgx0, cgz0, baseMat, baseRgb, dryMat, dryRgb, clampedSky, anyWater);
+					stampProceduralTree4x4Mip0(cgx0 + 1, cgz0, baseMat, baseRgb, dryMat, dryRgb, clampedSky, anyWater);
+					stampProceduralTree4x4Mip0(cgx0, cgz0 + 1, baseMat, baseRgb, dryMat, dryRgb, clampedSky, anyWater);
+					stampProceduralTree4x4Mip0(cgx0 + 1, cgz0 + 1, baseMat, baseRgb, dryMat, dryRgb, clampedSky, anyWater);
 				}
 			}
 		}
@@ -989,9 +1233,11 @@ final class WebLodChunkData {
 				final int cellSpan = validCount >= 2 ? (maxC - minC) : 0;
 				final int baseRgb = cellRgb4[sIdx] & 0xFFFFFF;
 				final byte baseMat = hasMat ? cellMat4[sIdx] : WebLodMaterials.MAT_NONE;
+				final boolean isForestCell = WebLodMaterials.isLeafMaterial(baseMat);
 				final boolean steepDryStone = (cellSpan >= 11)
 					&& (baseMat != WebLodMaterials.MAT_NONE)
-					&& WebLodMaterials.usesStoneOnSteepCliff(baseMat);
+					&& (WebLodMaterials.usesStoneOnSteepCliff(baseMat)
+						|| (isForestCell && baseMat != WebLodMaterials.MAT_SNOWY_LEAVES));
 
 				final short cellWY = anyWater
 					? sanitizeProceduralCellWaterY(cellWaterY4[sIdx], minC, maxC, validCount, minChunkWaterY)
@@ -1033,18 +1279,27 @@ final class WebLodChunkData {
 					}
 				}
 
-				final int dryCL = packColorLight(steepDryStone ? 0x7F8286 : baseRgb, 0, clampedSky);
+				final int dryRgb = steepDryStone ? 0x7F8286 : (isForestCell ? forestGroundRgb(baseMat) : baseRgb);
+				final int dryCL = packColorLight(dryRgb, 0, clampedSky);
+				final int leafCL = packColorLight(baseRgb, 0, clampedSky);
 				final int wetCL = packColorLight(baseRgb, 0, clampedSky);
+				final int forestDens = isForestCell ? forestDensityThreshold16(baseMat) : 0;
+				final int forestBump = (baseMat == WebLodMaterials.MAT_SNOWY_LEAVES
+					|| baseMat == WebLodMaterials.MAT_SPRUCE_LEAVES
+					|| baseMat == WebLodMaterials.MAT_JUNGLE_LEAVES
+					|| baseMat == WebLodMaterials.MAT_DARK_OAK_LEAVES) ? 3 : 2;
 
 				// Evaluate the 2x2 Mip 2 sub-cells inside this 8x8 quadrant (centers at 1/4 and 3/4, divisor 16)
 				for (int sz = 0; sz < 2; sz++) {
 					final int wz1 = sz == 0 ? 1 : 3;
 					final int wz0 = 4 - wz1;
-					final int dstRow = (mzBase + sz) << 2;
+					final int mz = mzBase + sz;
+					final int dstRow = mz << 2;
 					for (int sx = 0; sx < 2; sx++) {
 						final int wx1 = sx == 0 ? 1 : 3;
 						final int wx0 = 4 - wx1;
-						final int dIdx = dstRow | (mxBase + sx);
+						final int mx = mxBase + sx;
+						final int dIdx = dstRow | mx;
 
 						final short interpY;
 						if (allValid) {
@@ -1087,12 +1342,18 @@ final class WebLodChunkData {
 							dstWCL[dIdx] = colWCL;
 						}
 
-						dstSY[dIdx] = interpY;
 						if (interpY == EMPTY_Y) {
+							dstSY[dIdx] = EMPTY_Y;
 							dstSCL[dIdx] = 0;
 						} else if (colWY != EMPTY_Y) {
+							dstSY[dIdx] = interpY;
 							dstSCL[dIdx] = wetCL;
+						} else if (isForestCell && !steepDryStone && cellSpan <= 8
+							&& (hashTreeCell((this.chunkX << 2) + mx, (this.chunkZ << 2) + mz) & 15) < forestDens) {
+							dstSY[dIdx] = (short) (interpY + forestBump);
+							dstSCL[dIdx] = leafCL;
 						} else {
+							dstSY[dIdx] = interpY;
 							dstSCL[dIdx] = dryCL;
 						}
 					}
@@ -1209,9 +1470,11 @@ final class WebLodChunkData {
 				final int cellSpan = validCount >= 2 ? (maxC - minC) : 0;
 				final int baseRgb = cellRgb16[sIdx] & 0xFFFFFF;
 				final byte baseMat = hasMat ? cellMat16[sIdx] : WebLodMaterials.MAT_NONE;
+				final boolean isForestCell = WebLodMaterials.isLeafMaterial(baseMat);
 				final boolean steepDryStone = (cellSpan >= 6)
 					&& (baseMat != WebLodMaterials.MAT_NONE)
-					&& WebLodMaterials.usesStoneOnSteepCliff(baseMat);
+					&& (WebLodMaterials.usesStoneOnSteepCliff(baseMat)
+						|| (isForestCell && baseMat != WebLodMaterials.MAT_SNOWY_LEAVES));
 
 				final short cellWY = anyWater
 					? sanitizeProceduralCellWaterY(cellWaterY16[sIdx], minC, maxC, validCount, minChunkWaterY)
@@ -1253,8 +1516,9 @@ final class WebLodChunkData {
 					}
 				}
 
-				final int dryCL = packColorLight(steepDryStone ? 0x7F8286 : baseRgb, 0, clampedSky);
-				final byte dryMat = steepDryStone ? WebLodMaterials.MAT_STONE : baseMat;
+				final int dryRgb = steepDryStone ? 0x7F8286 : (isForestCell ? forestGroundRgb(baseMat) : baseRgb);
+				final byte dryMat = steepDryStone ? WebLodMaterials.MAT_STONE : (isForestCell ? forestGroundMat(baseMat) : baseMat);
+				final int dryCL = packColorLight(dryRgb, 0, clampedSky);
 				final int wetCL = packColorLight(baseRgb, 0, clampedSky);
 
 				// Evaluate the 2x2 Mip 1 sub-cells inside this 4x4 cell (centers at 1/4 and 3/4, divisor 16)
@@ -1320,6 +1584,9 @@ final class WebLodChunkData {
 							if (dstSMat != null) dstSMat[dIdx] = dryMat;
 						}
 					}
+				}
+				if (isForestCell && !steepDryStone && cellSpan <= 4) {
+					stampProceduralTree4x4Mip1(gx, gz, baseMat, baseRgb, clampedSky, anyWater);
 				}
 			}
 		}
@@ -1431,9 +1698,11 @@ final class WebLodChunkData {
 				final int cellSpan = validCount >= 2 ? (maxC - minC) : 0;
 				final int baseRgb = cellRgb4[sIdx] & 0xFFFFFF;
 				final byte baseMat = hasMat ? cellMat4[sIdx] : WebLodMaterials.MAT_NONE;
+				final boolean isForestCell = WebLodMaterials.isLeafMaterial(baseMat);
 				final boolean steepDryStone = (cellSpan >= 11)
 					&& (baseMat != WebLodMaterials.MAT_NONE)
-					&& WebLodMaterials.usesStoneOnSteepCliff(baseMat);
+					&& (WebLodMaterials.usesStoneOnSteepCliff(baseMat)
+						|| (isForestCell && baseMat != WebLodMaterials.MAT_SNOWY_LEAVES));
 
 				final short cellWY = anyWater
 					? sanitizeProceduralCellWaterY(cellWaterY4[sIdx], minC, maxC, validCount, minChunkWaterY)
@@ -1475,8 +1744,9 @@ final class WebLodChunkData {
 					}
 				}
 
-				final int dryCL = packColorLight(steepDryStone ? 0x7F8286 : baseRgb, 0, clampedSky);
-				final byte dryMat = steepDryStone ? WebLodMaterials.MAT_STONE : baseMat;
+				final int dryRgb = steepDryStone ? 0x7F8286 : (isForestCell ? forestGroundRgb(baseMat) : baseRgb);
+				final byte dryMat = steepDryStone ? WebLodMaterials.MAT_STONE : (isForestCell ? forestGroundMat(baseMat) : baseMat);
+				final int dryCL = packColorLight(dryRgb, 0, clampedSky);
 				final int wetCL = packColorLight(baseRgb, 0, clampedSky);
 
 				// Evaluate the 4x4 Mip 1 sub-cells inside this 8x8 quadrant (centers at 1/8..7/8, divisor 64)
@@ -1542,6 +1812,14 @@ final class WebLodChunkData {
 							if (dstSMat != null) dstSMat[dIdx] = dryMat;
 						}
 					}
+				}
+				if (isForestCell && !steepDryStone && cellSpan <= 8) {
+					final int cgx0 = gx << 1;
+					final int cgz0 = gz << 1;
+					stampProceduralTree4x4Mip1(cgx0, cgz0, baseMat, baseRgb, clampedSky, anyWater);
+					stampProceduralTree4x4Mip1(cgx0 + 1, cgz0, baseMat, baseRgb, clampedSky, anyWater);
+					stampProceduralTree4x4Mip1(cgx0, cgz0 + 1, baseMat, baseRgb, clampedSky, anyWater);
+					stampProceduralTree4x4Mip1(cgx0 + 1, cgz0 + 1, baseMat, baseRgb, clampedSky, anyWater);
 				}
 			}
 		}

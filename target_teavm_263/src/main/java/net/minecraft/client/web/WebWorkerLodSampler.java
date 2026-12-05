@@ -64,7 +64,8 @@ public final class WebWorkerLodSampler {
 
 	private static final int DEFAULT_WATER_RGB = 0x3F76E4;
 	private static final int SNOW_RGB = 0xEEF4F5;
-	private static final int ICE_RGB = 0x9BB7E8;
+	private static final int ICE_RGB = 0x8DB4FA;
+	private static final int SPRUCE_LEAF_RGB = scaleRgb256(0x619961, FOLIAGE_TEX_LUMA_256);
 	private static final int SAND_RGB = 0xDDD3A2;
 	private static final int RED_SAND_RGB = 0xB8622E;
 	private static final int GRAVEL_RGB = 0x8A8B84;
@@ -1088,6 +1089,12 @@ public final class WebWorkerLodSampler {
 			return MYCELIUM_RGB;
 		}
 
+		// Snowy conifer forests (snowy_taiga, grove): keep 3D snow-dusted spruce canopy below timberline
+		if ((path.contains("snowy_taiga") || path.contains("grove")) && wy < 138) {
+			lastSampledMat = WebLodMaterials.MAT_SNOWY_LEAVES;
+			return SPRUCE_LEAF_RGB;
+		}
+
 		// High peaks / snowline check
 		boolean snowyBiome = path.contains("snowy") || path.contains("frozen")
 			|| path.contains("jagged_peaks") || path.contains("grove");
@@ -1128,16 +1135,17 @@ public final class WebWorkerLodSampler {
 
 		int grassRgb = scaleRgb256(resolveGrassRgb(biome, path), GRASS_TEX_LUMA_256);
 
-		// Subtle, cohesive wooded canopy tinting so distant forests blend naturally without noisy checkerboarding
+		// Emit true canopy foliage colors & leaf materials so WebLodChunkData stamps 3D procedural trees
+		// over natural biome ground at Mip 0/1 and dappled wooded slopes at Mip 2+
 		int h = hash2d(wx >> 3, wz >> 3) & 7;
-		int canopyWeight = 96 + (h << 3); // ~38%..60% canopy blend
+		int canopyWeight = 160 + (h << 3); // rich canopy tint (keeps blendRgb256 alive for subtle variation)
 		if (path.contains("cherry_grove")) {
 			lastSampledMat = WebLodMaterials.MAT_CHERRY_LEAVES;
-			return blendRgb256(grassRgb, CHERRY_BLOSSOM_RGB, 80 + (h << 3));
+			return CHERRY_BLOSSOM_RGB;
 		}
 		if (path.contains("pale_garden")) {
 			lastSampledMat = WebLodMaterials.MAT_PALE_OAK_LEAVES;
-			return blendRgb256(grassRgb, 0x6A7269, canopyWeight);
+			return blendRgb256(grassRgb, 0x6E766D, canopyWeight);
 		}
 		if (path.contains("birch")) {
 			lastSampledMat = WebLodMaterials.MAT_BIRCH_LEAVES;
@@ -1145,15 +1153,15 @@ public final class WebWorkerLodSampler {
 		}
 		if (path.contains("dark_forest")) {
 			lastSampledMat = WebLodMaterials.MAT_DARK_OAK_LEAVES;
-			return blendRgb256(grassRgb, scaleRgb256(0x4A722F, FOLIAGE_TEX_LUMA_256), canopyWeight + 32);
+			return blendRgb256(grassRgb, scaleRgb256(0x4A722F, FOLIAGE_TEX_LUMA_256), Math.min(256, canopyWeight + 32));
 		}
 		if (path.contains("taiga")) {
 			lastSampledMat = WebLodMaterials.MAT_SPRUCE_LEAVES;
-			return blendRgb256(grassRgb, scaleRgb256(0x527549, FOLIAGE_TEX_LUMA_256), canopyWeight);
+			return SPRUCE_LEAF_RGB;
 		}
 		if (path.contains("jungle") || path.contains("bamboo")) {
 			lastSampledMat = WebLodMaterials.MAT_JUNGLE_LEAVES;
-			return blendRgb256(grassRgb, scaleRgb256(0x30BB0B, FOLIAGE_TEX_LUMA_256), canopyWeight + 24);
+			return blendRgb256(grassRgb, scaleRgb256(0x30BB0B, FOLIAGE_TEX_LUMA_256), Math.min(256, canopyWeight + 24));
 		}
 		if (path.contains("mangrove")) {
 			lastSampledMat = WebLodMaterials.MAT_MANGROVE_LEAVES;
