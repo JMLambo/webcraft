@@ -1634,7 +1634,7 @@
         {
           "path": "target_teavm_263/src/main/java/net/minecraft/client/renderer/texture/CubeMapTexture.java",
           "edits": "twins/net/minecraft/client/renderer/texture/CubeMapTexture.json",
-          "sha256": "ad0ee0a56b3aa1be1b8d179c788f9be3bef04016e775d64f7e1e7bfbbbe951d6"
+          "sha256": "a4b026d089b1df8034204dcddb4d8c0629b388c576cedc1c4311815a7d844088"
         }
       ]
     },

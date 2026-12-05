@@ -524,6 +524,7 @@ public class WebMain {
 			WebMeshWorker.beginFrame();
 			WebWorkerNet.drainMessages();
 			WebWorkerLifecycle.updateDistances(minecraft.options.renderDistance().get(), minecraft.options.simulationDistance().get());
+			net.minecraft.client.renderer.texture.CubeMapTexture.evictDeferredPanorama();
 			long[] mark = frameMarks;
 			mark[0] = System.nanoTime();
 			drainDeferredWork();
