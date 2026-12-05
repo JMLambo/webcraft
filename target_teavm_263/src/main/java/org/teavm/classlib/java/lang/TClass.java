@@ -505,7 +505,7 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
     }
 
     public TField getDeclaredField(String name) throws TNoSuchFieldException {
-        for (TField field : getDeclaredFieldsInternal()) {
+        for (TField field : getDeclaredFields()) {
             if (field.getName().equals(name)) {
                 return field;
             }
@@ -514,7 +514,7 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
     }
 
     public TField getField(String name) throws TNoSuchFieldException {
-        for (TField field : getDeclaredFieldsInternal()) {
+        for (TField field : getDeclaredFields()) {
             if (TModifier.isPublic(field.getModifiers()) && field.getName().equals(name)) {
                 return field;
             }
@@ -531,7 +531,7 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
             return null;
         }
 
-        for (TField field : getDeclaredFieldsInternal()) {
+        for (TField field : getDeclaredFields()) {
             if (TModifier.isPublic(field.getModifiers()) && field.getName().equals(name)) {
                 return field;
             }
@@ -561,17 +561,17 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
 
     @SuppressWarnings({ "raw", "unchecked" })
     public TConstructor<?>[] getDeclaredConstructors() throws TSecurityException {
-        TConstructor<?>[] result = getDeclaredConstructorsInternal();
+        TConstructor<?>[] result = getDeclaredConstructorsImpl();
         return result.length == 0 ? EMPTY_CONSTRUCTORS : result.clone();
     }
 
     public int getDeclaredConstructorCount() throws TSecurityException {
-        return getDeclaredConstructorsInternal().length;
+        return getDeclaredConstructorsImpl().length;
     }
 
     @SuppressWarnings({ "raw", "unchecked" })
     public TConstructor<T> getConstructor0(boolean publicOnly) throws TNoSuchMethodException {
-        for (TConstructor<?> constructor : getDeclaredConstructorsInternal()) {
+        for (TConstructor<?> constructor : getDeclaredConstructorsImpl()) {
             if (constructor.getParameterCount() == 0
                     && (!publicOnly || TModifier.isPublic(constructor.getModifiers()))) {
                 return (TConstructor<T>) constructor;
@@ -581,7 +581,7 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
     }
 
     @SuppressWarnings({ "raw", "unchecked" })
-    private TConstructor<?>[] getDeclaredConstructorsInternal() throws TSecurityException {
+    private TConstructor<?>[] getDeclaredConstructorsImpl() throws TSecurityException {
         if (isPrimitive() || isArray()) {
             return EMPTY_CONSTRUCTORS;
         }
@@ -645,7 +645,7 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
     }
 
     public TConstructor<?>[] getConstructors() throws TSecurityException {
-        TConstructor<?>[] declared = getDeclaredConstructorsInternal();
+        TConstructor<?>[] declared = getDeclaredConstructorsImpl();
         if (declared.length == 0) {
             return EMPTY_CONSTRUCTORS;
         }
@@ -671,7 +671,7 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
     @SuppressWarnings({ "raw", "unchecked" })
     public TConstructor<T> getDeclaredConstructor(TClass<?>... parameterTypes)
             throws TSecurityException, TNoSuchMethodException {
-        for (TConstructor<?> constructor : getDeclaredConstructorsInternal()) {
+        for (TConstructor<?> constructor : getDeclaredConstructorsImpl()) {
             if (Arrays.equals(constructor.getParameterTypes(), parameterTypes)) {
                 return (TConstructor<T>) constructor;
             }
@@ -682,7 +682,7 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
     @SuppressWarnings({ "raw", "unchecked" })
     public TConstructor<T> getConstructor(TClass<?>... parameterTypes)
             throws TSecurityException, TNoSuchMethodException {
-        for (TConstructor<?> constructor : getDeclaredConstructorsInternal()) {
+        for (TConstructor<?> constructor : getDeclaredConstructorsImpl()) {
             if (TModifier.isPublic(constructor.getModifiers())
                     && Arrays.equals(constructor.getParameterTypes(), parameterTypes)) {
                 return (TConstructor<T>) constructor;
@@ -695,7 +695,7 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
         if (!visited.add(iface)) {
             return;
         }
-        for (TField field : iface.getDeclaredFieldsInternal()) {
+        for (TField field : iface.getDeclaredFields()) {
             if (Modifier.isPublic(field.getModifiers())) {
                 fields.add(field);
             }
@@ -780,7 +780,7 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
     public TMethod getDeclaredMethod(String name, TClass<?>... parameterTypes) throws TNoSuchMethodException,
             TSecurityException {
         TMethod bestFit = null;
-        for (TMethod method : getDeclaredMethodsInternal()) {
+        for (TMethod method : getDeclaredMethods()) {
             if (method.getName().equals(name) && Arrays.equals(method.getParameterTypes(), parameterTypes)) {
                 if (bestFit == null || bestFit.getReturnType().isAssignableFrom(method.getReturnType())) {
                     bestFit = method;
@@ -831,7 +831,7 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
         if (!visited.add(cls)) {
             return;
         }
-        for (TMethod method : cls.getDeclaredMethodsInternal()) {
+        for (TMethod method : cls.getDeclaredMethods()) {
             if (TModifier.isPublic(method.getModifiers())) {
                 MethodSignature signature = new MethodSignature(method.getName(), method.getParameterTypes(),
                         method.getReturnType());
@@ -858,7 +858,7 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
         if (!visited.add(cls)) {
             return current;
         }
-        for (TMethod method : cls.getDeclaredMethodsInternal()) {
+        for (TMethod method : cls.getDeclaredMethods()) {
             if (TModifier.isPublic(method.getModifiers()) && method.getName().equals(name)
                     && Arrays.equals(method.getParameterTypes(), parameterTypes)) {
                 if (current == null || current.getReturnType().isAssignableFrom(method.getReturnType())) {
@@ -1139,7 +1139,7 @@ public final class TClass<T> extends TObject implements TAnnotatedElement, TType
             var initial = true;
             LinkedHashMap<Class<?>, TAnnotation> map = null;
             while (cls != null) {
-                for (var annot : cls.getDeclaredAnnotationsInternal()) {
+                for (var annot : cls.getDeclaredAnnotations()) {
                     if (initial || isInherited(annot)) {
                         if (map == null) {
                             map = new LinkedHashMap<>();
