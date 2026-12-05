@@ -1802,18 +1802,30 @@ public final class WebLodEngine {
 		if (data.waterY != null) {
 			Arrays.fill(data.waterY, WebLodChunkData.EMPTY_Y);
 		}
+		if (data.solidBottomY != null) {
+			Arrays.fill(data.solidBottomY, WebLodChunkData.EMPTY_Y);
+		}
+		if (data.subSolidY != null) {
+			Arrays.fill(data.subSolidY, WebLodChunkData.EMPTY_Y);
+		}
 
 		final BlockPos.MutableBlockPos pos = scratchPos;
 		final BlockPos.MutableBlockPos lightPos = scratchLightPos;
 		final int baseX = cx << 4;
 		final int baseZ = cz << 4;
 		final int defaultSky = hasCeiling ? 0 : 15;
+		final int maxOverhangScan = isLowEndDevice() ? 40 : 64;
 		boolean chunkHasWater = false;
+		boolean chunkHasOverhangs = false;
 		int solidColCount = 0;
 		int litSkyColCount = 0;
 		// Per-chunk last-state caches (skip ~85% of BlockColors/Tag/classifyBlockState/isSolidTerrainBlock lookups)
 		BlockState lastSolidTerrainState = null;
 		MapColor lastSolidTerrainMapColor = MapColor.NONE;
+		BlockState lastInnerSolidState = null;
+		BlockState lastSubSolidState = null;
+		MapColor lastSubSolidMapColor = MapColor.NONE;
+		byte lastSubSolidMat = WebLodMaterials.MAT_NONE;
 		BlockState lastTintState = null;
 		BlockTintSource lastTintSource = null;
 		boolean lastTintIsGrass = false;
@@ -2025,6 +2037,185 @@ public final class WebLodEngine {
 					canopyY = WebLodChunkData.EMPTY_Y;
 				}
 
+				final boolean topIsDry = (foundWaterY == WebLodChunkData.EMPTY_Y);
+				// Detect exposed overhangs, cave mouths, arches, and protruding cliff ledges on dry columns
+				// so LOD meshing cuts out caves cleanly instead of extruding solid vertical curtains/pillars.
+				if (!hasCeiling && topIsDry && !foundLava && foundSolidY != WebLodChunkData.EMPTY_Y && foundSolidY > minY + 2) {
+					final int scanMinY = Math.max(minY, foundSolidY - maxOverhangScan);
+					int curSecIdx = -999;
+					LevelChunkSection curSec = null;
+					int gapTop = WebLodChunkData.EMPTY_Y;
+					int oy = foundSolidY - 1;
+					while (oy >= scanMinY) {
+						int secIdx = (oy >> 4) - minSectionY;
+						if (secIdx != curSecIdx) {
+							curSecIdx = secIdx;
+							curSec = (secIdx >= 0 && secIdx < sectionCount) ? sections[secIdx] : null;
+						}
+						if (curSec == null || curSec.hasOnlyAir()) {
+							gapTop = oy;
+							break;
+						}
+						BlockState ost = curSec.getBlockState(lx, oy & 15, lz);
+						if (ost.isAir()) {
+							gapTop = oy;
+							break;
+						}
+						if (ost == lastInnerSolidState || ost == lastSolidTerrainState) {
+							oy--;
+							continue;
+						}
+						FluidState ofs = ost.getFluidState();
+						if (ofs != null && !ofs.isEmpty()) {
+							gapTop = oy;
+							break;
+						}
+						pos.set(wx, oy, wz);
+						if (isSolidTerrainBlock(level, ost, pos)) {
+							lastInnerSolidState = ost;
+							oy--;
+							continue;
+						}
+						gapTop = oy;
+						break;
+					}
+
+					if (gapTop != WebLodChunkData.EMPTY_Y) {
+						final int bottomSolidY = gapTop + 1;
+						final int caveMinY = Math.max(minY, gapTop - 96);
+						int subY = WebLodChunkData.EMPTY_Y;
+						BlockState subState = null;
+						MapColor subMapColor = MapColor.NONE;
+						boolean subLava = false;
+						int underWaterY = WebLodChunkData.EMPTY_Y;
+						int underWaterLimitY = caveMinY;
+
+						int cy = gapTop;
+						while (cy >= caveMinY) {
+							int secIdx = (cy >> 4) - minSectionY;
+							if (secIdx != curSecIdx) {
+								curSecIdx = secIdx;
+								curSec = (secIdx >= 0 && secIdx < sectionCount) ? sections[secIdx] : null;
+							}
+							if (curSec == null || curSec.hasOnlyAir()) {
+								cy = ((cy >> 4) << 4) - 1;
+								continue;
+							}
+							BlockState cst = curSec.getBlockState(lx, cy & 15, lz);
+							if (!cst.isAir()) {
+								FluidState cfs = cst.getFluidState();
+								if (cfs != null && !cfs.isEmpty()) {
+									Fluid cft = cfs.getType();
+									if (cft == Fluids.WATER || cft == Fluids.FLOWING_WATER) {
+										if (underWaterY == WebLodChunkData.EMPTY_Y) {
+											underWaterY = cy;
+											underWaterLimitY = Math.max(caveMinY, cy - maxWaterDepthScan);
+										}
+										if (cy <= underWaterLimitY) {
+											subY = cy;
+											subMapColor = MapColor.STONE;
+											break;
+										}
+										cy--;
+										continue;
+									}
+									if (cft == Fluids.LAVA || cft == Fluids.FLOWING_LAVA) {
+										subY = cy;
+										subState = cst;
+										subLava = true;
+										break;
+									}
+								}
+								if (cst == lastSubSolidState) {
+									subY = cy;
+									subState = cst;
+									subMapColor = lastSubSolidMapColor;
+									break;
+								}
+								pos.set(wx, cy, wz);
+								if (isSolidTerrainBlock(level, cst, pos)) {
+									MapColor subCol = cst.getMapColor(level, pos);
+									if (subCol != null && subCol != MapColor.NONE) {
+										lastSubSolidState = cst;
+										lastSubSolidMapColor = subCol;
+										lastSubSolidMat = WebLodMaterials.classifyBlockState(cst);
+										subY = cy;
+										subState = cst;
+										subMapColor = subCol;
+										break;
+									}
+								}
+							}
+							cy--;
+						}
+
+						final int airGap = subY != WebLodChunkData.EMPTY_Y
+							? (bottomSolidY - subY - 1)
+							: 4;
+						if (airGap >= 2) {
+							int gapSky = defaultSky;
+							if (skyLightListener != null) {
+								gapSky = skyLightListener.getLightValue(lightPos.set(wx, gapTop, wz)) & 0xF;
+								if (gapSky == 0 && airGap >= 3) {
+									int midY = subY != WebLodChunkData.EMPTY_Y
+										? ((gapTop + subY + 1) >> 1)
+										: Math.max(minY, gapTop - 2);
+									gapSky = skyLightListener.getLightValue(lightPos.set(wx, midY, wz)) & 0xF;
+								}
+							}
+							final int roofThick = foundSolidY - bottomSolidY + 1;
+							if (gapSky > 0 || roofThick <= 6 || underWaterY != WebLodChunkData.EMPTY_Y) {
+								chunkHasOverhangs = true;
+								data.ensureOverhangArrays();
+								data.solidBottomY[colIdx] = (short) bottomSolidY;
+								if (underWaterY != WebLodChunkData.EMPTY_Y) {
+									foundWaterY = underWaterY;
+								}
+								if (subY != WebLodChunkData.EMPTY_Y) {
+									int subRgb;
+									int subBlk;
+									int subSky;
+									byte subMat;
+									if (subLava) {
+										subRgb = LAVA_RGB;
+										subBlk = 15;
+										subSky = 0;
+										subMat = WebLodMaterials.MAT_LAVA;
+									} else if (subState == null) {
+										subRgb = subMapColor.col & 0xFFFFFF;
+										subBlk = 0;
+										subSky = Math.max(0, gapSky - 2);
+										subMat = WebLodMaterials.MAT_STONE;
+									} else {
+										pos.set(wx, subY, wz);
+										BlockTintSource subTint = blockColors != null ? blockColors.getTintSource(subState, 0) : null;
+										subRgb = resolveSurfaceColor(level, subState, subMapColor, pos,
+											subTint, subState.is(BlockTags.GRASS_BLOCKS), subState.is(BlockTags.LEAVES));
+										subMat = (subState == lastSubSolidState)
+											? lastSubSolidMat
+											: WebLodMaterials.classifyBlockState(subState);
+										int subLightY = Math.min(maxY, subY + 1);
+										lightPos.set(wx, subLightY, wz);
+										subBlk = blockLightListener != null ? (blockLightListener.getLightValue(lightPos) & 0xF) : 0;
+										subSky = skyLightListener != null ? (skyLightListener.getLightValue(lightPos) & 0xF) : gapSky;
+										int subEmit = subState.getLightEmission() & 0xF;
+										if (subEmit > subBlk) {
+											subBlk = subEmit;
+										}
+									}
+									data.subSolidY[colIdx] = (short) subY;
+									data.subSolidCL[colIdx] = WebLodChunkData.packColorLight(subRgb, subBlk, subSky);
+									data.subSolidMat[colIdx] = subMat;
+								} else {
+									data.subSolidY[colIdx] = WebLodChunkData.EMPTY_Y;
+									data.subSolidCL[colIdx] = 0;
+									data.subSolidMat[colIdx] = WebLodMaterials.MAT_NONE;
+								}
+							}
+						}
+					}
+				}
+
 				if (foundWaterY != WebLodChunkData.EMPTY_Y) {
 					chunkHasWater = true;
 					data.ensureWaterArrays();
@@ -2076,7 +2267,7 @@ public final class WebLodEngine {
 						sSky = Math.max(0, defaultSky - 4);
 						mat = WebLodMaterials.MAT_STONE;
 					} else {
-						if (sawSnowLayer && foundWaterY == WebLodChunkData.EMPTY_Y) {
+						if (sawSnowLayer && topIsDry) {
 							rgb = MapColor.SNOW.col & 0xFFFFFF;
 							mat = WebLodMaterials.MAT_SNOW;
 						} else {
@@ -2097,7 +2288,7 @@ public final class WebLodEngine {
 								solidTintState64[qIdx] = foundSolidState;
 								solidTintRgb64[qIdx] = rgb;
 							}
-							if (canopyState != null && foundWaterY == WebLodChunkData.EMPTY_Y) {
+							if (canopyState != null && topIsDry) {
 								if (canopyState != lastCanopyTintState) {
 									lastCanopyTintState = canopyState;
 									lastCanopyTintSource = blockColors != null ? blockColors.getTintSource(canopyState, 0) : null;
@@ -2122,7 +2313,7 @@ public final class WebLodEngine {
 								mat = lastSolidMat;
 							}
 						}
-						int lightBaseY = (canopyY != WebLodChunkData.EMPTY_Y && foundWaterY == WebLodChunkData.EMPTY_Y)
+						int lightBaseY = (canopyY != WebLodChunkData.EMPTY_Y && topIsDry)
 							? canopyY
 							: foundSolidY;
 						int sampleY = Math.min(maxY, lightBaseY + 1);
@@ -2134,7 +2325,7 @@ public final class WebLodEngine {
 							sBlk = emit;
 						}
 						// Underwater seabed inherits some skylight from surface if underwater light engine is dim
-						if (foundWaterY != WebLodChunkData.EMPTY_Y && sSky < 4 && defaultSky > 0) {
+						if (!topIsDry && sSky < 4 && defaultSky > 0) {
 							sSky = Math.max(sSky, 6);
 						}
 					}
@@ -2151,6 +2342,9 @@ public final class WebLodEngine {
 
 		if (!chunkHasWater) {
 			data.clearWaterArrays();
+		}
+		if (!chunkHasOverhangs) {
+			data.clearOverhangArrays();
 		}
 		// Light-race self-guard: if an open-sky chunk was scanned before its ClientboundLightUpdatePacket
 		// applied (all surface columns read skyLight == 0), upgrade surface skyLight to 15 immediately

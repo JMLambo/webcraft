@@ -50,11 +50,13 @@ final class WebLodMesher {
 	private static final short VANILLA_SKIP_Y = (short) (WebLodChunkData.EMPTY_Y + 1);
 	private static final short WATER_SKIP_Y = VANILLA_SKIP_Y;
 
-	private static final int SHADE_TOP = 256; // 1.00
-	private static final int SHADE_NS = 205;  // 0.80
-	private static final int SHADE_EW = 154;  // 0.60
+	private static final int SHADE_TOP = 256;    // 1.00
+	private static final int SHADE_NS = 205;     // 0.80
+	private static final int SHADE_EW = 154;     // 0.60
+	private static final int SHADE_BOTTOM = 128; // 0.50
 
 	// ShaderBlockIds UV2.x bits 8..10 face normal tags (ONLY packed when ShaderBlockIds.active == true!)
+	static final int SHADER_FACE_DOWN = 1 << 8;
 	static final int SHADER_FACE_UP = 2 << 8;
 	static final int SHADER_FACE_NORTH = 3 << 8;
 	static final int SHADER_FACE_SOUTH = 4 << 8;
@@ -88,6 +90,14 @@ final class WebLodMesher {
 
 	private final short[] padSolidY = new short[MAX_PAD_CELLS];
 	private final short[] padWaterY = new short[MAX_PAD_CELLS];
+	private final short[] padSolidBottomY = new short[MAX_PAD_CELLS];
+	private final short[] padSubSolidY = new short[MAX_PAD_CELLS];
+	private final boolean[] padOverhangExposed = new boolean[MAX_PAD_CELLS];
+	private final int[] overhangBfsQueue = new int[MAX_PAD_CELLS];
+	private final short[] subSolidYGrid = new short[MAX_CELLS];
+	private final int[] subSolidCLGrid = new int[MAX_CELLS];
+	private final byte[] subSolidMatGrid = new byte[MAX_CELLS];
+	private boolean regionHasOverhangs;
 	private final int[] solidCL = new int[MAX_CELLS];
 	private final int[] solidTopRgb = new int[MAX_CELLS];
 	private final int[] solidMergeKey = new int[MAX_CELLS];
@@ -489,6 +499,7 @@ final class WebLodMesher {
 		final int interiorCells = dim * dim;
 		Arrays.fill(this.padSolidY, 0, padCells, EMPTY_Y);
 		Arrays.fill(this.padWaterY, 0, padCells, EMPTY_Y);
+		this.regionHasOverhangs = false;
 		Arrays.fill(this.borderCell, 0, interiorCells, false);
 		Arrays.fill(this.solidWaterDepth, 0, interiorCells, (byte) 0);
 		if (useAtlas) {
@@ -598,6 +609,14 @@ final class WebLodMesher {
 				final @Nullable byte[] cSolidMat = useAtlas ? chunk.solidMatForMip(clampedMip) : null;
 				final short[] cWaterY = chunk.waterYForMip(clampedMip);
 				final int[] cWaterCL = chunk.waterColorLightForMip(clampedMip);
+				final @Nullable short[] cBotY = clampedMip <= 1 ? chunk.solidBottomYForMip(clampedMip) : null;
+				final @Nullable short[] cSubY = cBotY != null ? chunk.subSolidYForMip(clampedMip) : null;
+				final @Nullable int[] cSubCL = cBotY != null ? chunk.subSolidCLForMip(clampedMip) : null;
+				final @Nullable byte[] cSubMat = (cBotY != null && useAtlas) ? chunk.subSolidMatForMip(clampedMip) : null;
+				final boolean chunkHasOH = cBotY != null && cSubY != null && cSubCL != null;
+				if (chunkHasOH) {
+					ensureOverhangScratchCleared(dim, pad);
+				}
 
 				for (int lz = 0; lz < cellsPerChunk; lz++) {
 					final int srcRow = lz << chunkShift;
@@ -611,6 +630,7 @@ final class WebLodMesher {
 						final int pIdx = padRow + lx;
 						final short sy = cSolidY[sIdx];
 						final short wy = cWaterY != null ? cWaterY[sIdx] : EMPTY_Y;
+						final short sBot = (chunkHasOH && sy != EMPTY_Y) ? cBotY[sIdx] : EMPTY_Y;
 
 						this.borderCell[dIdx] = isOverlapBorder;
 
@@ -639,6 +659,18 @@ final class WebLodMesher {
 							}
 							if (sy < minY) minY = sy;
 							if (sy > maxY) maxY = sy;
+							if (sBot != EMPTY_Y) {
+								this.padSolidBottomY[pIdx] = sBot;
+								short subY = cSubY[sIdx];
+								this.padSubSolidY[pIdx] = subY;
+								this.subSolidYGrid[dIdx] = subY;
+								this.subSolidCLGrid[dIdx] = cSubCL[sIdx];
+								if (useAtlas) {
+									this.subSolidMatGrid[dIdx] = cSubMat != null ? cSubMat[sIdx] : WebLodMaterials.MAT_NONE;
+								}
+								if (sBot < minY) minY = sBot;
+								if (subY != EMPTY_Y && subY < minY) minY = subY;
+							}
 						}
 
 						if (skipChunkWater) {
@@ -658,7 +690,13 @@ final class WebLodMesher {
 								wcl = (wcl & 0xFF000000) | (wcl & 0xF8FCF8);
 							}
 							this.waterCL[dIdx] = wcl;
-							int depth = (sy != EMPTY_Y && wy > sy) ? Math.min(20, wy - sy) : 8;
+							int depth;
+							if (sBot != EMPTY_Y && wy < sBot) {
+								short subY = this.subSolidYGrid[dIdx];
+								depth = (subY > VANILLA_SKIP_Y && wy > subY) ? Math.min(20, wy - subY) : 6;
+							} else {
+								depth = (sy != EMPTY_Y && wy > sy) ? Math.min(20, wy - sy) : 8;
+							}
 							int alpha = Math.min(238, 178 + depth * 3);
 							if (clampedMip >= 1) {
 								alpha &= 0xF0; // Bucket alpha on distant water for huge ocean quads
@@ -681,6 +719,9 @@ final class WebLodMesher {
 
 		// 2. Populate 1-cell border halo from neighboring chunks for crack-free region edges
 		populateHalo(baseCx, baseCz, clampedMip, cellsPerChunk, dim, pad, chunkCache);
+		if (this.regionHasOverhangs && clampedMip <= 1) {
+			computeOverhangExposure(dim, pad);
+		}
 
 		// Provably skip the 64x64x4 water-skirt scan on uniform flat open-ocean regions
 		final boolean needWaterSkirts = anyWater
@@ -695,6 +736,9 @@ final class WebLodMesher {
 			if (anySolid) {
 				emitAtlasSolidTops(dim, pad, cellSize, atlasCache);
 				emitAtlasSolidSkirts(dim, pad, cellSize, clampedMip, worldMinY, maxCliffTiles, atlasCache);
+				if (this.regionHasOverhangs && clampedMip <= 1) {
+					emitOverhangUndersidesAndFloors(dim, pad, cellSize, clampedMip, worldMinY, maxCliffTiles, atlasCache);
+				}
 			}
 			if (anyWater) {
 				emitAtlasWaterTops(dim, pad, cellSize, atlasCache);
@@ -706,6 +750,9 @@ final class WebLodMesher {
 			if (anySolid) {
 				emitGreedySolidTops(dim, pad, cellSize, anyBorderCell);
 				emitGreedySolidSkirts(dim, pad, cellSize, clampedMip, worldMinY, anyBorderCell);
+				if (this.regionHasOverhangs && clampedMip <= 1) {
+					emitOverhangUndersidesAndFloors(dim, pad, cellSize, clampedMip, worldMinY, MAX_ATLAS_CLIFF_TILES_LOW_END, null);
+				}
 			}
 			if (anyWater) {
 				emitGreedyWaterTops(dim, pad, cellSize);
@@ -722,6 +769,93 @@ final class WebLodMesher {
 		region.maxY = (float) (maxY + 2);
 		region.upload(this, this.opaqueInts, this.opaqueIntCount, opaqueQuads,
 			this.waterInts, this.waterIntCount, waterQuads, nowMillis);
+	}
+
+	private void ensureOverhangScratchCleared(final int dim, final int pad) {
+		if (this.regionHasOverhangs) {
+			return;
+		}
+		this.regionHasOverhangs = true;
+		final int padCells = pad * pad;
+		final int interiorCells = dim * dim;
+		Arrays.fill(this.padSolidBottomY, 0, padCells, EMPTY_Y);
+		Arrays.fill(this.padSubSolidY, 0, padCells, EMPTY_Y);
+		Arrays.fill(this.padOverhangExposed, 0, padCells, false);
+		Arrays.fill(this.subSolidYGrid, 0, interiorCells, EMPTY_Y);
+		Arrays.fill(this.subSolidMatGrid, 0, interiorCells, WebLodMaterials.MAT_NONE);
+	}
+
+	/**
+	 * Marks only overhang/cave cells connected to an exterior cliff drop ({@code nbSy < sBot}) or
+	 * sunlit gap ({@code subSky > 0}) as exposed so completely sealed underground pockets emit zero quads.
+	 */
+	private void computeOverhangExposure(final int dim, final int pad) {
+		final short[] pSY = this.padSolidY;
+		final short[] pBot = this.padSolidBottomY;
+		final boolean[] exp = this.padOverhangExposed;
+		final int[] queue = this.overhangBfsQueue;
+		int qHead = 0;
+		int qTail = 0;
+
+		// Seed halo overhangs as exposed so cross-region caves stay seamlessly open
+		final int southRowBase = (dim + 1) * pad;
+		for (int gx = 1; gx <= dim; gx++) {
+			if (pBot[gx] != EMPTY_Y) { exp[gx] = true; queue[qTail++] = gx; }
+			int sIdx = southRowBase + gx;
+			if (pBot[sIdx] != EMPTY_Y) { exp[sIdx] = true; queue[qTail++] = sIdx; }
+		}
+		for (int gz = 1; gz <= dim; gz++) {
+			int wIdx = gz * pad;
+			if (pBot[wIdx] != EMPTY_Y) { exp[wIdx] = true; queue[qTail++] = wIdx; }
+			int eIdx = wIdx + dim + 1;
+			if (pBot[eIdx] != EMPTY_Y) { exp[eIdx] = true; queue[qTail++] = eIdx; }
+		}
+
+		for (int gz = 0; gz < dim; gz++) {
+			final int row = gz * dim;
+			final int padRow = (gz + 1) * pad + 1;
+			final int northRow = gz * pad + 1;
+			final int southRow = (gz + 2) * pad + 1;
+			for (int gx = 0; gx < dim; gx++) {
+				final int pIdx = padRow + gx;
+				final short sBot = pBot[pIdx];
+				if (sBot == EMPTY_Y || pSY[pIdx] <= VANILLA_SKIP_Y) {
+					continue;
+				}
+				final int subSky = (this.subSolidCLGrid[row + gx] >>> 28) & 0xF;
+				if (subSky > 0
+					|| pSY[northRow + gx] < sBot
+					|| pSY[southRow + gx] < sBot
+					|| pSY[pIdx - 1] < sBot
+					|| pSY[pIdx + 1] < sBot) {
+					exp[pIdx] = true;
+					queue[qTail++] = pIdx;
+				}
+			}
+		}
+
+		// Flood-fill exposure through connected overhang cells (e.g. deeper cave tunnels)
+		while (qHead < qTail) {
+			final int cur = queue[qHead++];
+			final int cx = cur % pad;
+			final int cz = cur / pad;
+			if (cz > 1) {
+				int nb = cur - pad;
+				if (!exp[nb] && pBot[nb] != EMPTY_Y) { exp[nb] = true; queue[qTail++] = nb; }
+			}
+			if (cz < dim) {
+				int nb = cur + pad;
+				if (!exp[nb] && pBot[nb] != EMPTY_Y) { exp[nb] = true; queue[qTail++] = nb; }
+			}
+			if (cx > 1) {
+				int nb = cur - 1;
+				if (!exp[nb] && pBot[nb] != EMPTY_Y) { exp[nb] = true; queue[qTail++] = nb; }
+			}
+			if (cx < dim) {
+				int nb = cur + 1;
+				if (!exp[nb] && pBot[nb] != EMPTY_Y) { exp[nb] = true; queue[qTail++] = nb; }
+			}
+		}
 	}
 
 	private void populateHalo(
@@ -774,17 +908,25 @@ final class WebLodMesher {
 		}
 
 		final int shift = Integer.numberOfTrailingZeros(cpc);
+		final boolean copyOH = mip <= 1;
 		// North halo (gz = -1 => pad row 0, neighbor chunk cz = baseCz - 1, lz = cpc - 1)
 		for (int cxOff = 0; cxOff < REGION_CHUNKS; cxOff++) {
 			WebLodChunkData nb = chunkCache.get(ChunkPos.pack(baseCx + cxOff, baseCz - 1));
 			if (nb == null || !nb.hasAnyData) continue;
 			short[] sy = nb.solidYForMip(mip);
 			short[] wy = nb.waterYForMip(mip);
+			short[] botY = copyOH ? nb.solidBottomYForMip(mip) : null;
+			short[] subY = botY != null ? nb.subSolidYForMip(mip) : null;
+			if (botY != null) ensureOverhangScratchCleared(dim, pad);
 			int srcOff = (cpc - 1) << shift;
 			int dstOff = 1 + (cxOff << shift);
 			for (int lx = 0; lx < cpc; lx++) {
 				this.padSolidY[dstOff + lx] = sy[srcOff + lx];
 				if (wy != null) this.padWaterY[dstOff + lx] = wy[srcOff + lx];
+				if (botY != null) {
+					this.padSolidBottomY[dstOff + lx] = botY[srcOff + lx];
+					if (subY != null) this.padSubSolidY[dstOff + lx] = subY[srcOff + lx];
+				}
 			}
 		}
 		// South halo (gz = dim => pad row dim + 1, neighbor chunk cz = baseCz + REGION_CHUNKS, lz = 0)
@@ -794,10 +936,17 @@ final class WebLodMesher {
 			if (nb == null || !nb.hasAnyData) continue;
 			short[] sy = nb.solidYForMip(mip);
 			short[] wy = nb.waterYForMip(mip);
+			short[] botY = copyOH ? nb.solidBottomYForMip(mip) : null;
+			short[] subY = botY != null ? nb.subSolidYForMip(mip) : null;
+			if (botY != null) ensureOverhangScratchCleared(dim, pad);
 			int dstOff = southRowBase + 1 + (cxOff << shift);
 			for (int lx = 0; lx < cpc; lx++) {
 				this.padSolidY[dstOff + lx] = sy[lx];
 				if (wy != null) this.padWaterY[dstOff + lx] = wy[lx];
+				if (botY != null) {
+					this.padSolidBottomY[dstOff + lx] = botY[lx];
+					if (subY != null) this.padSubSolidY[dstOff + lx] = subY[lx];
+				}
 			}
 		}
 		// West halo (gx = -1 => pad col 0, neighbor chunk cx = baseCx - 1, lx = cpc - 1)
@@ -806,12 +955,19 @@ final class WebLodMesher {
 			if (nb == null || !nb.hasAnyData) continue;
 			short[] sy = nb.solidYForMip(mip);
 			short[] wy = nb.waterYForMip(mip);
+			short[] botY = copyOH ? nb.solidBottomYForMip(mip) : null;
+			short[] subY = botY != null ? nb.subSolidYForMip(mip) : null;
+			if (botY != null) ensureOverhangScratchCleared(dim, pad);
 			int gzBase = czOff << shift;
 			for (int lz = 0; lz < cpc; lz++) {
 				int sIdx = (lz << shift) + (cpc - 1);
 				int pIdx = (gzBase + lz + 1) * pad;
 				this.padSolidY[pIdx] = sy[sIdx];
 				if (wy != null) this.padWaterY[pIdx] = wy[sIdx];
+				if (botY != null) {
+					this.padSolidBottomY[pIdx] = botY[sIdx];
+					if (subY != null) this.padSubSolidY[pIdx] = subY[sIdx];
+				}
 			}
 		}
 		// East halo (gx = dim => pad col dim + 1, neighbor chunk cx = baseCx + REGION_CHUNKS, lx = 0)
@@ -820,12 +976,19 @@ final class WebLodMesher {
 			if (nb == null || !nb.hasAnyData) continue;
 			short[] sy = nb.solidYForMip(mip);
 			short[] wy = nb.waterYForMip(mip);
+			short[] botY = copyOH ? nb.solidBottomYForMip(mip) : null;
+			short[] subY = botY != null ? nb.subSolidYForMip(mip) : null;
+			if (botY != null) ensureOverhangScratchCleared(dim, pad);
 			int gzBase = czOff << shift;
 			for (int lz = 0; lz < cpc; lz++) {
 				int sIdx = lz << shift;
 				int pIdx = (gzBase + lz + 1) * pad + (dim + 1);
 				this.padSolidY[pIdx] = sy[sIdx];
 				if (wy != null) this.padWaterY[pIdx] = wy[sIdx];
+				if (botY != null) {
+					this.padSolidBottomY[pIdx] = botY[sIdx];
+					if (subY != null) this.padSubSolidY[pIdx] = subY[sIdx];
+				}
 			}
 		}
 	}
@@ -1016,29 +1179,82 @@ final class WebLodMesher {
 				final int light = packVertexLight(this.solidCL[idx] & 0xFF000000);
 				final int bx0 = Float.floatToRawIntBits((float) (gx * cellSize));
 				final int bx1 = Float.floatToRawIntBits((float) ((gx + 1) * cellSize));
+				final int pIdx = padRow + gx;
+				final boolean hasOH = this.regionHasOverhangs;
+				final short myBot = hasOH ? this.padSolidBottomY[pIdx] : EMPTY_Y;
 
 				// NORTH (-Z)
-				int nBot = skirtBottom(sy, this.padSolidY[northPadRow + gx], worldMinY, isNorthEdge && !sink, underwater);
-				if (nBot < top) {
-					emitAtlasCliffFace(0, bx0, bx1, bz0, bz1, nBot, top, cellSize, sinkOff, mat, rawRgb, light, waterDepth, maxCliffTiles, atlas);
-				}
+				emitAtlasDirSkirtAndCaveWall(0, pIdx, northPadRow + gx, sy, top, myBot, hasOH, worldMinY,
+					isNorthEdge && !sink, underwater, bx0, bx1, bz0, bz1, cellSize, sinkOff, mat, rawRgb, light, waterDepth, maxCliffTiles, atlas);
 				// SOUTH (+Z)
-				int sBot = skirtBottom(sy, this.padSolidY[southPadRow + gx], worldMinY, isSouthEdge && !sink, underwater);
-				if (sBot < top) {
-					emitAtlasCliffFace(1, bx0, bx1, bz0, bz1, sBot, top, cellSize, sinkOff, mat, rawRgb, light, waterDepth, maxCliffTiles, atlas);
-				}
+				emitAtlasDirSkirtAndCaveWall(1, pIdx, southPadRow + gx, sy, top, myBot, hasOH, worldMinY,
+					isSouthEdge && !sink, underwater, bx0, bx1, bz0, bz1, cellSize, sinkOff, mat, rawRgb, light, waterDepth, maxCliffTiles, atlas);
 				// WEST (-X)
-				int wBot = skirtBottom(sy, this.padSolidY[padRow + gx - 1], worldMinY, sealMipEdges && (gx == 0) && !sink, underwater);
-				if (wBot < top) {
-					emitAtlasCliffFace(2, bx0, bx1, bz0, bz1, wBot, top, cellSize, sinkOff, mat, rawRgb, light, waterDepth, maxCliffTiles, atlas);
-				}
+				emitAtlasDirSkirtAndCaveWall(2, pIdx, pIdx - 1, sy, top, myBot, hasOH, worldMinY,
+					sealMipEdges && (gx == 0) && !sink, underwater, bx0, bx1, bz0, bz1, cellSize, sinkOff, mat, rawRgb, light, waterDepth, maxCliffTiles, atlas);
 				// EAST (+X)
-				int eBot = skirtBottom(sy, this.padSolidY[padRow + gx + 1], worldMinY, sealMipEdges && (gx == dim - 1) && !sink, underwater);
-				if (eBot < top) {
-					emitAtlasCliffFace(3, bx0, bx1, bz0, bz1, eBot, top, cellSize, sinkOff, mat, rawRgb, light, waterDepth, maxCliffTiles, atlas);
+				emitAtlasDirSkirtAndCaveWall(3, pIdx, pIdx + 1, sy, top, myBot, hasOH, worldMinY,
+					sealMipEdges && (gx == dim - 1) && !sink, underwater, bx0, bx1, bz0, bz1, cellSize, sinkOff, mat, rawRgb, light, waterDepth, maxCliffTiles, atlas);
+			}
+		}
+	}
+
+	private void emitAtlasDirSkirtAndCaveWall(
+		final int dir,
+		final int pIdx,
+		final int nbPIdx,
+		final short sy,
+		final int top,
+		final short myBot,
+		final boolean hasOH,
+		final int worldMinY,
+		final boolean sealEdge,
+		final boolean underwater,
+		final int bx0,
+		final int bx1,
+		final int bz0,
+		final int bz1,
+		final int cellSize,
+		final float sinkOff,
+		final byte mat,
+		final int rawRgb,
+		final int light,
+		final int waterDepth,
+		final int maxCliffTiles,
+		final WebLodMaterials.AtlasUvCache atlas
+	) {
+		int bot = skirtBottom(sy, this.padSolidY[nbPIdx], worldMinY, sealEdge, underwater);
+		if (myBot != EMPTY_Y && bot < myBot) {
+			// Stop overhang roof skirt cleanly at its real underside instead of extruding a solid pillar/curtain!
+			bot = myBot;
+		}
+		if (bot < top) {
+			emitAtlasCliffFace(dir, bx0, bx1, bz0, bz1, bot, top, cellSize, sinkOff, mat, rawRgb, light, waterDepth, maxCliffTiles, atlas);
+		}
+		if (hasOH) {
+			final short nbBot = this.padOverhangExposed[nbPIdx] ? this.padSolidBottomY[nbPIdx] : EMPTY_Y;
+			if (nbBot != EMPTY_Y) {
+				// Neighbor has an open cave/overhang gap below nbBot -> emit solid interior cave side wall
+				// or stepped cave-ceiling vertical face so cave mouths stay 100% watertight.
+				final short nbSub = this.padSubSolidY[nbPIdx];
+				final int nbFloorTop = (nbSub > VANILLA_SKIP_Y) ? (nbSub + 1) : worldMinY;
+				final int myFloor = (myBot != EMPTY_Y) ? myBot : worldMinY;
+				final int caveTop = Math.min(top, Math.min(bot, nbBot));
+				final int caveBot = Math.max(myFloor, nbFloorTop);
+				if (caveBot < caveTop) {
+					int wallLight = (myBot == EMPTY_Y) ? capPackedLightSky(light, 7) : light;
+					emitAtlasCliffFace(dir, bx0, bx1, bz0, bz1, caveBot, caveTop, cellSize, sinkOff, mat, rawRgb, wallLight, 0, maxCliffTiles, atlas);
 				}
 			}
 		}
+	}
+
+	private static int capPackedLightSky(final int packedLight, final int maxSky4) {
+		int sky = (packedLight >>> 20) & 0xF;
+		if (sky <= maxSky4) {
+			return packedLight;
+		}
+		return (packedLight & 0xFF00FFFF) | ((maxSky4 << 4) << 16);
 	}
 
 	private static boolean isGrassOrLeafMaterial(final byte mat) {
@@ -1149,6 +1365,24 @@ final class WebLodMesher {
 				bdu0, bdv0, bdu1, tileV1Bits, deepAbgr, light);
 			curTop = nextBot;
 			tiles++;
+		}
+		// Continue sheer cliffs taller than maxCliffTiles with gentle 2:1 tiles so tall solid faces
+		// never stretch a single 16x16 sprite into 40:1 vertical barcode streaks.
+		final int stretchStep = cellSize << 1;
+		int stretchTiles = 0;
+		while (curTop > bottom && stretchTiles < maxCliffTiles) {
+			final int tileH = Math.min(stretchStep, curTop - bottom);
+			final int nextBot = curTop - tileH;
+			final int tileV1Bits = tileH >= stretchStep
+				? bdv1
+				: Float.floatToRawIntBits(dv0 + (dv1 - dv0) * ((float) tileH / (float) stretchStep));
+			emitOpaqueSideByDirBits(dir, bx0, bx1,
+				Float.floatToRawIntBits((float) nextBot - sinkOff),
+				Float.floatToRawIntBits((float) curTop - sinkOff),
+				bz0, bz1,
+				bdu0, bdv0, bdu1, tileV1Bits, deepAbgr, light);
+			curTop = nextBot;
+			stretchTiles++;
 		}
 		if (curTop > bottom) {
 			emitOpaqueSideByDirBits(dir, bx0, bx1,
@@ -1498,6 +1732,8 @@ final class WebLodMesher {
 	) {
 		final boolean sealMipEdges = mip >= 1;
 		final short[] pSY = this.padSolidY;
+		final boolean hasOH = this.regionHasOverhangs;
+		final short[] pBotY = this.padSolidBottomY;
 		final int[] topRgbArr = this.solidTopRgb;
 		final int[] sCL = this.solidCL;
 		final byte[] wDepth = this.solidWaterDepth;
@@ -1524,6 +1760,10 @@ final class WebLodMesher {
 				boolean sink = anyBorderCell && bCell[idx];
 				boolean sealN = isNorthEdge && !sink;
 				int bottom = skirtBottom(sy, pSY[northPadRow + gx], worldMinY, sealN, wDepth[idx] != 0);
+				if (hasOH) {
+					short myBot = pBotY[padRow + gx];
+					if (myBot != EMPTY_Y && bottom < myBot) bottom = myBot;
+				}
 				if (bottom >= sy + 1) {
 					gx++;
 					continue;
@@ -1539,6 +1779,10 @@ final class WebLodMesher {
 					short nSy = pSY[padRow + gx + w];
 					if (nSy != sy || (anyBorderCell && bCell[nIdx] != sink)) break;
 					int nBot = skirtBottom(nSy, pSY[northPadRow + gx + w], worldMinY, sealN, wDepth[nIdx] != 0);
+					if (hasOH) {
+						short nbMyBot = pBotY[padRow + gx + w];
+						if (nbMyBot != EMPTY_Y && nBot < nbMyBot) nBot = nbMyBot;
+					}
 					if (nBot != bottom) break;
 					if ((sCL[nIdx] & 0xFF000000) != lightBits) break;
 					int nTopRgb = topRgbArr[nIdx];
@@ -1568,6 +1812,10 @@ final class WebLodMesher {
 				boolean sink = anyBorderCell && bCell[idx];
 				boolean sealS = isSouthEdge && !sink;
 				int bottom = skirtBottom(sy, pSY[southPadRow + gx], worldMinY, sealS, wDepth[idx] != 0);
+				if (hasOH) {
+					short myBot = pBotY[padRow + gx];
+					if (myBot != EMPTY_Y && bottom < myBot) bottom = myBot;
+				}
 				if (bottom >= sy + 1) {
 					gx++;
 					continue;
@@ -1583,6 +1831,10 @@ final class WebLodMesher {
 					short nSy = pSY[padRow + gx + w];
 					if (nSy != sy || (anyBorderCell && bCell[nIdx] != sink)) break;
 					int nBot = skirtBottom(nSy, pSY[southPadRow + gx + w], worldMinY, sealS, wDepth[nIdx] != 0);
+					if (hasOH) {
+						short nbMyBot = pBotY[padRow + gx + w];
+						if (nbMyBot != EMPTY_Y && nBot < nbMyBot) nBot = nbMyBot;
+					}
 					if (nBot != bottom) break;
 					if ((sCL[nIdx] & 0xFF000000) != lightBits) break;
 					int nTopRgb = topRgbArr[nIdx];
@@ -1619,6 +1871,10 @@ final class WebLodMesher {
 				boolean sink = anyBorderCell && bCell[idx];
 				boolean sealW = isWestEdge && !sink;
 				int bottom = skirtBottom(sy, pSY[pIdx - 1], worldMinY, sealW, wDepth[idx] != 0);
+				if (hasOH) {
+					short myBot = pBotY[pIdx];
+					if (myBot != EMPTY_Y && bottom < myBot) bottom = myBot;
+				}
 				if (bottom >= sy + 1) {
 					gz++;
 					continue;
@@ -1635,6 +1891,10 @@ final class WebLodMesher {
 					short nSy = pSY[npIdx];
 					if (nSy != sy || (anyBorderCell && bCell[nIdx] != sink)) break;
 					int nBot = skirtBottom(nSy, pSY[npIdx - 1], worldMinY, sealW, wDepth[nIdx] != 0);
+					if (hasOH) {
+						short nbMyBot = pBotY[npIdx];
+						if (nbMyBot != EMPTY_Y && nBot < nbMyBot) nBot = nbMyBot;
+					}
 					if (nBot != bottom) break;
 					if ((sCL[nIdx] & 0xFF000000) != lightBits) break;
 					int nTopRgb = topRgbArr[nIdx];
@@ -1665,6 +1925,10 @@ final class WebLodMesher {
 				boolean sink = anyBorderCell && bCell[idx];
 				boolean sealE = isEastEdge && !sink;
 				int bottom = skirtBottom(sy, pSY[pIdx + 1], worldMinY, sealE, wDepth[idx] != 0);
+				if (hasOH) {
+					short myBot = pBotY[pIdx];
+					if (myBot != EMPTY_Y && bottom < myBot) bottom = myBot;
+				}
 				if (bottom >= sy + 1) {
 					gz++;
 					continue;
@@ -1681,6 +1945,10 @@ final class WebLodMesher {
 					short nSy = pSY[npIdx];
 					if (nSy != sy || (anyBorderCell && bCell[nIdx] != sink)) break;
 					int nBot = skirtBottom(nSy, pSY[npIdx + 1], worldMinY, sealE, wDepth[nIdx] != 0);
+					if (hasOH) {
+						short nbMyBot = pBotY[npIdx];
+						if (nbMyBot != EMPTY_Y && nBot < nbMyBot) nBot = nbMyBot;
+					}
 					if (nBot != bottom) break;
 					if ((sCL[nIdx] & 0xFF000000) != lightBits) break;
 					int nTopRgb = topRgbArr[nIdx];
@@ -1697,6 +1965,214 @@ final class WebLodMesher {
 					rgbToAbgrShaded(rgb, 255, SHADE_EW), packVertexLight(lightBits));
 				gz += h;
 			}
+		}
+	}
+
+	/**
+	 * Emits underside ceiling quads, lower cave-floor top quads, and lower floor side skirts for
+	 * exposed overhang/cave columns (runs ONLY when {@code regionHasOverhangs && mip <= 1}).
+	 */
+	private void emitOverhangUndersidesAndFloors(
+		final int dim,
+		final int pad,
+		final int cellSize,
+		final int mip,
+		final int worldMinY,
+		final int maxCliffTiles,
+		final WebLodMaterials.@Nullable AtlasUvCache atlas
+	) {
+		final boolean useAtlas = atlas != null;
+		final short[] pSY = this.padSolidY;
+		final short[] pBot = this.padSolidBottomY;
+		final short[] pSub = this.padSubSolidY;
+		final int[] topU0Bits = useAtlas ? atlas.topU0Bits : null;
+		final int[] topV0Bits = useAtlas ? atlas.topV0Bits : null;
+		final int[] topU1Bits = useAtlas ? atlas.topU1Bits : null;
+		final int[] topV1Bits = useAtlas ? atlas.topV1Bits : null;
+		final int[] deepU0Bits = useAtlas ? atlas.cliffDeepU0Bits : null;
+		final int[] deepV0Bits = useAtlas ? atlas.cliffDeepV0Bits : null;
+		final int[] deepU1Bits = useAtlas ? atlas.cliffDeepU1Bits : null;
+		final int[] deepV1Bits = useAtlas ? atlas.cliffDeepV1Bits : null;
+
+		for (int gz = 0; gz < dim; gz++) {
+			final int row = gz * dim;
+			final int padRow = (gz + 1) * pad + 1;
+			final int northPadRow = gz * pad + 1;
+			final int southPadRow = (gz + 2) * pad + 1;
+			final float fz0 = (float) (gz * cellSize);
+			final float fz1 = (float) ((gz + 1) * cellSize);
+			final int bz0 = Float.floatToRawIntBits(fz0);
+			final int bz1 = Float.floatToRawIntBits(fz1);
+
+			for (int gx = 0; gx < dim; gx++) {
+				final int pIdx = padRow + gx;
+				final short sy = pSY[pIdx];
+				if (sy <= VANILLA_SKIP_Y) {
+					continue;
+				}
+				final int idx = row + gx;
+				final short sBot = pBot[pIdx];
+				final float fx0 = (float) (gx * cellSize);
+				final float fx1 = (float) ((gx + 1) * cellSize);
+				final int bx0 = Float.floatToRawIntBits(fx0);
+				final int bx1 = Float.floatToRawIntBits(fx1);
+				final float sinkOff = this.borderCell[idx] ? BORDER_SINK_Y : 0.0F;
+
+				// Grain-mode interior cave walls (Atlas mode already emitted them in emitAtlasDirSkirtAndCaveWall)
+				if (!useAtlas) {
+					final int top = sy + 1;
+					final int myFloor = (sBot != EMPTY_Y) ? sBot : worldMinY;
+					final int upperLight = packVertexLight(this.solidCL[idx] & 0xFF000000);
+					final int wallLight = (sBot == EMPTY_Y) ? capPackedLightSky(upperLight, 7) : upperLight;
+					final int baseRgb = this.solidTopRgb[idx];
+					emitGrainInteriorCaveWall(0, pIdx, northPadRow + gx, sy, top, myFloor, worldMinY, fx0, fx1, fz0, fz1, sinkOff, baseRgb, wallLight);
+					emitGrainInteriorCaveWall(1, pIdx, southPadRow + gx, sy, top, myFloor, worldMinY, fx0, fx1, fz0, fz1, sinkOff, baseRgb, wallLight);
+					emitGrainInteriorCaveWall(2, pIdx, pIdx - 1, sy, top, myFloor, worldMinY, fx0, fx1, fz0, fz1, sinkOff, baseRgb, wallLight);
+					emitGrainInteriorCaveWall(3, pIdx, pIdx + 1, sy, top, myFloor, worldMinY, fx0, fx1, fz0, fz1, sinkOff, baseRgb, wallLight);
+				}
+
+				if (sBot == EMPTY_Y || !this.padOverhangExposed[pIdx]) {
+					continue;
+				}
+				final short subY = this.subSolidYGrid[idx];
+				final int subCL = this.subSolidCLGrid[idx];
+				final int nP = northPadRow + gx;
+				final int sP = southPadRow + gx;
+				final int wP = pIdx - 1;
+				final int eP = pIdx + 1;
+
+				// 1. Overhang underside ceiling quad (facing -Y, SHADE_BOTTOM = 0.50)
+				final int upperLight = packVertexLight(this.solidCL[idx] & 0xFF000000);
+				final int underLight = (subY > VANILLA_SKIP_Y)
+					? packVertexLight(subCL & 0xFF000000)
+					: capPackedLightSky(upperLight, 10);
+				final int byUnder = Float.floatToRawIntBits((float) sBot - sinkOff);
+				if (useAtlas) {
+					final byte topMat = this.solidMatGrid[idx];
+					final int m = WebLodMaterials.clampIndex(topMat);
+					final int underAbgr = rgbToAbgrShaded(WebLodMaterials.atlasCliffTintFor(topMat, this.solidTopRgb[idx], true), 255, SHADE_BOTTOM);
+					emitBottomQuadOpaqueBits(bx0, bx1, byUnder, bz0, bz1,
+						deepU0Bits[m], deepV0Bits[m], deepU1Bits[m], deepV1Bits[m], underAbgr, underLight);
+				} else {
+					final int underRgb = cliffColor(this.solidTopRgb[idx], 4);
+					final int underAbgr = rgbToAbgrShaded(underRgb, 255, SHADE_BOTTOM);
+					emitBottomQuadOpaqueBits(bx0, bx1, byUnder, bz0, bz1,
+						Float.floatToRawIntBits(fx0 * GRAIN_UV_SCALE), Float.floatToRawIntBits(fz0 * GRAIN_UV_SCALE),
+						Float.floatToRawIntBits(fx1 * GRAIN_UV_SCALE), Float.floatToRawIntBits(fz1 * GRAIN_UV_SCALE),
+						underAbgr, underLight);
+				}
+
+				// 2. Lower cave floor top surface + side skirts
+				if (subY <= VANILLA_SKIP_Y) {
+					continue;
+				}
+				final int subTop = subY + 1;
+				final int subRawRgb = subCL & 0xFFFFFF;
+				final int subLight = packVertexLight(subCL & 0xFF000000);
+				final int bySubTop = Float.floatToRawIntBits((float) subTop - sinkOff);
+				final byte subMat = useAtlas ? this.subSolidMatGrid[idx] : WebLodMaterials.MAT_NONE;
+
+				if (useAtlas) {
+					final int sm = WebLodMaterials.clampIndex(subMat);
+					final int subTopAbgr = rgbToAbgrShaded(WebLodMaterials.atlasTintFor(subMat, subRawRgb), 255, SHADE_TOP);
+					emitTopQuadOpaqueBits(bx0, bx1, bySubTop, bz0, bz1,
+						topU0Bits[sm], topV0Bits[sm], topU1Bits[sm], topV1Bits[sm], subTopAbgr, subLight);
+				} else {
+					final int subTopAbgr = rgbToAbgrShaded(subRawRgb, 255, SHADE_TOP);
+					emitTopQuadOpaqueBits(bx0, bx1, bySubTop, bz0, bz1,
+						Float.floatToRawIntBits(fx0 * GRAIN_UV_SCALE), Float.floatToRawIntBits(fz0 * GRAIN_UV_SCALE),
+						Float.floatToRawIntBits(fx1 * GRAIN_UV_SCALE), Float.floatToRawIntBits(fz1 * GRAIN_UV_SCALE),
+						subTopAbgr, subLight);
+				}
+
+				// Cave floor N/S/W/E skirts
+				for (int dir = 0; dir < 4; dir++) {
+					final int nbP = (dir == 0) ? nP : (dir == 1 ? sP : (dir == 2 ? wP : eP));
+					final short nbSy = pSY[nbP];
+					final short nbEffY;
+					if (nbSy == VANILLA_SKIP_Y) {
+						nbEffY = VANILLA_SKIP_Y;
+					} else if (pBot[nbP] != EMPTY_Y) {
+						nbEffY = pSub[nbP];
+					} else {
+						nbEffY = nbSy;
+					}
+					final int fBot = skirtBottom(subY, nbEffY, worldMinY, false, false);
+					if (fBot < subTop) {
+						if (useAtlas) {
+							emitAtlasCliffFace(dir, bx0, bx1, bz0, bz1, fBot, subTop, cellSize, sinkOff,
+								subMat, subRawRgb, subLight, 0, maxCliffTiles, atlas);
+						} else {
+							final int shade = (dir < 2) ? SHADE_NS : SHADE_EW;
+							final int fRgb = cliffColor(subRawRgb, subTop - fBot);
+							final int fAbgr = rgbToAbgrShaded(fRgb, 255, shade);
+							final float fy0 = (float) fBot - sinkOff;
+							final float fy1 = (float) subTop - sinkOff;
+							if (dir == 0) {
+								emitNorthQuadOpaque(fx0, fx1, fy0, fy1, fz0,
+									fx0 * GRAIN_UV_SCALE, fy1 * GRAIN_UV_SCALE, fx1 * GRAIN_UV_SCALE, fy0 * GRAIN_UV_SCALE, fAbgr, subLight);
+							} else if (dir == 1) {
+								emitSouthQuadOpaque(fx0, fx1, fy0, fy1, fz1,
+									fx0 * GRAIN_UV_SCALE, fy1 * GRAIN_UV_SCALE, fx1 * GRAIN_UV_SCALE, fy0 * GRAIN_UV_SCALE, fAbgr, subLight);
+							} else if (dir == 2) {
+								emitWestQuadOpaque(fx0, fy0, fy1, fz0, fz1,
+									fz0 * GRAIN_UV_SCALE, fy1 * GRAIN_UV_SCALE, fz1 * GRAIN_UV_SCALE, fy0 * GRAIN_UV_SCALE, fAbgr, subLight);
+							} else {
+								emitEastQuadOpaque(fx1, fy0, fy1, fz0, fz1,
+									fz0 * GRAIN_UV_SCALE, fy1 * GRAIN_UV_SCALE, fz1 * GRAIN_UV_SCALE, fy0 * GRAIN_UV_SCALE, fAbgr, subLight);
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
+	private void emitGrainInteriorCaveWall(
+		final int dir,
+		final int pIdx,
+		final int nbPIdx,
+		final short sy,
+		final int top,
+		final int myFloor,
+		final int worldMinY,
+		final float fx0,
+		final float fx1,
+		final float fz0,
+		final float fz1,
+		final float sinkOff,
+		final int baseRgb,
+		final int wallLight
+	) {
+		final short nbBot = this.padOverhangExposed[nbPIdx] ? this.padSolidBottomY[nbPIdx] : EMPTY_Y;
+		if (nbBot == EMPTY_Y) {
+			return;
+		}
+		final int upperBot = skirtBottom(sy, this.padSolidY[nbPIdx], worldMinY, false, false);
+		final int clampedUpperBot = Math.max(upperBot, myFloor);
+		final short nbSub = this.padSubSolidY[nbPIdx];
+		final int nbFloorTop = (nbSub > VANILLA_SKIP_Y) ? (nbSub + 1) : worldMinY;
+		final int caveTop = Math.min(top, Math.min(clampedUpperBot, nbBot));
+		final int caveBot = Math.max(myFloor, nbFloorTop);
+		if (caveBot >= caveTop) {
+			return;
+		}
+		final int shade = (dir < 2) ? SHADE_NS : SHADE_EW;
+		final int abgr = rgbToAbgrShaded(cliffColor(baseRgb, caveTop - caveBot), 255, shade);
+		final float fy0 = (float) caveBot - sinkOff;
+		final float fy1 = (float) caveTop - sinkOff;
+		if (dir == 0) {
+			emitNorthQuadOpaque(fx0, fx1, fy0, fy1, fz0,
+				fx0 * GRAIN_UV_SCALE, fy1 * GRAIN_UV_SCALE, fx1 * GRAIN_UV_SCALE, fy0 * GRAIN_UV_SCALE, abgr, wallLight);
+		} else if (dir == 1) {
+			emitSouthQuadOpaque(fx0, fx1, fy0, fy1, fz1,
+				fx0 * GRAIN_UV_SCALE, fy1 * GRAIN_UV_SCALE, fx1 * GRAIN_UV_SCALE, fy0 * GRAIN_UV_SCALE, abgr, wallLight);
+		} else if (dir == 2) {
+			emitWestQuadOpaque(fx0, fy0, fy1, fz0, fz1,
+				fz0 * GRAIN_UV_SCALE, fy1 * GRAIN_UV_SCALE, fz1 * GRAIN_UV_SCALE, fy0 * GRAIN_UV_SCALE, abgr, wallLight);
+		} else {
+			emitEastQuadOpaque(fx1, fy0, fy1, fz0, fz1,
+				fz0 * GRAIN_UV_SCALE, fy1 * GRAIN_UV_SCALE, fz1 * GRAIN_UV_SCALE, fy0 * GRAIN_UV_SCALE, abgr, wallLight);
 		}
 	}
 
@@ -1953,6 +2429,23 @@ final class WebLodMesher {
 		b[p + 14] = bx1; b[p + 15] = by; b[p + 16] = bz1; b[p + 17] = abgr; b[p + 18] = bu1; b[p + 19] = bv1; b[p + 20] = vLight;
 		// v3: (x1, y, z0)
 		b[p + 21] = bx1; b[p + 22] = by; b[p + 23] = bz0; b[p + 24] = abgr; b[p + 25] = bu1; b[p + 26] = bv0; b[p + 27] = vLight;
+		this.opaqueIntCount = p + 28;
+	}
+
+	private void emitBottomQuadOpaqueBits(
+		final int bx0, final int bx1, final int by, final int bz0, final int bz1,
+		final int bu0, final int bv0, final int bu1, final int bv1,
+		final int abgr, final int light
+	) {
+		ensureOpaqueCap(28);
+		int[] b = this.opaqueInts;
+		int p = this.opaqueIntCount;
+		int vLight = this.activeShaderTagged ? (light | SHADER_FACE_DOWN) : light;
+		// CCW facing -Y (visible from below looking up into caves/overhangs): (x0,z0)->(x1,z0)->(x1,z1)->(x0,z1)
+		b[p] = bx0; b[p + 1] = by; b[p + 2] = bz0; b[p + 3] = abgr; b[p + 4] = bu0; b[p + 5] = bv0; b[p + 6] = vLight;
+		b[p + 7] = bx1; b[p + 8] = by; b[p + 9] = bz0; b[p + 10] = abgr; b[p + 11] = bu1; b[p + 12] = bv0; b[p + 13] = vLight;
+		b[p + 14] = bx1; b[p + 15] = by; b[p + 16] = bz1; b[p + 17] = abgr; b[p + 18] = bu1; b[p + 19] = bv1; b[p + 20] = vLight;
+		b[p + 21] = bx0; b[p + 22] = by; b[p + 23] = bz1; b[p + 24] = abgr; b[p + 25] = bu0; b[p + 26] = bv1; b[p + 27] = vLight;
 		this.opaqueIntCount = p + 28;
 	}
 

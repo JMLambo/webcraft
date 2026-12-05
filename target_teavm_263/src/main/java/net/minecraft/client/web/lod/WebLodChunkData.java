@@ -24,6 +24,11 @@ final class WebLodChunkData {
 	@Nullable byte[] solidMat;
 	@Nullable short[] waterY;
 	@Nullable int[] waterColorLight;
+	// Optional overhang / cave-mouth layer (null in chunks without exposed overhangs -> 0 B overhead!)
+	@Nullable short[] solidBottomY;
+	@Nullable short[] subSolidY;
+	@Nullable int[] subSolidCL;
+	@Nullable byte[] subSolidMat;
 
 	// Mip 1: 8x8 (2x2 block cells), index = (mz << 3) | mx
 	@Nullable short[] mip1SolidY;
@@ -31,6 +36,10 @@ final class WebLodChunkData {
 	@Nullable byte[] mip1SolidMat;
 	@Nullable short[] mip1WaterY;
 	@Nullable int[] mip1WaterCL;
+	@Nullable short[] mip1SolidBottomY;
+	@Nullable short[] mip1SubSolidY;
+	@Nullable int[] mip1SubSolidCL;
+	@Nullable byte[] mip1SubSolidMat;
 
 	// Mip 2: 4x4 (4x4 block cells), index = (mz << 2) | mx
 	@Nullable short[] mip2SolidY;
@@ -55,6 +64,7 @@ final class WebLodChunkData {
 	short maxY = Short.MIN_VALUE;
 	boolean hasAnyData;
 	boolean hasWater;
+	boolean hasOverhangs;
 	// Bitmask of lazily built mip levels: bit 0 = mip1 (8x8), bit 1 = mip2 (4x4), bit 2 = mip3 (2x2), bit 3 = mip4 (1x1 L4)
 	byte builtMipMask;
 	boolean isProcedural;
@@ -263,6 +273,35 @@ final class WebLodChunkData {
 		this.mip2WaterCL = null;
 		this.mip3WaterY = null;
 		this.mip3WaterCL = null;
+	}
+
+	void ensureOverhangArrays() {
+		if (this.solidBottomY == null) {
+			this.solidBottomY = new short[256];
+			Arrays.fill(this.solidBottomY, EMPTY_Y);
+		}
+		if (this.subSolidY == null) {
+			this.subSolidY = new short[256];
+			Arrays.fill(this.subSolidY, EMPTY_Y);
+		}
+		if (this.subSolidCL == null) {
+			this.subSolidCL = new int[256];
+		}
+		if (this.subSolidMat == null) {
+			this.subSolidMat = new byte[256];
+		}
+	}
+
+	void clearOverhangArrays() {
+		this.hasOverhangs = false;
+		this.solidBottomY = null;
+		this.subSolidY = null;
+		this.subSolidCL = null;
+		this.subSolidMat = null;
+		this.mip1SolidBottomY = null;
+		this.mip1SubSolidY = null;
+		this.mip1SubSolidCL = null;
+		this.mip1SubSolidMat = null;
 	}
 
 	/**
@@ -1519,6 +1558,7 @@ final class WebLodChunkData {
 
 	void recomputeBounds() {
 		if (this.solidY == null) {
+			clearOverhangArrays();
 			if (this.mip1SolidY != null) {
 				short lo = Short.MAX_VALUE;
 				short hi = Short.MIN_VALUE;
@@ -1627,8 +1667,11 @@ final class WebLodChunkData {
 		short hi = Short.MIN_VALUE;
 		boolean any = false;
 		boolean water = false;
+		boolean overhang = false;
 		short[] sy = this.solidY;
 		short[] wy = this.waterY;
+		short[] sBot = this.solidBottomY;
+		short[] subY = this.subSolidY;
 		for (int i = 0; i < 256; i++) {
 			short s = sy[i];
 			if (s != EMPTY_Y) {
@@ -1653,9 +1696,28 @@ final class WebLodChunkData {
 					}
 				}
 			}
+			if (sBot != null) {
+				short b = sBot[i];
+				if (b != EMPTY_Y) {
+					overhang = true;
+					if (b < lo) {
+						lo = b;
+					}
+					if (subY != null) {
+						short sub = subY[i];
+						if (sub != EMPTY_Y && sub < lo) {
+							lo = sub;
+						}
+					}
+				}
+			}
 		}
 		this.hasAnyData = any;
 		this.hasWater = water;
+		this.hasOverhangs = overhang;
+		if (!overhang) {
+			clearOverhangArrays();
+		}
 		if (!water) {
 			this.waterY = null;
 			this.waterColorLight = null;
@@ -1683,6 +1745,7 @@ final class WebLodChunkData {
 		// Compact far chunks (solidY == null): serve compact Mip-1-only, Mip-2-only, and L4-only
 		// without ever allocating 256-entry base arrays unless player walks into Mip 0 range!
 		if (this.solidY == null) {
+			clearOverhangArrays();
 			if (this.mip1SolidY != null) {
 				if (level == 1) {
 					return;
@@ -1824,6 +1887,22 @@ final class WebLodChunkData {
 			}
 			downsample2x2(16, this.solidY, this.solidColorLight, this.solidMat, this.waterY, this.waterColorLight,
 				this.mip1SolidY, this.mip1SolidCL, this.mip1SolidMat, this.mip1WaterY, this.mip1WaterCL);
+			if (this.hasOverhangs && this.solidBottomY != null && this.subSolidY != null && this.subSolidCL != null) {
+				if (this.mip1SolidBottomY == null) {
+					this.mip1SolidBottomY = new short[64];
+					this.mip1SubSolidY = new short[64];
+					this.mip1SubSolidCL = new int[64];
+					this.mip1SubSolidMat = new byte[64];
+				}
+				downsampleOverhangs2x2(
+					this.solidY, this.solidBottomY, this.subSolidY, this.subSolidCL, this.subSolidMat,
+					this.mip1SolidY, this.mip1SolidBottomY, this.mip1SubSolidY, this.mip1SubSolidCL, this.mip1SubSolidMat);
+			} else {
+				this.mip1SolidBottomY = null;
+				this.mip1SubSolidY = null;
+				this.mip1SubSolidCL = null;
+				this.mip1SubSolidMat = null;
+			}
 			this.builtMipMask |= 1;
 		}
 		if (level == 1) {
@@ -2009,6 +2088,182 @@ final class WebLodChunkData {
 			default:
 				return this.mip3WaterY;
 		}
+	}
+
+	@Nullable short[] solidBottomYForMip(final int level) {
+		if (!this.hasOverhangs || level >= 2) {
+			return null;
+		}
+		if (level <= 0) {
+			return this.solidBottomY;
+		}
+		ensureMipLevel(1);
+		return this.mip1SolidBottomY;
+	}
+
+	@Nullable short[] subSolidYForMip(final int level) {
+		if (!this.hasOverhangs || level >= 2) {
+			return null;
+		}
+		if (level <= 0) {
+			return this.subSolidY;
+		}
+		ensureMipLevel(1);
+		return this.mip1SubSolidY;
+	}
+
+	@Nullable int[] subSolidCLForMip(final int level) {
+		if (!this.hasOverhangs || level >= 2) {
+			return null;
+		}
+		if (level <= 0) {
+			return this.subSolidCL;
+		}
+		ensureMipLevel(1);
+		return this.mip1SubSolidCL;
+	}
+
+	@Nullable byte[] subSolidMatForMip(final int level) {
+		if (!this.hasOverhangs || level >= 2) {
+			return null;
+		}
+		if (level <= 0) {
+			return this.subSolidMat;
+		}
+		ensureMipLevel(1);
+		return this.mip1SubSolidMat;
+	}
+
+	private static void downsampleOverhangs2x2(
+		final short[] srcSY,
+		final short[] srcBotY,
+		final short[] srcSubY,
+		final int[] srcSubCL,
+		final @Nullable byte[] srcSubMat,
+		final short[] dstSY,
+		final short[] dstBotY,
+		final short[] dstSubY,
+		final int[] dstSubCL,
+		final byte[] dstSubMat
+	) {
+		for (int mz = 0; mz < 8; mz++) {
+			final int r0 = (mz << 1) << 4;
+			final int r1 = r0 + 16;
+			final int dRow = mz << 3;
+			for (int mx = 0; mx < 8; mx++) {
+				final int dIdx = dRow + mx;
+				final short mSY = dstSY[dIdx];
+				if (mSY == EMPTY_Y) {
+					dstBotY[dIdx] = EMPTY_Y;
+					dstSubY[dIdx] = EMPTY_Y;
+					dstSubCL[dIdx] = 0;
+					dstSubMat[dIdx] = WebLodMaterials.MAT_NONE;
+					continue;
+				}
+				final int x0 = mx << 1;
+				final int i0 = r0 + x0;
+				final int i1 = i0 + 1;
+				final int i2 = r1 + x0;
+				final int i3 = i2 + 1;
+
+				int ohCount = 0;
+				int botSum = 0;
+				short sub0 = EMPTY_Y, sub1 = EMPTY_Y, sub2 = EMPTY_Y, sub3 = EMPTY_Y;
+				int scl0 = 0, scl1 = 0, scl2 = 0, scl3 = 0;
+				byte mat0 = WebLodMaterials.MAT_NONE, mat1 = WebLodMaterials.MAT_NONE,
+					mat2 = WebLodMaterials.MAT_NONE, mat3 = WebLodMaterials.MAT_NONE;
+
+				short b0 = srcBotY[i0];
+				if (b0 != EMPTY_Y && srcSY[i0] >= mSY - 4) {
+					ohCount++;
+					botSum += b0;
+					sub0 = srcSubY[i0];
+					scl0 = srcSubCL[i0];
+					mat0 = srcSubMat != null ? srcSubMat[i0] : WebLodMaterials.MAT_NONE;
+				}
+				short b1 = srcBotY[i1];
+				if (b1 != EMPTY_Y && srcSY[i1] >= mSY - 4) {
+					ohCount++;
+					botSum += b1;
+					sub1 = srcSubY[i1];
+					scl1 = srcSubCL[i1];
+					mat1 = srcSubMat != null ? srcSubMat[i1] : WebLodMaterials.MAT_NONE;
+				}
+				short b2 = srcBotY[i2];
+				if (b2 != EMPTY_Y && srcSY[i2] >= mSY - 4) {
+					ohCount++;
+					botSum += b2;
+					sub2 = srcSubY[i2];
+					scl2 = srcSubCL[i2];
+					mat2 = srcSubMat != null ? srcSubMat[i2] : WebLodMaterials.MAT_NONE;
+				}
+				short b3 = srcBotY[i3];
+				if (b3 != EMPTY_Y && srcSY[i3] >= mSY - 4) {
+					ohCount++;
+					botSum += b3;
+					sub3 = srcSubY[i3];
+					scl3 = srcSubCL[i3];
+					mat3 = srcSubMat != null ? srcSubMat[i3] : WebLodMaterials.MAT_NONE;
+				}
+
+				if (ohCount < 2) {
+					dstBotY[dIdx] = EMPTY_Y;
+					dstSubY[dIdx] = EMPTY_Y;
+					dstSubCL[dIdx] = 0;
+					dstSubMat[dIdx] = WebLodMaterials.MAT_NONE;
+					continue;
+				}
+
+				short avgBot = (short) Math.min(mSY, botSum >= 0
+					? (botSum + (ohCount >> 1)) / ohCount
+					: -((-botSum + (ohCount >> 1)) / ohCount));
+				final long subPacked = merge4SolidMedian(sub0, scl0, sub1, scl1, sub2, scl2, sub3, scl3);
+				final short mSubY = (short) (subPacked >>> 32);
+				final int mSubCL = (int) subPacked;
+				if (mSubY != EMPTY_Y && avgBot - mSubY < 3) {
+					// Cave gap collapsed to < 2 open air blocks at Mip 1 -> treat as solid
+					dstBotY[dIdx] = EMPTY_Y;
+					dstSubY[dIdx] = EMPTY_Y;
+					dstSubCL[dIdx] = 0;
+					dstSubMat[dIdx] = WebLodMaterials.MAT_NONE;
+					continue;
+				}
+				dstBotY[dIdx] = avgBot;
+				dstSubY[dIdx] = mSubY;
+				dstSubCL[dIdx] = mSubCL;
+				dstSubMat[dIdx] = mSubY != EMPTY_Y
+					? pickRepresentativeMaterial(mSubY, sub0, mat0, sub1, mat1, sub2, mat2, sub3, mat3)
+					: WebLodMaterials.MAT_NONE;
+			}
+		}
+	}
+
+	private static byte pickRepresentativeMaterial(
+		final short targetY,
+		final short y0, final byte m0,
+		final short y1, final byte m1,
+		final short y2, final byte m2,
+		final short y3, final byte m3
+	) {
+		byte bestMat = WebLodMaterials.MAT_NONE;
+		int bestDist = Integer.MAX_VALUE;
+		if (y0 != EMPTY_Y && m0 != WebLodMaterials.MAT_NONE) {
+			int d = Math.abs(y0 - targetY);
+			if (d < bestDist) { bestDist = d; bestMat = m0; }
+		}
+		if (y1 != EMPTY_Y && m1 != WebLodMaterials.MAT_NONE) {
+			int d = Math.abs(y1 - targetY);
+			if (d < bestDist) { bestDist = d; bestMat = m1; }
+		}
+		if (y2 != EMPTY_Y && m2 != WebLodMaterials.MAT_NONE) {
+			int d = Math.abs(y2 - targetY);
+			if (d < bestDist) { bestDist = d; bestMat = m2; }
+		}
+		if (y3 != EMPTY_Y && m3 != WebLodMaterials.MAT_NONE) {
+			int d = Math.abs(y3 - targetY);
+			if (d < bestDist) { bestMat = m3; }
+		}
+		return bestMat;
 	}
 
 	@Nullable int[] waterColorLightForMip(final int level) {

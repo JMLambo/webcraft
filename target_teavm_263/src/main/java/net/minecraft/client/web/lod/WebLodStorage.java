@@ -26,7 +26,7 @@ import org.teavm.runtime.fs.VirtualFileSystemProvider;
 final class WebLodStorage {
 	private static final String ROOT_DIR = "/config/weblod";
 	private static final int MAGIC = 0x574C4F44; // "WLOD"
-	private static final int FORMAT_VERSION = 4; // v4: excludes floating mushroom/bee_nest towers & adds steep stone cliffs
+	private static final int FORMAT_VERSION = 5; // v5: adds optional overhang/cave-mouth solidBottomY + subSolid layer
 	private static final int REGION_SHIFT = 4; // 16x16 chunks per storage region
 	private static final int REGION_SIZE = 1 << REGION_SHIFT;
 	private static final int MAX_STORED_REGIONS_DESKTOP = 64;
@@ -352,6 +352,7 @@ final class WebLodStorage {
 			int cx = baseCx | ((local >>> 4) & 15);
 			int cz = baseCz | (local & 15);
 			boolean hasWater = (flags & 1) != 0;
+			boolean hasOverhangs = (flags & 2) != 0;
 
 			long chunkKey = ChunkPos.pack(cx, cz);
 			WebLodChunkData existing = chunkCache.get(chunkKey);
@@ -388,6 +389,29 @@ final class WebLodStorage {
 				}
 			} else if (target != null) {
 				target.clearWaterArrays();
+			}
+			if (hasOverhangs) {
+				if (target != null) {
+					target.ensureOverhangArrays();
+				}
+				short[] tmpBotY = target != null ? target.solidBottomY : this.skipShortScratch;
+				short[] tmpSubY = target != null ? target.subSolidY : this.skipShortScratch;
+				int[] tmpSubCL = target != null ? target.subSolidCL : this.skipIntScratch;
+				byte[] tmpSubMat = target != null ? target.subSolidMat : this.skipByteScratch;
+				if (!readShortRle(bytes, pos, tmpBotY)) {
+					break;
+				}
+				if (!readShortRle(bytes, pos, tmpSubY)) {
+					break;
+				}
+				if (!readColorLightRle(bytes, pos, tmpSubCL)) {
+					break;
+				}
+				if (!readByteRle(bytes, pos, tmpSubMat)) {
+					break;
+				}
+			} else if (target != null) {
+				target.clearOverhangArrays();
 			}
 
 			if (target != null) {
@@ -457,14 +481,21 @@ final class WebLodStorage {
 					continue;
 				}
 				boolean hasWater = data.hasWater && data.waterY != null && data.waterColorLight != null;
+				boolean hasOverhangs = data.hasOverhangs && data.solidBottomY != null && data.subSolidY != null && data.subSolidCL != null;
 				writeByte(((lx & 15) << 4) | (lz & 15));
-				writeByte(hasWater ? 1 : 0);
+				writeByte((hasWater ? 1 : 0) | (hasOverhangs ? 2 : 0));
 				writeShortRle(data.solidY);
 				writeColorLightRle(data.solidColorLight);
 				writeByteRle(data.solidMat != null ? data.solidMat : this.zeroMatScratch);
 				if (hasWater) {
 					writeShortRle(data.waterY);
 					writeColorLightRle(data.waterColorLight);
+				}
+				if (hasOverhangs) {
+					writeShortRle(data.solidBottomY);
+					writeShortRle(data.subSolidY);
+					writeColorLightRle(data.subSolidCL);
+					writeByteRle(data.subSolidMat != null ? data.subSolidMat : this.zeroMatScratch);
 				}
 				data.dirtyForStorage = false;
 			}
