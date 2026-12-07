@@ -190,7 +190,7 @@ static inline void v4_rc_enc(V4RC *rc, uint16_t p0, int bit) {
     uint32_t bound = (rc->range >> V4_PROB_BITS) * (uint32_t)p0;
     if (bit == 0) rc->range = bound;
     else { rc->low += bound; rc->range -= bound; }
-    if (rc->range < 0x01000000u) { rc->range <<= 8; v4_rc_shift(rc); }
+    while (rc->range < 0x01000000u) { rc->range <<= 8; v4_rc_shift(rc); }
 }
 static inline size_t v4_rc_finish(V4RC *rc) {
     for (int i = 0; i < 5; i++) v4_rc_shift(rc);
@@ -207,7 +207,7 @@ static inline int v4_rd_dec(V4RD *rc, uint16_t p0) {
     int bit;
     if (rc->code < bound) { rc->range = bound; bit = 0; }
     else { rc->range -= bound; rc->code -= bound; bit = 1; }
-    if (rc->range < 0x01000000u) {
+    while (rc->range < 0x01000000u) {
         rc->range <<= 8;
         rc->code = (rc->code << 8) | (rc->pos < rc->len ? rc->buf[rc->pos++] : 0u);
     }
@@ -520,25 +520,78 @@ static int v4_setup_parse(V4Setup *s, const uint8_t *ident, size_t ilen, const u
 #define P4_VQF_GT   131648  /* 8192 */
 #define P4_SGN      139840  /* 3520 (tightened sign ctx + fallback btrees!) */
 #define P4_TOTAL    143360
+#define DYN_BIN_SZ  16384
+#define DYN_LOC_SZ  65536
+#define DYN_TMP_SZ  65536
+#define DYN_GT_SZ   32768
+#define DYN_CLS_SZ  16384
+#define DYN_FL_SZ   16384
+#define DYN_BP_SZ   32768
+#define DYN_GT2_SZ   16384
+#define DYN_SGN_SZ   32768
+#define DYN_PM_SZ    65536
+#define DYN_HARM_SZ  32768
+#define DYN_GT3_SZ   32768
+#define DYN_GT4_SZ   32768
+#define DYN_FLS_SZ   16384
+#define DYN_FLMB_SZ  16384
+#define DYN_CLS2_SZ  32768
+#define DYN_SGB_SZ   32768
+#define DYN_FLY_SZ   8192
+#define DYN_FL2_SZ   32768
+#define DYN_OFF_LOC  (DYN_BIN_SZ)
+#define DYN_OFF_TMP  (DYN_OFF_LOC  + DYN_LOC_SZ)
+#define DYN_OFF_GT   (DYN_OFF_TMP  + DYN_TMP_SZ)
+#define DYN_OFF_CLS  (DYN_OFF_GT   + DYN_GT_SZ)
+#define DYN_OFF_FL   (DYN_OFF_CLS  + DYN_CLS_SZ)
+#define DYN_OFF_BP   (DYN_OFF_FL   + DYN_FL_SZ)
+#define DYN_OFF_GT2  (DYN_OFF_BP   + DYN_BP_SZ)
+#define DYN_OFF_SGN  (DYN_OFF_GT2  + DYN_GT2_SZ)
+#define DYN_OFF_PM   (DYN_OFF_SGN  + DYN_SGN_SZ)
+#define DYN_OFF_HARM (DYN_OFF_PM   + DYN_PM_SZ)
+#define DYN_OFF_GT3  (DYN_OFF_HARM + DYN_HARM_SZ)
+#define DYN_OFF_GT4  (DYN_OFF_GT3  + DYN_GT3_SZ)
+#define DYN_OFF_FLS  (DYN_OFF_GT4  + DYN_GT4_SZ)
+#define DYN_OFF_FLMB (DYN_OFF_FLS  + DYN_FLS_SZ)
+#define DYN_OFF_CLS2 (DYN_OFF_FLMB + DYN_FLMB_SZ)
+#define DYN_OFF_SGB  (DYN_OFF_CLS2 + DYN_CLS2_SZ)
+#define DYN_OFF_FLY  (DYN_OFF_SGB  + DYN_SGB_SZ)
+#define DYN_OFF_FL2  (DYN_OFF_FLY  + DYN_FLY_SZ)
+#define DYN_ALL_SZ   (DYN_OFF_FL2  + DYN_FL2_SZ)
 
 typedef struct {
     uint16_t prob[P4_TOTAL];
     uint8_t  cnt[P4_TOTAL];
+    uint16_t dprob[DYN_ALL_SZ];
+    uint8_t  dcnt[DYN_ALL_SZ];
     uint32_t *tz;
     uint32_t *to;
     int rate_shift;
+    int32_t w2[512][2];
+    int32_t w6_gt[1024][6];
+    int32_t w4_cls[256][4];
+    int32_t w4_fl[256][4];
+    int32_t w3_fls[128][3];
+    int32_t w4_sgn[256][4];
+    int32_t w9[1024][9];
 } V4Model;
 
 typedef struct {
     int prev_y0[V4_MAX_CH], prev_y1[V4_MAX_CH], prev_nz[V4_MAX_CH];
     uint8_t prev_fl_mb[2][V4_MAX_CH][32];
     uint8_t prev_fl_sb[2][V4_MAX_CH][64];
+    uint8_t prev2_fl_sb[2][V4_MAX_CH][64];
+    int8_t  prev_fl_sb_sgn[2][V4_MAX_CH][64];
     uint8_t prev_part_cls[2][V4_MAX_RESIDUES][V4_MAX_CH][V4_MAX_PARTS];
     uint8_t prev_frame_mag[2][V4_MAX_RESIDUES][V4_MAX_BINS];
+    uint8_t prev2_frame_mag[2][V4_MAX_RESIDUES][V4_MAX_BINS];
+    uint8_t prev_pass_mask[2][V4_MAX_RESIDUES][V4_MAX_BINS];
     int8_t  prev_frame_sgn[2][V4_MAX_RESIDUES][V4_MAX_BINS];
     uint8_t cur_mag[V4_MAX_BINS];
+    uint8_t cur_pass_mask[V4_MAX_BINS];
     uint8_t prev_pass_mag[V4_MAX_BINS];
     int8_t  cur_sgn[V4_MAX_BINS];
+    int8_t  last_sgn[V4_MAX_BINS];
     uint8_t part_cls[V4_MAX_CH][V4_MAX_PARTS];
 } V4Frame;
 
@@ -550,11 +603,28 @@ typedef struct {
 
 static void v4_model_reset(V4Model *m, const uint8_t *pri, uint8_t pri_cnt, int rate_shift) {
     m->tz = NULL; m->to = NULL; m->rate_shift = rate_shift;
+    for (int i = 0; i < 512; i++) { m->w2[i][0] = 256; m->w2[i][1] = 768; }
+    for (int i = 0; i < 1024; i++) {
+        m->w6_gt[i][0] = 180; m->w6_gt[i][1] = 380; m->w6_gt[i][2] = 320;
+        m->w6_gt[i][3] = 260; m->w6_gt[i][4] = 240; m->w6_gt[i][5] = 200;
+        m->w9[i][0] = 140; m->w9[i][1] = 380; m->w9[i][2] = 320;
+        m->w9[i][3] = 240; m->w9[i][4] = 200; m->w9[i][5] = 220;
+        m->w9[i][6] = 260; m->w9[i][7] = 240; m->w9[i][8] = 180;
+    }
+    for (int i = 0; i < 256; i++) {
+        m->w4_cls[i][0] = 200; m->w4_cls[i][1] = 480; m->w4_cls[i][2] = 340; m->w4_cls[i][3] = 300;
+        m->w4_fl[i][0]  = 200; m->w4_fl[i][1]  = 480; m->w4_fl[i][2]  = 340; m->w4_fl[i][3]  = 280;
+        m->w4_sgn[i][0] = 280; m->w4_sgn[i][1] = 480; m->w4_sgn[i][2] = 260; m->w4_sgn[i][3] = 280;
+    }
+    for (int i = 0; i < 128; i++) {
+        m->w3_fls[i][0] = 256; m->w3_fls[i][1] = 480; m->w3_fls[i][2] = 300;
+    }
+    for (int i = 0; i < DYN_ALL_SZ; i++) { m->dprob[i] = V4_PROB_HALF; m->dcnt[i] = 0; }
     if (pri) {
         for (int i = 0; i < P4_TOTAL; i++) {
             uint32_t v = pri[i];
             if (v == 0) { m->prob[i] = V4_PROB_HALF; m->cnt[i] = 0; }
-            else        { m->prob[i] = (uint16_t)(v * 16u); m->cnt[i] = pri_cnt; }
+            else        { m->prob[i] = v4_squash(((int)v - 128) * 16); m->cnt[i] = pri_cnt; }
         }
     } else {
         for (int i = 0; i < P4_TOTAL; i++) { m->prob[i] = V4_PROB_HALF; m->cnt[i] = 0; }
@@ -569,40 +639,294 @@ static inline int v4_hash(uint32_t x, int base, int mask) {
 static inline void v4_upd(V4Model *m, int ctx, int bit) {
     if (m->tz) { if (bit == 0) m->tz[ctx]++; else m->to[ctx]++; }
     uint32_t p = m->prob[ctx], c = m->cnt[ctx];
-    int sh = (c < 4) ? 3 : ((c < 16) ? 4 : m->rate_shift);
+    int sh = (c < 4) ? 3 : ((c < 16) ? 4 : ((c < 64) ? m->rate_shift : 6));
     if (bit == 0) { p += (V4_PROB_TOT - p) >> sh; if (p >= V4_PROB_TOT) p = V4_PROB_TOT - 1; }
     else          { p -= p >> sh; if (p < 1) p = 1; }
     m->prob[ctx] = (uint16_t)p;
     if (c < 255) m->cnt[ctx] = (uint8_t)(c + 1);
 }
 
-static inline uint16_t v4_mix2(const V4Model *m, int cc, int cf) {
+static inline uint16_t v4_amix2(const V4Model *m, int cc, int cf, int *st0, int *st1, int *midx) {
     uint32_t n = m->cnt[cf];
+    *st0 = (int)g_v4_stretch[m->prob[cc]];
+    *st1 = (int)g_v4_stretch[m->prob[cf]];
+    int mi = (cc >> 3) & 255;
+    *midx = mi;
     if (!n) return m->prob[cc];
-    int wf = (n >= 24) ? 192 : (int)(n * 8u);
-    int sum = ((256 - wf) * (int)g_v4_stretch[m->prob[cc]] + wf * (int)g_v4_stretch[m->prob[cf]]) >> 8;
-    return v4_squash(sum);
+    int32_t w0 = m->w2[mi][0], w1 = m->w2[mi][1];
+    if (n < 16) w1 = (w1 * (int32_t)n) >> 4;
+    int32_t wsum = w0 + w1;
+    if (wsum < 16) wsum = 16;
+    return v4_squash((int)(((int64_t)w0 * (*st0) + (int64_t)w1 * (*st1)) / wsum));
 }
 
-static inline uint16_t v4_mix3(const V4Model *m, int cc, int cf1, int cf2) {
-    uint32_t n1 = m->cnt[cf1], n2 = m->cnt[cf2];
-    if (!n1 && !n2) return m->prob[cc];
-    int wc = 16;
-    int w1 = (n1 >= 24) ? 48 : (int)(n1 * 2u);
-    int w2 = (n2 >= 24) ? 40 : (int)((n2 * 5u) >> 2);
-    int wsum = wc + w1 + w2;
-    int sum = wc * (int)g_v4_stretch[m->prob[cc]]
-            + (w1 ? w1 * (int)g_v4_stretch[m->prob[cf1]] : 0)
-            + (w2 ? w2 * (int)g_v4_stretch[m->prob[cf2]] : 0);
-    return v4_squash(sum / wsum);
+static inline void v4_amix2_upd(V4Model *m, int mi, uint16_t p, int b, int st0, int st1, int cf) {
+    if (m->cnt[cf] < 8) return;
+    int err = (b ? 0 : V4_PROB_TOT) - (int)p;
+    int32_t nw0 = m->w2[mi][0] + ((err * st0) >> 15);
+    int32_t nw1 = m->w2[mi][1] + ((err * st1) >> 15);
+    if (nw0 < 16) nw0 = 16; else if (nw0 > 4096) nw0 = 4096;
+    if (nw1 < 16) nw1 = 16; else if (nw1 > 4096) nw1 = 4096;
+    m->w2[mi][0] = nw0;
+    m->w2[mi][1] = nw1;
+}
+
+static const uint16_t V4_DYN_RATE[16] = { 512, 341, 256, 205, 171, 146, 128, 114, 102, 93, 85, 79, 73, 68, 64, 60 };
+static inline void v4_dupd(V4Model *m, int dctx, int bit) {
+    int p = (int)m->dprob[dctx]; uint32_t c = m->dcnt[dctx];
+    if (c < 16) {
+        int tgt = bit ? 0 : V4_PROB_TOT;
+        p += ((tgt - p) * (int)V4_DYN_RATE[c]) >> 10;
+    } else {
+        int sh = (c < 64) ? 4 : 5;
+        if (bit == 0) p += (V4_PROB_TOT - p) >> sh;
+        else          p -= p >> sh;
+    }
+    if (p < 1) p = 1; else if (p >= V4_PROB_TOT) p = V4_PROB_TOT - 1;
+    m->dprob[dctx] = (uint16_t)p;
+    if (c < 255) m->dcnt[dctx] = (uint8_t)(c + 1);
+}
+static inline uint16_t v4_amix3_dyn(const V4Model *m, const int32_t w[3], int cc, int cf, int df, int s[3]) {
+    s[0] = (int)g_v4_stretch[m->prob[cc]];
+    s[1] = (int)g_v4_stretch[m->prob[cf]];
+    s[2] = (int)g_v4_stretch[m->dprob[df]];
+    int32_t w0 = w[0], w1 = w[1], w2 = w[2];
+    uint32_t n1 = m->cnt[cf], n2 = m->dcnt[df];
+    if (n1 < 16) w1 = (w1 * (int32_t)n1) >> 4;
+    if (n2 < 12) w2 = (w2 * (int32_t)n2) / 12;
+    int32_t ws = w0 + w1 + w2; if (ws < 16) ws = 16;
+    return v4_squash((int)(((int64_t)w0*s[0] + (int64_t)w1*s[1] + (int64_t)w2*s[2]) / ws));
+}
+static inline void v4_amix3_dyn_upd(V4Model *m, int32_t w[3], uint16_t p, int b, const int s[3], int cf, int df) {
+    int err = (b ? 0 : V4_PROB_TOT) - (int)p;
+    w[0] += (err * s[0]) >> 15;
+    if (m->cnt[cf] >= 8)  w[1] += (err * s[1]) >> 15;
+    if (m->dcnt[df] >= 6) w[2] += (err * s[2]) >> 15;
+    for (int i = 0; i < 3; i++) { if (w[i] < 16) w[i] = 16; else if (w[i] > 4096) w[i] = 4096; }
+}
+static inline void v4_e3d(V4RC *rc, V4Model *m, int32_t w[3], int cc, int cf, int df, int b) {
+    int s[3]; uint16_t p = v4_amix3_dyn(m, w, cc, cf, df, s);
+    v4_rc_enc(rc, p, b); v4_amix3_dyn_upd(m, w, p, b, s, cf, df);
+    v4_upd(m, cc, b); v4_upd(m, cf, b); v4_dupd(m, df, b);
+}
+static inline int v4_d3d(V4RD *rc, V4Model *m, int32_t w[3], int cc, int cf, int df) {
+    int s[3]; uint16_t p = v4_amix3_dyn(m, w, cc, cf, df, s);
+    int b = v4_rd_dec(rc, p); v4_amix3_dyn_upd(m, w, p, b, s, cf, df);
+    v4_upd(m, cc, b); v4_upd(m, cf, b); v4_dupd(m, df, b); return b;
+}
+static inline void v4_e4d(V4RC *rc, V4Model *m, int32_t w[4], int cc, int cf, int d1, int d2, int b) {
+    int s0 = g_v4_stretch[m->prob[cc]], s1 = g_v4_stretch[m->prob[cf]], s2 = g_v4_stretch[m->dprob[d1]], s3 = g_v4_stretch[m->dprob[d2]];
+    int32_t w0 = w[0], w1 = w[1], w2 = w[2], w3 = w[3];
+    if (m->cnt[cf] < 16) w1 = (w1 * (int32_t)m->cnt[cf]) >> 4;
+    if (m->dcnt[d1] < 12) w2 = (w2 * (int32_t)m->dcnt[d1]) / 12;
+    if (m->dcnt[d2] < 8)  w3 = (w3 * (int32_t)m->dcnt[d2]) >> 3;
+    int32_t ws = w0 + w1 + w2 + w3; if (ws < 16) ws = 16;
+    uint16_t p = v4_squash((int)(((int64_t)w0*s0 + (int64_t)w1*s1 + (int64_t)w2*s2 + (int64_t)w3*s3) / ws));
+    v4_rc_enc(rc, p, b);
+    int err = (b ? 0 : V4_PROB_TOT) - (int)p;
+    w[0] += (err * s0) >> 15;
+    if (m->cnt[cf] >= 8)  w[1] += (err * s1) >> 15;
+    if (m->dcnt[d1] >= 6) w[2] += (err * s2) >> 15;
+    if (m->dcnt[d2] >= 4) w[3] += (err * s3) >> 15;
+    for (int i = 0; i < 4; i++) { if (w[i] < 16) w[i] = 16; else if (w[i] > 4096) w[i] = 4096; }
+    v4_upd(m, cc, b); v4_upd(m, cf, b); v4_dupd(m, d1, b); v4_dupd(m, d2, b);
+}
+static inline int v4_d4d(V4RD *rc, V4Model *m, int32_t w[4], int cc, int cf, int d1, int d2) {
+    int s0 = g_v4_stretch[m->prob[cc]], s1 = g_v4_stretch[m->prob[cf]], s2 = g_v4_stretch[m->dprob[d1]], s3 = g_v4_stretch[m->dprob[d2]];
+    int32_t w0 = w[0], w1 = w[1], w2 = w[2], w3 = w[3];
+    if (m->cnt[cf] < 16) w1 = (w1 * (int32_t)m->cnt[cf]) >> 4;
+    if (m->dcnt[d1] < 12) w2 = (w2 * (int32_t)m->dcnt[d1]) / 12;
+    if (m->dcnt[d2] < 8)  w3 = (w3 * (int32_t)m->dcnt[d2]) >> 3;
+    int32_t ws = w0 + w1 + w2 + w3; if (ws < 16) ws = 16;
+    uint16_t p = v4_squash((int)(((int64_t)w0*s0 + (int64_t)w1*s1 + (int64_t)w2*s2 + (int64_t)w3*s3) / ws));
+    int b = v4_rd_dec(rc, p);
+    int err = (b ? 0 : V4_PROB_TOT) - (int)p;
+    w[0] += (err * s0) >> 15;
+    if (m->cnt[cf] >= 8)  w[1] += (err * s1) >> 15;
+    if (m->dcnt[d1] >= 6) w[2] += (err * s2) >> 15;
+    if (m->dcnt[d2] >= 4) w[3] += (err * s3) >> 15;
+    for (int i = 0; i < 4; i++) { if (w[i] < 16) w[i] = 16; else if (w[i] > 4096) w[i] = 4096; }
+    v4_upd(m, cc, b); v4_upd(m, cf, b); v4_dupd(m, d1, b); v4_dupd(m, d2, b);
+    return b;
+}
+static inline void v4_e4_sgn(V4RC *rc, V4Model *m, int32_t w[4], int cc, int cf, int d1, int d2, int flip2, int b) {
+    int s0 = g_v4_stretch[m->prob[cc]], s1 = g_v4_stretch[m->prob[cf]], s2 = g_v4_stretch[m->dprob[d1]];
+    int s3 = g_v4_stretch[m->dprob[d2]];
+    if (flip2 < 0) s3 = 0; else if (flip2) s3 = -s3;
+    int32_t w0 = w[0], w1 = w[1], w2 = w[2], w3 = (flip2 < 0) ? 0 : w[3];
+    if (m->cnt[cf] < 16) w1 = (w1 * (int32_t)m->cnt[cf]) >> 4;
+    if (m->dcnt[d1] < 12) w2 = (w2 * (int32_t)m->dcnt[d1]) / 12;
+    if (flip2 >= 0 && m->dcnt[d2] < 8) w3 = (w3 * (int32_t)m->dcnt[d2]) >> 3;
+    int32_t ws = w0 + w1 + w2 + w3; if (ws < 16) ws = 16;
+    uint16_t p = v4_squash((int)(((int64_t)w0*s0 + (int64_t)w1*s1 + (int64_t)w2*s2 + (int64_t)w3*s3) / ws));
+    v4_rc_enc(rc, p, b);
+    int err = (b ? 0 : V4_PROB_TOT) - (int)p;
+    w[0] += (err * s0) >> 15;
+    if (m->cnt[cf] >= 8)  w[1] += (err * s1) >> 15;
+    if (m->dcnt[d1] >= 6) w[2] += (err * s2) >> 15;
+    if (flip2 >= 0 && m->dcnt[d2] >= 4) w[3] += (err * s3) >> 15;
+    for (int i = 0; i < 4; i++) { if (w[i] < 16) w[i] = 16; else if (w[i] > 4096) w[i] = 4096; }
+    v4_upd(m, cc, b); v4_upd(m, cf, b); v4_dupd(m, d1, b);
+    if (flip2 >= 0) v4_dupd(m, d2, b ^ flip2);
+}
+static inline int v4_d4_sgn(V4RD *rc, V4Model *m, int32_t w[4], int cc, int cf, int d1, int d2, int flip2) {
+    int s0 = g_v4_stretch[m->prob[cc]], s1 = g_v4_stretch[m->prob[cf]], s2 = g_v4_stretch[m->dprob[d1]];
+    int s3 = g_v4_stretch[m->dprob[d2]];
+    if (flip2 < 0) s3 = 0; else if (flip2) s3 = -s3;
+    int32_t w0 = w[0], w1 = w[1], w2 = w[2], w3 = (flip2 < 0) ? 0 : w[3];
+    if (m->cnt[cf] < 16) w1 = (w1 * (int32_t)m->cnt[cf]) >> 4;
+    if (m->dcnt[d1] < 12) w2 = (w2 * (int32_t)m->dcnt[d1]) / 12;
+    if (flip2 >= 0 && m->dcnt[d2] < 8) w3 = (w3 * (int32_t)m->dcnt[d2]) >> 3;
+    int32_t ws = w0 + w1 + w2 + w3; if (ws < 16) ws = 16;
+    uint16_t p = v4_squash((int)(((int64_t)w0*s0 + (int64_t)w1*s1 + (int64_t)w2*s2 + (int64_t)w3*s3) / ws));
+    int b = v4_rd_dec(rc, p);
+    int err = (b ? 0 : V4_PROB_TOT) - (int)p;
+    w[0] += (err * s0) >> 15;
+    if (m->cnt[cf] >= 8)  w[1] += (err * s1) >> 15;
+    if (m->dcnt[d1] >= 6) w[2] += (err * s2) >> 15;
+    if (flip2 >= 0 && m->dcnt[d2] >= 4) w[3] += (err * s3) >> 15;
+    for (int i = 0; i < 4; i++) { if (w[i] < 16) w[i] = 16; else if (w[i] > 4096) w[i] = 4096; }
+    v4_upd(m, cc, b); v4_upd(m, cf, b); v4_dupd(m, d1, b);
+    if (flip2 >= 0) v4_dupd(m, d2, b ^ flip2);
+    return b;
+}
+static inline uint16_t v4_amix6_gt(const V4Model *m, const int32_t w[6], int cc, int cf, int d1, int d2, int d3, int d4, int s[6]) {
+    s[0] = (int)g_v4_stretch[m->prob[cc]];
+    s[1] = (int)g_v4_stretch[m->prob[cf]];
+    s[2] = (int)g_v4_stretch[m->dprob[d1]];
+    s[3] = (int)g_v4_stretch[m->dprob[d2]];
+    s[4] = (int)g_v4_stretch[m->dprob[d3]];
+    s[5] = (int)g_v4_stretch[m->dprob[d4]];
+    int32_t w0 = w[0], w1 = w[1], w2 = w[2], w3 = w[3], w4 = w[4], w5 = w[5];
+    uint32_t n1 = m->cnt[cf], n2 = m->dcnt[d1], n3 = m->dcnt[d2], n4 = m->dcnt[d3], n5 = m->dcnt[d4];
+    if (n1 < 16) w1 = (w1 * (int32_t)n1) >> 4;
+    if (n2 < 12) w2 = (w2 * (int32_t)n2) / 12;
+    if (n3 < 8)  w3 = (w3 * (int32_t)n3) >> 3;
+    if (n4 < 12) w4 = (w4 * (int32_t)n4) / 12;
+    if (n5 < 12) w5 = (w5 * (int32_t)n5) / 12;
+    int32_t ws = w0 + w1 + w2 + w3 + w4 + w5; if (ws < 16) ws = 16;
+    int64_t acc = (int64_t)w0*s[0] + (int64_t)w1*s[1] + (int64_t)w2*s[2] + (int64_t)w3*s[3] + (int64_t)w4*s[4] + (int64_t)w5*s[5];
+    return v4_squash((int)(acc / ws));
+}
+static inline void v4_e6_gt(V4RC *rc, V4Model *m, int32_t w[6], int cc, int cf, int d1, int d2, int d3, int d4, int b) {
+    int s[6]; uint16_t p = v4_amix6_gt(m, w, cc, cf, d1, d2, d3, d4, s);
+    v4_rc_enc(rc, p, b);
+    int err = (b ? 0 : V4_PROB_TOT) - (int)p;
+    w[0] += (err * s[0]) >> 15;
+    if (m->cnt[cf] >= 8)  w[1] += (err * s[1]) >> 15;
+    if (m->dcnt[d1] >= 6) w[2] += (err * s[2]) >> 15;
+    if (m->dcnt[d2] >= 4) w[3] += (err * s[3]) >> 15;
+    if (m->dcnt[d3] >= 6) w[4] += (err * s[4]) >> 15;
+    if (m->dcnt[d4] >= 6) w[5] += (err * s[5]) >> 15;
+    for (int i = 0; i < 6; i++) { if (w[i] < 16) w[i] = 16; else if (w[i] > 4096) w[i] = 4096; }
+    v4_upd(m, cc, b); v4_upd(m, cf, b); v4_dupd(m, d1, b); v4_dupd(m, d2, b); v4_dupd(m, d3, b); v4_dupd(m, d4, b);
+}
+static inline int v4_d6_gt(V4RD *rc, V4Model *m, int32_t w[6], int cc, int cf, int d1, int d2, int d3, int d4) {
+    int s[6]; uint16_t p = v4_amix6_gt(m, w, cc, cf, d1, d2, d3, d4, s);
+    int b = v4_rd_dec(rc, p);
+    int err = (b ? 0 : V4_PROB_TOT) - (int)p;
+    w[0] += (err * s[0]) >> 15;
+    if (m->cnt[cf] >= 8)  w[1] += (err * s[1]) >> 15;
+    if (m->dcnt[d1] >= 6) w[2] += (err * s[2]) >> 15;
+    if (m->dcnt[d2] >= 4) w[3] += (err * s[3]) >> 15;
+    if (m->dcnt[d3] >= 6) w[4] += (err * s[4]) >> 15;
+    if (m->dcnt[d4] >= 6) w[5] += (err * s[5]) >> 15;
+    for (int i = 0; i < 6; i++) { if (w[i] < 16) w[i] = 16; else if (w[i] > 4096) w[i] = 4096; }
+    v4_upd(m, cc, b); v4_upd(m, cf, b); v4_dupd(m, d1, b); v4_dupd(m, d2, b); v4_dupd(m, d3, b); v4_dupd(m, d4, b);
+    return b;
+}
+static inline uint16_t v4_amix9(const V4Model *m, int mi, int cc, int c1, int c2, int d3, int d4, int d5, int d6, int d7, int d8, int s[9]) {
+    s[0] = (int)g_v4_stretch[m->prob[cc]];
+    s[1] = (int)g_v4_stretch[m->prob[c1]];
+    s[2] = (int)g_v4_stretch[m->prob[c2]];
+    s[3] = (int)g_v4_stretch[m->dprob[d3]];
+    s[4] = (int)g_v4_stretch[m->dprob[d4]];
+    s[5] = (int)g_v4_stretch[m->dprob[d5]];
+    s[6] = (int)g_v4_stretch[m->dprob[d6]];
+    s[7] = (int)g_v4_stretch[m->dprob[d7]];
+    s[8] = (int)g_v4_stretch[m->dprob[d8]];
+    const int32_t *mw = m->w9[mi];
+    int32_t w0 = mw[0], w1 = mw[1], w2 = mw[2], w3 = mw[3], w4 = mw[4], w5 = mw[5], w6 = mw[6], w7 = mw[7], w8 = mw[8];
+    uint32_t n1 = m->cnt[c1], n2 = m->cnt[c2], n3 = m->dcnt[d3], n4 = m->dcnt[d4], n5 = m->dcnt[d5], n6 = m->dcnt[d6], n7 = m->dcnt[d7], n8 = m->dcnt[d8];
+    if (n1 < 16) w1 = (w1 * (int32_t)n1) >> 4;
+    if (n2 < 16) w2 = (w2 * (int32_t)n2) >> 4;
+    if (n3 < 8)  w3 = (w3 * (int32_t)n3) >> 3;
+    if (n4 < 12) w4 = (w4 * (int32_t)n4) / 12;
+    if (n5 < 12) w5 = (w5 * (int32_t)n5) / 12;
+    if (n6 < 8)  w6 = (w6 * (int32_t)n6) >> 3;
+    if (n7 < 12) w7 = (w7 * (int32_t)n7) / 12;
+    if (n8 < 12) w8 = (w8 * (int32_t)n8) / 12;
+    int32_t ws = w0 + w1 + w2 + w3 + w4 + w5 + w6 + w7 + w8; if (ws < 16) ws = 16;
+    int64_t acc = (int64_t)w0*s[0] + (int64_t)w1*s[1] + (int64_t)w2*s[2] + (int64_t)w3*s[3] + (int64_t)w4*s[4] + (int64_t)w5*s[5] + (int64_t)w6*s[6] + (int64_t)w7*s[7] + (int64_t)w8*s[8];
+    return v4_squash((int)(acc / ws));
+}
+static inline void v4_amix9_upd(V4Model *m, int mi, uint16_t p, int b, const int s[9], int c1, int c2, int d3, int d4, int d5, int d6, int d7, int d8) {
+    int err = (b ? 0 : V4_PROB_TOT) - (int)p;
+    int32_t *w = m->w9[mi];
+    w[0] += (err * s[0]) >> 15;
+    if (m->cnt[c1] >= 8)  w[1] += (err * s[1]) >> 15;
+    if (m->cnt[c2] >= 8)  w[2] += (err * s[2]) >> 15;
+    if (m->dcnt[d3] >= 4) w[3] += (err * s[3]) >> 15;
+    if (m->dcnt[d4] >= 6) w[4] += (err * s[4]) >> 15;
+    if (m->dcnt[d5] >= 6) w[5] += (err * s[5]) >> 15;
+    if (m->dcnt[d6] >= 4) w[6] += (err * s[6]) >> 15;
+    if (m->dcnt[d7] >= 6) w[7] += (err * s[7]) >> 15;
+    if (m->dcnt[d8] >= 6) w[8] += (err * s[8]) >> 15;
+    for (int i = 0; i < 9; i++) { if (w[i] < 16) w[i] = 16; else if (w[i] > 4096) w[i] = 4096; }
 }
 
 static inline void v4_e1(V4RC *rc, V4Model *m, int c, int b) { v4_rc_enc(rc, m->prob[c], b); v4_upd(m, c, b); }
 static inline int  v4_d1(V4RD *rc, V4Model *m, int c)        { int b = v4_rd_dec(rc, m->prob[c]); v4_upd(m, c, b); return b; }
-static inline void v4_e2(V4RC *rc, V4Model *m, int cc, int cf, int b) { v4_rc_enc(rc, v4_mix2(m, cc, cf), b); v4_upd(m, cc, b); v4_upd(m, cf, b); }
-static inline int  v4_d2(V4RD *rc, V4Model *m, int cc, int cf)        { int b = v4_rd_dec(rc, v4_mix2(m, cc, cf)); v4_upd(m, cc, b); v4_upd(m, cf, b); return b; }
-static inline void v4_e3(V4RC *rc, V4Model *m, int cc, int c1, int c2, int b) { v4_rc_enc(rc, v4_mix3(m, cc, c1, c2), b); v4_upd(m, cc, b); v4_upd(m, c1, b); v4_upd(m, c2, b); }
-static inline int  v4_d3(V4RD *rc, V4Model *m, int cc, int c1, int c2)        { int b = v4_rd_dec(rc, v4_mix3(m, cc, c1, c2)); v4_upd(m, cc, b); v4_upd(m, c1, b); v4_upd(m, c2, b); return b; }
+static inline void v4_e2(V4RC *rc, V4Model *m, int cc, int cf, int b) { int s0, s1, mi; uint16_t p = v4_amix2(m, cc, cf, &s0, &s1, &mi); v4_rc_enc(rc, p, b); v4_amix2_upd(m, mi, p, b, s0, s1, cf); v4_upd(m, cc, b); v4_upd(m, cf, b); }
+static inline int  v4_d2(V4RD *rc, V4Model *m, int cc, int cf)        { int s0, s1, mi; uint16_t p = v4_amix2(m, cc, cf, &s0, &s1, &mi); int b = v4_rd_dec(rc, p); v4_amix2_upd(m, mi, p, b, s0, s1, cf); v4_upd(m, cc, b); v4_upd(m, cf, b); return b; }
+static inline void v4_e9(V4RC *rc, V4Model *m, int mi, int cc, int c1, int c2, int d3, int d4, int d5, int d6, int d7, int d8, int b) {
+    int s[9]; uint16_t p = v4_amix9(m, mi, cc, c1, c2, d3, d4, d5, d6, d7, d8, s);
+    v4_rc_enc(rc, p, b); v4_amix9_upd(m, mi, p, b, s, c1, c2, d3, d4, d5, d6, d7, d8);
+    v4_upd(m, cc, b); v4_upd(m, c1, b); v4_upd(m, c2, b); v4_dupd(m, d3, b); v4_dupd(m, d4, b); v4_dupd(m, d5, b); v4_dupd(m, d6, b); v4_dupd(m, d7, b); v4_dupd(m, d8, b);
+}
+static inline int v4_d9(V4RD *rc, V4Model *m, int mi, int cc, int c1, int c2, int d3, int d4, int d5, int d6, int d7, int d8) {
+    int s[9]; uint16_t p = v4_amix9(m, mi, cc, c1, c2, d3, d4, d5, d6, d7, d8, s);
+    int b = v4_rd_dec(rc, p); v4_amix9_upd(m, mi, p, b, s, c1, c2, d3, d4, d5, d6, d7, d8);
+    v4_upd(m, cc, b); v4_upd(m, c1, b); v4_upd(m, c2, b); v4_dupd(m, d3, b); v4_dupd(m, d4, b); v4_dupd(m, d5, b); v4_dupd(m, d6, b); v4_dupd(m, d7, b); v4_dupd(m, d8, b);
+    return b;
+}
+static void v4_ebt_dyn(V4RC *rc, V4Model *m, int base, int dbase, int n, int val) {
+    if (n <= 1) return;
+    int lo = 0, hi = n, node = 1;
+    while (hi - lo > 1) {
+        int mid = (lo + hi) >> 1, b = (val >= mid);
+        int c = base + (node & 63), d = dbase + (node & 63);
+        uint32_t nd = m->dcnt[d];
+        uint16_t p;
+        if (!nd) p = m->prob[c];
+        else {
+            int s0 = g_v4_stretch[m->prob[c]], s1 = g_v4_stretch[m->dprob[d]];
+            int32_t w0 = 320, w1 = nd < 12 ? (int32_t)(640 * nd / 12) : 640;
+            p = v4_squash((int)(((int64_t)w0*s0 + (int64_t)w1*s1) / (w0 + w1)));
+        }
+        v4_rc_enc(rc, p, b); v4_upd(m, c, b); v4_dupd(m, d, b);
+        if (b) { lo = mid; node = node*2+1; } else { hi = mid; node *= 2; }
+    }
+}
+static int v4_dbt_dyn(V4RD *rc, V4Model *m, int base, int dbase, int n) {
+    if (n <= 1) return 0;
+    int lo = 0, hi = n, node = 1;
+    while (hi - lo > 1) {
+        int mid = (lo + hi) >> 1;
+        int c = base + (node & 63), d = dbase + (node & 63);
+        uint32_t nd = m->dcnt[d];
+        uint16_t p;
+        if (!nd) p = m->prob[c];
+        else {
+            int s0 = g_v4_stretch[m->prob[c]], s1 = g_v4_stretch[m->dprob[d]];
+            int32_t w0 = 320, w1 = nd < 12 ? (int32_t)(640 * nd / 12) : 640;
+            p = v4_squash((int)(((int64_t)w0*s0 + (int64_t)w1*s1) / (w0 + w1)));
+        }
+        int b = v4_rd_dec(rc, p); v4_upd(m, c, b); v4_dupd(m, d, b);
+        if (b) { lo = mid; node = node*2+1; } else { hi = mid; node *= 2; }
+    }
+    return lo;
+}
 
 static void v4_ebt(V4RC *rc, V4Model *m, int base, int n, int val) {
     if (n <= 1) return;
@@ -627,7 +951,7 @@ static int ogvp_v4_encode(
 ) {
     V4Model *m = &work->model;
     V4Frame *fs = &work->frame;
-    uint8_t pcnt = (num_pkts < 150) ? 24 : 12;
+    uint8_t pcnt = (num_pkts < 150) ? 16 : 8;
     v4_model_reset(m, pri, pcnt, 5);
     m->tz = train_z; m->to = train_o;
     memset(fs, 0, sizeof(*fs));
@@ -665,7 +989,7 @@ static int ogvp_v4_encode(
 
         /* FLOOR 1 with folded (mag, sign) + left-neighbor + temporal + stereo! */
         int no_res[V4_MAX_CH] = {0}, cur_y0[V4_MAX_CH] = {0}, cur_y1[V4_MAX_CH] = {0};
-        uint8_t ch0_mb[32] = {0}, ch0_sb[64] = {0};
+        uint8_t ch0_mb[32] = {0}, ch0_sb[64] = {0}; int8_t ch0_sb_sgn[64] = {0};
         for (int c = 0; c < ch; c++) {
             const V4Floor1 *fl = &s->floors[mp->floors[mp->mux[c]]];
             int nz = (int)v4_br_read(&br, 1);
@@ -682,13 +1006,20 @@ static int ogvp_v4_encode(
                 int sv = (dv < (rng >> 1)) ? dv : (dv - rng);
                 int am = sv < 0 ? -sv : sv, mg = am > 8 ? 8 : am;
                 int yb = P4_FL_MISC + 32 + (bf * 4 + c * 2 + yk) * 16;
-                for (int k = 0; k < 8; k++) { int gt = mg > k; v4_e1(&rc, m, yb + k, gt); if (!gt) break; }
+                for (int k = 0; k < 8; k++) {
+                    int gt = mg > k;
+                    int dfy = DYN_OFF_FLY + v4_hash(((uint32_t)bf << 11) | ((uint32_t)c << 10) | ((uint32_t)yk << 9) | ((uint32_t)((yk ? r1 : r0) >> 3) << 3) | (uint32_t)k, 0, DYN_FLY_SZ - 1);
+                    uint32_t nd = m->dcnt[dfy];
+                    uint16_t py = !nd ? m->prob[yb + k] : v4_squash((int)(((int64_t)320 * g_v4_stretch[m->prob[yb + k]] + (int64_t)(nd < 12 ? 640 * nd / 12 : 640) * g_v4_stretch[m->dprob[dfy]]) / (320 + (nd < 12 ? 640 * nd / 12 : 640))));
+                    v4_rc_enc(&rc, py, gt); v4_upd(m, yb + k, gt); v4_dupd(m, dfy, gt);
+                    if (!gt) break;
+                }
                 if (mg > 0 && mg < 8) v4_e1(&rc, m, yb + 8, sv >= 0);
                 else if (mg == 8) for (int b = 0; b < vb; b++) v4_e1(&rc, m, yb + 9 + (b < 6 ? b : 6), (dv >> b) & 1);
             }
             fs->prev_y0[c] = y0; fs->prev_y1[c] = y1;
 
-            int mb_st = 0, sb_st = 0, prev_sb_m = 0;
+            int mb_st = 0, sb_st = 0, prev_sb_m = 0, prev2_sb_m = 0, prev_sb_sgn = 0;
             for (int p = 0; p < fl->partitions; p++) {
                 int cls = fl->pclasses[p], cdim = fl->class_dims[cls], csub = fl->class_subclasses[cls], cval = 0;
                 if (csub) {
@@ -699,7 +1030,8 @@ static int ogvp_v4_encode(
                     int pr = (c == 1) ? ch0_mb[mb_st & 31] : pf;
                     int base = v4_hash(((uint32_t)mbi << 12) | ((uint32_t)mb_st << 6) | ((uint32_t)(pr & 7) << 3) | (uint32_t)(pf & 7),
                                        P4_FL_MB, 2047) & ~63;
-                    v4_ebt(&rc, m, base, cb->used, ui);
+                    int dmb = DYN_OFF_FLMB + (v4_hash(((uint32_t)bf << 13) | ((uint32_t)c << 12) | ((uint32_t)(mb_st & 31) << 6) | ((uint32_t)(pr & 7) << 3) | (uint32_t)(pf & 7), 0, DYN_FLMB_SZ - 1) & ~63);
+                    v4_ebt_dyn(&rc, m, base, dmb, cb->used, ui);
                     fs->prev_fl_mb[bf][c][mb_st & 31] = (uint8_t)ui;
                     if (c == 0) ch0_mb[mb_st & 31] = (uint8_t)ui;
                     mb_st++;
@@ -721,20 +1053,31 @@ static int ogvp_v4_encode(
                                          (uint32_t)(prev_sb_m > 3 ? 3 : prev_sb_m), P4_FL_SBF, 4095) & ~7;
                         int lim = max_fm <= 6 ? max_fm : 6;
                         int uval = fm < lim ? fm : lim;
+                        int pf2_sb = fs->prev2_fl_sb[bf][c][sb_st & 63];
                         for (int uk = 0; uk < lim; uk++) {
                             int gt = uval > uk;
-                            if (uk < 4) v4_e2(&rc, m, cc + uk, cf + uk, gt);
-                            else v4_e1(&rc, m, cc + uk, gt);
+                            if (uk < 6) {
+                                int dfl = DYN_OFF_FL + v4_hash(((uint32_t)bf << 16) | ((uint32_t)c << 15) | ((uint32_t)(sb_st & 63) << 9) | ((uint32_t)(pr > 3 ? 3 : pr) << 7) | ((uint32_t)(pf > 3 ? 3 : pf) << 5) | ((uint32_t)(prev_sb_m > 3 ? 3 : prev_sb_m) << 3) | ((uint32_t)(prev2_sb_m > 0) << 2) | ((uint32_t)(pf2_sb > 0) << 1) | (uint32_t)(uk & 7), 0, DYN_FL_SZ - 1);
+                                int dfl2 = DYN_OFF_FL2 + v4_hash(((uint32_t)bf << 13) | ((uint32_t)c << 12) | ((uint32_t)(sb_st & 63) << 6) | ((uint32_t)(pf > 3 ? 3 : pf) << 4) | ((uint32_t)(uk & 7)), 0, DYN_FL2_SZ - 1);
+                                v4_e4d(&rc, m, m->w4_fl[(((sbi & 31) << 3) | uk) & 255], cc + uk, cf + uk, dfl, dfl2, gt);
+                            } else v4_e1(&rc, m, cc + uk, gt);
                             if (!gt) break;
                         }
                         if (max_fm > 6 && uval == 6) v4_ebt(&rc, m, P4_FL_MISC + 448, max_fm - 5, fm - 6);
+                        int cur_fl_sgn = 0;
                         if (fm > 0 && (fm * 2) < cb->used) {
-                            /* Both odd (2*fm-1) and even (2*fm) exist! */
-                            v4_e1(&rc, m, cc + 7, (ui & 1) == 0 ? 1 : 0);
+                            int is_even = ((ui & 1) == 0 ? 1 : 0);
+                            int pfs = fs->prev_fl_sb_sgn[bf][c][sb_st & 63];
+                            int c0s = (c == 1) ? ch0_sb_sgn[sb_st & 63] : pfs;
+                            int dfls = DYN_OFF_FLS + v4_hash(((uint32_t)bf << 14) | ((uint32_t)c << 13) | ((uint32_t)(sb_st & 63) << 7) | ((uint32_t)(fm > 3 ? 3 : fm) << 5) | ((uint32_t)(prev_sb_sgn + 1) << 3) | ((uint32_t)(pfs + 1) << 1) | (uint32_t)(c0s > 0), 0, DYN_FLS_SZ - 1);
+                            v4_e3d(&rc, m, m->w3_fls[((sbi & 31) << 2) | (fm > 3 ? 3 : fm)], cc + 7, cf + 7, dfls, is_even);
+                            cur_fl_sgn = is_even ? 1 : -1;
                         }
-                        prev_sb_m = fm;
+                        prev2_sb_m = prev_sb_m; prev_sb_m = fm; prev_sb_sgn = cur_fl_sgn;
+                        fs->prev2_fl_sb[bf][c][sb_st & 63] = fs->prev_fl_sb[bf][c][sb_st & 63];
                         fs->prev_fl_sb[bf][c][sb_st & 63] = (uint8_t)fm;
-                        if (c == 0) ch0_sb[sb_st & 63] = (uint8_t)fm;
+                        fs->prev_fl_sb_sgn[bf][c][sb_st & 63] = (int8_t)cur_fl_sgn;
+                        if (c == 0) { ch0_sb[sb_st & 63] = (uint8_t)fm; ch0_sb_sgn[sb_st & 63] = (int8_t)cur_fl_sgn; }
                         sb_st++;
                     }
                 }
@@ -766,10 +1109,14 @@ static int ogvp_v4_encode(
             int ptr = ntr / ps, ncls = res->classifications;
             const V4CB *cbc = &s->cbs[res->classbook]; int cw = cbc->dims;
             uint8_t *pf_mag = fs->prev_frame_mag[bf][ri];
+            uint8_t *pf2_mag = fs->prev2_frame_mag[bf][ri];
+            uint8_t *pf_pmask = fs->prev_pass_mask[bf][ri];
             int8_t  *pf_sgn = fs->prev_frame_sgn[bf][ri];
             memset(fs->cur_mag, 0, (size_t)actual_size);
+            memset(fs->cur_pass_mask, 0, (size_t)actual_size);
             memset(fs->prev_pass_mag, 0, (size_t)actual_size);
             memset(fs->cur_sgn, 0, (size_t)actual_size);
+            memset(fs->last_sgn, 0, (size_t)actual_size);
             int ch_st = (rtype == 2) ? 2 : 1;
 
             for (int pass = 0; pass < res->max_pass; pass++) {
@@ -804,7 +1151,15 @@ static int ogvp_v4_encode(
                                         rem &= ~(1u << cand);
                                         if (rem == 0) break;
                                         int gt = (d > cand);
-                                        if (step_k < 7) v4_e2(&rc, m, cc + step_k, cf + step_k, gt);
+                                        if (step_k < 7) {
+                                            int lp2 = (pi_k > 1 && pi_k < ptr) ? fs->part_cls[j][pi_k - 2] : 0;
+                                            int lp1 = (pi_k > 0 && pi_k < ptr) ? fs->part_cls[j][pi_k - 1] : 0;
+                                            int fp0 = (pi_k < ptr) ? fs->prev_part_cls[bf][ri][j][pi_k] : 0;
+                                            int fpr = (pi_k + 1 < ptr) ? fs->prev_part_cls[bf][ri][j][pi_k + 1] : 0;
+                                            int dcls = DYN_OFF_CLS + v4_hash(((uint32_t)bf << 15) | ((uint32_t)ri << 12) | ((uint32_t)(pi_k & 127) << 5) | ((uint32_t)(lp2 > 3 ? 3 : lp2) << 3) | (uint32_t)step_k, 0, DYN_CLS_SZ - 1);
+                                            int dcls2 = DYN_OFF_CLS2 + v4_hash(((uint32_t)bf << 18) | ((uint32_t)ri << 15) | ((uint32_t)(pi_k & 63) << 9) | ((uint32_t)(lp1 > 3 ? 3 : lp1) << 7) | ((uint32_t)(fp0 > 3 ? 3 : fp0) << 5) | ((uint32_t)(fpr > 3 ? 3 : fpr) << 3) | (uint32_t)step_k, 0, DYN_CLS2_SZ - 1);
+                                            v4_e4d(&rc, m, m->w4_cls[(((ri & 3) << 6) | (((pi_k >> 4) & 7) << 3) | (step_k & 7)) & 255], cc + step_k, cf + step_k, dcls, dcls2, gt);
+                                        }
                                         else v4_e1(&rc, m, cc + 7, gt);
                                         if (!gt) break;
                                         step_k++;
@@ -828,7 +1183,7 @@ static int ogvp_v4_encode(
                             const V4CB *cb = &s->cbs[bi];
                             int step = cb->dims, count = ps / step, base_bin = rb + part_i * ps;
                             int band = (part_i >> 3); if (band > 5) band = 5;
-                            int part_nz = 0;
+                            int part_nz = 0, zrun = 0;
 
                             for (int v = 0; v < count; v++) {
                                 int sym = v4_huff_dec(cb, &br);
@@ -873,8 +1228,29 @@ static int ogvp_v4_encode(
                                                                   ((uint32_t)(vec_pat & 7) << 3) | ((uint32_t)(stp ? st_pt : lm_t) << 1) |
                                                                   (uint32_t)(pp_s > 0),
                                                                   P4_VQF2_NZ, 32767);
+                                                int mi_nz = (((bi & 31) << 5) | ((vq_cls & 7) << 2) | (stp << 1) | (pp_s > 0)) & 1023;
+                                                int rm_pp = (bidx + ch_st < actual_size) ? (fs->prev_pass_mag[bidx + ch_st] > 0 ? 1 : 0) : 0;
+                                                int lm2 = (bidx >= 2 * ch_st) ? (fs->cur_mag[bidx - 2 * ch_st] > 0 ? 1 : 0) : 0;
+                                                int tf2_st = pf2_mag[bidx] >= 2 ? 2 : pf2_mag[bidx];
+                                                int pcls_l = (part_i > 0) ? (fs->part_cls[j][part_i - 1] > 3 ? 3 : fs->part_cls[j][part_i - 1]) : 0;
+                                                int pcls_r = (pass > 0 && part_i + 1 < ptr) ? (fs->part_cls[j][part_i + 1] > 3 ? 3 : fs->part_cls[j][part_i + 1]) : 0;
+                                                int d3 = v4_hash(((uint32_t)bf << 14) | ((uint32_t)ri << 11) | (uint32_t)(bidx & 2047), 0, DYN_BIN_SZ - 1);
+                                                int d4 = DYN_OFF_LOC + v4_hash(((uint32_t)bi << 15) | ((uint32_t)stp << 14) | ((uint32_t)vq_cls << 10) | ((uint32_t)(vec_pat & 15) << 6) | ((uint32_t)dens << 4) | ((uint32_t)(stp ? st_pt : lm_t) << 2) | ((uint32_t)lm2 << 1) | (uint32_t)rm_pp, 0, DYN_LOC_SZ - 1);
+                                                int d5 = DYN_OFF_TMP + v4_hash(((uint32_t)bi << 14) | ((uint32_t)stp << 13) | ((uint32_t)vq_cls << 9) | ((uint32_t)tf_st << 7) | ((uint32_t)tf2_st << 5) | ((uint32_t)pcls_l << 3) | ((uint32_t)pcls_r << 1) | (uint32_t)(pp_s > 0), 0, DYN_TMP_SZ - 1);
+                                                int d6 = DYN_OFF_BP + v4_hash(((uint32_t)bf << 15) | ((uint32_t)ri << 12) | ((uint32_t)pass << 9) | (uint32_t)(bidx & 511) | ((uint32_t)((bidx >> 9) & 3) << 16), 0, DYN_BP_SZ - 1);
+                                                int pfm = (pass < 8) ? pf_pmask[bidx] : 0;
+                                                int pf_sp = (pass < 8) ? ((pfm >> pass) & 1) : 0;
+                                                int pf_hp = (pass > 0 && pass < 8) ? ((pfm & ((1u << pass) - 1u)) != 0) : 0;
+                                                int zr = zrun <= 3 ? zrun : (zrun <= 6 ? 4 : (zrun <= 11 ? 5 : (zrun <= 19 ? 6 : 7)));
+                                                int st_oth = (rtype == 2 && stp == 0 && bidx + 1 < actual_size) ? (fs->prev_pass_mag[bidx + 1] > 0) : (st_pt > 0);
+                                                int d7 = DYN_OFF_PM + v4_hash(((uint32_t)bi << 15) | ((uint32_t)stp << 14) | ((uint32_t)vq_cls << 10) | ((uint32_t)pf_sp << 9) | ((uint32_t)pf_hp << 8) | ((uint32_t)zr << 5) | ((uint32_t)lm_t << 3) | ((uint32_t)rm_pp << 2) | ((uint32_t)st_oth << 1) | (uint32_t)(pp_s > 0), 0, DYN_PM_SZ - 1);
+                                                int hbin = (rtype == 2) ? (((bidx >> 1) >> 1) << 1) | stp : (bidx >> 1);
+                                                int h_nz = (hbin > 0 && hbin < actual_size && (fs->cur_mag[hbin] > 0 || pf_mag[hbin] > 0)) ? 1 : 0;
+                                                int pf_l = (bidx >= ch_st && pf_mag[bidx - ch_st] > 0) ? 1 : 0;
+                                                int pf_r = (bidx + ch_st < actual_size && pf_mag[bidx + ch_st] > 0) ? 1 : 0;
+                                                int d8 = DYN_OFF_HARM + v4_hash(((uint32_t)bi << 14) | ((uint32_t)stp << 13) | ((uint32_t)(part_i & 63) << 7) | ((uint32_t)h_nz << 6) | ((uint32_t)pf_l << 5) | ((uint32_t)pf_r << 4) | ((uint32_t)(v & 3) << 2) | (uint32_t)(vec_pat & 3), 0, DYN_HARM_SZ - 1);
                                                 int is_nz = (mg > 0);
-                                                v4_e3(&rc, m, cc, cf1, cf2, is_nz);
+                                                v4_e9(&rc, m, mi_nz, cc, cf1, cf2, d3, d4, d5, d6, d7, d8, is_nz);
                                                 if (!is_nz) goto v4_enc_done;
                                             }
                                             {
@@ -891,7 +1267,15 @@ static int ogvp_v4_encode(
                                                                      ((uint32_t)pp_st << 7) | ((uint32_t)tf_st << 5) |
                                                                      ((uint32_t)(stp ? st_pt : lm_t) << 3) | (uint32_t)(sk & 7),
                                                                      P4_VQF_GT, 8191);
-                                                    v4_e2(&rc, m, gc, gf, gt);
+                                                    int mi_gt = (((bi & 31) << 4) | ((sk & 3) << 2) | (stp << 1) | (pp_s > 0)) & 1023;
+                                                    int dgt = DYN_OFF_GT + v4_hash(((uint32_t)bi << 14) | ((uint32_t)vq_cls << 10) | ((uint32_t)(vec_pat & 7) << 7) | ((uint32_t)dens << 5) | ((uint32_t)((stp ? st_pm : lm) > 3 ? 3 : (stp ? st_pm : lm)) << 3) | (uint32_t)(sk & 7), 0, DYN_GT_SZ - 1);
+                                                    int dgt2 = DYN_OFF_GT2 + v4_hash(((uint32_t)bf << 14) | ((uint32_t)ri << 11) | ((uint32_t)(bidx >> 1) << 2) | (uint32_t)(sk & 3), 0, DYN_GT2_SZ - 1);
+                                                    int pf_sp_g = (pass < 8) ? ((pf_pmask[bidx] >> pass) & 1) : 0;
+                                                    int tf2_g = pf2_mag[bidx] >= 2 ? 2 : pf2_mag[bidx];
+                                                    int rm_g = (bidx + ch_st < actual_size) ? (fs->prev_pass_mag[bidx + ch_st] > 0) : 0;
+                                                    int dgt3 = DYN_OFF_GT3 + v4_hash(((uint32_t)bi << 14) | ((uint32_t)stp << 13) | ((uint32_t)vq_cls << 9) | ((uint32_t)pf_sp_g << 8) | ((uint32_t)(pp_s > 0) << 7) | ((uint32_t)tf_st << 5) | ((uint32_t)tf2_g << 3) | (uint32_t)(sk & 7), 0, DYN_GT3_SZ - 1);
+                                                    int dgt4 = DYN_OFF_GT4 + v4_hash(((uint32_t)bi << 13) | ((uint32_t)stp << 12) | ((uint32_t)(part_i & 31) << 7) | ((uint32_t)lm_t << 5) | ((uint32_t)rm_g << 4) | ((uint32_t)(st_pt > 0) << 3) | (uint32_t)(sk & 7), 0, DYN_GT4_SZ - 1);
+                                                    v4_e6_gt(&rc, m, m->w6_gt[mi_gt], gc, gf, dgt, dgt2, dgt3, dgt4, gt);
                                                     if (!gt) break;
                                                     sk++;
                                                 }
@@ -902,10 +1286,11 @@ static int ogvp_v4_encode(
                                         else leaf = cb->trie[node].child[mg];
                                         vec_pat = (vec_pat << 1) | (mg > 0 ? 1 : 0);
                                         if (mg > 0) {
-                                            part_nz++;
+                                            part_nz++; zrun = 0;
                                             int nv = (int)fs->cur_mag[bidx] + mg;
                                             fs->cur_mag[bidx] = (uint8_t)(nv > 255 ? 255 : nv);
-                                        }
+                                            if (pass < 8) fs->cur_pass_mask[bidx] |= (uint8_t)(1u << pass);
+                                        } else { zrun++; }
                                     }
                                     /* Tightened sign context: exploits the real 48.47% left-bin anti-correlation & 50.65% t-1 bias! */
                                     for (int dm = 0; dm < step; dm++) {
@@ -913,12 +1298,31 @@ static int ogvp_v4_encode(
                                         if (cb->leaves[leaf].sign_mask[dm] == 3u) {
                                             int bidx = base_bin + v * step + dm;
                                             int stp = (rtype == 2) ? (bidx & 1) : 0;
-                                            int ls = (bidx >= ch_st) ? fs->cur_sgn[bidx - ch_st] : 0;
+                                            int sp = fs->last_sgn[bidx];
+                                            int ls1 = (bidx >= ch_st) ? fs->last_sgn[bidx - ch_st] : 0;
+                                            int ls2 = (bidx >= 2 * ch_st) ? fs->last_sgn[bidx - 2 * ch_st] : 0;
+                                            int rs1 = (bidx + ch_st < actual_size) ? fs->last_sgn[bidx + ch_st] : 0;
                                             int psg = pf_sgn[bidx];
-                                            int sc_c = P4_SGN + ((ls + 1) * 3 + (psg + 1));
-                                            int sc_f = P4_SGN + 16 + (((bi * 2 + stp) * 9 + (ls + 1) * 3 + (psg + 1)) & 1023);
-                                            v4_e2(&rc, m, sc_c, sc_f, sgns[dm]);
-                                            if (fs->cur_sgn[bidx] == 0) fs->cur_sgn[bidx] = sgns[dm] ? 1 : -1;
+                                            int mg_hi = mags[dm] > 1 ? 1 : 0;
+                                            int pp_hi = fs->prev_pass_mag[bidx] > 1 ? 1 : 0;
+                                            if (sp != 0) {
+                                                /* Refinement pass sign: 73.5% anti-correlated with prior pass sign! */
+                                                int sbit = (sp > 0) ? (sgns[dm] ^ 1) : sgns[dm];
+                                                int sc_c = P4_SGN + 1056 + ((pass & 7) << 2) + (mg_hi << 1) + pp_hi;
+                                                int sc_f = P4_SGN + 1088 + ((((bi & 31) << 3) | ((vq_cls & 3) << 1) | mg_hi) & 255);
+                                                int dsgn = DYN_OFF_SGN + v4_hash(((uint32_t)bf << 15) | ((uint32_t)bi << 9) | ((uint32_t)stp << 8) | ((uint32_t)mg_hi << 7) | ((uint32_t)pp_hi << 6) | ((uint32_t)(ls1 * sp + 1) << 4) | ((uint32_t)(rs1 * sp + 1) << 2) | (uint32_t)(vq_cls & 3), 0, DYN_SGN_SZ - 1);
+                                                v4_e3d(&rc, m, m->w4_sgn[128 + (((bi & 31) << 2) | (mg_hi << 1) | stp)], sc_c, sc_f, dsgn, sbit);
+                                            } else {
+                                                int sc_c = P4_SGN + ((ls1 + 1) * 9 + (ls2 + 1) * 3 + (psg + 1));
+                                                int sc_f = P4_SGN + 32 + (((bi * 2 + stp) * 27 + (ls1 + 1) * 9 + (ls2 + 1) * 3 + (psg + 1)) & 1023);
+                                                int dsgn = DYN_OFF_SGN + v4_hash(((uint32_t)bf << 16) | ((uint32_t)ri << 13) | ((uint32_t)bi << 8) | ((uint32_t)stp << 7) | ((uint32_t)(ls1 + 1) << 5) | ((uint32_t)(ls2 + 1) << 3) | ((uint32_t)(rs1 + 1) << 1) | (uint32_t)(psg > 0), 0, DYN_SGN_SZ - 1);
+                                                int dsgb = DYN_OFF_SGB + v4_hash(((uint32_t)bf << 14) | ((uint32_t)ri << 11) | (uint32_t)(bidx & 2047), 0, DYN_SGB_SZ - 1);
+                                                int flip2 = (psg == 0) ? -1 : (psg > 0 ? 1 : 0);
+                                                v4_e4_sgn(&rc, m, m->w4_sgn[((bi & 31) << 2) | (stp << 1) | (ls1 != 0)], sc_c, sc_f, dsgn, dsgb, flip2, sgns[dm]);
+                                            }
+                                            int nv_s = sgns[dm] ? 1 : -1;
+                                            if (fs->cur_sgn[bidx] == 0) fs->cur_sgn[bidx] = (int8_t)nv_s;
+                                            fs->last_sgn[bidx] = (int8_t)nv_s;
                                         }
                                     }
                                 } else {
@@ -931,7 +1335,9 @@ static int ogvp_v4_encode(
                 }
                 memcpy(fs->prev_pass_mag, fs->cur_mag, (size_t)actual_size);
             }
+            memcpy(pf2_mag, pf_mag, (size_t)actual_size);
             memcpy(pf_mag, fs->cur_mag, (size_t)actual_size);
+            memcpy(pf_pmask, fs->cur_pass_mask, (size_t)actual_size);
             memcpy(pf_sgn, fs->cur_sgn, (size_t)actual_size);
         }
     }
@@ -949,7 +1355,7 @@ static int ogvp_v4_decode(
 ) {
     V4Model *m = &work->model;
     V4Frame *fs = &work->frame;
-    uint8_t pcnt = (num_pkts < 150) ? 24 : 12;
+    uint8_t pcnt = (num_pkts < 150) ? 16 : 8;
     v4_model_reset(m, pri, pcnt, 5);
     memset(fs, 0, sizeof(*fs));
 
@@ -984,7 +1390,7 @@ static int ogvp_v4_decode(
 
         /* FLOOR 1 */
         int no_res[V4_MAX_CH] = {0}, cur_y0[V4_MAX_CH] = {0}, cur_y1[V4_MAX_CH] = {0};
-        uint8_t ch0_mb[32] = {0}, ch0_sb[64] = {0};
+        uint8_t ch0_mb[32] = {0}, ch0_sb[64] = {0}; int8_t ch0_sb_sgn[64] = {0};
         for (int c = 0; c < ch; c++) {
             const V4Floor1 *fl = &s->floors[mp->floors[mp->mux[c]]];
             int nz = v4_d1(&rc, m, P4_FL_MISC + bf * 16 + c * 8 + fs->prev_nz[c] * 2 + (c == 1 && !no_res[0]));
@@ -996,7 +1402,14 @@ static int ogvp_v4_decode(
             int yv[2];
             for (int yk = 0; yk < 2; yk++) {
                 int yb = P4_FL_MISC + 32 + (bf * 4 + c * 2 + yk) * 16, mg = 0;
-                for (int k = 0; k < 8; k++) { if (!v4_d1(&rc, m, yb + k)) break; mg++; }
+                for (int k = 0; k < 8; k++) {
+                    int dfy = DYN_OFF_FLY + v4_hash(((uint32_t)bf << 11) | ((uint32_t)c << 10) | ((uint32_t)yk << 9) | ((uint32_t)((yk ? r1 : r0) >> 3) << 3) | (uint32_t)k, 0, DYN_FLY_SZ - 1);
+                    uint32_t nd = m->dcnt[dfy];
+                    uint16_t py = !nd ? m->prob[yb + k] : v4_squash((int)(((int64_t)320 * g_v4_stretch[m->prob[yb + k]] + (int64_t)(nd < 12 ? 640 * nd / 12 : 640) * g_v4_stretch[m->dprob[dfy]]) / (320 + (nd < 12 ? 640 * nd / 12 : 640))));
+                    int gt = v4_rd_dec(&rc, py); v4_upd(m, yb + k, gt); v4_dupd(m, dfy, gt);
+                    if (!gt) break;
+                    mg++;
+                }
                 int dv = 0;
                 if (mg > 0 && mg < 8) { int sv = v4_d1(&rc, m, yb + 8) ? mg : -mg; dv = sv & (rng - 1); }
                 else if (mg == 8) for (int b = 0; b < vb; b++) dv |= v4_d1(&rc, m, yb + 9 + (b < 6 ? b : 6)) << b;
@@ -1005,7 +1418,7 @@ static int ogvp_v4_decode(
             cur_y0[c] = fs->prev_y0[c] = yv[0]; cur_y1[c] = fs->prev_y1[c] = yv[1];
             v4_bw_write(&bw, (uint32_t)yv[0], vb); v4_bw_write(&bw, (uint32_t)yv[1], vb);
 
-            int mb_st = 0, sb_st = 0, prev_sb_m = 0;
+            int mb_st = 0, sb_st = 0, prev_sb_m = 0, prev2_sb_m = 0, prev_sb_sgn = 0;
             for (int p = 0; p < fl->partitions; p++) {
                 int cls = fl->pclasses[p], cdim = fl->class_dims[cls], csub = fl->class_subclasses[cls], cval = 0;
                 if (csub) {
@@ -1014,7 +1427,8 @@ static int ogvp_v4_decode(
                     int pr = (c == 1) ? ch0_mb[mb_st & 31] : pf;
                     int base = v4_hash(((uint32_t)mbi << 12) | ((uint32_t)mb_st << 6) | ((uint32_t)(pr & 7) << 3) | (uint32_t)(pf & 7),
                                        P4_FL_MB, 2047) & ~63;
-                    int ui = v4_dbt(&rc, m, base, cb->used);
+                    int dmb = DYN_OFF_FLMB + (v4_hash(((uint32_t)bf << 13) | ((uint32_t)c << 12) | ((uint32_t)(mb_st & 31) << 6) | ((uint32_t)(pr & 7) << 3) | (uint32_t)(pf & 7), 0, DYN_FLMB_SZ - 1) & ~63);
+                    int ui = v4_dbt_dyn(&rc, m, base, dmb, cb->used);
                     cval = cb->used_syms[ui];
                     v4_bw_write(&bw, cb->codewords[cval], cb->lengths[cval]);
                     fs->prev_fl_mb[bf][c][mb_st & 31] = (uint8_t)ui;
@@ -1034,25 +1448,37 @@ static int ogvp_v4_decode(
                                          ((uint32_t)(pr > 3 ? 3 : pr) << 4) | ((uint32_t)(pf > 3 ? 3 : pf) << 2) |
                                          (uint32_t)(prev_sb_m > 3 ? 3 : prev_sb_m), P4_FL_SBF, 4095) & ~7;
                         int lim = max_fm <= 6 ? max_fm : 6, uval = 0;
+                        int pf2_sb = fs->prev2_fl_sb[bf][c][sb_st & 63];
                         for (int uk = 0; uk < lim; uk++) {
-                            int gt = (uk < 4) ? v4_d2(&rc, m, cc + uk, cf + uk) : v4_d1(&rc, m, cc + uk);
+                            int gt;
+                            if (uk < 6) {
+                                int dfl = DYN_OFF_FL + v4_hash(((uint32_t)bf << 16) | ((uint32_t)c << 15) | ((uint32_t)(sb_st & 63) << 9) | ((uint32_t)(pr > 3 ? 3 : pr) << 7) | ((uint32_t)(pf > 3 ? 3 : pf) << 5) | ((uint32_t)(prev_sb_m > 3 ? 3 : prev_sb_m) << 3) | ((uint32_t)(prev2_sb_m > 0) << 2) | ((uint32_t)(pf2_sb > 0) << 1) | (uint32_t)(uk & 7), 0, DYN_FL_SZ - 1);
+                                int dfl2 = DYN_OFF_FL2 + v4_hash(((uint32_t)bf << 13) | ((uint32_t)c << 12) | ((uint32_t)(sb_st & 63) << 6) | ((uint32_t)(pf > 3 ? 3 : pf) << 4) | ((uint32_t)(uk & 7)), 0, DYN_FL2_SZ - 1);
+                                gt = v4_d4d(&rc, m, m->w4_fl[(((sbi & 31) << 3) | uk) & 255], cc + uk, cf + uk, dfl, dfl2);
+                            } else gt = v4_d1(&rc, m, cc + uk);
                             if (!gt) break;
                             uval++;
                         }
                         int fm = (max_fm > 6 && uval == 6) ? (6 + v4_dbt(&rc, m, P4_FL_MISC + 448, max_fm - 5)) : uval;
-                        int ui;
+                        int ui, cur_fl_sgn = 0;
                         if (fm == 0) ui = 0;
                         else if ((fm * 2) < cb->used) {
-                            int is_even = v4_d1(&rc, m, cc + 7);
+                            int pfs = fs->prev_fl_sb_sgn[bf][c][sb_st & 63];
+                            int c0s = (c == 1) ? ch0_sb_sgn[sb_st & 63] : pfs;
+                            int dfls = DYN_OFF_FLS + v4_hash(((uint32_t)bf << 14) | ((uint32_t)c << 13) | ((uint32_t)(sb_st & 63) << 7) | ((uint32_t)(fm > 3 ? 3 : fm) << 5) | ((uint32_t)(prev_sb_sgn + 1) << 3) | ((uint32_t)(pfs + 1) << 1) | (uint32_t)(c0s > 0), 0, DYN_FLS_SZ - 1);
+                            int is_even = v4_d3d(&rc, m, m->w3_fls[((sbi & 31) << 2) | (fm > 3 ? 3 : fm)], cc + 7, cf + 7, dfls);
+                            cur_fl_sgn = is_even ? 1 : -1;
                             ui = is_even ? (fm * 2) : (fm * 2 - 1);
                         } else {
                             ui = fm * 2 - 1;
                         }
                         int sym = cb->used_syms[ui];
                         v4_bw_write(&bw, cb->codewords[sym], cb->lengths[sym]);
-                        prev_sb_m = fm;
+                        prev2_sb_m = prev_sb_m; prev_sb_m = fm; prev_sb_sgn = cur_fl_sgn;
+                        fs->prev2_fl_sb[bf][c][sb_st & 63] = fs->prev_fl_sb[bf][c][sb_st & 63];
                         fs->prev_fl_sb[bf][c][sb_st & 63] = (uint8_t)fm;
-                        if (c == 0) ch0_sb[sb_st & 63] = (uint8_t)fm;
+                        fs->prev_fl_sb_sgn[bf][c][sb_st & 63] = (int8_t)cur_fl_sgn;
+                        if (c == 0) { ch0_sb[sb_st & 63] = (uint8_t)fm; ch0_sb_sgn[sb_st & 63] = (int8_t)cur_fl_sgn; }
                         sb_st++;
                     }
                 }
@@ -1084,10 +1510,14 @@ static int ogvp_v4_decode(
             int ptr = ntr / ps, ncls = res->classifications;
             const V4CB *cbc = &s->cbs[res->classbook]; int cw = cbc->dims;
             uint8_t *pf_mag = fs->prev_frame_mag[bf][ri];
+            uint8_t *pf2_mag = fs->prev2_frame_mag[bf][ri];
+            uint8_t *pf_pmask = fs->prev_pass_mask[bf][ri];
             int8_t  *pf_sgn = fs->prev_frame_sgn[bf][ri];
             memset(fs->cur_mag, 0, (size_t)actual_size);
+            memset(fs->cur_pass_mask, 0, (size_t)actual_size);
             memset(fs->prev_pass_mag, 0, (size_t)actual_size);
             memset(fs->cur_sgn, 0, (size_t)actual_size);
+            memset(fs->last_sgn, 0, (size_t)actual_size);
             int ch_st = (rtype == 2) ? 2 : 1;
 
             for (int pass = 0; pass < res->max_pass; pass++) {
@@ -1120,7 +1550,16 @@ static int ogvp_v4_decode(
                                         if (!(rem & (1u << cand))) continue;
                                         rem &= ~(1u << cand);
                                         if (rem == 0) { d = cand; break; }
-                                        int gt = (step_k < 7) ? v4_d2(&rc, m, cc + step_k, cf + step_k) : v4_d1(&rc, m, cc + 7);
+                                        int gt;
+                                        if (step_k < 7) {
+                                            int lp2 = (pi_k > 1 && pi_k < ptr) ? fs->part_cls[j][pi_k - 2] : 0;
+                                            int lp1 = (pi_k > 0 && pi_k < ptr) ? fs->part_cls[j][pi_k - 1] : 0;
+                                            int fp0 = (pi_k < ptr) ? fs->prev_part_cls[bf][ri][j][pi_k] : 0;
+                                            int fpr = (pi_k + 1 < ptr) ? fs->prev_part_cls[bf][ri][j][pi_k + 1] : 0;
+                                            int dcls = DYN_OFF_CLS + v4_hash(((uint32_t)bf << 15) | ((uint32_t)ri << 12) | ((uint32_t)(pi_k & 127) << 5) | ((uint32_t)(lp2 > 3 ? 3 : lp2) << 3) | (uint32_t)step_k, 0, DYN_CLS_SZ - 1);
+                                            int dcls2 = DYN_OFF_CLS2 + v4_hash(((uint32_t)bf << 18) | ((uint32_t)ri << 15) | ((uint32_t)(pi_k & 63) << 9) | ((uint32_t)(lp1 > 3 ? 3 : lp1) << 7) | ((uint32_t)(fp0 > 3 ? 3 : fp0) << 5) | ((uint32_t)(fpr > 3 ? 3 : fpr) << 3) | (uint32_t)step_k, 0, DYN_CLS2_SZ - 1);
+                                            gt = v4_d4d(&rc, m, m->w4_cls[(((ri & 3) << 6) | (((pi_k >> 4) & 7) << 3) | (step_k & 7)) & 255], cc + step_k, cf + step_k, dcls, dcls2);
+                                        } else gt = v4_d1(&rc, m, cc + 7);
                                         if (!gt) { d = cand; break; }
                                         step_k++;
                                     }
@@ -1145,7 +1584,7 @@ static int ogvp_v4_decode(
                             const V4CB *cb = &s->cbs[bi];
                             int step = cb->dims, count = ps / step, base_bin = rb + part_i * ps;
                             int band = (part_i >> 3); if (band > 5) band = 5;
-                            int part_nz = 0;
+                            int part_nz = 0, zrun = 0;
 
                             for (int v = 0; v < count; v++) {
                                 int sym;
@@ -1188,7 +1627,28 @@ static int ogvp_v4_decode(
                                                                   ((uint32_t)(vec_pat & 7) << 3) | ((uint32_t)(stp ? st_pt : lm_t) << 1) |
                                                                   (uint32_t)(pp_s > 0),
                                                                   P4_VQF2_NZ, 32767);
-                                                if (!v4_d3(&rc, m, cc, cf1, cf2)) { mg = 0; need_gt = 0; }
+                                                int mi_nz = (((bi & 31) << 5) | ((vq_cls & 7) << 2) | (stp << 1) | (pp_s > 0)) & 1023;
+                                                int rm_pp = (bidx + ch_st < actual_size) ? (fs->prev_pass_mag[bidx + ch_st] > 0 ? 1 : 0) : 0;
+                                                int lm2 = (bidx >= 2 * ch_st) ? (fs->cur_mag[bidx - 2 * ch_st] > 0 ? 1 : 0) : 0;
+                                                int tf2_st = pf2_mag[bidx] >= 2 ? 2 : pf2_mag[bidx];
+                                                int pcls_l = (part_i > 0) ? (fs->part_cls[j][part_i - 1] > 3 ? 3 : fs->part_cls[j][part_i - 1]) : 0;
+                                                int pcls_r = (pass > 0 && part_i + 1 < ptr) ? (fs->part_cls[j][part_i + 1] > 3 ? 3 : fs->part_cls[j][part_i + 1]) : 0;
+                                                int d3 = v4_hash(((uint32_t)bf << 14) | ((uint32_t)ri << 11) | (uint32_t)(bidx & 2047), 0, DYN_BIN_SZ - 1);
+                                                int d4 = DYN_OFF_LOC + v4_hash(((uint32_t)bi << 15) | ((uint32_t)stp << 14) | ((uint32_t)vq_cls << 10) | ((uint32_t)(vec_pat & 15) << 6) | ((uint32_t)dens << 4) | ((uint32_t)(stp ? st_pt : lm_t) << 2) | ((uint32_t)lm2 << 1) | (uint32_t)rm_pp, 0, DYN_LOC_SZ - 1);
+                                                int d5 = DYN_OFF_TMP + v4_hash(((uint32_t)bi << 14) | ((uint32_t)stp << 13) | ((uint32_t)vq_cls << 9) | ((uint32_t)tf_st << 7) | ((uint32_t)tf2_st << 5) | ((uint32_t)pcls_l << 3) | ((uint32_t)pcls_r << 1) | (uint32_t)(pp_s > 0), 0, DYN_TMP_SZ - 1);
+                                                int d6 = DYN_OFF_BP + v4_hash(((uint32_t)bf << 15) | ((uint32_t)ri << 12) | ((uint32_t)pass << 9) | (uint32_t)(bidx & 511) | ((uint32_t)((bidx >> 9) & 3) << 16), 0, DYN_BP_SZ - 1);
+                                                int pfm = (pass < 8) ? pf_pmask[bidx] : 0;
+                                                int pf_sp = (pass < 8) ? ((pfm >> pass) & 1) : 0;
+                                                int pf_hp = (pass > 0 && pass < 8) ? ((pfm & ((1u << pass) - 1u)) != 0) : 0;
+                                                int zr = zrun <= 3 ? zrun : (zrun <= 6 ? 4 : (zrun <= 11 ? 5 : (zrun <= 19 ? 6 : 7)));
+                                                int st_oth = (rtype == 2 && stp == 0 && bidx + 1 < actual_size) ? (fs->prev_pass_mag[bidx + 1] > 0) : (st_pt > 0);
+                                                int d7 = DYN_OFF_PM + v4_hash(((uint32_t)bi << 15) | ((uint32_t)stp << 14) | ((uint32_t)vq_cls << 10) | ((uint32_t)pf_sp << 9) | ((uint32_t)pf_hp << 8) | ((uint32_t)zr << 5) | ((uint32_t)lm_t << 3) | ((uint32_t)rm_pp << 2) | ((uint32_t)st_oth << 1) | (uint32_t)(pp_s > 0), 0, DYN_PM_SZ - 1);
+                                                int hbin = (rtype == 2) ? (((bidx >> 1) >> 1) << 1) | stp : (bidx >> 1);
+                                                int h_nz = (hbin > 0 && hbin < actual_size && (fs->cur_mag[hbin] > 0 || pf_mag[hbin] > 0)) ? 1 : 0;
+                                                int pf_l = (bidx >= ch_st && pf_mag[bidx - ch_st] > 0) ? 1 : 0;
+                                                int pf_r = (bidx + ch_st < actual_size && pf_mag[bidx + ch_st] > 0) ? 1 : 0;
+                                                int d8 = DYN_OFF_HARM + v4_hash(((uint32_t)bi << 14) | ((uint32_t)stp << 13) | ((uint32_t)(part_i & 63) << 7) | ((uint32_t)h_nz << 6) | ((uint32_t)pf_l << 5) | ((uint32_t)pf_r << 4) | ((uint32_t)(v & 3) << 2) | (uint32_t)(vec_pat & 3), 0, DYN_HARM_SZ - 1);
+                                                if (!v4_d9(&rc, m, mi_nz, cc, cf1, cf2, d3, d4, d5, d6, d7, d8)) { mg = 0; need_gt = 0; }
                                             }
                                             if (need_gt) {
                                                 uint32_t rem = am & ~1u; int sk = 0;
@@ -1203,7 +1663,15 @@ static int ogvp_v4_decode(
                                                                      ((uint32_t)pp_st << 7) | ((uint32_t)tf_st << 5) |
                                                                      ((uint32_t)(stp ? st_pt : lm_t) << 3) | (uint32_t)(sk & 7),
                                                                      P4_VQF_GT, 8191);
-                                                    if (!v4_d2(&rc, m, gc, gf)) { mg = cand; break; }
+                                                    int mi_gt = (((bi & 31) << 4) | ((sk & 3) << 2) | (stp << 1) | (pp_s > 0)) & 1023;
+                                                    int dgt = DYN_OFF_GT + v4_hash(((uint32_t)bi << 14) | ((uint32_t)vq_cls << 10) | ((uint32_t)(vec_pat & 7) << 7) | ((uint32_t)dens << 5) | ((uint32_t)((stp ? st_pm : lm) > 3 ? 3 : (stp ? st_pm : lm)) << 3) | (uint32_t)(sk & 7), 0, DYN_GT_SZ - 1);
+                                                    int dgt2 = DYN_OFF_GT2 + v4_hash(((uint32_t)bf << 14) | ((uint32_t)ri << 11) | ((uint32_t)(bidx >> 1) << 2) | (uint32_t)(sk & 3), 0, DYN_GT2_SZ - 1);
+                                                    int pf_sp_g = (pass < 8) ? ((pf_pmask[bidx] >> pass) & 1) : 0;
+                                                    int tf2_g = pf2_mag[bidx] >= 2 ? 2 : pf2_mag[bidx];
+                                                    int rm_g = (bidx + ch_st < actual_size) ? (fs->prev_pass_mag[bidx + ch_st] > 0) : 0;
+                                                    int dgt3 = DYN_OFF_GT3 + v4_hash(((uint32_t)bi << 14) | ((uint32_t)stp << 13) | ((uint32_t)vq_cls << 9) | ((uint32_t)pf_sp_g << 8) | ((uint32_t)(pp_s > 0) << 7) | ((uint32_t)tf_st << 5) | ((uint32_t)tf2_g << 3) | (uint32_t)(sk & 7), 0, DYN_GT3_SZ - 1);
+                                                    int dgt4 = DYN_OFF_GT4 + v4_hash(((uint32_t)bi << 13) | ((uint32_t)stp << 12) | ((uint32_t)(part_i & 31) << 7) | ((uint32_t)lm_t << 5) | ((uint32_t)rm_g << 4) | ((uint32_t)(st_pt > 0) << 3) | (uint32_t)(sk & 7), 0, DYN_GT4_SZ - 1);
+                                                    if (!v4_d6_gt(&rc, m, m->w6_gt[mi_gt], gc, gf, dgt, dgt2, dgt3, dgt4)) { mg = cand; break; }
                                                     sk++;
                                                 }
                                             }
@@ -1213,10 +1681,11 @@ static int ogvp_v4_decode(
                                         else leaf = cb->trie[node].child[mg];
                                         vec_pat = (vec_pat << 1) | (mg > 0 ? 1 : 0);
                                         if (mg > 0) {
-                                            part_nz++;
+                                            part_nz++; zrun = 0;
                                             int nv = (int)fs->cur_mag[bidx] + mg;
                                             fs->cur_mag[bidx] = (uint8_t)(nv > 255 ? 255 : nv);
-                                        }
+                                            if (pass < 8) fs->cur_pass_mask[bidx] |= (uint8_t)(1u << pass);
+                                        } else { zrun++; }
                                     }
                                     int digs[8];
                                     for (int dm = 0; dm < step; dm++) {
@@ -1225,12 +1694,30 @@ static int ogvp_v4_decode(
                                         if (smask == 3u) {
                                             int bidx = base_bin + v * step + dm;
                                             int stp = (rtype == 2) ? (bidx & 1) : 0;
-                                            int ls = (bidx >= ch_st) ? fs->cur_sgn[bidx - ch_st] : 0;
+                                            int sp = fs->last_sgn[bidx];
+                                            int ls1 = (bidx >= ch_st) ? fs->last_sgn[bidx - ch_st] : 0;
+                                            int ls2 = (bidx >= 2 * ch_st) ? fs->last_sgn[bidx - 2 * ch_st] : 0;
+                                            int rs1 = (bidx + ch_st < actual_size) ? fs->last_sgn[bidx + ch_st] : 0;
                                             int psg = pf_sgn[bidx];
-                                            int sc_c = P4_SGN + ((ls + 1) * 3 + (psg + 1));
-                                            int sc_f = P4_SGN + 16 + (((bi * 2 + stp) * 9 + (ls + 1) * 3 + (psg + 1)) & 1023);
-                                            sg = v4_d2(&rc, m, sc_c, sc_f);
-                                            if (fs->cur_sgn[bidx] == 0) fs->cur_sgn[bidx] = sg ? 1 : -1;
+                                            int mg_hi = mags[dm] > 1 ? 1 : 0;
+                                            int pp_hi = fs->prev_pass_mag[bidx] > 1 ? 1 : 0;
+                                            if (sp != 0) {
+                                                int sc_c = P4_SGN + 1056 + ((pass & 7) << 2) + (mg_hi << 1) + pp_hi;
+                                                int sc_f = P4_SGN + 1088 + ((((bi & 31) << 3) | ((vq_cls & 3) << 1) | mg_hi) & 255);
+                                                int dsgn = DYN_OFF_SGN + v4_hash(((uint32_t)bf << 15) | ((uint32_t)bi << 9) | ((uint32_t)stp << 8) | ((uint32_t)mg_hi << 7) | ((uint32_t)pp_hi << 6) | ((uint32_t)(ls1 * sp + 1) << 4) | ((uint32_t)(rs1 * sp + 1) << 2) | (uint32_t)(vq_cls & 3), 0, DYN_SGN_SZ - 1);
+                                                int sbit = v4_d3d(&rc, m, m->w4_sgn[128 + (((bi & 31) << 2) | (mg_hi << 1) | stp)], sc_c, sc_f, dsgn);
+                                                sg = (sp > 0) ? (sbit ^ 1) : sbit;
+                                            } else {
+                                                int sc_c = P4_SGN + ((ls1 + 1) * 9 + (ls2 + 1) * 3 + (psg + 1));
+                                                int sc_f = P4_SGN + 32 + (((bi * 2 + stp) * 27 + (ls1 + 1) * 9 + (ls2 + 1) * 3 + (psg + 1)) & 1023);
+                                                int dsgn = DYN_OFF_SGN + v4_hash(((uint32_t)bf << 16) | ((uint32_t)ri << 13) | ((uint32_t)bi << 8) | ((uint32_t)stp << 7) | ((uint32_t)(ls1 + 1) << 5) | ((uint32_t)(ls2 + 1) << 3) | ((uint32_t)(rs1 + 1) << 1) | (uint32_t)(psg > 0), 0, DYN_SGN_SZ - 1);
+                                                int dsgb = DYN_OFF_SGB + v4_hash(((uint32_t)bf << 14) | ((uint32_t)ri << 11) | (uint32_t)(bidx & 2047), 0, DYN_SGB_SZ - 1);
+                                                int flip2 = (psg == 0) ? -1 : (psg > 0 ? 1 : 0);
+                                                sg = v4_d4_sgn(&rc, m, m->w4_sgn[((bi & 31) << 2) | (stp << 1) | (ls1 != 0)], sc_c, sc_f, dsgn, dsgb, flip2);
+                                            }
+                                            int nv_s = sg ? 1 : -1;
+                                            if (fs->cur_sgn[bidx] == 0) fs->cur_sgn[bidx] = (int8_t)nv_s;
+                                            fs->last_sgn[bidx] = (int8_t)nv_s;
                                         } else if (smask == 2u) sg = 1;
                                         digs[dm] = cb->ms_to_digit[mags[dm]][sg];
                                     }
@@ -1247,7 +1734,9 @@ static int ogvp_v4_decode(
                 }
                 memcpy(fs->prev_pass_mag, fs->cur_mag, (size_t)actual_size);
             }
+            memcpy(pf2_mag, pf_mag, (size_t)actual_size);
             memcpy(pf_mag, fs->cur_mag, (size_t)actual_size);
+            memcpy(pf_pmask, fs->cur_pass_mask, (size_t)actual_size);
             memcpy(pf_sgn, fs->cur_sgn, (size_t)actual_size);
         }
         size_t plen = v4_bw_finish(&bw);

@@ -4,9 +4,11 @@ import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.renderpearl.api.commands.RenderPass;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongArrayFIFOQueue;
+import it.unimi.dsi.fastutil.longs.LongIterator;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import it.unimi.dsi.fastutil.objects.ObjectIterator;
 import java.util.Arrays;
+import java.util.function.Predicate;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.color.block.BlockColors;
@@ -20,6 +22,7 @@ import net.minecraft.client.renderer.chunk.CompiledSectionMesh;
 import net.minecraft.client.renderer.fog.FogData;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.client.web.WebWorkerLifecycle;
+import net.minecraft.client.web.WebWorkerLodBridge;
 import net.minecraft.client.web.shaderpack.ShaderBlockIds;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
@@ -78,7 +81,8 @@ public final class WebLodEngine {
 	public static final int MAX_REAL_CHUNKS_LOW_END = 8;
 
 	static final String STORAGE_KEY_DIST = "webcraft.lod.dist";
-	static final String STORAGE_KEY_GEN = "webcraft.lod.gen";
+	static final String STORAGE_KEY_GEN = "webcraft.lod.approx";
+	private static final String STORAGE_KEY_GEN_LEGACY = "webcraft.lod.gen";
 	static final String STORAGE_KEY_AUTO_BUMPED = "webcraft.lod.autoRd";
 
 	/**
@@ -91,22 +95,31 @@ public final class WebLodEngine {
 	}
 
 	static final int MAX_CACHED_CHUNKS_DESKTOP = 12288;
-	static final int MAX_CACHED_CHUNKS_DESKTOP_FAR = 220000;
+	static final int MAX_CACHED_CHUNKS_DESKTOP_FAR = 262144;
 	static final int MAX_CACHED_CHUNKS_LOW_END = 3072;
-	static final int MAX_CACHED_CHUNKS_LOW_END_FAR = 65536;
+	static final int MAX_CACHED_CHUNKS_LOW_END_FAR = 225000;
+	static final int MACRO_REGION_ENTER_DESKTOP = 68;
+	static final int MACRO_REGION_EXIT_DESKTOP = 60;
+	static final int MACRO_REGION_ENTER_LOW_END = 52;
+	static final int MACRO_REGION_EXIT_LOW_END = 44;
+	static final int PROCEDURAL_COMPACT_DIST_CHUNKS = 76;
 	static final int MAX_CAPTURES_DESKTOP = 4;
 	static final int MAX_CAPTURES_BURST_DESKTOP = 8;
-	static final int MAX_CAPTURES_LOW_END = 1;
-	static final int MAX_CAPTURES_BURST_LOW_END = 2;
-	static final int MAX_MESH_BUILDS_DESKTOP = 6;
+	static final int MAX_CAPTURES_LOW_END = 2;
+	static final int MAX_CAPTURES_BURST_LOW_END = 4;
+	static final int MAX_MESH_BUILDS_DESKTOP = 4;
 	static final int MAX_MESH_BUILDS_LOW_END = 1;
 	static final int MAX_MESH_BUILDS_LOW_END_WARMUP = 2;
+	static final int MAX_FAR_MESH_BUILDS_DESKTOP = 6;
+	static final int MAX_FAR_MESH_BUILDS_LOW_END = 4;
 	static final int MAX_SCAN_SLOTS_DESKTOP = 48;
 	static final int MAX_SCAN_SLOTS_LOW_END = 16;
 	static final int MAX_WATER_DEPTH_SCAN_DESKTOP = 48;
 	static final int MAX_WATER_DEPTH_SCAN_LOW_END = 20;
-	static final long FRAME_WORK_BUDGET_NS_DESKTOP = 3_500_000L; // 3.5 ms hard cap
+	static final long FRAME_WORK_BUDGET_NS_DESKTOP = 2_500_000L; // 2.5 ms hard cap
 	static final long FRAME_WORK_BUDGET_NS_LOW_END = 1_500_000L; // 1.5 ms hard cap (Chromebook)
+	static final long BRIDGE_DRAIN_BUDGET_NS_DESKTOP = 1_200_000L; // 1.2 ms/frame RAF batch drain
+	static final long BRIDGE_DRAIN_BUDGET_NS_LOW_END = 500_000L;   // 0.5 ms/frame RAF batch drain
 	private static final long DISK_IO_BUDGET_CUTOFF_NS = 1_500_000L;
 	static final int DISK_IO_STARVATION_FRAMES = 15;
 
@@ -115,8 +128,8 @@ public final class WebLodEngine {
 	private static final int RECAPTURE_AGE_DESKTOP = 600;
 	private static final int RECAPTURE_AGE_LOW_END = 900;
 	private static final int LIGHT_RECAPTURE_DELAY_FRAMES = 30;
-	private static final int MAX_EMERGENCY_UNLOAD_CAPTURES_DESKTOP = 6;
-	private static final int MAX_EMERGENCY_UNLOAD_CAPTURES_LOW_END = 2;
+	private static final int MAX_EMERGENCY_UNLOAD_CAPTURES_DESKTOP = 8;
+	private static final int MAX_EMERGENCY_UNLOAD_CAPTURES_LOW_END = 4;
 	private static final int MAX_CAPTURE_QUEUE = 4096;
 	private static final int DEFAULT_WATER_RGB = 0x3F76E4;
 	private static final int LAVA_RGB = 0xE85A14;
@@ -127,7 +140,9 @@ public final class WebLodEngine {
 
 	private static volatile boolean enabled;
 	private static volatile int lodDistanceChunks = DEFAULT_LOD_DISTANCE_CHUNKS;
-	private static volatile boolean proceduralGenEnabled = true;
+	// Real-chunk-first default: persist & render real visited chunks (opt-in distant terrain approx)
+	private static volatile boolean proceduralGenEnabled = false;
+	private static boolean syncingApproxOption;
 	private static volatile boolean vanillaSliderSynced;
 	private static volatile int syncedEffectiveVanillaChunks = 8;
 	private static int lastSyncedSliderRd = -1;
@@ -150,6 +165,9 @@ public final class WebLodEngine {
 	// Lazily allocated engine state (zero memory footprint when never enabled)
 	private static @Nullable Long2ObjectOpenHashMap<WebLodChunkData> chunkCache;
 	private static @Nullable Long2ObjectOpenHashMap<WebLodMesher.LodRegionMesh> regionMeshes;
+	private static @Nullable Long2ObjectOpenHashMap<WebLodMesher.LodRegionMesh> macroRegionMeshes;
+	private static @Nullable LongOpenHashSet dormantRegionKeys;
+	private static @Nullable LongOpenHashSet dormantMacroKeys;
 	private static @Nullable LongArrayFIFOQueue captureQueue;
 	private static @Nullable LongOpenHashSet captureQueueSet;
 	private static @Nullable LongArrayFIFOQueue lightRecaptureQueue;
@@ -163,8 +181,20 @@ public final class WebLodEngine {
 	// Reusable scratch objects (zero hot-loop allocations)
 	private static BlockPos.@Nullable MutableBlockPos scratchPos;
 	private static BlockPos.@Nullable MutableBlockPos scratchLightPos;
-	private static WebLodMesher.LodRegionMesh[] dirtyBuildScratch = new WebLodMesher.LodRegionMesh[16];
-	private static int[] dirtyBuildDistScratch = new int[16];
+	private static WebLodMesher.LodRegionMesh[] dirtyBuildScratch = new WebLodMesher.LodRegionMesh[32];
+	private static int[] dirtyBuildDistScratch = new int[32];
+	private static WebLodMesher.LodRegionMesh[] farBuildScratch = new WebLodMesher.LodRegionMesh[32];
+	private static int[] farBuildDistScratch = new int[32];
+
+	// Reusable per-chunk multi-span capture scratch (zero hot-loop allocations)
+	private static final Predicate<BlockState> PRED_NON_SOLID_RENDER = state -> state.isAir() || !state.isSolidRender();
+	private static boolean[] secAllAirScratch = new boolean[32];
+	private static boolean[] secAllSolidScratch = new boolean[32];
+	private static final short[] colSpanTopScratch = new short[WebLodChunkData.MAX_SPANS_PER_COL];
+	private static final short[] colSpanBotScratch = new short[WebLodChunkData.MAX_SPANS_PER_COL];
+	private static final int[] colSpanCLScratch = new int[WebLodChunkData.MAX_SPANS_PER_COL];
+	private static final byte[] colSpanMatScratch = new byte[WebLodChunkData.MAX_SPANS_PER_COL];
+	private static final boolean[] colIsCanopyScratch = new boolean[256];
 
 	// Dense O(1) region lists (zero per-frame HashMap iterator allocs & O(dirty) meshing pickup)
 	private static WebLodMesher.LodRegionMesh[] nonEmptyRegions = new WebLodMesher.LodRegionMesh[256];
@@ -182,6 +212,7 @@ public final class WebLodEngine {
 
 	// Active world/dimension session & camera tracking
 	private static @Nullable ClientLevel activeLevel;
+	private static boolean blockChangeHookInstalled;
 	private static String activeSessionKey = "";
 	private static String activeDimKey = "";
 	private static int sessionEpoch;
@@ -307,8 +338,10 @@ public final class WebLodEngine {
 		}
 		settingsLoaded = true;
 		// Minecraft's normal Options.renderDistance slider is the single source of truth for distance.
-		// Purge any stale legacy webcraft.lod.dist (e.g. 256 from older builds) so LOD never defaults to 256.
+		// Purge any stale legacy webcraft.lod.dist (e.g. 256 from older builds) and legacy webcraft.lod.gen
+		// so returning users cleanly migrate to real-chunk-first ("Visited Chunks") LOD defaults.
 		storageRemove(STORAGE_KEY_DIST);
+		storageRemove(STORAGE_KEY_GEN_LEGACY);
 		String rawGen = storageGet(STORAGE_KEY_GEN);
 		if (!rawGen.isEmpty()) {
 			String t = rawGen.trim();
@@ -317,6 +350,8 @@ public final class WebLodEngine {
 			} else if ("1".equals(t) || "true".equalsIgnoreCase(t)) {
 				proceduralGenEnabled = true;
 			}
+		} else {
+			proceduralGenEnabled = false;
 		}
 	}
 
@@ -378,7 +413,7 @@ public final class WebLodEngine {
 		lastSyncedSliderRd = -1;
 		lastSyncedEffectiveRd = -1;
 		lodDistanceChunks = DEFAULT_LOD_DISTANCE_CHUNKS;
-		proceduralGenEnabled = true;
+		proceduralGenEnabled = false;
 		lastLodDist = -1;
 		lastReqSent = false;
 	}
@@ -391,7 +426,7 @@ public final class WebLodEngine {
 		lastSyncedSliderRd = -1;
 		lastSyncedEffectiveRd = -1;
 		lodDistanceChunks = DEFAULT_LOD_DISTANCE_CHUNKS;
-		proceduralGenEnabled = true;
+		proceduralGenEnabled = false;
 		lastLodDist = -1;
 	}
 
@@ -408,6 +443,14 @@ public final class WebLodEngine {
 
 	static @Nullable Long2ObjectOpenHashMap<WebLodChunkData> getChunkCacheForTest() {
 		return chunkCache;
+	}
+
+	static @Nullable WebLodStorage getStorageForTest() {
+		return storage;
+	}
+
+	static void evictFarthestChunksForTest(final int camCx, final int camCz, final int lodDist, final boolean lowEnd) {
+		evictFarthestChunksIfOverLimit(camCx, camCz, lodDist, lowEnd, false);
 	}
 
 	static void pushProceduralRequestForTest(
@@ -543,6 +586,21 @@ public final class WebLodEngine {
 			return;
 		}
 		try {
+			net.minecraft.client.Options.web263LodApproxChangedHook = WebLodEngine::onOptionsLodApproxChanged;
+			if (force && mc.options.lodDistantApprox() != null) {
+				boolean optVal = Boolean.TRUE.equals(mc.options.lodDistantApprox().get());
+				String storedGen = storageGet(STORAGE_KEY_GEN);
+				if (storedGen.isEmpty() && optVal != proceduralGenEnabled) {
+					setProceduralGenEnabled(optVal);
+				} else if (optVal != proceduralGenEnabled && !syncingApproxOption) {
+					syncingApproxOption = true;
+					try {
+						mc.options.lodDistantApprox().set(proceduralGenEnabled);
+					} finally {
+						syncingApproxOption = false;
+					}
+				}
+			}
 			if (mc.options.renderDistance() == null) {
 				return;
 			}
@@ -554,6 +612,34 @@ public final class WebLodEngine {
 			int effRd = Math.max(MIN_VANILLA_RENDER_DISTANCE, mc.options.getEffectiveRenderDistance());
 			if (force || !vanillaSliderSynced || sliderRd != lastSyncedSliderRd || effRd != lastSyncedEffectiveRd) {
 				syncFromVanillaRenderDistance(sliderRd, effRd);
+			}
+		} catch (Throwable ignored) {
+		}
+	}
+
+	private static void onOptionsLodApproxChanged(final @Nullable Boolean value) {
+		if (syncingApproxOption) {
+			return;
+		}
+		setProceduralGenEnabled(Boolean.TRUE.equals(value));
+	}
+
+	private static void mirrorProceduralGenToOptions(final boolean enable) {
+		if (syncingApproxOption) {
+			return;
+		}
+		try {
+			Minecraft mc = Minecraft.getInstance();
+			if (mc != null && mc.options != null && mc.options.lodDistantApprox() != null) {
+				boolean cur = Boolean.TRUE.equals(mc.options.lodDistantApprox().get());
+				if (cur != enable) {
+					syncingApproxOption = true;
+					try {
+						mc.options.lodDistantApprox().set(enable);
+					} finally {
+						syncingApproxOption = false;
+					}
+				}
 			}
 		} catch (Throwable ignored) {
 		}
@@ -623,6 +709,14 @@ public final class WebLodEngine {
 		if (enable) {
 			ensureInitialized();
 			ensureSettingsLoaded();
+			try {
+				net.minecraft.client.Options.web263LodApproxChangedHook = WebLodEngine::onOptionsLodApproxChanged;
+			} catch (Throwable ignored) {
+			}
+			if (activeLevel != null) {
+				ClientLevel.webBlockChangeHook = WebLodEngine::onBlockChanged;
+				blockChangeHookInstalled = true;
+			}
 			final boolean lowEnd = isLowEndDevice();
 			Minecraft mc = Minecraft.getInstance();
 			maybeBumpSliderOnFirstEnable(mc, lowEnd);
@@ -634,6 +728,14 @@ public final class WebLodEngine {
 				resetLoadedChunkScan();
 			}
 		} else {
+			if (blockChangeHookInstalled) {
+				ClientLevel.webBlockChangeHook = null;
+				blockChangeHookInstalled = false;
+			}
+			try {
+				net.minecraft.client.Options.web263LodApproxChangedHook = null;
+			} catch (Throwable ignored) {
+			}
 			shutdownSession(true);
 		}
 	}
@@ -680,10 +782,12 @@ public final class WebLodEngine {
 	public static void setProceduralGenEnabled(final boolean enable) {
 		ensureSettingsLoaded();
 		storageSet(STORAGE_KEY_GEN, enable ? "1" : "0");
+		mirrorProceduralGenToOptions(enable);
 		if (proceduralGenEnabled != enable) {
 			proceduralGenEnabled = enable;
 			if (!enable) {
 				pushProceduralDisable();
+				purgeProceduralChunks();
 			} else {
 				lastReqSent = false;
 				if (enabled && !activeDimKey.isEmpty() && lastCamChunkX != Integer.MIN_VALUE) {
@@ -696,7 +800,33 @@ public final class WebLodEngine {
 					);
 				}
 			}
+		} else if (!enable) {
+			purgeProceduralChunks();
 		}
+	}
+
+	private static int purgeProceduralChunks() {
+		WebWorkerLodBridge.clearPendingBatches();
+		if (chunkCache == null || chunkCache.isEmpty()) {
+			return 0;
+		}
+		int purged = 0;
+		ObjectIterator<WebLodChunkData> it = chunkCache.values().iterator();
+		while (it.hasNext()) {
+			WebLodChunkData d = it.next();
+			if (d != null && d.isProcedural) {
+				int cx = d.chunkX;
+				int cz = d.chunkZ;
+				it.remove();
+				markRegionDirtyForChunk(cx, cz, true);
+				purged++;
+			}
+		}
+		return purged;
+	}
+
+	static int purgeProceduralChunksForTest() {
+		return purgeProceduralChunks();
 	}
 
 	public static void resetConfigToDefaults() {
@@ -712,18 +842,12 @@ public final class WebLodEngine {
 		boolean lowEnd = isLowEndDevice();
 		int defDist = lowEnd ? LOW_END_DEFAULT_LOD_DISTANCE_CHUNKS : DEFAULT_LOD_DISTANCE_CHUNKS;
 		lodDistanceChunks = defDist;
-		proceduralGenEnabled = true;
+		proceduralGenEnabled = false;
+		mirrorProceduralGenToOptions(false);
 		lastLodDist = -1;
 		lastReqSent = false;
-		if (enabled && !activeDimKey.isEmpty() && lastCamChunkX != Integer.MIN_VALUE) {
-			pushProceduralRequestIfNeeded(
-				lastCamChunkX,
-				lastCamChunkZ,
-				lastVanillaRd > 0 ? lastVanillaRd : syncedEffectiveVanillaChunks,
-				lodDistanceChunks,
-				lowEnd
-			);
-		}
+		pushProceduralDisable();
+		purgeProceduralChunks();
 	}
 
 	public static String getStatsSummary() {
@@ -735,7 +859,8 @@ public final class WebLodEngine {
 			return "LOD standby (" + lodDistanceChunks + "ch <= vanilla " + syncedEffectiveVanillaChunks + "ch) | "
 				+ chunks + " cached";
 		}
-		int regions = regionMeshes != null ? regionMeshes.size() : 0;
+		int regions = (regionMeshes != null ? regionMeshes.size() : 0)
+			+ (macroRegionMeshes != null ? macroRegionMeshes.size() : 0);
 		int drawn = renderer != null ? renderer.lastRegionsDrawn : 0;
 		int quads = renderer != null ? (renderer.lastOpaqueQuadsDrawn + renderer.lastWaterQuadsDrawn) : 0;
 		int pending = captureQueue != null ? captureQueue.size() : 0;
@@ -763,7 +888,8 @@ public final class WebLodEngine {
 				}
 			}
 		}
-		int regions = regionMeshes != null ? regionMeshes.size() : 0;
+		int regions = (regionMeshes != null ? regionMeshes.size() : 0)
+			+ (macroRegionMeshes != null ? macroRegionMeshes.size() : 0);
 		int drawn = renderer != null ? renderer.lastRegionsDrawn : 0;
 		int atlasDrawn = renderer != null ? renderer.lastAtlasRegionsDrawn : 0;
 		boolean atlasReady = atlasUvCache != null && atlasUvCache.isReady();
@@ -832,7 +958,7 @@ public final class WebLodEngine {
 	}
 
 	public static void onWorldLeave() {
-		if (chunkCache == null && regionMeshes == null && storage == null && renderer == null) {
+		if (chunkCache == null && regionMeshes == null && macroRegionMeshes == null && storage == null && renderer == null) {
 			activeLevel = null;
 			activeSessionKey = "";
 			activeDimKey = "";
@@ -893,7 +1019,8 @@ public final class WebLodEngine {
 		final int cz = pos.z();
 		final long key = ChunkPos.pack(cx, cz);
 		WebLodChunkData existing = chunkCache.get(key);
-		if (existing != null && !existing.isProcedural && existing.capturedAtFrame > 0 && !existing.needsLightRecapture) {
+		if (existing != null && !existing.isProcedural && existing.capturedAtFrame > 0
+			&& !existing.needsLightRecapture && !existing.dirtyModified) {
 			return;
 		}
 		final boolean lowEnd = isLowEndDevice();
@@ -914,7 +1041,7 @@ public final class WebLodEngine {
 	}
 
 	public static void onChunkUnload(final int cx, final int cz) {
-		if (!enabled || regionMeshes == null) {
+		if (!enabled || (regionMeshes == null && macroRegionMeshes == null)) {
 			return;
 		}
 		// Chunk just left vanilla render area -> mark its LOD region + border neighbors dirty for seamless handoff
@@ -966,10 +1093,13 @@ public final class WebLodEngine {
 		WebLodChunkData existing = chunkCache.get(key);
 		if (existing != null) {
 			if (!existing.isProcedural) {
-				// Real captured or disk-restored chunk always wins over procedural terrain
+				// Real captured or disk-restored chunk always wins over procedural terrain;
+				// self-heal its owner region if previously evicted when out of range.
+				ensureOwnerRegionIfMissing(cx, cz);
 				return;
 			}
 			if (existing.proceduralGridN >= gridN) {
+				ensureOwnerRegionIfMissing(cx, cz);
 				return;
 			}
 		}
@@ -1020,9 +1150,9 @@ public final class WebLodEngine {
 				return;
 			}
 		}
-		// Mid-ring 5x5 chunks rendered strictly at Mip 1 (r >= 13 lowEnd / r >= 20 desktop) store compact
-		// 8x8 Mip 1 arrays (~700B vs ~4.3KB) and skip mip1SolidMat[64] outside the live Atlas ring.
-		final int compactMip1MinDist = lowEnd ? 13 : 20;
+		// Keep full 16x16 Mip 0 bilinear slopes + 3D trees inside detailRing (r <= 16 lowEnd / <= 24 desktop)
+		// so flying closer never hits blocky Mip-1 upscaling; only compact stale out-of-detailRing arrivals.
+		final int compactMip1MinDist = lowEnd ? 17 : 25;
 		final boolean useCompactMip1 = (distFromCam >= compactMip1MinDist);
 		final int effVanillaRd = lastVanillaRd > 0 ? lastVanillaRd : syncedEffectiveVanillaChunks;
 		final int atlasMaxDist = effVanillaRd + (lowEnd ? WebLodMesher.ATLAS_RING_EXTRA_LOW_END : WebLodMesher.ATLAS_RING_EXTRA_DESKTOP) + 4;
@@ -1032,15 +1162,18 @@ public final class WebLodEngine {
 		WebLodChunkData existing = chunkCache.get(key);
 		if (existing != null) {
 			if (!existing.isProcedural) {
+				ensureOwnerRegionIfMissing(cx, cz);
 				return;
 			}
 			if (existing.proceduralGridN > 5) {
+				ensureOwnerRegionIfMissing(cx, cz);
 				return;
 			}
 			if (existing.proceduralGridN == 5) {
 				boolean needsUpgrade = (existing.isCompactMip1() && !useCompactMip1)
 					|| (existing.isCompactMip1() && includeMat && existing.mip1SolidMat == null);
 				if (!needsUpgrade) {
+					ensureOwnerRegionIfMissing(cx, cz);
 					return;
 				}
 			}
@@ -1108,9 +1241,11 @@ public final class WebLodEngine {
 		WebLodChunkData existing = chunkCache.get(key);
 		if (existing != null) {
 			if (!existing.isProcedural) {
+				ensureOwnerRegionIfMissing(cx, cz);
 				return;
 			}
 			if (existing.proceduralGridN > 3) {
+				ensureOwnerRegionIfMissing(cx, cz);
 				return;
 			}
 			// Allow upgrading compact Mip 2 -> compact Mip 1 -> full 3x3 (or adding Atlas mats) if player walked closer
@@ -1119,6 +1254,7 @@ public final class WebLodEngine {
 					|| (existing.isCompactMip1() && !useCompactMip2 && !useCompactMip1)
 					|| (existing.isCompactMip1() && useCompactMip1 && includeMat && existing.mip1SolidMat == null);
 				if (!needsUpgrade) {
+					ensureOwnerRegionIfMissing(cx, cz);
 					return;
 				}
 			}
@@ -1149,7 +1285,39 @@ public final class WebLodEngine {
 			return;
 		}
 		ensureInitialized();
-		enqueueChunkCapture(x >> 4, z >> 4);
+		final int cx = x >> 4;
+		final int cz = z >> 4;
+		markChunkModifiedForRecapture(cx, cz);
+		final int lx = x & 15;
+		final int lz = z & 15;
+		if (lx == 0) {
+			markChunkModifiedForRecapture(cx - 1, cz);
+		} else if (lx == 15) {
+			markChunkModifiedForRecapture(cx + 1, cz);
+		}
+		if (lz == 0) {
+			markChunkModifiedForRecapture(cx, cz - 1);
+		} else if (lz == 15) {
+			markChunkModifiedForRecapture(cx, cz + 1);
+		}
+	}
+
+	private static void markChunkModifiedForRecapture(final int cx, final int cz) {
+		if (chunkCache != null) {
+			WebLodChunkData existing = chunkCache.get(ChunkPos.pack(cx, cz));
+			if (existing != null && !existing.isProcedural) {
+				existing.dirtyModified = true;
+			}
+		}
+		enqueueChunkCapture(cx, cz);
+	}
+
+	static int getCaptureQueueSizeForTest() {
+		return captureQueue != null ? captureQueue.size() : 0;
+	}
+
+	static boolean isChunkQueuedForCaptureForTest(final int cx, final int cz) {
+		return captureQueueSet != null && captureQueueSet.contains(ChunkPos.pack(cx, cz));
 	}
 
 	/**
@@ -1195,7 +1363,12 @@ public final class WebLodEngine {
 		}
 		fog.renderDistanceStart = Math.max(fog.renderDistanceStart, lodDistBlocks * 0.65F);
 		fog.renderDistanceEnd = Math.max(fog.renderDistanceEnd, lodDistBlocks);
-		fog.skyEnd = Math.max(fog.skyEnd, lodDistBlocks);
+		// Keep vanilla fog.skyEnd untouched (clamped <= 512.0F, matching SkyRenderer.buildSkyDisc
+		// radius = 512 blocks): extending skyEnd to lodDistBlocks (1024..4096) kills sky-disc edge
+		// fog fade and produces a sharp white/colored horizon band seam.
+		if (fog.skyEnd > 512.0F) {
+			fog.skyEnd = 512.0F;
+		}
 		fog.cloudEnd = Math.max(fog.cloudEnd, lodDistBlocks);
 		if (fog.environmentalEnd >= 256.0F) {
 			fog.environmentalEnd = Math.max(fog.environmentalEnd, lodDistBlocks * 1.15F);
@@ -1262,6 +1435,9 @@ public final class WebLodEngine {
 			// 0. Keep off-thread singleplayer procedural sampler synced (auto-paused when slider <= effective vanilla RD)
 			if (lodActiveBeyondVanilla) {
 				pushProceduralRequestIfNeeded(camCx, camCz, vanillaRd, lodDist, lowEnd);
+				// Drain worker OP_BATCH queue on RAF frames within a hard per-frame ns cap
+				// so 256-chunk bursts never starve requestAnimationFrame to 1 FPS.
+				WebWorkerLodBridge.drainPendingBatches(lowEnd ? BRIDGE_DRAIN_BUDGET_NS_LOW_END : BRIDGE_DRAIN_BUDGET_NS_DESKTOP);
 			} else {
 				pushProceduralDisable();
 			}
@@ -1289,6 +1465,7 @@ public final class WebLodEngine {
 				|| (vanillaRd != lastVanillaRd)
 				|| (lodDist != lastLodDist);
 			if (layoutMoved) {
+				final int prevLodDist = lastLodDist;
 				lastCamChunkX = camCx;
 				lastCamChunkZ = camCz;
 				lastVanillaRd = vanillaRd;
@@ -1297,6 +1474,9 @@ public final class WebLodEngine {
 				lastNearMaskRefreshFrame = frameIndex;
 				lastShaderTagged = curShaderTagged;
 				lastShaderBlockVersion = curShaderBlockVer;
+				if (prevLodDist > 0 && lodDist > prevLodDist) {
+					restoreCachedRegionsInRange(camCx, camCz, lodDist);
+				}
 				refreshRegionStates(level, camCx, camCz, vanillaRd, lodDist, lowEnd, curShaderTagged, curShaderBlockVer);
 			} else if (curMeshSeq != lastVanillaMeshSeq && (frameIndex - lastNearMaskRefreshFrame) >= 4) {
 				lastVanillaMeshSeq = curMeshSeq;
@@ -1423,6 +1603,15 @@ public final class WebLodEngine {
 		if (regionMeshes == null) {
 			regionMeshes = new Long2ObjectOpenHashMap<>(256);
 		}
+		if (macroRegionMeshes == null) {
+			macroRegionMeshes = new Long2ObjectOpenHashMap<>(256);
+		}
+		if (dormantRegionKeys == null) {
+			dormantRegionKeys = new LongOpenHashSet(256);
+		}
+		if (dormantMacroKeys == null) {
+			dormantMacroKeys = new LongOpenHashSet(256);
+		}
 		if (captureQueue == null) {
 			captureQueue = new LongArrayFIFOQueue(256);
 		}
@@ -1466,6 +1655,19 @@ public final class WebLodEngine {
 			}
 			regionMeshes.clear();
 		}
+		if (macroRegionMeshes != null) {
+			ObjectIterator<WebLodMesher.LodRegionMesh> it = macroRegionMeshes.values().iterator();
+			while (it.hasNext()) {
+				it.next().close();
+			}
+			macroRegionMeshes.clear();
+		}
+		if (dormantRegionKeys != null) {
+			dormantRegionKeys.clear();
+		}
+		if (dormantMacroKeys != null) {
+			dormantMacroKeys.clear();
+		}
 		clearRegionLists();
 		Arrays.fill(solidTintState64, null);
 		if (chunkCache != null) {
@@ -1489,6 +1691,10 @@ public final class WebLodEngine {
 		if (atlasUvCache != null) {
 			atlasUvCache.clear();
 		}
+		if (blockChangeHookInstalled) {
+			ClientLevel.webBlockChangeHook = null;
+			blockChangeHookInstalled = false;
+		}
 		activeLevel = null;
 		activeSessionKey = "";
 		activeDimKey = "";
@@ -1502,6 +1708,7 @@ public final class WebLodEngine {
 		lastShaderBlockVersion = -1;
 		emergencyUnloadCapturesThisFrame = 0;
 		resetLoadedChunkScan();
+		WebWorkerLodBridge.clearPendingBatches();
 		pushProceduralDisable();
 	}
 
@@ -1524,6 +1731,19 @@ public final class WebLodEngine {
 				}
 				regionMeshes.clear();
 			}
+			if (macroRegionMeshes != null) {
+				ObjectIterator<WebLodMesher.LodRegionMesh> it = macroRegionMeshes.values().iterator();
+				while (it.hasNext()) {
+					it.next().close();
+				}
+				macroRegionMeshes.clear();
+			}
+			if (dormantRegionKeys != null) {
+				dormantRegionKeys.clear();
+			}
+			if (dormantMacroKeys != null) {
+				dormantMacroKeys.clear();
+			}
 			clearRegionLists();
 			Arrays.fill(solidTintState64, null);
 			if (chunkCache != null) {
@@ -1541,8 +1761,11 @@ public final class WebLodEngine {
 			if (lightRecaptureSet != null) {
 				lightRecaptureSet.clear();
 			}
+			WebWorkerLodBridge.clearPendingBatches();
 		}
 		activeLevel = level;
+		ClientLevel.webBlockChangeHook = WebLodEngine::onBlockChanged;
+		blockChangeHookInstalled = true;
 		activeSessionKey = sessionKey;
 		activeDimKey = dimKey;
 		sessionEpoch++;
@@ -1784,8 +2007,10 @@ public final class WebLodEngine {
 			chunkCache.put(chunkKey, data);
 		}
 		data.ensureBaseArrays();
+		data.clearSaved3x3Source();
 		data.isProcedural = false;
 		data.proceduralGridN = 0;
+		data.dirtyModified = false;
 		data.lastAccessFrame = frameIndex;
 		data.capturedAtFrame = frameIndex;
 
@@ -1797,11 +2022,29 @@ public final class WebLodEngine {
 		if (data.waterY != null) {
 			Arrays.fill(data.waterY, WebLodChunkData.EMPTY_Y);
 		}
-		if (data.solidBottomY != null) {
-			Arrays.fill(data.solidBottomY, WebLodChunkData.EMPTY_Y);
+		if (data.mip0Spans != null) {
+			data.mip0Spans.reset(true);
 		}
-		if (data.subSolidY != null) {
-			Arrays.fill(data.subSolidY, WebLodChunkData.EMPTY_Y);
+
+		// Precompute per-section all-air and all-solid flags once per chunk so Pass 2 skips
+		// entire 16-block vertical bands of uniform air or solid rock in O(1)!
+		if (secAllAirScratch.length < sectionCount) {
+			secAllAirScratch = new boolean[sectionCount];
+			secAllSolidScratch = new boolean[sectionCount];
+		}
+		final boolean[] secAllAir = secAllAirScratch;
+		final boolean[] secAllSolid = secAllSolidScratch;
+		for (int s = 0; s < sectionCount; s++) {
+			LevelChunkSection sec = sections[s];
+			if (sec == null || sec.hasOnlyAir()) {
+				secAllAir[s] = true;
+				secAllSolid[s] = false;
+			} else {
+				secAllAir[s] = false;
+				secAllSolid[s] = (sec.sentNonEmptyBlockCount() == 4096)
+					&& !sec.hasFluid()
+					&& !sec.maybeHas(PRED_NON_SOLID_RENDER);
+			}
 		}
 
 		final BlockPos.MutableBlockPos pos = scratchPos;
@@ -1809,11 +2052,11 @@ public final class WebLodEngine {
 		final int baseX = cx << 4;
 		final int baseZ = cz << 4;
 		final int defaultSky = hasCeiling ? 0 : 15;
-		final int maxOverhangScan = isLowEndDevice() ? 40 : 64;
 		boolean chunkHasWater = false;
 		boolean chunkHasOverhangs = false;
 		int solidColCount = 0;
 		int litSkyColCount = 0;
+		int chunkMinSurfaceY = maxY;
 		// Per-chunk last-state caches (skip ~85% of BlockColors/Tag/classifyBlockState/isSolidTerrainBlock lookups)
 		BlockState lastSolidTerrainState = null;
 		MapColor lastSolidTerrainMapColor = MapColor.NONE;
@@ -1835,6 +2078,7 @@ public final class WebLodEngine {
 			captureTintEpoch = 1;
 		}
 
+		// Pass 1: capture top solid + top water surface for all 256 columns and measure chunkMinSurfaceY
 		for (int lz = 0; lz < 16; lz++) {
 			final int wz = baseZ | lz;
 			final int rowOff = lz << 4;
@@ -1843,6 +2087,7 @@ public final class WebLodEngine {
 				final int wx = baseX | lx;
 				final int colIdx = rowOff | lx;
 				final int qIdx = qRow | (lx >> 1);
+				colIsCanopyScratch[colIdx] = false;
 
 				int startY;
 				if (hasCeiling) {
@@ -1855,13 +2100,12 @@ public final class WebLodEngine {
 							startY = ((startY >> 4) << 4) - 1;
 							continue;
 						}
-						LevelChunkSection sec = sections[secIdx];
-						if (sec == null || sec.hasOnlyAir()) {
+						if (secAllAir[secIdx]) {
 							foundAir = true;
 							startY = ((startY >> 4) << 4) - 1;
 							break;
 						}
-						BlockState st = sec.getBlockState(lx, startY & 15, lz);
+						BlockState st = sections[secIdx].getBlockState(lx, startY & 15, lz);
 						if (st.isAir()) {
 							foundAir = true;
 							break;
@@ -1887,42 +2131,54 @@ public final class WebLodEngine {
 				boolean foundLava = false;
 
 				int foundWaterY = WebLodChunkData.EMPTY_Y;
+				boolean foundWaterIsSource = false;
+				boolean skippingFallingWater = false;
 				int waterScanLimitY = minY;
-
-				// Capture real 3D trees, giant mushrooms, logs, and terrain surfaces at their true height.
-				// Floating leaf crowns & mushroom caps are cut cleanly by the overhang scanner below
-				// (solidBottomY + subSolidY) so trees keep real 3D silhouettes with zero vertical skyscrapers.
 				boolean sawSnowLayer = false;
 
 				int y = startY;
 				while (y >= minY) {
 					int secIdx = (y >> 4) - minSectionY;
-					if (secIdx < 0 || secIdx >= sectionCount) {
+					if (secIdx < 0 || secIdx >= sectionCount || secAllAir[secIdx]) {
 						y = ((y >> 4) << 4) - 1;
 						continue;
 					}
-					LevelChunkSection sec = sections[secIdx];
-					if (sec == null || sec.hasOnlyAir()) {
-						y = ((y >> 4) << 4) - 1;
-						continue;
-					}
-					BlockState st = sec.getBlockState(lx, y & 15, lz);
+					BlockState st = sections[secIdx].getBlockState(lx, y & 15, lz);
 					if (!st.isAir()) {
 						FluidState fs = st.getFluidState();
 						boolean isFluid = fs != null && !fs.isEmpty();
 						if (isFluid) {
 							Fluid ft = fs.getType();
 							if (ft == Fluids.WATER || ft == Fluids.FLOWING_WATER) {
+								boolean isSrc = fs.isSource();
+								if (skippingFallingWater) {
+									if (!isSrc) {
+										y--;
+										continue;
+									}
+									skippingFallingWater = false;
+								}
 								if (foundWaterY == WebLodChunkData.EMPTY_Y) {
 									foundWaterY = y;
-									waterScanLimitY = Math.max(minY, y - maxWaterDepthScan);
+									foundWaterIsSource = isSrc;
+									waterScanLimitY = isSrc
+										? Math.max(minY, y - maxWaterDepthScan)
+										: Math.max(minY, y - 4);
 								}
-								// Keep descending through water to capture the real underwater seabed
 								if (y <= waterScanLimitY) {
-									// Deep ocean floor below scan limit: synthesize deep stone seabed
-									foundSolidY = y;
-									foundSolidMapColor = MapColor.STONE;
-									break;
+									if (foundWaterIsSource) {
+										foundSolidY = y;
+										foundSolidMapColor = MapColor.STONE;
+										break;
+									} else {
+										// Hanging FLOWING_WATER waterfall with no solid bed within 4 blocks:
+										// clear hovering water and keep descending to true terrain below!
+										foundWaterY = WebLodChunkData.EMPTY_Y;
+										foundWaterIsSource = false;
+										skippingFallingWater = true;
+										y--;
+										continue;
+									}
 								}
 								y--;
 								continue;
@@ -1968,86 +2224,238 @@ public final class WebLodEngine {
 				}
 
 				final boolean topIsDry = (foundWaterY == WebLodChunkData.EMPTY_Y);
-				final boolean isCanopySurface = foundSolidState != null
-					&& (foundSolidState.is(BlockTags.LEAVES)
-						|| foundSolidState.is(Blocks.RED_MUSHROOM_BLOCK)
-						|| foundSolidState.is(Blocks.BROWN_MUSHROOM_BLOCK)
-						|| foundSolidState.is(Blocks.NETHER_WART_BLOCK)
-						|| foundSolidState.is(Blocks.WARPED_WART_BLOCK));
-				// Detect exposed overhangs, cave mouths, arches, floating tree canopies, and protruding
-				// cliff ledges on dry columns so LOD meshing cuts them cleanly with zero solid curtains/pillars.
-				if (!hasCeiling && topIsDry && !foundLava && foundSolidY != WebLodChunkData.EMPTY_Y && foundSolidY > minY + 2) {
-					final int scanMinY = Math.max(minY, foundSolidY - maxOverhangScan);
+				if (foundSolidState != null && isCanopyBlock(foundSolidState)) {
+					colIsCanopyScratch[colIdx] = true;
+				}
+
+				if (foundWaterY != WebLodChunkData.EMPTY_Y) {
+					chunkHasWater = true;
+					data.ensureWaterArrays();
+					int wRgb = sampleWaterRgbCached(chunk, lx, foundWaterY, lz, qIdx, tintEpoch);
+					int wLightY = Math.min(maxY, foundWaterY + 1);
+					lightPos.set(wx, wLightY, wz);
+					int wBlk = blockLightListener != null ? (blockLightListener.getLightValue(lightPos) & 0xF) : 0;
+					int wSky = skyLightListener != null ? (skyLightListener.getLightValue(lightPos) & 0xF) : defaultSky;
+					data.waterY[colIdx] = (short) foundWaterY;
+					data.waterColorLight[colIdx] = WebLodChunkData.packColorLight(wRgb, wBlk, wSky);
+				}
+
+				if (foundSolidY != WebLodChunkData.EMPTY_Y) {
+					if (foundSolidY < chunkMinSurfaceY) {
+						chunkMinSurfaceY = foundSolidY;
+					}
+					int rgb;
+					int sBlk;
+					int sSky;
+					byte mat;
+					if (foundLava) {
+						rgb = LAVA_RGB;
+						sBlk = 15;
+						sSky = defaultSky;
+						mat = WebLodMaterials.MAT_LAVA;
+					} else if (foundSolidState == null) {
+						rgb = foundSolidMapColor.col & 0xFFFFFF;
+						sBlk = 0;
+						sSky = Math.max(0, defaultSky - 4);
+						mat = WebLodMaterials.MAT_STONE;
+					} else {
+						if (foundSolidState != lastTintState) {
+							lastTintState = foundSolidState;
+							lastTintSource = blockColors != null ? blockColors.getTintSource(foundSolidState, 0) : null;
+							lastTintIsGrass = foundSolidState.is(BlockTags.GRASS_BLOCKS);
+							lastTintIsLeaves = foundSolidState.is(BlockTags.LEAVES);
+							lastSolidMat = WebLodMaterials.classifyBlockState(foundSolidState);
+						}
+						if (sawSnowLayer && topIsDry) {
+							if (lastTintIsLeaves) {
+								if (solidTintGen64[qIdx] == tintEpoch && solidTintState64[qIdx] == foundSolidState) {
+									rgb = solidTintRgb64[qIdx];
+								} else {
+									pos.set(wx, foundSolidY, wz);
+									rgb = resolveSurfaceColor(level, foundSolidState, foundSolidMapColor, pos,
+										lastTintSource, false, true);
+									solidTintGen64[qIdx] = tintEpoch;
+									solidTintState64[qIdx] = foundSolidState;
+									solidTintRgb64[qIdx] = rgb;
+								}
+								mat = WebLodMaterials.MAT_SNOWY_LEAVES;
+							} else if (isSoilForSnowyGrass(foundSolidState)) {
+								rgb = MapColor.SNOW.col & 0xFFFFFF;
+								mat = WebLodMaterials.MAT_SNOWY_GRASS;
+							} else if (isSnowOrIceSurface(foundSolidState)) {
+								rgb = MapColor.SNOW.col & 0xFFFFFF;
+								mat = WebLodMaterials.MAT_SNOW;
+							} else {
+								rgb = MapColor.SNOW.col & 0xFFFFFF;
+								mat = WebLodMaterials.MAT_SNOWY_STONE;
+							}
+						} else {
+							if (solidTintGen64[qIdx] == tintEpoch && solidTintState64[qIdx] == foundSolidState) {
+								rgb = solidTintRgb64[qIdx];
+							} else {
+								pos.set(wx, foundSolidY, wz);
+								rgb = resolveSurfaceColor(level, foundSolidState, foundSolidMapColor, pos,
+									lastTintSource, lastTintIsGrass, lastTintIsLeaves);
+								solidTintGen64[qIdx] = tintEpoch;
+								solidTintState64[qIdx] = foundSolidState;
+								solidTintRgb64[qIdx] = rgb;
+							}
+							mat = lastSolidMat;
+						}
+						int sampleY = Math.min(maxY, foundSolidY + 1);
+						lightPos.set(wx, sampleY, wz);
+						sBlk = blockLightListener != null ? (blockLightListener.getLightValue(lightPos) & 0xF) : 0;
+						sSky = skyLightListener != null ? (skyLightListener.getLightValue(lightPos) & 0xF) : defaultSky;
+						int emit = foundSolidState.getLightEmission() & 0xF;
+						if (emit > sBlk) {
+							sBlk = emit;
+						}
+						if (!topIsDry && sSky < 4 && defaultSky > 0) {
+							sSky = Math.max(sSky, 6);
+						}
+					}
+					solidY[colIdx] = (short) foundSolidY;
+					solidCL[colIdx] = WebLodChunkData.packColorLight(rgb, sBlk, sSky);
+					solidMat[colIdx] = mat;
+					solidColCount++;
+					if (sSky > 0) {
+						litSkyColCount++;
+					}
+				}
+			}
+		}
+
+		// Pass 2: Full-depth multi-span overhang/arch/floating-island/tree scan (up to 6 spans/col)
+		// using O(1) section all-air/all-solid skips, including water-topped & dark-ceiling arches.
+		if (!hasCeiling && solidColCount > 0) {
+			final int seaLevel = level.getSeaLevel();
+			final boolean isEnd = "minecraft:the_end".equals(activeDimKey);
+			final int baseScanFloorY = isEnd
+				? minY
+				: Math.max(minY, Math.min(seaLevel - 16, chunkMinSurfaceY - 16));
+			final short[] spanTop = colSpanTopScratch;
+			final short[] spanBot = colSpanBotScratch;
+			final int[] spanCL = colSpanCLScratch;
+			final byte[] spanMat = colSpanMatScratch;
+
+			for (int lz = 0; lz < 16; lz++) {
+				final int wz = baseZ | lz;
+				final int rowOff = lz << 4;
+				final int qRow = (lz >> 1) << 3;
+				for (int lx = 0; lx < 16; lx++) {
+					final int colIdx = rowOff | lx;
+					final short topY = solidY[colIdx];
+					if (topY == WebLodChunkData.EMPTY_Y || topY <= minY + 2
+						|| solidMat[colIdx] == WebLodMaterials.MAT_LAVA) {
+						continue;
+					}
+					final int wx = baseX | lx;
+					final int qIdx = qRow | (lx >> 1);
+
+					int spanCount = 1;
+					spanTop[0] = topY;
+					spanBot[0] = WebLodChunkData.EMPTY_Y;
+
+					int curSpanTop = topY;
+					boolean curSpanIsCanopy = colIsCanopyScratch[colIdx];
+					int y = topY - 1;
 					int curSecIdx = -999;
 					LevelChunkSection curSec = null;
-					int gapTop = WebLodChunkData.EMPTY_Y;
-					int oy = foundSolidY - 1;
-					while (oy >= scanMinY) {
-						int secIdx = (oy >> 4) - minSectionY;
-						if (secIdx != curSecIdx) {
-							curSecIdx = secIdx;
-							curSec = (secIdx >= 0 && secIdx < sectionCount) ? sections[secIdx] : null;
-						}
-						if (curSec == null || curSec.hasOnlyAir()) {
-							gapTop = oy;
-							break;
-						}
-						BlockState ost = curSec.getBlockState(lx, oy & 15, lz);
-						if (ost.isAir()) {
-							// Bridge 1-block air slits between multi-tier conifer leaf whorls so tall spruce
-							// trees still locate the true under-canopy air gap above the forest floor.
-							if (isCanopySurface && oy > scanMinY) {
-								int belowY = oy - 1;
-								int bSecIdx = (belowY >> 4) - minSectionY;
-								LevelChunkSection bSec = (bSecIdx >= 0 && bSecIdx < sectionCount) ? sections[bSecIdx] : null;
-								if (bSec != null && !bSec.hasOnlyAir() && bSec.getBlockState(lx, belowY & 15, lz).is(BlockTags.LEAVES)) {
-									oy--;
-									continue;
-								}
-							}
-							gapTop = oy;
-							break;
-						}
-						if (ost == lastInnerSolidState || ost == lastSolidTerrainState) {
-							oy--;
-							continue;
-						}
-						FluidState ofs = ost.getFluidState();
-						if (ofs != null && !ofs.isEmpty()) {
-							gapTop = oy;
-							break;
-						}
-						pos.set(wx, oy, wz);
-						if (isSolidTerrainBlock(level, ost, pos)) {
-							lastInnerSolidState = ost;
-							oy--;
-							continue;
-						}
-						gapTop = oy;
-						break;
-					}
 
-					if (gapTop != WebLodChunkData.EMPTY_Y) {
-						final int bottomSolidY = gapTop + 1;
-						final int caveMinY = Math.max(minY, gapTop - 96);
+					while (y >= minY && spanCount < WebLodChunkData.MAX_SPANS_PER_COL) {
+						// Descend through current solid span until finding an air/fluid/non-solid gap
+						int gapTop = WebLodChunkData.EMPTY_Y;
+						while (y >= minY) {
+							int secIdx = (y >> 4) - minSectionY;
+							if (secIdx < 0 || secIdx >= sectionCount) {
+								gapTop = y;
+								break;
+							}
+							if (secAllSolid[secIdx]) {
+								int nextY = ((y >> 4) << 4) - 1;
+								if (nextY < baseScanFloorY && spanCount == 1) {
+									y = minY - 1;
+									break;
+								}
+								y = nextY;
+								continue;
+							}
+							if (y < baseScanFloorY && spanCount == 1) {
+								y = minY - 1;
+								break;
+							}
+							if (secAllAir[secIdx]) {
+								gapTop = y;
+								break;
+							}
+							if (secIdx != curSecIdx) {
+								curSecIdx = secIdx;
+								curSec = sections[secIdx];
+							}
+							BlockState ost = curSec.getBlockState(lx, y & 15, lz);
+							if (ost.isAir()) {
+								// Bridge 1-block air slits between multi-tier conifer leaf whorls
+								if (curSpanIsCanopy && y > minY) {
+									int belowY = y - 1;
+									int bSecIdx = (belowY >> 4) - minSectionY;
+									if (bSecIdx >= 0 && bSecIdx < sectionCount && !secAllAir[bSecIdx]
+										&& sections[bSecIdx].getBlockState(lx, belowY & 15, lz).is(BlockTags.LEAVES)) {
+										y--;
+										continue;
+									}
+								}
+								gapTop = y;
+								break;
+							}
+							if (ost.isSolidRender()) {
+								y--;
+								continue;
+							}
+							if (ost == lastInnerSolidState || ost == lastSolidTerrainState) {
+								y--;
+								continue;
+							}
+							FluidState ofs = ost.getFluidState();
+							if (ofs != null && !ofs.isEmpty()) {
+								gapTop = y;
+								break;
+							}
+							pos.set(wx, y, wz);
+							if (isSolidTerrainBlock(level, ost, pos)) {
+								lastInnerSolidState = ost;
+								y--;
+								continue;
+							}
+							gapTop = y;
+							break;
+						}
+
+						if (gapTop == WebLodChunkData.EMPTY_Y) {
+							break;
+						}
+
+						final int curSpanBot = gapTop + 1;
+						// Scan downward through open air/water gap all the way to minY (no 96-block cap!)
 						int subY = WebLodChunkData.EMPTY_Y;
 						BlockState subState = null;
 						MapColor subMapColor = MapColor.NONE;
 						boolean subLava = false;
 						boolean subSawSnow = false;
 						int underWaterY = WebLodChunkData.EMPTY_Y;
-						int underWaterLimitY = caveMinY;
+						boolean underWaterIsSource = false;
+						boolean skippingUnderFallingWater = false;
+						int underWaterLimitY = minY;
 
 						int cy = gapTop;
-						while (cy >= caveMinY) {
+						while (cy >= minY) {
 							int secIdx = (cy >> 4) - minSectionY;
-							if (secIdx != curSecIdx) {
-								curSecIdx = secIdx;
-								curSec = (secIdx >= 0 && secIdx < sectionCount) ? sections[secIdx] : null;
-							}
-							if (curSec == null || curSec.hasOnlyAir()) {
+							if (secIdx < 0 || secIdx >= sectionCount || secAllAir[secIdx]) {
 								cy = ((cy >> 4) << 4) - 1;
 								continue;
+							}
+							if (secIdx != curSecIdx) {
+								curSecIdx = secIdx;
+								curSec = sections[secIdx];
 							}
 							BlockState cst = curSec.getBlockState(lx, cy & 15, lz);
 							if (!cst.isAir()) {
@@ -2055,14 +2463,33 @@ public final class WebLodEngine {
 								if (cfs != null && !cfs.isEmpty()) {
 									Fluid cft = cfs.getType();
 									if (cft == Fluids.WATER || cft == Fluids.FLOWING_WATER) {
+										boolean isSrc = cfs.isSource();
+										if (skippingUnderFallingWater) {
+											if (!isSrc) {
+												cy--;
+												continue;
+											}
+											skippingUnderFallingWater = false;
+										}
 										if (underWaterY == WebLodChunkData.EMPTY_Y) {
 											underWaterY = cy;
-											underWaterLimitY = Math.max(caveMinY, cy - maxWaterDepthScan);
+											underWaterIsSource = isSrc;
+											underWaterLimitY = isSrc
+												? Math.max(minY, cy - maxWaterDepthScan)
+												: Math.max(minY, cy - 4);
 										}
 										if (cy <= underWaterLimitY) {
-											subY = cy;
-											subMapColor = MapColor.STONE;
-											break;
+											if (underWaterIsSource) {
+												subY = cy;
+												subMapColor = MapColor.STONE;
+												break;
+											} else {
+												underWaterY = WebLodChunkData.EMPTY_Y;
+												underWaterIsSource = false;
+												skippingUnderFallingWater = true;
+												cy--;
+												continue;
+											}
 										}
 										cy--;
 										continue;
@@ -2104,198 +2531,138 @@ public final class WebLodEngine {
 							cy--;
 						}
 
-						final int airGap = subY != WebLodChunkData.EMPTY_Y
-							? (bottomSolidY - subY - 1)
+						final int airGap = (subY != WebLodChunkData.EMPTY_Y)
+							? (curSpanBot - subY - 1)
 							: 4;
-						if (airGap >= 2) {
-							int gapSky = defaultSky;
-							if (skyLightListener != null) {
-								gapSky = skyLightListener.getLightValue(lightPos.set(wx, gapTop, wz)) & 0xF;
-								if (gapSky == 0 && airGap >= 3) {
-									int midY = subY != WebLodChunkData.EMPTY_Y
-										? ((gapTop + subY + 1) >> 1)
-										: Math.max(minY, gapTop - 2);
-									gapSky = skyLightListener.getLightValue(lightPos.set(wx, midY, wz)) & 0xF;
-								}
+						if (airGap < 2) {
+							// 1-block slit: coalesce back into current solid span and keep scanning down
+							if (subY == WebLodChunkData.EMPTY_Y || subLava) {
+								break;
 							}
-							final int roofThick = foundSolidY - bottomSolidY + 1;
-							if (gapSky > 0 || roofThick <= 6 || underWaterY != WebLodChunkData.EMPTY_Y || isCanopySurface) {
-								chunkHasOverhangs = true;
-								data.ensureOverhangArrays();
-								data.solidBottomY[colIdx] = (short) bottomSolidY;
-								if (underWaterY != WebLodChunkData.EMPTY_Y) {
-									foundWaterY = underWaterY;
-								}
-								if (subY != WebLodChunkData.EMPTY_Y) {
-									int subRgb;
-									int subBlk;
-									int subSky;
-									byte subMat;
-									if (subLava) {
-										subRgb = LAVA_RGB;
-										subBlk = 15;
-										subSky = 0;
-										subMat = WebLodMaterials.MAT_LAVA;
-									} else if (subState == null) {
-										subRgb = subMapColor.col & 0xFFFFFF;
-										subBlk = 0;
-										subSky = Math.max(0, gapSky - 2);
-										subMat = WebLodMaterials.MAT_STONE;
-									} else {
-										pos.set(wx, subY, wz);
-										if (subSawSnow && underWaterY == WebLodChunkData.EMPTY_Y) {
-											if (subState.is(BlockTags.LEAVES)) {
-												BlockTintSource subTint = blockColors != null ? blockColors.getTintSource(subState, 0) : null;
-												subRgb = resolveSurfaceColor(level, subState, subMapColor, pos, subTint, false, true);
-												subMat = WebLodMaterials.MAT_SNOWY_LEAVES;
-											} else if (isSoilForSnowyGrass(subState)) {
-												subRgb = MapColor.SNOW.col & 0xFFFFFF;
-												subMat = WebLodMaterials.MAT_SNOWY_GRASS;
-											} else {
-												subRgb = MapColor.SNOW.col & 0xFFFFFF;
-												subMat = WebLodMaterials.MAT_SNOW;
-											}
-										} else {
-											BlockTintSource subTint = blockColors != null ? blockColors.getTintSource(subState, 0) : null;
-											subRgb = resolveSurfaceColor(level, subState, subMapColor, pos,
-												subTint, subState.is(BlockTags.GRASS_BLOCKS), subState.is(BlockTags.LEAVES));
-											subMat = (subState == lastSubSolidState)
-												? lastSubSolidMat
-												: WebLodMaterials.classifyBlockState(subState);
-										}
-										int subLightY = Math.min(maxY, subY + 1);
-										lightPos.set(wx, subLightY, wz);
-										subBlk = blockLightListener != null ? (blockLightListener.getLightValue(lightPos) & 0xF) : 0;
-										subSky = skyLightListener != null ? (skyLightListener.getLightValue(lightPos) & 0xF) : gapSky;
-										int subEmit = subState.getLightEmission() & 0xF;
-										if (subEmit > subBlk) {
-											subBlk = subEmit;
-										}
-									}
-									data.subSolidY[colIdx] = (short) subY;
-									data.subSolidCL[colIdx] = WebLodChunkData.packColorLight(subRgb, subBlk, subSky);
-									data.subSolidMat[colIdx] = subMat;
-								} else {
-									data.subSolidY[colIdx] = WebLodChunkData.EMPTY_Y;
-									data.subSolidCL[colIdx] = 0;
-									data.subSolidMat[colIdx] = WebLodMaterials.MAT_NONE;
-								}
-							}
+							y = subY - 1;
+							continue;
 						}
-					}
-				}
 
-				if (foundWaterY != WebLodChunkData.EMPTY_Y) {
-					chunkHasWater = true;
-					data.ensureWaterArrays();
-					int wRgb;
-					if (waterTintGen64[qIdx] == tintEpoch) {
-						wRgb = waterTintRgb64[qIdx];
-					} else {
-						wRgb = DEFAULT_WATER_RGB;
-						try {
-							// Read directly from this chunk's own noise biome grid (zero cross-chunk BiomeManager
-							// lookups, eliminating unloaded-neighbor PLAINS #3F76E4 streaks & BlockTintCache poisoning).
-							Holder<Biome> bh = chunk.getNoiseBiome(lx >> 2, foundWaterY >> 2, lz >> 2);
-							if (bh != null && bh.isBound()) {
-								Biome b = bh.value();
-								if (b != null) {
-									int biomeWater = b.getWaterColor() & 0xFFFFFF;
-									if (biomeWater != 0) {
-										wRgb = biomeWater;
-									}
-								}
+						int gapSky = defaultSky;
+						if (skyLightListener != null) {
+							gapSky = skyLightListener.getLightValue(lightPos.set(wx, gapTop, wz)) & 0xF;
+							if (gapSky == 0 && airGap >= 3) {
+								int midY = subY != WebLodChunkData.EMPTY_Y
+									? ((gapTop + subY + 1) >> 1)
+									: Math.max(minY, gapTop - 2);
+								gapSky = skyLightListener.getLightValue(lightPos.set(wx, midY, wz)) & 0xF;
 							}
-						} catch (Throwable ignored) {
 						}
-						wRgb = scaleRgb256(wRgb, WATER_TEX_LUMA_256);
-						waterTintGen64[qIdx] = tintEpoch;
-						waterTintRgb64[qIdx] = wRgb;
-					}
-					int wLightY = Math.min(maxY, foundWaterY + 1);
-					lightPos.set(wx, wLightY, wz);
-					int wBlk = blockLightListener != null ? (blockLightListener.getLightValue(lightPos) & 0xF) : 0;
-					int wSky = skyLightListener != null ? (skyLightListener.getLightValue(lightPos) & 0xF) : defaultSky;
-					data.waterY[colIdx] = (short) foundWaterY;
-					data.waterColorLight[colIdx] = WebLodChunkData.packColorLight(wRgb, wBlk, wSky);
-				}
+						final int roofThick = curSpanTop - curSpanBot + 1;
+						final boolean keepGap = (gapSky > 0)
+							|| (gapTop >= seaLevel - 8)
+							|| (gapTop >= chunkMinSurfaceY - 8)
+							|| (roofThick <= 6 && gapTop >= seaLevel - 16)
+							|| (underWaterY != WebLodChunkData.EMPTY_Y)
+							|| curSpanIsCanopy
+							|| isEnd;
+						if (!keepGap) {
+							// Deep sealed underground pocket well below sea/surface level: keep current span grounded
+							break;
+						}
 
-				if (foundSolidY != WebLodChunkData.EMPTY_Y) {
-					int rgb;
-					int sBlk;
-					int sSky;
-					byte mat;
-					if (foundLava) {
-						rgb = LAVA_RGB;
-						sBlk = 15;
-						sSky = defaultSky;
-						mat = WebLodMaterials.MAT_LAVA;
-					} else if (foundSolidState == null) {
-						rgb = foundSolidMapColor.col & 0xFFFFFF;
-						sBlk = 0;
-						sSky = Math.max(0, defaultSky - 4);
-						mat = WebLodMaterials.MAT_STONE;
-					} else {
-						if (foundSolidState != lastTintState) {
-							lastTintState = foundSolidState;
-							lastTintSource = blockColors != null ? blockColors.getTintSource(foundSolidState, 0) : null;
-							lastTintIsGrass = foundSolidState.is(BlockTags.GRASS_BLOCKS);
-							lastTintIsLeaves = foundSolidState.is(BlockTags.LEAVES);
-							lastSolidMat = WebLodMaterials.classifyBlockState(foundSolidState);
+						// Close current span cleanly at curSpanBot
+						spanBot[spanCount - 1] = (short) curSpanBot;
+
+						// Record water flowing beneath an arch if column has no surface water above it
+						if (underWaterY != WebLodChunkData.EMPTY_Y
+							&& (data.waterY == null || data.waterY[colIdx] == WebLodChunkData.EMPTY_Y)) {
+							chunkHasWater = true;
+							data.ensureWaterArrays();
+							int wRgb = sampleWaterRgbCached(chunk, lx, underWaterY, lz, qIdx, tintEpoch);
+							int wLightY = Math.min(maxY, underWaterY + 1);
+							lightPos.set(wx, wLightY, wz);
+							int wBlk = blockLightListener != null ? (blockLightListener.getLightValue(lightPos) & 0xF) : 0;
+							int wSky = skyLightListener != null ? (skyLightListener.getLightValue(lightPos) & 0xF) : gapSky;
+							data.waterY[colIdx] = (short) underWaterY;
+							data.waterColorLight[colIdx] = WebLodChunkData.packColorLight(wRgb, wBlk, wSky);
 						}
-						if (sawSnowLayer && topIsDry) {
-							if (lastTintIsLeaves) {
-								// Snow layer on top of spruce/forest leaves: white snow cap + real foliage sides!
-								if (solidTintGen64[qIdx] == tintEpoch && solidTintState64[qIdx] == foundSolidState) {
-									rgb = solidTintRgb64[qIdx];
-								} else {
-									pos.set(wx, foundSolidY, wz);
-									rgb = resolveSurfaceColor(level, foundSolidState, foundSolidMapColor, pos,
-										lastTintSource, false, true);
-									solidTintGen64[qIdx] = tintEpoch;
-									solidTintState64[qIdx] = foundSolidState;
-									solidTintRgb64[qIdx] = rgb;
-								}
-								mat = WebLodMaterials.MAT_SNOWY_LEAVES;
-							} else if (isSoilForSnowyGrass(foundSolidState)) {
-								rgb = MapColor.SNOW.col & 0xFFFFFF;
-								mat = WebLodMaterials.MAT_SNOWY_GRASS;
-							} else {
-								rgb = MapColor.SNOW.col & 0xFFFFFF;
-								mat = WebLodMaterials.MAT_SNOW;
-							}
+
+						if (subY == WebLodChunkData.EMPTY_Y) {
+							// Floating island over void (no lower solid floor)
+							break;
+						}
+
+						// Resolve color/light/material for the newly discovered lower span
+						int subRgb;
+						int subBlk;
+						int subSky;
+						byte subMat;
+						if (subLava) {
+							subRgb = LAVA_RGB;
+							subBlk = 15;
+							subSky = 0;
+							subMat = WebLodMaterials.MAT_LAVA;
+						} else if (subState == null) {
+							subRgb = subMapColor.col & 0xFFFFFF;
+							subBlk = 0;
+							subSky = Math.max(0, gapSky - 2);
+							subMat = WebLodMaterials.MAT_STONE;
 						} else {
-							if (solidTintGen64[qIdx] == tintEpoch && solidTintState64[qIdx] == foundSolidState) {
-								rgb = solidTintRgb64[qIdx];
+							pos.set(wx, subY, wz);
+							if (subSawSnow && underWaterY == WebLodChunkData.EMPTY_Y) {
+								if (subState.is(BlockTags.LEAVES)) {
+									BlockTintSource subTint = blockColors != null ? blockColors.getTintSource(subState, 0) : null;
+									subRgb = resolveSurfaceColor(level, subState, subMapColor, pos, subTint, false, true);
+									subMat = WebLodMaterials.MAT_SNOWY_LEAVES;
+								} else if (isSoilForSnowyGrass(subState)) {
+									subRgb = MapColor.SNOW.col & 0xFFFFFF;
+									subMat = WebLodMaterials.MAT_SNOWY_GRASS;
+								} else if (isSnowOrIceSurface(subState)) {
+									subRgb = MapColor.SNOW.col & 0xFFFFFF;
+									subMat = WebLodMaterials.MAT_SNOW;
+								} else {
+									subRgb = MapColor.SNOW.col & 0xFFFFFF;
+									subMat = WebLodMaterials.MAT_SNOWY_STONE;
+								}
 							} else {
-								pos.set(wx, foundSolidY, wz);
-								rgb = resolveSurfaceColor(level, foundSolidState, foundSolidMapColor, pos,
-									lastTintSource, lastTintIsGrass, lastTintIsLeaves);
-								solidTintGen64[qIdx] = tintEpoch;
-								solidTintState64[qIdx] = foundSolidState;
-								solidTintRgb64[qIdx] = rgb;
+								BlockTintSource subTint = blockColors != null ? blockColors.getTintSource(subState, 0) : null;
+								subRgb = resolveSurfaceColor(level, subState, subMapColor, pos,
+									subTint, subState.is(BlockTags.GRASS_BLOCKS), subState.is(BlockTags.LEAVES));
+								subMat = (subState == lastSubSolidState)
+									? lastSubSolidMat
+									: WebLodMaterials.classifyBlockState(subState);
 							}
-							mat = lastSolidMat;
+							int subLightY = Math.min(maxY, subY + 1);
+							lightPos.set(wx, subLightY, wz);
+							subBlk = blockLightListener != null ? (blockLightListener.getLightValue(lightPos) & 0xF) : 0;
+							subSky = skyLightListener != null ? (skyLightListener.getLightValue(lightPos) & 0xF) : gapSky;
+							int subEmit = subState.getLightEmission() & 0xF;
+							if (subEmit > subBlk) {
+								subBlk = subEmit;
+							}
 						}
-						int sampleY = Math.min(maxY, foundSolidY + 1);
-						lightPos.set(wx, sampleY, wz);
-						sBlk = blockLightListener != null ? (blockLightListener.getLightValue(lightPos) & 0xF) : 0;
-						sSky = skyLightListener != null ? (skyLightListener.getLightValue(lightPos) & 0xF) : defaultSky;
-						int emit = foundSolidState.getLightEmission() & 0xF;
-						if (emit > sBlk) {
-							sBlk = emit;
+
+						spanTop[spanCount] = (short) subY;
+						spanBot[spanCount] = WebLodChunkData.EMPTY_Y;
+						spanCL[spanCount] = WebLodChunkData.packColorLight(subRgb, subBlk, subSky);
+						spanMat[spanCount] = subMat;
+						spanCount++;
+
+						if (subLava) {
+							break;
 						}
-						// Underwater seabed inherits some skylight from surface if underwater light engine is dim
-						if (!topIsDry && sSky < 4 && defaultSky > 0) {
-							sSky = Math.max(sSky, 6);
-						}
+						curSpanTop = subY;
+						curSpanIsCanopy = (subState != null && isCanopyBlock(subState));
+						y = subY - 1;
 					}
-					solidY[colIdx] = (short) foundSolidY;
-					solidCL[colIdx] = WebLodChunkData.packColorLight(rgb, sBlk, sSky);
-					solidMat[colIdx] = mat;
-					solidColCount++;
-					if (sSky > 0) {
-						litSkyColCount++;
+
+					if (spanBot[0] != WebLodChunkData.EMPTY_Y) {
+						chunkHasOverhangs = true;
+						WebLodChunkData.MipSpans spans = data.ensureMip0Spans();
+						spans.solidBottomY[colIdx] = spanBot[0];
+						if (spanCount > 1) {
+							int startOff = spans.extraSpanCount;
+							for (int k = 1; k < spanCount; k++) {
+								spans.appendExtraSpan(spanTop[k], spanBot[k], spanCL[k], spanMat[k]);
+							}
+							spans.setExtraSpanRange(colIdx, startOff, spanCount - 1);
+						}
 					}
 				}
 			}
@@ -2328,6 +2695,57 @@ public final class WebLodEngine {
 		markRegionDirtyForChunk(cx, cz, true);
 		totalChunksCaptured++;
 		return true;
+	}
+
+	private static int sampleWaterRgbCached(
+		final LevelChunk chunk,
+		final int lx,
+		final int wy,
+		final int lz,
+		final int qIdx,
+		final int tintEpoch
+	) {
+		if (waterTintGen64[qIdx] == tintEpoch) {
+			return waterTintRgb64[qIdx];
+		}
+		int wRgb = DEFAULT_WATER_RGB;
+		try {
+			// Read directly from this chunk's own noise biome grid (zero cross-chunk BiomeManager
+			// lookups, eliminating unloaded-neighbor PLAINS #3F76E4 streaks & BlockTintCache poisoning).
+			Holder<Biome> bh = chunk.getNoiseBiome(lx >> 2, wy >> 2, lz >> 2);
+			if (bh != null && bh.isBound()) {
+				Biome b = bh.value();
+				if (b != null) {
+					int biomeWater = b.getWaterColor() & 0xFFFFFF;
+					if (biomeWater != 0) {
+						wRgb = biomeWater;
+					}
+				}
+			}
+		} catch (Throwable ignored) {
+		}
+		wRgb = scaleRgb256(wRgb, WATER_TEX_LUMA_256);
+		waterTintGen64[qIdx] = tintEpoch;
+		waterTintRgb64[qIdx] = wRgb;
+		return wRgb;
+	}
+
+	private static boolean isCanopyBlock(final BlockState state) {
+		return state.is(BlockTags.LEAVES)
+			|| state.is(Blocks.RED_MUSHROOM_BLOCK)
+			|| state.is(Blocks.BROWN_MUSHROOM_BLOCK)
+			|| state.is(Blocks.NETHER_WART_BLOCK)
+			|| state.is(Blocks.WARPED_WART_BLOCK);
+	}
+
+	private static boolean isSnowOrIceSurface(final BlockState state) {
+		return state.is(Blocks.SNOW_BLOCK)
+			|| state.is(Blocks.SNOW)
+			|| state.is(Blocks.POWDER_SNOW)
+			|| state.is(Blocks.ICE)
+			|| state.is(Blocks.PACKED_ICE)
+			|| state.is(Blocks.BLUE_ICE)
+			|| state.is(Blocks.FROSTED_ICE);
 	}
 
 	private static boolean isSoilForSnowyGrass(final BlockState state) {
@@ -2444,6 +2862,7 @@ public final class WebLodEngine {
 		if (reg.dirtyListIdx >= 0) {
 			return;
 		}
+		reg.dirtySinceFrame = frameIndex;
 		if (dirtyRegionCount >= dirtyRegions.length) {
 			dirtyRegions = Arrays.copyOf(dirtyRegions, dirtyRegions.length << 1);
 		}
@@ -2531,44 +2950,240 @@ public final class WebLodEngine {
 		return nonEmptyRegionCount;
 	}
 
+	static int getRegularRegionCountForTest() {
+		return regionMeshes != null ? regionMeshes.size() : 0;
+	}
+
+	static int getMacroRegionCountForTest() {
+		return macroRegionMeshes != null ? macroRegionMeshes.size() : 0;
+	}
+
+	static @Nullable Long2ObjectOpenHashMap<WebLodMesher.LodRegionMesh> getRegionMeshesForTest() {
+		return regionMeshes;
+	}
+
+	static @Nullable Long2ObjectOpenHashMap<WebLodMesher.LodRegionMesh> getMacroRegionMeshesForTest() {
+		return macroRegionMeshes;
+	}
+
+	static void refreshRegionStatesForTest(
+		final int camCx,
+		final int camCz,
+		final int vanillaRd,
+		final int lodDist,
+		final boolean lowEnd
+	) {
+		ensureInitialized();
+		lastCamChunkX = camCx;
+		lastCamChunkZ = camCz;
+		lastVanillaRd = vanillaRd;
+		lastLodDist = lodDist;
+		refreshRegionStates(null, camCx, camCz, vanillaRd, lodDist, lowEnd, false, 0);
+	}
+
+	private static int macroEnterDist(final boolean lowEnd) {
+		return lowEnd ? MACRO_REGION_ENTER_LOW_END : MACRO_REGION_ENTER_DESKTOP;
+	}
+
+	private static int macroExitDist(final boolean lowEnd) {
+		return lowEnd ? MACRO_REGION_EXIT_LOW_END : MACRO_REGION_EXIT_DESKTOP;
+	}
+
+	static int macroTileDistanceChunks(final int mx, final int mz, final int camCx, final int camCz) {
+		int minCx = mx << WebLodMesher.MACRO_REGION_SHIFT;
+		int maxCx = minCx + WebLodMesher.MACRO_REGION_CHUNKS - 1;
+		int minCz = mz << WebLodMesher.MACRO_REGION_SHIFT;
+		int maxCz = minCz + WebLodMesher.MACRO_REGION_CHUNKS - 1;
+		int dx = camCx < minCx ? (minCx - camCx) : (camCx > maxCx ? (camCx - maxCx) : 0);
+		int dz = camCz < minCz ? (minCz - camCz) : (camCz > maxCz ? (camCz - maxCz) : 0);
+		return Math.max(dx, dz);
+	}
+
+	private static boolean macroTileHasAnyChild4x4(final int mx, final int mz) {
+		if (regionMeshes == null || regionMeshes.isEmpty()) {
+			return false;
+		}
+		final int rx0 = mx << 2;
+		final int rz0 = mz << 2;
+		for (int dz = 0; dz < 4; dz++) {
+			for (int dx = 0; dx < 4; dx++) {
+				if (regionMeshes.containsKey(ChunkPos.pack(rx0 + dx, rz0 + dz))) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	private static void compactMacroTileProceduralChunks(final int mx, final int mz) {
+		if (chunkCache == null || chunkCache.isEmpty()) {
+			return;
+		}
+		final int cx0 = mx << WebLodMesher.MACRO_REGION_SHIFT;
+		final int cz0 = mz << WebLodMesher.MACRO_REGION_SHIFT;
+		for (int dz = 0; dz < WebLodMesher.MACRO_REGION_CHUNKS; dz++) {
+			int cz = cz0 + dz;
+			for (int dx = 0; dx < WebLodMesher.MACRO_REGION_CHUNKS; dx++) {
+				WebLodChunkData d = chunkCache.get(ChunkPos.pack(cx0 + dx, cz));
+				if (d != null && d.isProcedural) {
+					d.compactToL4IfProcedural();
+				}
+			}
+		}
+	}
+
+	private static boolean subRegionHasCachedChunk(final int rx, final int rz) {
+		if (chunkCache == null || chunkCache.isEmpty()) {
+			return false;
+		}
+		final int cx0 = rx << WebLodMesher.REGION_SHIFT;
+		final int cz0 = rz << WebLodMesher.REGION_SHIFT;
+		for (int dz = 0; dz < WebLodMesher.REGION_CHUNKS; dz++) {
+			int cz = cz0 + dz;
+			for (int dx = 0; dx < WebLodMesher.REGION_CHUNKS; dx++) {
+				WebLodChunkData d = chunkCache.get(ChunkPos.pack(cx0 + dx, cz));
+				if (d != null && d.hasAnyData) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	static int regTileDistanceChunks(final int rx, final int rz, final int camCx, final int camCz) {
+		int minCx = rx << WebLodMesher.REGION_SHIFT;
+		int maxCx = minCx + WebLodMesher.REGION_CHUNKS - 1;
+		int minCz = rz << WebLodMesher.REGION_SHIFT;
+		int maxCz = minCz + WebLodMesher.REGION_CHUNKS - 1;
+		int dx = camCx < minCx ? (minCx - camCx) : (camCx > maxCx ? (camCx - maxCx) : 0);
+		int dz = camCz < minCz ? (minCz - camCz) : (camCz > maxCz ? (camCz - maxCz) : 0);
+		return Math.max(dx, dz);
+	}
+
+	private static boolean macroTileHasCachedChunk(final int mx, final int mz) {
+		if (chunkCache == null || chunkCache.isEmpty()) {
+			return false;
+		}
+		final int rx0 = mx << 2;
+		final int rz0 = mz << 2;
+		for (int dz = 0; dz < 4; dz++) {
+			for (int dx = 0; dx < 4; dx++) {
+				if (subRegionHasCachedChunk(rx0 + dx, rz0 + dz)) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	private static void ensureOwnerRegionIfMissing(final int cx, final int cz) {
+		if (macroRegionMeshes != null && macroRegionMeshes.containsKey(WebLodMesher.macroRegionKey(cx, cz))) {
+			return;
+		}
+		if (regionMeshes != null && regionMeshes.containsKey(WebLodMesher.regionKey(cx, cz))) {
+			return;
+		}
+		ensureRegionExistsForChunk(cx, cz);
+	}
+
+	private static void restoreCachedRegionsInRange(final int camCx, final int camCz, final int lodDist) {
+		if (dormantRegionKeys != null) {
+			dormantRegionKeys.clear();
+		}
+		if (dormantMacroKeys != null) {
+			dormantMacroKeys.clear();
+		}
+		if (chunkCache == null || chunkCache.isEmpty()) {
+			return;
+		}
+		ObjectIterator<WebLodChunkData> it = chunkCache.values().iterator();
+		while (it.hasNext()) {
+			WebLodChunkData d = it.next();
+			if (d == null || !d.hasAnyData) {
+				continue;
+			}
+			int dist = Math.max(Math.abs(d.chunkX - camCx), Math.abs(d.chunkZ - camCz));
+			if (dist <= lodDist) {
+				ensureOwnerRegionIfMissing(d.chunkX, d.chunkZ);
+			}
+		}
+	}
+
+	static void restoreCachedRegionsInRangeForTest(final int camCx, final int camCz, final int lodDist) {
+		ensureInitialized();
+		lastCamChunkX = camCx;
+		lastCamChunkZ = camCz;
+		lastLodDist = lodDist;
+		restoreCachedRegionsInRange(camCx, camCz, lodDist);
+	}
+
 	private static void ensureRegionExistsForChunk(final int cx, final int cz) {
+		final int mx = cx >> WebLodMesher.MACRO_REGION_SHIFT;
+		final int mz = cz >> WebLodMesher.MACRO_REGION_SHIFT;
+		final long mKey = ChunkPos.pack(mx, mz);
+		if (macroRegionMeshes.containsKey(mKey)) {
+			return;
+		}
+		if (lastCamChunkX != Integer.MIN_VALUE
+			&& macroTileDistanceChunks(mx, mz, lastCamChunkX, lastCamChunkZ) > macroEnterDist(isLowEndDevice())
+			&& !macroTileHasAnyChild4x4(mx, mz)) {
+			compactMacroTileProceduralChunks(mx, mz);
+			WebLodMesher.LodRegionMesh macro = new WebLodMesher.LodRegionMesh(mx, mz, true);
+			macroRegionMeshes.put(mKey, macro);
+			if (dormantMacroKeys != null) {
+				dormantMacroKeys.remove(mKey);
+			}
+			addDirtyRegion(macro);
+			return;
+		}
 		long rKey = WebLodMesher.regionKey(cx, cz);
 		if (!regionMeshes.containsKey(rKey)) {
 			int rx = cx >> WebLodMesher.REGION_SHIFT;
 			int rz = cz >> WebLodMesher.REGION_SHIFT;
 			WebLodMesher.LodRegionMesh reg = new WebLodMesher.LodRegionMesh(rx, rz);
 			regionMeshes.put(rKey, reg);
+			if (dormantRegionKeys != null) {
+				dormantRegionKeys.remove(rKey);
+			}
 			addDirtyRegion(reg);
 		}
 	}
 
+	private static void markChunkOwnerDirty(final int cx, final int cz) {
+		if (macroRegionMeshes != null) {
+			WebLodMesher.LodRegionMesh macro = macroRegionMeshes.get(WebLodMesher.macroRegionKey(cx, cz));
+			if (macro != null) {
+				setRegionDirty(macro);
+				return;
+			}
+		}
+		if (regionMeshes != null) {
+			WebLodMesher.LodRegionMesh reg = regionMeshes.get(WebLodMesher.regionKey(cx, cz));
+			if (reg != null) {
+				setRegionDirty(reg);
+			}
+		}
+	}
+
 	private static void markRegionDirtyForChunk(final int cx, final int cz, final boolean includeBorderNeighbors) {
-		if (regionMeshes == null) {
+		if (regionMeshes == null && macroRegionMeshes == null) {
 			return;
 		}
-		int rx = cx >> WebLodMesher.REGION_SHIFT;
-		int rz = cz >> WebLodMesher.REGION_SHIFT;
-		markRegionDirty(rx, rz);
+		markChunkOwnerDirty(cx, cz);
 
 		if (includeBorderNeighbors) {
+			// Checking 4-chunk boundaries also covers 16-chunk macro-region boundaries seamlessly
 			int lx = cx & (WebLodMesher.REGION_CHUNKS - 1);
 			int lz = cz & (WebLodMesher.REGION_CHUNKS - 1);
-			if (lx == 0) markRegionDirty(rx - 1, rz);
-			else if (lx == WebLodMesher.REGION_CHUNKS - 1) markRegionDirty(rx + 1, rz);
-			if (lz == 0) markRegionDirty(rx, rz - 1);
-			else if (lz == WebLodMesher.REGION_CHUNKS - 1) markRegionDirty(rx, rz + 1);
+			if (lx == 0) markChunkOwnerDirty(cx - 1, cz);
+			else if (lx == WebLodMesher.REGION_CHUNKS - 1) markChunkOwnerDirty(cx + 1, cz);
+			if (lz == 0) markChunkOwnerDirty(cx, cz - 1);
+			else if (lz == WebLodMesher.REGION_CHUNKS - 1) markChunkOwnerDirty(cx, cz + 1);
 		}
 	}
 
 	private static void setRegionDirty(final WebLodMesher.LodRegionMesh reg) {
 		addDirtyRegion(reg);
-	}
-
-	private static void markRegionDirty(final int rx, final int rz) {
-		WebLodMesher.LodRegionMesh reg = regionMeshes.get(ChunkPos.pack(rx, rz));
-		if (reg != null) {
-			setRegionDirty(reg);
-		}
 	}
 
 	private static void refreshNearVanillaMasks(
@@ -2603,7 +3218,7 @@ public final class WebLodEngine {
 	}
 
 	private static void refreshRegionStates(
-		final ClientLevel level,
+		final @Nullable ClientLevel level,
 		final int camCx,
 		final int camCz,
 		final int vanillaRd,
@@ -2612,10 +3227,141 @@ public final class WebLodEngine {
 		final boolean shaderTagged,
 		final int shaderBlockVer
 	) {
-		final ViewArea viewArea = WebLodMesher.resolveViewArea();
+		final ViewArea viewArea = level != null ? WebLodMesher.resolveViewArea() : null;
 		final int evictDistChunks = lodDist + (lowEnd ? 8 : 16);
+		final int enterMacro = macroEnterDist(lowEnd);
+		final int exitMacro = macroExitDist(lowEnd);
 		final boolean atlasReady = atlasUvCache != null && atlasUvCache.isReady();
 		final int atlasVer = atlasReady ? atlasUvCache.atlasVersion : 0;
+
+		// Pass 0: Re-awaken previously evicted dormant regions/macros that came back within lodDist
+		// (prevents permanent void holes when walking away & returning while chunks remain in chunkCache)
+		if (dormantMacroKeys != null && !dormantMacroKeys.isEmpty()) {
+			final boolean pruneFar = dormantMacroKeys.size() > 4096;
+			LongIterator dit = dormantMacroKeys.iterator();
+			while (dit.hasNext()) {
+				long mKey = dit.nextLong();
+				int mx = ChunkPos.getX(mKey);
+				int mz = ChunkPos.getZ(mKey);
+				int dist = macroTileDistanceChunks(mx, mz, camCx, camCz);
+				if (dist <= lodDist) {
+					dit.remove();
+					if (macroRegionMeshes.containsKey(mKey)) {
+						continue;
+					}
+					if (dist > enterMacro && !macroTileHasAnyChild4x4(mx, mz)) {
+						if (macroTileHasCachedChunk(mx, mz)) {
+							compactMacroTileProceduralChunks(mx, mz);
+							WebLodMesher.LodRegionMesh macro = new WebLodMesher.LodRegionMesh(mx, mz, true);
+							macroRegionMeshes.put(mKey, macro);
+							addDirtyRegion(macro);
+						}
+					} else {
+						final int rx0 = mx << 2;
+						final int rz0 = mz << 2;
+						for (int dz = 0; dz < 4; dz++) {
+							for (int dx = 0; dx < 4; dx++) {
+								int rx = rx0 + dx;
+								int rz = rz0 + dz;
+								long rKey = ChunkPos.pack(rx, rz);
+								if (!regionMeshes.containsKey(rKey) && subRegionHasCachedChunk(rx, rz)) {
+									WebLodMesher.LodRegionMesh child = new WebLodMesher.LodRegionMesh(rx, rz);
+									regionMeshes.put(rKey, child);
+									addDirtyRegion(child);
+								}
+							}
+						}
+					}
+				} else if (pruneFar && dist > evictDistChunks + 128) {
+					dit.remove();
+				}
+			}
+		}
+		if (dormantRegionKeys != null && !dormantRegionKeys.isEmpty()) {
+			final boolean pruneFar = dormantRegionKeys.size() > 4096;
+			LongIterator rit = dormantRegionKeys.iterator();
+			while (rit.hasNext()) {
+				long rKey = rit.nextLong();
+				int rx = ChunkPos.getX(rKey);
+				int rz = ChunkPos.getZ(rKey);
+				int dist = regTileDistanceChunks(rx, rz, camCx, camCz);
+				if (dist <= lodDist) {
+					rit.remove();
+					int mx = rx >> 2;
+					int mz = rz >> 2;
+					long mKey = ChunkPos.pack(mx, mz);
+					if (macroRegionMeshes.containsKey(mKey) || regionMeshes.containsKey(rKey)) {
+						continue;
+					}
+					if (!subRegionHasCachedChunk(rx, rz)) {
+						continue;
+					}
+					if (macroTileDistanceChunks(mx, mz, camCx, camCz) > enterMacro && !macroTileHasAnyChild4x4(mx, mz)) {
+						compactMacroTileProceduralChunks(mx, mz);
+						WebLodMesher.LodRegionMesh macro = new WebLodMesher.LodRegionMesh(mx, mz, true);
+						macroRegionMeshes.put(mKey, macro);
+						addDirtyRegion(macro);
+					} else {
+						WebLodMesher.LodRegionMesh child = new WebLodMesher.LodRegionMesh(rx, rz);
+						regionMeshes.put(rKey, child);
+						addDirtyRegion(child);
+					}
+				} else if (pruneFar && dist > evictDistChunks + 128) {
+					rit.remove();
+				}
+			}
+		}
+
+		// Pass 1: Evict out-of-range macro L4 regions and SPLIT macro tiles that approached within exitMacro
+		if (macroRegionMeshes != null && !macroRegionMeshes.isEmpty()) {
+			ObjectIterator<WebLodMesher.LodRegionMesh> mit = macroRegionMeshes.values().iterator();
+			while (mit.hasNext()) {
+				WebLodMesher.LodRegionMesh macro = mit.next();
+				int distChunks = regionDistanceChunks(macro, camCx, camCz);
+				if (distChunks > evictDistChunks) {
+					removeRegionFromLists(macro);
+					macro.close();
+					mit.remove();
+					if (dormantMacroKeys != null) {
+						dormantMacroKeys.add(ChunkPos.pack(macro.regionX, macro.regionZ));
+					}
+					continue;
+				}
+				if (distChunks < exitMacro) {
+					final int mx = macro.regionX;
+					final int mz = macro.regionZ;
+					removeRegionFromLists(macro);
+					macro.close();
+					mit.remove();
+					// Split back into 4x4 regions only for sub-tiles that contain cached chunks
+					final int rx0 = mx << 2;
+					final int rz0 = mz << 2;
+					for (int dz = 0; dz < 4; dz++) {
+						for (int dx = 0; dx < 4; dx++) {
+							int rx = rx0 + dx;
+							int rz = rz0 + dz;
+							if (subRegionHasCachedChunk(rx, rz)) {
+								long rKey = ChunkPos.pack(rx, rz);
+								if (!regionMeshes.containsKey(rKey)) {
+									WebLodMesher.LodRegionMesh child = new WebLodMesher.LodRegionMesh(rx, rz);
+									regionMeshes.put(rKey, child);
+									addDirtyRegion(child);
+								}
+							}
+						}
+					}
+					continue;
+				}
+				boolean shaderStale = (macro.builtShaderTagged != shaderTagged)
+					|| (shaderTagged && macro.builtShaderBlockVersion != shaderBlockVer);
+				if (shaderStale) {
+					setRegionDirty(macro);
+				}
+			}
+		}
+
+		// Pass 2: Evict distant 4x4 regions, COALESCE 4x4 tiles beyond enterMacro into single 16x16 L4 macro-regions
+		// (compacting drifted procedural chunks to ~48 B L4 scalars), and refresh remaining 4x4 region states.
 		ObjectIterator<WebLodMesher.LodRegionMesh> it = regionMeshes.values().iterator();
 		while (it.hasNext()) {
 			WebLodMesher.LodRegionMesh reg = it.next();
@@ -2624,6 +3370,24 @@ public final class WebLodEngine {
 				removeRegionFromLists(reg);
 				reg.close();
 				it.remove();
+				if (dormantRegionKeys != null) {
+					dormantRegionKeys.add(ChunkPos.pack(reg.regionX, reg.regionZ));
+				}
+				continue;
+			}
+			int mx = reg.regionX >> 2;
+			int mz = reg.regionZ >> 2;
+			if (macroTileDistanceChunks(mx, mz, camCx, camCz) > enterMacro) {
+				removeRegionFromLists(reg);
+				reg.close();
+				it.remove();
+				long mKey = ChunkPos.pack(mx, mz);
+				if (!macroRegionMeshes.containsKey(mKey)) {
+					compactMacroTileProceduralChunks(mx, mz);
+					WebLodMesher.LodRegionMesh macro = new WebLodMesher.LodRegionMesh(mx, mz, true);
+					macroRegionMeshes.put(mKey, macro);
+					addDirtyRegion(macro);
+				}
 				continue;
 			}
 			int wantMip = WebLodMesher.desiredMipForDistance(distChunks, reg.builtMipLevel, lowEnd);
@@ -2641,8 +3405,24 @@ public final class WebLodEngine {
 		}
 	}
 
+	static void advanceFrameForTest(final int delta) {
+		frameIndex += delta;
+	}
+
+	static void tickRegionMeshingForTest(
+		final int camCx,
+		final int camCz,
+		final int vanillaRd,
+		final int lodDist,
+		final boolean lowEnd,
+		final long budgetNs
+	) {
+		ensureInitialized();
+		tickRegionMeshing(null, camCx, camCz, vanillaRd, lodDist, System.currentTimeMillis(), lowEnd, System.nanoTime() + budgetNs);
+	}
+
 	private static void tickRegionMeshing(
-		final ClientLevel level,
+		final @Nullable ClientLevel level,
 		final int camCx,
 		final int camCz,
 		final int vanillaRd,
@@ -2651,13 +3431,22 @@ public final class WebLodEngine {
 		final boolean lowEnd,
 		final long workDeadlineNs
 	) {
-		if (dirtyRegionCount <= 0 || regionMeshes.isEmpty() || System.nanoTime() >= workDeadlineNs) {
+		if (dirtyRegionCount <= 0
+			|| ((regionMeshes == null || regionMeshes.isEmpty()) && (macroRegionMeshes == null || macroRegionMeshes.isEmpty()))
+			|| System.nanoTime() >= workDeadlineNs) {
 			return;
 		}
-		final int maxBuilds = maxMeshBuildsPerFrame(lowEnd, totalRegionsBuilt);
-		// Pick up to maxBuilds nearest dirty regions in O(dirtyCount) (zero HashMap iterator / full scan!)
+		final int maxNearBuilds = maxMeshBuildsPerFrame(lowEnd, totalRegionsBuilt);
+		final int maxFarBuilds = lowEnd ? MAX_FAR_MESH_BUILDS_LOW_END : MAX_FAR_MESH_BUILDS_DESKTOP;
+		final int maxNearPick = Math.min(dirtyBuildScratch.length, maxNearBuilds);
+		final int maxFarPick = Math.min(farBuildScratch.length, maxFarBuilds);
+		final boolean curShaderTagged = ShaderBlockIds.active;
+		final int curShaderBlockVer = ShaderBlockIds.version;
+		// Pick up to maxNearBuilds nearest mip<=2 regions AND separately up to maxFarBuilds nearest
+		// far (isMacroL4 || mip>=3) regions in one O(dirtyCount) pass so flight never starves far horizon!
 		final int maxDist = lodDist + 4;
-		int picked = 0;
+		int nearPicked = 0;
+		int farPicked = 0;
 
 		final WebLodMesher.LodRegionMesh[] dirtyArr = dirtyRegions;
 		for (int idx = 0, n = dirtyRegionCount; idx < n; idx++) {
@@ -2669,33 +3458,69 @@ public final class WebLodEngine {
 			if (dist > maxDist) {
 				continue;
 			}
-			if (picked < maxBuilds) {
-				dirtyBuildScratch[picked] = reg;
-				dirtyBuildDistScratch[picked] = dist;
-				picked++;
-			} else {
-				// Replace farthest picked candidate if this one is closer
-				int worstIdx = 0;
-				int worstDist = dirtyBuildDistScratch[0];
-				for (int i = 1; i < maxBuilds; i++) {
-					if (dirtyBuildDistScratch[i] > worstDist) {
-						worstDist = dirtyBuildDistScratch[i];
-						worstIdx = i;
+			if (reg.isMacroL4) {
+				boolean shaderStale = (reg.builtShaderTagged != curShaderTagged)
+					|| (curShaderTagged && reg.builtShaderBlockVersion != curShaderBlockVer);
+				if (!shaderStale) {
+					// Debounce 16x concentric-ring Macro-L4 rebuilds (16 frames between rebuilds)
+					// and coalesce initial arrival burst (3 frames after first dirty stamp).
+					if (reg.lastBuiltFrame > 0 && frameIndex >= reg.lastBuiltFrame && (frameIndex - reg.lastBuiltFrame) < 16) {
+						continue;
+					}
+					if (reg.lastBuiltFrame == 0 && reg.dirtySinceFrame > 0
+						&& frameIndex >= reg.dirtySinceFrame && (frameIndex - reg.dirtySinceFrame) < 3) {
+						continue;
 					}
 				}
-				if (dist < worstDist) {
-					dirtyBuildScratch[worstIdx] = reg;
-					dirtyBuildDistScratch[worstIdx] = dist;
+			}
+			boolean isFar = reg.isMacroL4 || WebLodMesher.desiredMipForDistance(dist, reg.builtMipLevel, lowEnd) >= 3;
+			if (!isFar) {
+				if (nearPicked < maxNearPick) {
+					dirtyBuildScratch[nearPicked] = reg;
+					dirtyBuildDistScratch[nearPicked] = dist;
+					nearPicked++;
+				} else if (maxNearPick > 0) {
+					int worstIdx = 0;
+					int worstDist = dirtyBuildDistScratch[0];
+					for (int i = 1; i < maxNearPick; i++) {
+						if (dirtyBuildDistScratch[i] > worstDist) {
+							worstDist = dirtyBuildDistScratch[i];
+							worstIdx = i;
+						}
+					}
+					if (dist < worstDist) {
+						dirtyBuildScratch[worstIdx] = reg;
+						dirtyBuildDistScratch[worstIdx] = dist;
+					}
+				}
+			} else {
+				if (farPicked < maxFarPick) {
+					farBuildScratch[farPicked] = reg;
+					farBuildDistScratch[farPicked] = dist;
+					farPicked++;
+				} else if (maxFarPick > 0) {
+					int worstIdx = 0;
+					int worstDist = farBuildDistScratch[0];
+					for (int i = 1; i < maxFarPick; i++) {
+						if (farBuildDistScratch[i] > worstDist) {
+							worstDist = farBuildDistScratch[i];
+							worstIdx = i;
+						}
+					}
+					if (dist < worstDist) {
+						farBuildScratch[worstIdx] = reg;
+						farBuildDistScratch[worstIdx] = dist;
+					}
 				}
 			}
 		}
 
-		if (picked == 0) {
+		if (nearPicked == 0 && farPicked == 0) {
 			return;
 		}
 
-		// Sort picked regions nearest-first so any hard nanoTime budget cutoff always completes closest terrain
-		for (int i = 1; i < picked; i++) {
+		// Insertion-sort both buckets nearest-first
+		for (int i = 1; i < nearPicked; i++) {
 			WebLodMesher.LodRegionMesh keyReg = dirtyBuildScratch[i];
 			int keyDist = dirtyBuildDistScratch[i];
 			int j = i - 1;
@@ -2707,21 +3532,44 @@ public final class WebLodEngine {
 			dirtyBuildScratch[j + 1] = keyReg;
 			dirtyBuildDistScratch[j + 1] = keyDist;
 		}
+		for (int i = 1; i < farPicked; i++) {
+			WebLodMesher.LodRegionMesh keyReg = farBuildScratch[i];
+			int keyDist = farBuildDistScratch[i];
+			int j = i - 1;
+			while (j >= 0 && farBuildDistScratch[j] > keyDist) {
+				farBuildScratch[j + 1] = farBuildScratch[j];
+				farBuildDistScratch[j + 1] = farBuildDistScratch[j];
+				j--;
+			}
+			farBuildScratch[j + 1] = keyReg;
+			farBuildDistScratch[j + 1] = keyDist;
+		}
 
-		final int worldMinY = level.getMinY();
-		final ViewArea viewArea = WebLodMesher.resolveViewArea();
-		for (int i = 0; i < picked; i++) {
+		final int worldMinY = level != null ? level.getMinY() : -64;
+		final ViewArea viewArea = level != null ? WebLodMesher.resolveViewArea() : null;
+		final long nowNs = System.nanoTime();
+		final long remNs = Math.max(0L, workDeadlineNs - nowNs);
+		final long nearDeadlineNs = farPicked > 0 ? (nowNs + ((remNs * 3L) >> 2)) : workDeadlineNs;
+
+		int nearBuilt = 0;
+		for (int i = 0; i < nearPicked; i++) {
 			WebLodMesher.LodRegionMesh reg = dirtyBuildScratch[i];
 			dirtyBuildScratch[i] = null;
-			if (i > 0 && System.nanoTime() >= workDeadlineNs) {
-				// Clear remaining scratch refs so GC never pins stale region meshes
-				for (int k = i + 1; k < picked; k++) {
+			long curNs = System.nanoTime();
+			if (nearBuilt > 0 && curNs >= nearDeadlineNs) {
+				for (int k = i + 1; k < nearPicked; k++) {
 					dirtyBuildScratch[k] = null;
 				}
 				break;
 			}
 			int dist = dirtyBuildDistScratch[i];
 			int mip = WebLodMesher.desiredMipForDistance(dist, reg.builtMipLevel, lowEnd);
+			if (nearBuilt == 0 && mip == 0 && totalRegionsBuilt > 0 && (workDeadlineNs - curNs) < 400_000L) {
+				for (int k = i + 1; k < nearPicked; k++) {
+					dirtyBuildScratch[k] = null;
+				}
+				break;
+			}
 			long masks = WebLodMesher.computeVanillaAndWaterSkipMasks(reg.regionX, reg.regionZ, camCx, camCz, vanillaRd, level, viewArea);
 			int vanillaMask = (int) (masks & 0xFFFFL);
 			int waterMask = (int) ((masks >>> 16) & 0xFFFFL);
@@ -2729,9 +3577,39 @@ public final class WebLodEngine {
 				&& WebLodMesher.shouldUseAtlasTextures(dist, mip, vanillaRd, lowEnd, reg.builtTexturedAtlas);
 			mesher.rebuildRegion(reg, mip, vanillaMask, waterMask, camCx, camCz, vanillaRd, worldMinY, chunkCache, nowMillis,
 				wantAtlas, atlasUvCache, lowEnd);
+			reg.lastBuiltFrame = frameIndex;
 			removeDirtyRegion(reg);
 			syncNonEmptyRegion(reg);
 			totalRegionsBuilt++;
+			nearBuilt++;
+		}
+
+		int farBuilt = 0;
+		for (int i = 0; i < farPicked; i++) {
+			WebLodMesher.LodRegionMesh reg = farBuildScratch[i];
+			farBuildScratch[i] = null;
+			if ((farBuilt > 0 || nearBuilt > 0) && System.nanoTime() >= workDeadlineNs) {
+				for (int k = i + 1; k < farPicked; k++) {
+					farBuildScratch[k] = null;
+				}
+				break;
+			}
+			if (reg.isMacroL4) {
+				mesher.rebuildMacroRegionL4(reg, worldMinY, chunkCache, nowMillis);
+			} else {
+				int dist = farBuildDistScratch[i];
+				int mip = WebLodMesher.desiredMipForDistance(dist, reg.builtMipLevel, lowEnd);
+				long masks = WebLodMesher.computeVanillaAndWaterSkipMasks(reg.regionX, reg.regionZ, camCx, camCz, vanillaRd, level, viewArea);
+				int vanillaMask = (int) (masks & 0xFFFFL);
+				int waterMask = (int) ((masks >>> 16) & 0xFFFFL);
+				mesher.rebuildRegion(reg, mip, vanillaMask, waterMask, camCx, camCz, vanillaRd, worldMinY, chunkCache, nowMillis,
+					false, atlasUvCache, lowEnd);
+			}
+			reg.lastBuiltFrame = frameIndex;
+			removeDirtyRegion(reg);
+			syncNonEmptyRegion(reg);
+			totalRegionsBuilt++;
+			farBuilt++;
 		}
 	}
 
@@ -2755,8 +3633,16 @@ public final class WebLodEngine {
 			WebLodChunkData d = it.next();
 			int dist = Math.max(Math.abs(d.chunkX - camCx), Math.abs(d.chunkZ - camCz));
 			if (dist > evictRadius && (d.isProcedural || !d.dirtyForStorage)) {
+				boolean wasReal = !d.isProcedural;
+				int evCx = d.chunkX;
+				int evCz = d.chunkZ;
 				it.remove();
+				if (wasReal && storage != null) {
+					storage.markRegionEvicted(evCx, evCz);
+				}
 				removed++;
+			} else if (d.isProcedural && dist > PROCEDURAL_COMPACT_DIST_CHUNKS) {
+				d.compactToL4IfProcedural();
 			}
 		}
 		// Second pass: prefer evicting procedural placeholders inside evictRadius (cheap to resample, zero disk I/O)
@@ -2783,7 +3669,13 @@ public final class WebLodEngine {
 				WebLodChunkData d = it2.next();
 				int dist = Math.max(Math.abs(d.chunkX - camCx), Math.abs(d.chunkZ - camCz));
 				if (dist > innerKeep && !d.dirtyForStorage) {
+					boolean wasReal = !d.isProcedural;
+					int evCx = d.chunkX;
+					int evCz = d.chunkZ;
 					it2.remove();
+					if (wasReal && storage != null) {
+						storage.markRegionEvicted(evCx, evCz);
+					}
 					removed++;
 				}
 			}
@@ -2797,54 +3689,80 @@ public final class WebLodEngine {
 	}
 
 	private static int regionDistanceChunks(final WebLodMesher.LodRegionMesh reg, final int camCx, final int camCz) {
-		int minCx = reg.regionX << WebLodMesher.REGION_SHIFT;
-		int maxCx = minCx + WebLodMesher.REGION_CHUNKS - 1;
-		int minCz = reg.regionZ << WebLodMesher.REGION_SHIFT;
-		int maxCz = minCz + WebLodMesher.REGION_CHUNKS - 1;
+		final int shift = reg.isMacroL4 ? WebLodMesher.MACRO_REGION_SHIFT : WebLodMesher.REGION_SHIFT;
+		final int size = reg.regionChunks;
+		int minCx = reg.regionX << shift;
+		int maxCx = minCx + size - 1;
+		int minCz = reg.regionZ << shift;
+		int maxCz = minCz + size - 1;
 		int dx = camCx < minCx ? (minCx - camCx) : (camCx > maxCx ? (camCx - maxCx) : 0);
 		int dz = camCz < minCz ? (minCz - camCz) : (camCz > maxCz ? (camCz - maxCz) : 0);
 		return Math.max(dx, dz);
+	}
+
+	static String resolveWorldKeyParts(
+		final @Nullable String spLevelName,
+		final @Nullable String workerId,
+		final @Nullable String workerName,
+		final @Nullable String mpIp,
+		final @Nullable String mpName
+	) {
+		if (spLevelName != null && !spLevelName.isEmpty()) {
+			return "sp_" + spLevelName;
+		}
+		if (workerId != null && !workerId.isEmpty()) {
+			return "sp_" + workerId;
+		}
+		if (workerName != null && !workerName.isEmpty()) {
+			return "sp_" + workerName;
+		}
+		if (mpIp != null && !mpIp.isEmpty()) {
+			boolean transientP2pCode = mpIp.regionMatches(true, 0, "p2p", 0, 3) || mpIp.length() > 48;
+			if (transientP2pCode && mpName != null && !mpName.isEmpty()) {
+				return "mp_" + mpName;
+			}
+			if (transientP2pCode) {
+				return "mp_lan_" + Integer.toHexString(mpIp.hashCode());
+			}
+			return "mp_" + mpIp;
+		}
+		if (mpName != null && !mpName.isEmpty()) {
+			return "mp_" + mpName;
+		}
+		return "world";
 	}
 
 	private static String resolveWorldKey(final @Nullable Minecraft mc) {
 		if (mc == null) {
 			return "world";
 		}
+		String spName = null;
 		try {
 			if (mc.getSingleplayerServer() != null && mc.getSingleplayerServer().getWorldData() != null) {
-				String name = mc.getSingleplayerServer().getWorldData().getLevelName();
-				if (name != null && !name.isEmpty()) {
-					return "sp_" + name;
-				}
+				spName = mc.getSingleplayerServer().getWorldData().getLevelName();
 			}
 		} catch (Throwable ignored) {
 		}
+		String workerId = null;
+		String workerName = null;
 		try {
 			if (WebWorkerLifecycle.active()) {
-				String id = WebWorkerLifecycle.currentWorldId();
-				if (id != null && !id.isEmpty()) {
-					return "sp_" + id;
-				}
-				String name = WebWorkerLifecycle.currentWorldName();
-				if (name != null && !name.isEmpty()) {
-					return "sp_" + name;
-				}
+				workerId = WebWorkerLifecycle.currentWorldId();
+				workerName = WebWorkerLifecycle.currentWorldName();
 			}
 		} catch (Throwable ignored) {
 		}
+		String mpIp = null;
+		String mpName = null;
 		try {
 			ServerData sd = mc.getCurrentServer();
 			if (sd != null) {
-				if (sd.ip != null && !sd.ip.isEmpty()) {
-					return "mp_" + sd.ip;
-				}
-				if (sd.name != null && !sd.name.isEmpty()) {
-					return "mp_" + sd.name;
-				}
+				mpIp = sd.ip;
+				mpName = sd.name;
 			}
 		} catch (Throwable ignored) {
 		}
-		return "world";
+		return resolveWorldKeyParts(spName, workerId, workerName, mpIp, mpName);
 	}
 
 	private static String resolveDimensionKey(final ClientLevel level) {
@@ -2900,6 +3818,9 @@ public final class WebLodEngine {
 			if (data.l4SolidY != WebLodChunkData.EMPTY_Y) {
 				data.l4SolidCL = (data.l4SolidCL & 0x0FFFFFFF) | (15 << 28);
 			}
+			if (data.l4SubSolidY != WebLodChunkData.EMPTY_Y && ((data.l4SubSolidCL >>> 28) & 0xF) == 0) {
+				data.l4SubSolidCL = (data.l4SubSolidCL & 0x0FFFFFFF) | (12 << 28);
+			}
 			if (data.l4WaterY != WebLodChunkData.EMPTY_Y) {
 				data.l4WaterCL = (data.l4WaterCL & 0x0FFFFFFF) | (15 << 28);
 			}
@@ -2918,6 +3839,15 @@ public final class WebLodEngine {
 			for (int i = 0; i < 256; i++) {
 				if (wy[i] != WebLodChunkData.EMPTY_Y) {
 					wcl[i] = (wcl[i] & 0x0FFFFFFF) | (15 << 28);
+				}
+			}
+		}
+		WebLodChunkData.MipSpans sp = data.mip0Spans;
+		if (sp != null && sp.extraCL != null && sp.extraSpanCount > 0) {
+			int[] ecl = sp.extraCL;
+			for (int k = 0, n = sp.extraSpanCount; k < n; k++) {
+				if (((ecl[k] >>> 28) & 0xF) == 0) {
+					ecl[k] = (ecl[k] & 0x0FFFFFFF) | (12 << 28);
 				}
 			}
 		}

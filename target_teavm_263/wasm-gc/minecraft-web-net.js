@@ -784,4 +784,1050 @@
 	try {
 		Object.defineProperty(globalThis, Symbol.for("net.minecraft.client.n"), { value: Object.freeze(api) });
 	} catch (e) {}
+
+	// Relayless Direct TCP bridge for Chrome Isolated Web Apps (Direct Sockets API: TCPSocket).
+	(function installDirectTcp() {
+		if (globalThis.__minecraftDirectTcp) { return; }
+		var MAX_WRITE_QUEUE = 128;
+		var MAX_WRITE_BYTES = 4 * 1024 * 1024;
+		var TCP_CONNECT_TIMEOUT_MS = 15000;
+
+		function available() {
+			return typeof globalThis.TCPSocket === "function";
+		}
+
+		function open(host, port, onEvent) {
+			var closed = false;
+			var opened = false;
+			var sock = null;
+			var writer = null;
+			var reader = null;
+			var writeQueue = [];
+			var writeQueuedBytes = 0;
+			var pumping = false;
+			var timer = 0;
+
+			function fail(kind, msg) {
+				if (closed) { return; }
+				closed = true;
+				if (timer) { clearTimeout(timer); timer = 0; }
+				writeQueue = [];
+				writeQueuedBytes = 0;
+				try { if (reader) { reader.cancel().catch(function () {}); } } catch (e) {}
+				try { if (writer) { writer.close().catch(function () {}); } } catch (e) {}
+				try { if (sock) { sock.close().catch(function () {}); } } catch (e) {}
+				reader = null; writer = null; sock = null;
+				try { onEvent(kind, null, String(msg || "TCP socket closed")); } catch (e) {}
+			}
+
+			function pumpWrites() {
+				if (pumping || closed || !opened || !writer) { return; }
+				pumping = true;
+				function step() {
+					if (closed || !writer || !writeQueue.length) { pumping = false; return; }
+					var chunk = writeQueue.shift();
+					writeQueuedBytes = Math.max(0, writeQueuedBytes - chunk.byteLength);
+					writer.write(chunk).then(step, function (err) {
+						pumping = false;
+						fail(3, "TCP write failed: " + err);
+					});
+				}
+				step();
+			}
+
+			if (!available()) {
+				setTimeout(function () { fail(3, "DirectSockets TCPSocket is not available in this browser"); }, 0);
+				return { send: function () {}, close: function () {} };
+			}
+
+			var cleanHost = String(host == null ? "" : host).trim();
+			if (cleanHost.length >= 2 && cleanHost.charAt(0) === "[" && cleanHost.charAt(cleanHost.length - 1) === "]") {
+				cleanHost = cleanHost.slice(1, -1);
+			}
+			var cleanPort = Number(port) | 0;
+			if (!cleanHost || cleanPort < 1 || cleanPort > 65535) {
+				setTimeout(function () { fail(3, "Invalid DirectSockets TCP target: " + host + ":" + port); }, 0);
+				return { send: function () {}, close: function () {} };
+			}
+
+			timer = setTimeout(function () {
+				fail(3, "timed out connecting via DirectSockets TCP to " + cleanHost + ":" + cleanPort);
+			}, TCP_CONNECT_TIMEOUT_MS);
+
+			try {
+				sock = new globalThis.TCPSocket(cleanHost, cleanPort, { noDelay: true });
+				sock.opened.then(function (info) {
+					if (closed) { return; }
+					if (timer) { clearTimeout(timer); timer = 0; }
+					opened = true;
+					reader = info.readable.getReader();
+					writer = info.writable.getWriter();
+					try { onEvent(0, null, ""); } catch (e) {}
+					pumpWrites();
+					function readLoop() {
+						if (closed || !reader) { return; }
+						reader.read().then(function (res) {
+							if (closed) { return; }
+							if (res.done) { fail(2, "remote peer closed TCP connection"); return; }
+							if (res.value && res.value.byteLength) {
+								var v = res.value;
+								var i8 = new Int8Array(v.buffer, v.byteOffset, v.byteLength);
+								try { onEvent(1, i8, ""); } catch (e) {}
+							}
+							readLoop();
+						}, function (err) {
+							fail(3, "TCP read failed: " + err);
+						});
+					}
+					readLoop();
+				}, function (err) {
+					fail(3, "DirectSockets TCP connect failed: " + err);
+				});
+				if (sock.closed && typeof sock.closed.then === "function") {
+					sock.closed.then(function () { fail(2, "TCP socket closed"); }, function (err) { fail(3, String(err)); });
+				}
+			} catch (err) {
+				setTimeout(function () { fail(3, "DirectSockets TCPSocket error: " + err); }, 0);
+			}
+
+			return {
+				send: function (bytes) {
+					if (closed || !bytes) { return; }
+					var u8 = ArrayBuffer.isView(bytes)
+						? new Uint8Array(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength))
+						: new Uint8Array(bytes);
+					if (writeQueue.length >= MAX_WRITE_QUEUE || writeQueuedBytes + u8.byteLength > MAX_WRITE_BYTES) {
+						fail(3, "TCP outbound queue overflow");
+						return;
+					}
+					writeQueue.push(u8);
+					writeQueuedBytes += u8.byteLength;
+					pumpWrites();
+				},
+				close: function () {
+					fail(2, "closed locally");
+				}
+			};
+		}
+
+		globalThis.__minecraftDirectTcp = Object.freeze({
+			available: available,
+			open: open
+		});
+	})();
+
+	// Relayless WebRTC P2P LAN signaling & DataChannel transport (copy-paste P2PO/P2PA codes).
+	(function installP2pLan() {
+		if (globalThis.__minecraftP2pLan) { return; }
+		var MAX_P2P_PEERS = 16;
+		var MAX_P2P_FRAME = 2 * 1024 * 1024;
+		var MAX_P2P_BUFFERED_BYTES = 12 * 1024 * 1024;
+		var MAX_GLOBAL_PARTIAL_BYTES = 8 * 1024 * 1024;
+		var MAX_CHUNKS_PER_FRAME = 256;
+		var PARTIAL_FRAME_TIMEOUT_MS = 10000;
+		var MAX_SIGNAL_DECOMPRESSED = 32768;
+		var MAX_SDP_BYTES = 24576;
+		var MAX_SDP_LINES = 256;
+		var MAX_ICE_CANDIDATES = 64;
+		var CHUNK_SIZE = 16383;
+		var ICE_WAIT_MS = 2000;
+		var ICE_EARLY_WAIT_MS = 450;
+		var MAX_COMPACT_CANDIDATES = 16;
+		var PAIR_CHANNEL_NAME = "mcw-lan-p2p-pair-v1";
+		var globalPartialBytes = 0;
+		var STUN_CONFIG = {
+			iceServers: [
+				{ urls: "stun:stun.l.google.com:19302" },
+				{ urls: "stun:stun.cloudflare.com:3478" }
+			]
+		};
+		var p2pEnc = typeof TextEncoder === "function" ? new TextEncoder() : null;
+		var p2pDec = typeof TextDecoder === "function" ? new TextDecoder() : null;
+
+		var SDP_TOKEN_RE = /^[A-Za-z0-9+/=_-]+$/;
+		var HOST_TOKEN_RE = /^[A-Za-z0-9._-]+$/;
+		var SETUP_LIST = ["actpass", "active", "passive"];
+		var TYP_LIST = ["host", "srflx", "prflx", "relay"];
+		var TYP_PREF = [126, 100, 110, 0];
+		var TCPTYPE_LIST = ["passive", "active", "so"];
+		var HEX_CHARS = "0123456789ABCDEF";
+
+		function parseIpv4(ip) {
+			var parts = ip.split(".");
+			if (parts.length !== 4) { return null; }
+			var out = [0, 0, 0, 0];
+			for (var i = 0; i < 4; i++) {
+				if (!/^\d{1,3}$/.test(parts[i])) { return null; }
+				var n = Number(parts[i]);
+				if (n < 0 || n > 255) { return null; }
+				out[i] = n;
+			}
+			return out;
+		}
+
+		function parseIpv6(rawIp) {
+			var ip = rawIp;
+			var pct = ip.indexOf("%");
+			if (pct >= 0) { ip = ip.slice(0, pct); }
+			if (ip.indexOf(":") < 0) { return null; }
+			var v4Tail = null;
+			var lastColon = ip.lastIndexOf(":");
+			if (ip.indexOf(".") > lastColon) {
+				v4Tail = parseIpv4(ip.slice(lastColon + 1));
+				if (!v4Tail) { return null; }
+				ip = ip.slice(0, lastColon + 1)
+					+ (((v4Tail[0] << 8) | v4Tail[1]).toString(16)) + ":"
+					+ (((v4Tail[2] << 8) | v4Tail[3]).toString(16));
+			}
+			var halves = ip.split("::");
+			if (halves.length > 2) { return null; }
+			var left = halves[0] ? halves[0].split(":") : [];
+			var right = halves.length === 2 && halves[1] ? halves[1].split(":") : [];
+			var missing = 8 - (left.length + right.length);
+			if (halves.length === 1 && missing !== 0) { return null; }
+			if (halves.length === 2 && missing < 1) { return null; }
+			var groups = [];
+			for (var i = 0; i < left.length; i++) { groups.push(left[i]); }
+			for (var j = 0; j < missing; j++) { groups.push("0"); }
+			for (var k = 0; k < right.length; k++) { groups.push(right[k]); }
+			if (groups.length !== 8) { return null; }
+			var out = new Uint8Array(16);
+			for (var g = 0; g < 8; g++) {
+				if (!/^[0-9a-fA-F]{1,4}$/.test(groups[g])) { return null; }
+				var val = parseInt(groups[g], 16);
+				out[g * 2] = (val >>> 8) & 0xFF;
+				out[g * 2 + 1] = val & 0xFF;
+			}
+			return out;
+		}
+
+		function formatIpv6(bytes, off) {
+			var parts = [];
+			for (var g = 0; g < 8; g++) {
+				var val = ((bytes[off + g * 2] & 0xFF) << 8) | (bytes[off + g * 2 + 1] & 0xFF);
+				parts.push(val.toString(16));
+			}
+			return parts.join(":");
+		}
+
+		function parseSha256Fp(hex) {
+			var clean = hex.replace(/:/g, "");
+			if (clean.length !== 64 || !/^[0-9a-fA-F]{64}$/.test(clean)) { return null; }
+			var out = new Uint8Array(32);
+			for (var i = 0; i < 32; i++) {
+				out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+			}
+			return out;
+		}
+
+		function formatSha256Fp(bytes, off) {
+			var parts = [];
+			for (var i = 0; i < 32; i++) {
+				var b = bytes[off + i] & 0xFF;
+				parts.push(HEX_CHARS.charAt(b >>> 4) + HEX_CHARS.charAt(b & 15));
+			}
+			return parts.join(":");
+		}
+
+		function encodeCompactSdp(sdp) {
+			if (typeof sdp !== "string" || !p2pEnc) { return null; }
+			var lines = sdp.split(/\r?\n/);
+			var ufrag = "", pwd = "", fpBytes = null, setup = 0, mid = "0", sctpPort = 5000;
+			var cands = [], seen = Object.create(null);
+			for (var i = 0; i < lines.length; i++) {
+				var line = lines[i];
+				if (line.indexOf("a=ice-ufrag:") === 0) {
+					ufrag = line.slice(12).trim();
+				} else if (line.indexOf("a=ice-pwd:") === 0) {
+					pwd = line.slice(10).trim();
+				} else if (line.indexOf("a=fingerprint:sha-256 ") === 0 || line.indexOf("a=fingerprint:SHA-256 ") === 0) {
+					fpBytes = parseSha256Fp(line.slice(22).trim());
+				} else if (line.indexOf("a=setup:") === 0) {
+					var sVal = line.slice(8).trim().toLowerCase();
+					var sIdx = SETUP_LIST.indexOf(sVal);
+					if (sIdx >= 0) { setup = sIdx; }
+				} else if (line.indexOf("a=mid:") === 0) {
+					mid = line.slice(6).trim();
+				} else if (line.indexOf("a=sctp-port:") === 0) {
+					var sp = Number(line.slice(12).trim());
+					if (sp >= 1 && sp <= 65535 && Math.floor(sp) === sp) { sctpPort = sp; }
+				} else if (line.indexOf("a=candidate:") === 0) {
+					var m = /^a=candidate:\S+\s+1\s+(udp|tcp)\s+\d+\s+(\S+)\s+(\d+)\s+typ\s+(host|srflx|prflx|relay)(?:\s+(.*))?$/i.exec(line);
+					if (!m) { continue; }
+					var proto = m[1].toLowerCase();
+					var addr = m[2];
+					var port = Number(m[3]);
+					var typStr = m[4].toLowerCase();
+					var rest = m[5] || "";
+					if (!(port >= 1 && port <= 65535) || Math.floor(port) !== port) { continue; }
+					var isTcp = proto === "tcp" ? 1 : 0;
+					var tcpType = 0;
+					if (isTcp) {
+						var tm = /\btcptype\s+(passive|active|so)\b/i.exec(rest);
+						tcpType = tm ? Math.max(0, TCPTYPE_LIST.indexOf(tm[1].toLowerCase())) : 0;
+						if (tcpType === 1 && port === 9) { continue; }
+					}
+					var typIdx = TYP_LIST.indexOf(typStr);
+					if (typIdx < 0) { continue; }
+					var key = proto + "|" + addr.toLowerCase() + "|" + port + "|" + typIdx;
+					if (seen[key]) { continue; }
+					seen[key] = true;
+					var v4 = parseIpv4(addr);
+					var v6 = v4 ? null : parseIpv6(addr);
+					var addrKind, addrBytes;
+					if (v4) {
+						addrKind = 0;
+						addrBytes = v4;
+					} else if (v6) {
+						addrKind = 1;
+						addrBytes = v6;
+					} else if (addr.length >= 1 && addr.length <= 128 && HOST_TOKEN_RE.test(addr)) {
+						addrKind = 2;
+						addrBytes = p2pEnc.encode(addr);
+					} else {
+						continue;
+					}
+					var rank = typIdx === 1 ? 0 : (typIdx === 3 ? 1 : (addrKind === 0 ? 2 : (addrKind === 2 ? 3 : 4)));
+					cands.push({ addrKind: addrKind, addrBytes: addrBytes, port: port, typ: typIdx, isTcp: isTcp, tcpType: tcpType, rank: rank });
+				}
+			}
+			if (!ufrag || ufrag.length > 64 || !SDP_TOKEN_RE.test(ufrag)) { return null; }
+			if (!pwd || pwd.length > 128 || !SDP_TOKEN_RE.test(pwd)) { return null; }
+			if (!fpBytes) { return null; }
+			if (!mid || mid.length > 16 || !SDP_TOKEN_RE.test(mid)) { mid = "0"; }
+			cands.sort(function (a, b) { return a.rank - b.rank; });
+			if (cands.length > MAX_COMPACT_CANDIDATES) { cands.length = MAX_COMPACT_CANDIDATES; }
+			var ufragB = p2pEnc.encode(ufrag);
+			var pwdB = p2pEnc.encode(pwd);
+			var midB = mid !== "0" ? p2pEnc.encode(mid) : null;
+			var nonDefSctp = sctpPort !== 5000;
+			var total = 1 + (1 + ufragB.length) + (1 + pwdB.length) + 32
+				+ (midB ? 1 + midB.length : 0) + (nonDefSctp ? 2 : 0) + 1;
+			for (var ci = 0; ci < cands.length; ci++) {
+				var c = cands[ci];
+				total += 1 + (c.addrKind === 2 ? 1 + c.addrBytes.length : c.addrBytes.length) + 2;
+			}
+			var out = new Uint8Array(total);
+			var at = 0;
+			out[at++] = 0x10 | (setup & 3) | (midB ? 4 : 0) | (nonDefSctp ? 8 : 0);
+			out[at++] = ufragB.length; out.set(ufragB, at); at += ufragB.length;
+			out[at++] = pwdB.length; out.set(pwdB, at); at += pwdB.length;
+			out.set(fpBytes, at); at += 32;
+			if (midB) { out[at++] = midB.length; out.set(midB, at); at += midB.length; }
+			if (nonDefSctp) { out[at++] = (sctpPort >>> 8) & 0xFF; out[at++] = sctpPort & 0xFF; }
+			out[at++] = cands.length;
+			for (var cj = 0; cj < cands.length; cj++) {
+				var cc = cands[cj];
+				out[at++] = (cc.addrKind & 3) | ((cc.typ & 3) << 2) | ((cc.isTcp & 1) << 4) | ((cc.tcpType & 3) << 5);
+				if (cc.addrKind === 2) { out[at++] = cc.addrBytes.length; }
+				out.set(cc.addrBytes, at); at += cc.addrBytes.length;
+				out[at++] = (cc.port >>> 8) & 0xFF; out[at++] = cc.port & 0xFF;
+			}
+			return out;
+		}
+
+		function decodeCompactSdp(bytes, type) {
+			if (!bytes || bytes.length < 38 || bytes.length > 4096 || !p2pDec) {
+				throw new Error("Invalid invite code");
+			}
+			var at = 0;
+			var hdr = bytes[at++];
+			if ((hdr >>> 4) !== 1) { throw new Error("Unsupported invite code version"); }
+			var setup = SETUP_LIST[hdr & 3] || "actpass";
+			var hasMid = (hdr & 4) !== 0;
+			var hasSctp = (hdr & 8) !== 0;
+			var uLen = bytes[at++];
+			if (uLen < 1 || uLen > 64 || at + uLen >= bytes.length) { throw new Error("Invalid invite code"); }
+			var ufrag = p2pDec.decode(bytes.subarray(at, at + uLen)); at += uLen;
+			if (!SDP_TOKEN_RE.test(ufrag)) { throw new Error("Invalid invite code"); }
+			var pLen = bytes[at++];
+			if (pLen < 1 || pLen > 128 || at + pLen + 32 >= bytes.length) { throw new Error("Invalid invite code"); }
+			var pwd = p2pDec.decode(bytes.subarray(at, at + pLen)); at += pLen;
+			if (!SDP_TOKEN_RE.test(pwd)) { throw new Error("Invalid invite code"); }
+			var fp = formatSha256Fp(bytes, at); at += 32;
+			var mid = "0";
+			if (hasMid) {
+				if (at >= bytes.length) { throw new Error("Invalid invite code"); }
+				var mLen = bytes[at++];
+				if (mLen < 1 || mLen > 16 || at + mLen > bytes.length) { throw new Error("Invalid invite code"); }
+				mid = p2pDec.decode(bytes.subarray(at, at + mLen)); at += mLen;
+				if (!SDP_TOKEN_RE.test(mid)) { throw new Error("Invalid invite code"); }
+			}
+			var sctpPort = 5000;
+			if (hasSctp) {
+				if (at + 2 > bytes.length) { throw new Error("Invalid invite code"); }
+				sctpPort = ((bytes[at] & 0xFF) << 8) | (bytes[at + 1] & 0xFF); at += 2;
+				if (sctpPort < 1 || sctpPort > 65535) { throw new Error("Invalid invite code"); }
+			}
+			if (at >= bytes.length) { throw new Error("Invalid invite code"); }
+			var candCount = bytes[at++];
+			if (candCount > MAX_ICE_CANDIDATES) { throw new Error("P2P SDP exceeds max ICE candidate count"); }
+			var candLines = [];
+			for (var i = 0; i < candCount; i++) {
+				if (at >= bytes.length) { throw new Error("Truncated invite code"); }
+				var cf = bytes[at++];
+				var addrKind = cf & 3;
+				var typIdx = (cf >>> 2) & 3;
+				var isTcp = ((cf >>> 4) & 1) !== 0;
+				var tcpType = TCPTYPE_LIST[(cf >>> 5) & 3] || "passive";
+				var addr = "";
+				if (addrKind === 0) {
+					if (at + 6 > bytes.length) { throw new Error("Truncated invite code"); }
+					addr = (bytes[at] & 0xFF) + "." + (bytes[at + 1] & 0xFF) + "." + (bytes[at + 2] & 0xFF) + "." + (bytes[at + 3] & 0xFF);
+					at += 4;
+				} else if (addrKind === 1) {
+					if (at + 18 > bytes.length) { throw new Error("Truncated invite code"); }
+					addr = formatIpv6(bytes, at);
+					at += 16;
+				} else if (addrKind === 2) {
+					if (at >= bytes.length) { throw new Error("Truncated invite code"); }
+					var hLen = bytes[at++];
+					if (hLen < 1 || hLen > 128 || at + hLen + 2 > bytes.length) { throw new Error("Truncated invite code"); }
+					addr = p2pDec.decode(bytes.subarray(at, at + hLen)); at += hLen;
+					if (!HOST_TOKEN_RE.test(addr)) { throw new Error("Invalid invite candidate"); }
+				} else {
+					throw new Error("Invalid invite candidate type");
+				}
+				var port = ((bytes[at] & 0xFF) << 8) | (bytes[at + 1] & 0xFF); at += 2;
+				if (port < 1 || port > 65535) { throw new Error("Invalid invite port"); }
+				var typ = TYP_LIST[typIdx] || "host";
+				var prio = (((TYP_PREF[typIdx] || 0) << 24) | ((65535 - i) << 8) | 255) >>> 0;
+				var line = "a=candidate:" + (i + 1) + " 1 " + (isTcp ? "tcp" : "udp") + " " + prio + " " + addr + " " + port + " typ " + typ;
+				if (typ !== "host") {
+					line += (addrKind === 1 ? " raddr :: rport 0" : " raddr 0.0.0.0 rport 0");
+				}
+				if (isTcp) {
+					line += " tcptype " + tcpType;
+				}
+				candLines.push(line);
+			}
+			var sdp = "v=0\r\n"
+				+ "o=- 0 2 IN IP4 127.0.0.1\r\n"
+				+ "s=-\r\n"
+				+ "t=0 0\r\n"
+				+ "a=group:BUNDLE " + mid + "\r\n"
+				+ "a=extmap-allow-mixed\r\n"
+				+ "a=msid-semantic: WMS\r\n"
+				+ "m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n"
+				+ "c=IN IP4 0.0.0.0\r\n"
+				+ "a=ice-ufrag:" + ufrag + "\r\n"
+				+ "a=ice-pwd:" + pwd + "\r\n"
+				+ "a=ice-options:trickle\r\n"
+				+ "a=fingerprint:sha-256 " + fp + "\r\n"
+				+ "a=setup:" + setup + "\r\n"
+				+ "a=mid:" + mid + "\r\n"
+				+ "a=sctp-port:" + sctpPort + "\r\n"
+				+ "a=max-message-size:262144\r\n"
+				+ (candLines.length ? candLines.join("\r\n") + "\r\n" : "");
+			var sdpErr = validateSdp(sdp);
+			if (sdpErr) { throw new Error(sdpErr); }
+			return { t: type, s: sdp };
+		}
+
+		function cleanCodeInput(rawCode) {
+			return String(rawCode || "").replace(/\s+/g, "").replace(/^["'`]+|["'`]+$/g, "");
+		}
+
+		function isInviteCode(rawCode) {
+			var s = cleanCodeInput(rawCode);
+			if (s.length < 12) { return false; }
+			var head = s.slice(0, 6).toUpperCase();
+			return head.indexOf("P2PO2:") === 0 || head.indexOf("P2PO1:") === 0 || head.indexOf("P2PO0:") === 0
+				|| head.indexOf("P2P1-") === 0 || head.indexOf("P2P1:") === 0;
+		}
+
+		function isReplyCode(rawCode) {
+			var s = cleanCodeInput(rawCode);
+			if (s.length < 12) { return false; }
+			var head = s.slice(0, 6).toUpperCase();
+			return head.indexOf("P2PA2:") === 0 || head.indexOf("P2PA1:") === 0 || head.indexOf("P2PA0:") === 0
+				|| head.indexOf("P2PR-") === 0 || head.indexOf("P2PR:") === 0;
+		}
+
+		function packSignal(prefix, obj) {
+			if (obj && (obj.t === "offer" || obj.t === "answer") && typeof obj.s === "string") {
+				try {
+					var compact = encodeCompactSdp(obj.s);
+					if (compact) {
+						return Promise.resolve(prefix + "2:" + toBase64Url(compact));
+					}
+				} catch (e) {}
+			}
+			var json = JSON.stringify(obj);
+			var raw = p2pEnc ? p2pEnc.encode(json) : new Uint8Array(0);
+			if (typeof CompressionStream === "function" && raw.length > 0) {
+				try {
+					var cs = new CompressionStream("deflate-raw");
+					var w = cs.writable.getWriter();
+					var r = cs.readable.getReader();
+					var parts = [], total = 0;
+					w.write(raw).catch(function () {});
+					w.close().catch(function () {});
+					var pump = function () {
+						return r.read().then(function (x) {
+							if (!x.done) { parts.push(x.value); total += x.value.length; return pump(); }
+							var out = new Uint8Array(total), at = 0;
+							for (var i = 0; i < parts.length; i++) { out.set(parts[i], at); at += parts[i].length; }
+							return prefix + "1:" + toBase64Url(out);
+						});
+					};
+					return pump().catch(function () { return prefix + "0:" + toBase64Url(raw); });
+				} catch (e) {}
+			}
+			return Promise.resolve(prefix + "0:" + toBase64Url(raw));
+		}
+
+		function validateSdp(sdp) {
+			if (typeof sdp !== "string" || sdp.length < 32 || sdp.length > MAX_SDP_BYTES) {
+				return "P2P SDP length out of safe range";
+			}
+			if (sdp.indexOf("v=0\r\n") !== 0 && sdp.indexOf("v=0\n") !== 0) {
+				return "P2P SDP missing v=0 header";
+			}
+			var lines = 0, candidates = 0;
+			for (var i = 0; i < sdp.length; i++) {
+				var c = sdp.charCodeAt(i);
+				if (c < 0x20 && c !== 0x0A && c !== 0x0D && c !== 0x09) {
+					return "P2P SDP contains illegal control character";
+				}
+				if (c === 0x0A) {
+					lines++;
+					if (lines > MAX_SDP_LINES) { return "P2P SDP exceeds max line count"; }
+				}
+			}
+			var split = sdp.split(/\r?\n/);
+			for (var j = 0; j < split.length; j++) {
+				if (split[j].indexOf("a=candidate:") === 0) {
+					candidates++;
+					if (candidates > MAX_ICE_CANDIDATES) { return "P2P SDP exceeds max ICE candidate count"; }
+				}
+			}
+			return "";
+		}
+
+		function unpackSignal(expectedPrefix, rawCode) {
+			var s = cleanCodeInput(rawCode);
+			var head = s.slice(0, 6).toUpperCase();
+			var expUp = String(expectedPrefix || "").toUpperCase();
+			var compactMode = false;
+			var compressed = false;
+			var body = "";
+			if (head.indexOf(expUp + "2:") === 0) {
+				compactMode = true;
+				body = s.slice(expUp.length + 2);
+			} else if (expUp === "P2PO" && (head.indexOf("P2P1-") === 0 || head.indexOf("P2P1:") === 0)) {
+				compactMode = true;
+				body = s.slice(5);
+			} else if (expUp === "P2PA" && (head.indexOf("P2PR-") === 0 || head.indexOf("P2PR:") === 0)) {
+				compactMode = true;
+				body = s.slice(5);
+			} else if (head.indexOf(expUp + "1:") === 0) {
+				compressed = true;
+				body = s.slice(expUp.length + 2);
+			} else if (head.indexOf(expUp + "0:") === 0) {
+				compressed = false;
+				body = s.slice(expUp.length + 2);
+			} else {
+				return Promise.reject(new Error("Invalid P2P code prefix (expected " + expectedPrefix + ")"));
+			}
+			if (body.length < 8 || body.length > 32768) {
+				return Promise.reject(new Error("P2P code length out of range"));
+			}
+			var bytes;
+			try { bytes = fromBase64Url(body); } catch (e) { return Promise.reject(new Error("Invalid P2P base64 code")); }
+			if (compactMode) {
+				try {
+					return Promise.resolve(decodeCompactSdp(bytes, expUp === "P2PA" ? "answer" : "offer"));
+				} catch (e) {
+					return Promise.reject(e instanceof Error ? e : new Error(String(e)));
+				}
+			}
+			if (!compressed) {
+				if (bytes.length > MAX_SIGNAL_DECOMPRESSED) {
+					return Promise.reject(new Error("P2P signal payload exceeds limit"));
+				}
+				try {
+					var parsed = JSON.parse(p2pDec.decode(bytes));
+					var sdpErr = validateSdp(parsed && parsed.s);
+					if (sdpErr) { return Promise.reject(new Error(sdpErr)); }
+					return Promise.resolve(parsed);
+				} catch (e) { return Promise.reject(new Error("Malformed P2P signal JSON")); }
+			}
+			if (typeof DecompressionStream !== "function") {
+				return Promise.reject(new Error("Browser lacks DecompressionStream for compressed P2P code"));
+			}
+			var ds = new DecompressionStream("deflate-raw");
+			var w = ds.writable.getWriter();
+			var r = ds.readable.getReader();
+			var parts = [], total = 0;
+			w.write(bytes).catch(function () {});
+			w.close().catch(function () {});
+			var pump = function () {
+				return r.read().then(function (x) {
+					if (!x.done) {
+						total += x.value.length;
+						if (total > MAX_SIGNAL_DECOMPRESSED) {
+							try { r.cancel().catch(function () {}); } catch (e) {}
+							try { w.abort().catch(function () {}); } catch (e) {}
+							throw new Error("Decompressed P2P signal exceeds 32 KB safety limit");
+						}
+						parts.push(x.value);
+						return pump();
+					}
+					var out = new Uint8Array(total), at = 0;
+					for (var i = 0; i < parts.length; i++) { out.set(parts[i], at); at += parts[i].length; }
+					var obj = JSON.parse(p2pDec.decode(out));
+					var sdpErr = validateSdp(obj && obj.s);
+					if (sdpErr) { throw new Error(sdpErr); }
+					return obj;
+				});
+			};
+			return pump();
+		}
+
+		function gatherIce(pc) {
+			if (pc.iceGatheringState === "complete") { return Promise.resolve(); }
+			return new Promise(function (resolve) {
+				var done = false;
+				var earlyTimer = 0;
+				var finish = function () {
+					if (done) { return; }
+					done = true;
+					clearTimeout(timer);
+					if (earlyTimer) { clearTimeout(earlyTimer); earlyTimer = 0; }
+					try { pc.onicegatheringstatechange = null; } catch (e) {}
+					try { pc.onicecandidate = null; } catch (e) {}
+					resolve();
+				};
+				var timer = setTimeout(finish, ICE_WAIT_MS);
+				pc.onicegatheringstatechange = function () {
+					if (pc.iceGatheringState === "complete") { finish(); }
+				};
+				pc.onicecandidate = function (ev) {
+					if (!ev || !ev.candidate) { finish(); return; }
+					var cs = String(ev.candidate.candidate || "");
+					if (!earlyTimer && (cs.indexOf(" typ srflx ") >= 0 || cs.indexOf(" typ relay ") >= 0)) {
+						earlyTimer = setTimeout(finish, ICE_EARLY_WAIT_MS);
+					}
+				};
+			});
+		}
+
+		function wireChunkedChannel(dc, maxFrameBytes, onMessage, onOpen, onClose) {
+			dc.binaryType = "arraybuffer";
+			var parts = [], partBytes = 0, partialTimer = 0;
+			var closed = false;
+			function clearPartial() {
+				if (partialTimer) { clearTimeout(partialTimer); partialTimer = 0; }
+				if (partBytes > 0) {
+					globalPartialBytes = Math.max(0, globalPartialBytes - partBytes);
+					partBytes = 0;
+				}
+				parts = [];
+			}
+			dc.onopen = function () { if (!closed && onOpen) { onOpen(); } };
+			dc.onclose = function () { if (!closed) { closed = true; clearPartial(); if (onClose) { onClose("P2P channel closed"); } } };
+			dc.onerror = function () { if (!closed) { closed = true; clearPartial(); if (onClose) { onClose("P2P channel error"); } } };
+			dc.onmessage = function (ev) {
+				if (closed) { return; }
+				var u8 = new Uint8Array(ev.data);
+				if (u8.length < 1) { return; }
+				var fin = (u8[0] & 1) !== 0;
+				var chunk = u8.subarray(1);
+				if (fin && parts.length === 0) {
+					if (chunk.length > maxFrameBytes) { try { dc.close(); } catch (e) {} return; }
+					onMessage(chunk);
+					return;
+				}
+				if (parts.length >= MAX_CHUNKS_PER_FRAME
+						|| partBytes + chunk.length > maxFrameBytes
+						|| globalPartialBytes + chunk.length > MAX_GLOBAL_PARTIAL_BYTES) {
+					clearPartial();
+					try { dc.close(); } catch (e) {}
+					return;
+				}
+				if (parts.length === 0) {
+					partialTimer = setTimeout(function () {
+						if (!closed && parts.length > 0) {
+							clearPartial();
+							try { dc.close(); } catch (e) {}
+						}
+					}, PARTIAL_FRAME_TIMEOUT_MS);
+				}
+				partBytes += chunk.length;
+				globalPartialBytes += chunk.length;
+				parts.push(chunk);
+				if (!fin) { return; }
+				var full = new Uint8Array(partBytes), at = 0;
+				for (var i = 0; i < parts.length; i++) { full.set(parts[i], at); at += parts[i].length; }
+				clearPartial();
+				onMessage(full);
+			};
+			return function sendFrame(payload) {
+				if (closed || dc.readyState !== "open") { return false; }
+				if (payload.length > maxFrameBytes) { return false; }
+				var curBuf = Number(dc.bufferedAmount) || 0;
+				if (curBuf + payload.length > MAX_P2P_BUFFERED_BYTES) {
+					clearPartial();
+					try { dc.close(); } catch (e) {}
+					return false;
+				}
+				try {
+					var off = 0;
+					while (off < payload.length || payload.length === 0) {
+						var end = Math.min(off + CHUNK_SIZE, payload.length);
+						var wire = new Uint8Array(1 + (end - off));
+						wire[0] = end === payload.length ? 1 : 0;
+						if (end > off) { wire.set(payload.subarray(off, end), 1); }
+						dc.send(wire);
+						off = end;
+						if (payload.length === 0) { break; }
+					}
+					return true;
+				} catch (e) {
+					return false;
+				}
+			};
+		}
+
+		function makeWispHeader(type, streamId, payload) {
+			var out = new Uint8Array(5 + payload.length);
+			out[0] = type & 0xFF;
+			out[1] = streamId & 0xFF;
+			out[2] = (streamId >>> 8) & 0xFF;
+			out[3] = (streamId >>> 16) & 0xFF;
+			out[4] = (streamId >>> 24) & 0xFF;
+			if (payload.length) { out.set(payload, 5); }
+			return out;
+		}
+
+		function makePeerOpenWisp(streamId, addr) {
+			var ab = p2pEnc ? p2pEnc.encode(addr) : new Uint8Array(0);
+			var pl = new Uint8Array(5 + ab.length);
+			pl[0] = streamId & 0xFF;
+			pl[1] = (streamId >>> 8) & 0xFF;
+			pl[2] = (streamId >>> 16) & 0xFF;
+			pl[3] = (streamId >>> 24) & 0xFF;
+			pl[4] = ab.length & 0xFF;
+			pl.set(ab, 5);
+			return makeWispHeader(0x13, streamId, pl);
+		}
+
+		var hostActive = false;
+		var hostOnWisp = null;
+		var hostNextSlot = 1;
+		var hostPending = null;
+		var hostPeers = Object.create(null);
+		var hostPeerCount = 0;
+		var hostPairChannel = null;
+
+		function startHost(onWispFrame) {
+			stopHost();
+			hostActive = true;
+			hostOnWisp = onWispFrame;
+			if (typeof BroadcastChannel === "function") {
+				try {
+					hostPairChannel = new BroadcastChannel(PAIR_CHANNEL_NAME);
+					hostPairChannel.onmessage = function (ev) {
+						var d = ev && ev.data;
+						if (!hostActive || !hostPending || hostPending.opened || !hostPending.offerCode) { return; }
+						if (!d || d.t !== "reply" || typeof d.offer !== "string" || typeof d.reply !== "string") { return; }
+						if (cleanCodeInput(d.offer) !== hostPending.offerCode) { return; }
+						acceptAnswer(d.reply, function () {});
+					};
+				} catch (e) {
+					hostPairChannel = null;
+				}
+			}
+		}
+
+		function closeHostPeer(streamId) {
+			var p = hostPeers[streamId];
+			if (!p) { return; }
+			delete hostPeers[streamId];
+			hostPeerCount = Math.max(0, hostPeerCount - 1);
+			try { if (p.dc) { p.dc.close(); } } catch (e) {}
+			try { if (p.pc) { p.pc.close(); } } catch (e) {}
+		}
+
+		function createOffer(cb) {
+			if (!hostActive || typeof RTCPeerConnection !== "function") {
+				cb("", "WebRTC P2P is unavailable in this browser");
+				return;
+			}
+			if (hostPeerCount >= MAX_P2P_PEERS) {
+				cb("", "Maximum P2P peer count reached");
+				return;
+			}
+			if (hostPending) {
+				try { hostPending.pc.close(); } catch (e) {}
+				hostPending = null;
+			}
+			try {
+				var pc = new RTCPeerConnection(STUN_CONFIG);
+				var dc = pc.createDataChannel("mcw-lan-p2p", { ordered: true });
+				var slot = hostNextSlot++;
+				var streamId = (0x80000000 | (slot & 0x7FFFFFFF)) >>> 0;
+				var peer = { pc: pc, dc: dc, streamId: streamId, slot: slot, opened: false, send: null, offerCode: "" };
+				peer.send = wireChunkedChannel(dc, MAX_P2P_FRAME,
+					function (msg) {
+						if (!hostActive || !hostOnWisp) { return; }
+						var frame = makeWispHeader(0x02, streamId, msg);
+						hostOnWisp(new Int8Array(frame.buffer, frame.byteOffset, frame.byteLength));
+					},
+					function () {
+						if (!hostActive) { try { pc.close(); } catch (e) {} return; }
+						peer.opened = true;
+						if (hostPending === peer) { hostPending = null; }
+						hostPeers[streamId] = peer;
+						hostPeerCount++;
+						if (hostOnWisp) {
+							var openFrame = makePeerOpenWisp(streamId, "p2p-peer-" + slot + ":0");
+							hostOnWisp(new Int8Array(openFrame.buffer, openFrame.byteOffset, openFrame.byteLength));
+						}
+					},
+					function () {
+						var wasOpen = !!hostPeers[streamId];
+						closeHostPeer(streamId);
+						if (wasOpen && hostActive && hostOnWisp) {
+							var cf = makeWispHeader(0x04, streamId, new Uint8Array([0]));
+							hostOnWisp(new Int8Array(cf.buffer, cf.byteOffset, cf.byteLength));
+						}
+					});
+				var onHostIceFail = function () {
+					if (peer.opened) { return; }
+					var st = pc.iceConnectionState || "";
+					var cst = pc.connectionState || "";
+					if (st === "failed" || cst === "failed") {
+						if (hostPending === peer) { hostPending = null; }
+						try { pc.close(); } catch (e) {}
+					}
+				};
+				pc.oniceconnectionstatechange = onHostIceFail;
+				pc.onconnectionstatechange = onHostIceFail;
+				hostPending = peer;
+				pc.createOffer().then(function (offer) {
+					return pc.setLocalDescription(offer);
+				}).then(function () {
+					return gatherIce(pc);
+				}).then(function () {
+					if (!pc.localDescription) { throw new Error("No local SDP offer generated"); }
+					return packSignal("P2PO", { t: "offer", s: pc.localDescription.sdp });
+				}).then(function (code) {
+					peer.offerCode = code || "";
+					cb(code, "");
+				}).catch(function (err) {
+					if (hostPending === peer) { hostPending = null; }
+					try { pc.close(); } catch (e) {}
+					cb("", String(err && err.message || err));
+				});
+			} catch (err) {
+				cb("", String(err && err.message || err));
+			}
+		}
+
+		function acceptAnswer(answerCode, cb) {
+			if (!hostActive || !hostPending) {
+				cb(false, "Generate a P2P Offer code first");
+				return;
+			}
+			var target = hostPending;
+			unpackSignal("P2PA", answerCode).then(function (obj) {
+				if (!obj || obj.t !== "answer" || typeof obj.s !== "string") {
+					throw new Error("Invalid P2P answer payload");
+				}
+				return target.pc.setRemoteDescription({ type: "answer", sdp: obj.s });
+			}).then(function () {
+				cb(true, "");
+			}).catch(function (err) {
+				cb(false, String(err && err.message || err));
+			});
+		}
+
+		function sendHostWispFrame(frameBytes) {
+			if (!hostActive || !frameBytes) { return; }
+			var u8 = ArrayBuffer.isView(frameBytes)
+				? new Uint8Array(frameBytes.buffer, frameBytes.byteOffset, frameBytes.byteLength)
+				: new Uint8Array(frameBytes);
+			if (u8.length < 5) { return; }
+			var type = u8[0] & 0xFF;
+			var streamId = ((u8[1]) | (u8[2] << 8) | (u8[3] << 16) | (u8[4] << 24)) >>> 0;
+			var peer = hostPeers[streamId];
+			if (!peer) { return; }
+			if (type === 0x02) {
+				if (peer.send) { peer.send(u8.subarray(5)); }
+			} else if (type === 0x04) {
+				closeHostPeer(streamId);
+			}
+		}
+
+		function stopHost() {
+			hostActive = false;
+			hostOnWisp = null;
+			if (hostPairChannel) {
+				try { hostPairChannel.close(); } catch (e) {}
+				hostPairChannel = null;
+			}
+			if (hostPending) {
+				try { hostPending.pc.close(); } catch (e) {}
+				hostPending = null;
+			}
+			var ks = Object.keys(hostPeers);
+			for (var i = 0; i < ks.length; i++) { closeHostPeer(ks[i]); }
+			hostPeers = Object.create(null);
+			hostPeerCount = 0;
+		}
+
+		var guestPc = null;
+		var guestDc = null;
+		var guestSend = null;
+		var guestStatus = "idle";
+		var guestError = "";
+		var guestListener = null;
+		var guestInbox = [];
+
+		function closeGuest() {
+			guestStatus = "idle";
+			guestError = "";
+			guestSend = null;
+			guestListener = null;
+			guestInbox = [];
+			try { if (guestDc) { guestDc.close(); } } catch (e) {}
+			try { if (guestPc) { guestPc.close(); } } catch (e) {}
+			guestDc = null; guestPc = null;
+		}
+
+		function guestAcceptOffer(offerCode, cb) {
+			closeGuest();
+			if (typeof RTCPeerConnection !== "function") {
+				guestStatus = "error";
+				guestError = "WebRTC P2P is unavailable in this browser";
+				cb("", guestError);
+				return;
+			}
+			guestStatus = "waiting";
+			unpackSignal("P2PO", offerCode).then(function (obj) {
+				if (!obj || obj.t !== "offer" || typeof obj.s !== "string") {
+					throw new Error("Invalid P2P offer payload");
+				}
+				var pc = new RTCPeerConnection(STUN_CONFIG);
+				guestPc = pc;
+				var onGuestIceFail = function () {
+					if (guestPc !== pc || guestStatus !== "waiting") { return; }
+					var st = pc.iceConnectionState || "";
+					var cst = pc.connectionState || "";
+					if (st === "failed" || cst === "failed") {
+						guestStatus = "error";
+						guestError = "Direct P2P ICE connection failed (strict NAT/firewall — try Relay LAN)";
+						try { pc.close(); } catch (e) {}
+						if (guestPc === pc) { guestPc = null; guestDc = null; guestSend = null; }
+						if (guestListener) {
+							try { guestListener(3, null, guestError); } catch (e) {}
+						}
+					}
+				};
+				pc.oniceconnectionstatechange = onGuestIceFail;
+				pc.onconnectionstatechange = onGuestIceFail;
+				pc.ondatachannel = function (ev) {
+					var dc = ev.channel;
+					guestDc = dc;
+					guestSend = wireChunkedChannel(dc, MAX_P2P_FRAME,
+						function (msg) {
+							var copy = new Int8Array(msg.length);
+							copy.set(msg);
+							if (guestListener) {
+								try { guestListener(1, copy, ""); } catch (e) {}
+							} else if (guestInbox.length < 256) {
+								guestInbox.push(copy);
+							}
+						},
+						function () {
+							guestStatus = "open";
+							if (guestListener) {
+								try { guestListener(0, null, ""); } catch (e) {}
+							}
+						},
+						function (reason) {
+							guestStatus = "closed";
+							guestError = String(reason || "P2P host closed connection");
+							if (guestListener) {
+								try { guestListener(2, null, guestError); } catch (e) {}
+							}
+						});
+				};
+				return pc.setRemoteDescription({ type: "offer", sdp: obj.s })
+					.then(function () { return pc.createAnswer(); })
+					.then(function (ans) { return pc.setLocalDescription(ans); })
+					.then(function () { return gatherIce(pc); })
+					.then(function () {
+						if (!pc.localDescription) { throw new Error("No local SDP answer generated"); }
+						return packSignal("P2PA", { t: "answer", s: pc.localDescription.sdp });
+					});
+			}).then(function (answerCode) {
+				if (answerCode && typeof BroadcastChannel === "function") {
+					try {
+						var bc = new BroadcastChannel(PAIR_CHANNEL_NAME);
+						bc.postMessage({ t: "reply", offer: cleanCodeInput(offerCode), reply: answerCode });
+						bc.close();
+					} catch (e) {}
+				}
+				cb(answerCode, "");
+			}).catch(function (err) {
+				guestStatus = "error";
+				guestError = String(err && err.message || err);
+				cb("", guestError);
+			});
+		}
+
+		function attachGuestTransport(onEvent) {
+			guestListener = onEvent;
+			if (guestStatus === "open") {
+				setTimeout(function () {
+					if (guestListener !== onEvent) { return; }
+					try { onEvent(0, null, ""); } catch (e) {}
+					while (guestInbox.length && guestListener === onEvent) {
+						try { onEvent(1, guestInbox.shift(), ""); } catch (e) {}
+					}
+				}, 0);
+			} else if (guestStatus === "closed" || guestStatus === "error") {
+				setTimeout(function () {
+					if (guestListener === onEvent) {
+						try { onEvent(2, null, guestError || "P2P channel is not open"); } catch (e) {}
+					}
+				}, 0);
+			}
+			return {
+				send: function (bytes) {
+					if (!guestSend || !bytes) { return; }
+					var u8 = ArrayBuffer.isView(bytes)
+						? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+						: new Uint8Array(bytes);
+					guestSend(u8);
+				},
+				close: function () {
+					if (guestListener === onEvent) { guestListener = null; }
+				}
+			};
+		}
+
+		globalThis.__minecraftP2pLan = Object.freeze({
+			isSupported: function () { return typeof RTCPeerConnection === "function"; },
+			validateSdp: validateSdp,
+			validateSignalCode: unpackSignal,
+			isInviteCode: isInviteCode,
+			isReplyCode: isReplyCode,
+			startHost: startHost,
+			stopHost: stopHost,
+			createOffer: createOffer,
+			acceptAnswer: acceptAnswer,
+			sendHostWispFrame: sendHostWispFrame,
+			hostPeerCount: function () { return hostPeerCount; },
+			pendingOfferCode: function () { return (hostPending && hostPending.offerCode) || ""; },
+			guestAcceptOffer: guestAcceptOffer,
+			guestState: function () { return guestStatus; },
+			guestError: function () { return guestError; },
+			attachGuestTransport: attachGuestTransport,
+			closeGuest: closeGuest
+		});
+	})();
 })();

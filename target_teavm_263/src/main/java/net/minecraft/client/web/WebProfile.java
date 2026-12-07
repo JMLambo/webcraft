@@ -85,6 +85,7 @@ public final class WebProfile {
 	}
 
 	public static void load() {
+		WebAccountVault.init();
 		String stored = get(KEY_NAME, "");
 		username = stored.isEmpty() ? "Player" + (1000 + (int)(Math.random() * 9000)) : sanitize(stored);
 		skinIndex = parseIndex(get(KEY_SKIN, ""), DEFAULT_SKIN);
@@ -95,22 +96,40 @@ public final class WebProfile {
 			set(KEY_NAME, username);
 		}
 		String mode = get(KEY_MODE, "");
-		microsoftMode = "1".equals(mode) || (mode.isEmpty() && WebRelayAuth.hasStoredAccount());
+		microsoftMode = "1".equals(mode) || (mode.isEmpty() && (WebAccountVault.hasSession() || WebRelayAuth.hasStoredAccount()));
+		WebAccountVault.restore(() -> {
+			if (microsoftMode && WebAccountVault.hasSession()) {
+				String linked = WebAccountVault.linkedName();
+				if (!linked.isEmpty()) {
+					applySession(linked);
+				}
+			}
+		});
 		System.out.println("[26.3-web] profile: username=" + username
 			+ ", skin=" + (customPng != null ? "custom" : skinDisplayName(skinIndex))
 			+ ", model=" + (slim ? "slim" : "wide")
-			+ ", mode=" + (microsoftMode ? "microsoft" : "offline"));
+			+ ", mode=" + (microsoftMode ? "microsoft" : "offline")
+			+ ", vault=" + (WebAccountVault.isProtected() ? "protected" : "fallback"));
 	}
 
 	public static boolean microsoftMode() {
 		return microsoftMode;
 	}
 
+	public static boolean isSessionProtected() {
+		return microsoftMode
+			&& (WebAccountVault.hasSession() || WebRelayAuth.state() == WebRelayAuth.LINKED)
+			&& WebAccountVault.isProtected();
+	}
+
 	public static void setMicrosoftMode(final boolean microsoft) {
 		microsoftMode = microsoft;
 		set(KEY_MODE, microsoft ? "1" : "0");
 		if (microsoft) {
-			if (WebRelayAuth.state() == WebRelayAuth.LINKED && !WebRelayAuth.linkedName().isEmpty()) {
+			String vaultName = WebAccountVault.hasSession() ? WebAccountVault.linkedName() : "";
+			if (!vaultName.isEmpty()) {
+				applySession(vaultName);
+			} else if (WebRelayAuth.state() == WebRelayAuth.LINKED && !WebRelayAuth.linkedName().isEmpty()) {
 				applySession(WebRelayAuth.linkedName());
 			}
 		} else {
@@ -131,6 +150,10 @@ public final class WebProfile {
 
 	public static UUID uuid() {
 		if (microsoftMode) {
+			UUID vaulted = WebAccountVault.linkedUuid();
+			if (vaulted != null) {
+				return vaulted;
+			}
 			UUID linked = WebRelayAuth.linkedUuid();
 			if (linked != null) {
 				return linked;
@@ -242,7 +265,11 @@ public final class WebProfile {
 		}
 		Minecraft minecraft = Minecraft.getInstance();
 		if (minecraft != null && minecraft.level == null) {
-			minecraft.setUser(new User(session, uuid(), "", java.util.Optional.empty(), java.util.Optional.empty()));
+			// User ONLY receives an opaque non-bearer sentinel (NEVER a real Mojang/Microsoft bearer token).
+			String sentinel = microsoftMode && (WebAccountVault.hasSession() || WebRelayAuth.state() == WebRelayAuth.LINKED)
+				? WebAccountVault.sessionSentinel()
+				: "";
+			minecraft.setUser(new User(session, uuid(), sentinel, java.util.Optional.empty(), java.util.Optional.empty()));
 		}
 	}
 
@@ -302,7 +329,7 @@ public final class WebProfile {
 				} catch (Throwable ignored) {
 				}
 			}
-			System.out.println("[26.3-web] custom skin rejected, falling back to the default: " + e);
+			System.out.println("[26.3-web] custom skin rejected, falling back to the default: " + WebAccountVault.scrub(String.valueOf(e)));
 			return false;
 		}
 	}

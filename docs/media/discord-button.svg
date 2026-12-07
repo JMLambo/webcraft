@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="352" height="60" viewBox="0 0 352 60" role="img" aria-label="Join our Discord">
+  <title>Join our Discord</title>
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#6875F5"/>
+      <stop offset="48%" stop-color="#5865F2"/>
+      <stop offset="100%" stop-color="#404EED"/>
+    </linearGradient>
+    <radialGradient id="aurora" cx="84%" cy="18%" r="55%">
+      <stop offset="0%" stop-color="#7EE8D0" stop-opacity="0.30"/>
+      <stop offset="55%" stop-color="#A78BFA" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#5865F2" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rim" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#A5B4FC" stop-opacity="0.90"/>
+      <stop offset="50%" stop-color="#818CF8" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#3730A3" stop-opacity="0.85"/>
+    </linearGradient>
+    <linearGradient id="gloss" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <clipPath id="cardClip">
+      <rect x="2" y="2" width="348" height="56" rx="14"/>
+    </clipPath>
+  </defs>
+
+  <!-- Outer subtle contrast shadow ring for light & dark mode separation -->
+  <rect x="2" y="3.2" width="348" height="56" rx="14" fill="#1E1B4B" fill-opacity="0.28"/>
+
+  <!-- Main Blurple Card -->
+  <g clip-path="url(#cardClip)">
+    <rect x="2" y="2" width="348" height="56" rx="14" fill="url(#bg)"/>
+    <rect x="2" y="2" width="348" height="56" rx="14" fill="url(#aurora)"/>
+    <rect x="2" y="2" width="348" height="26" fill="url(#gloss)"/>
+
+    <!-- Subtle voxel-pixel aurora accents echoing the banner -->
+    <rect x="242" y="7" width="4" height="4" rx="0.8" fill="#8FF5D8" fill-opacity="0.35"/>
+    <rect x="249" y="12" width="3" height="3" rx="0.6" fill="#FFFFFF" fill-opacity="0.28"/>
+    <rect x="335" y="8" width="4" height="4" rx="0.8" fill="#C4B5FD" fill-opacity="0.35"/>
+    <rect x="341" y="48" width="4" height="4" rx="0.8" fill="#8FF5D8" fill-opacity="0.28"/>
+    <rect x="57" y="49" width="3" height="3" rx="0.6" fill="#FFFFFF" fill-opacity="0.20"/>
+  </g>
+
+  <!-- Crisp border -->
+  <rect x="2" y="2" width="348" height="56" rx="14" fill="none" stroke="url(#rim)" stroke-width="1.25"/>
+
+  <!-- Left Frosted Icon Well + Official Discord Clyde -->
+  <rect x="12" y="10" width="40" height="40" rx="10" fill="#FFFFFF" fill-opacity="0.16" stroke="#FFFFFF" stroke-opacity="0.24" stroke-width="1"/>
+  <g transform="translate(19.6 20.6) scale(0.195)">
+    <path fill="#FFFFFF" d="M107.7,8.07A105.15,105.15,0,0,0,81.47,0a72.06,72.06,0,0,0-3.36,6.83A97.68,97.68,0,0,0,49,6.83,72.37,72.37,0,0,0,45.64,0,105.89,105.89,0,0,0,19.39,8.09C2.79,32.65-1.71,56.6.54,80.21h0A105.73,105.73,0,0,0,32.71,96.36,77.7,77.7,0,0,0,39.6,85.25a68.42,68.42,0,0,1-10.85-5.18c.91-.66,1.8-1.34,2.66-2a75.57,75.57,0,0,0,64.32,0c.87.71,1.76,1.39,2.66,2a68.68,68.68,0,0,1-10.87,5.19,77,77,0,0,0,6.89,11.1A105.25,105.25,0,0,0,126.6,80.22h0C129.24,52.84,122.09,29.11,107.7,8.07ZM42.45,65.69C36.18,65.69,31,60,31,53s5-12.74,11.43-12.74S54,46,53.89,53,48.84,65.69,42.45,65.69Zm42.24,0C78.41,65.69,73.25,60,73.25,53s5-12.74,11.44-12.74S96.23,46,96.12,53,91.08,65.69,84.69,65.69Z"/>
+  </g>
+
+  <!-- Title & Subtitle -->
+  <text x="63" y="27.5" fill="#1E1B4B" fill-opacity="0.35" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15.5" font-weight="700" letter-spacing="-0.15">Join our Discord</text>
+  <text x="63" y="26.5" fill="#FFFFFF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15.5" font-weight="700" letter-spacing="-0.15">Join our Discord</text>
+  <text x="63" y="43.5" fill="#E0E7FF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="500">Community, support &amp; LAN worlds</text>
+
+  <!-- Right CTA Pill -->
+  <rect x="268" y="16" width="72" height="28" rx="9" fill="#FFFFFF" fill-opacity="0.20" stroke="#FFFFFF" stroke-opacity="0.34" stroke-width="1"/>
+  <text x="297" y="34.2" text-anchor="middle" fill="#FFFFFF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700">Join</text>
+  <path d="M317.5 26.2 L322.2 30 L317.5 33.8 M313.5 30 L321.6 30" fill="none" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

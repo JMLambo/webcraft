@@ -404,6 +404,51 @@ html, body {
 	image-rendering: pixelated;
 }
 
+#wc-exp-badge {
+	position: fixed;
+	z-index: 1150;
+	left: max(8px, env(safe-area-inset-left));
+	bottom: max(8px, env(safe-area-inset-bottom));
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	max-width: calc(100vw - 16px);
+	padding: 4px 8px;
+	box-sizing: border-box;
+	background: rgba(24, 18, 8, 0.86);
+	border: 2px solid #000000;
+	box-shadow: inset 1px 1px 0 #ffaa00, inset -1px -1px 0 #442800;
+	color: #ffdd66;
+	font-family: var(--mc-font);
+	font-size: 11px;
+	line-height: 1.25;
+	text-shadow: 1px 1px 0 #000000;
+	user-select: none;
+	-webkit-user-select: none;
+}
+#wc-exp-badge[hidden] { display: none; }
+#wc-exp-badge .wc-exp-tag {
+	color: #ffaa00;
+	font-weight: bold;
+	white-space: nowrap;
+}
+#wc-exp-badge .wc-exp-list {
+	color: #ffffff;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+#wc-exp-badge .wc-exp-close {
+	background: transparent;
+	border: 0;
+	color: #cccccc;
+	font: inherit;
+	padding: 0 2px;
+	cursor: pointer;
+	line-height: 1;
+}
+#wc-exp-badge .wc-exp-close:hover { color: #ffffff; }
+
 @media (prefers-reduced-motion: reduce) {
 	#eagler-drop-overlay,
 	#eagler-mod-build-toast, #eagler-mod-build-pill,

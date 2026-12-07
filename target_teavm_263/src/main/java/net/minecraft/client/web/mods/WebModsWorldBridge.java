@@ -168,6 +168,12 @@ final class WebModsWorldBridge {
 		if (entityDefaultNameCache != null) {
 			entityDefaultNameCache.clear();
 		}
+		if (biomeIdCache != null) {
+			biomeIdCache.clear();
+		}
+		if (enchantmentIdCache != null) {
+			enchantmentIdCache.clear();
+		}
 	}
 
 	static void install() {
@@ -1487,6 +1493,12 @@ final class WebModsWorldBridge {
 			if (e.isCurrentlyGlowing()) {
 				flags |= 256;
 			}
+			if (isLiving && ((LivingEntity) e).isBaby()) {
+				flags |= 512;
+			}
+			if (e.hasCustomName()) {
+				flags |= 1024;
+			}
 			int di = count * ENT_DOUBLES_PER_ENTITY;
 			dBuf[di] = sx;
 			dBuf[di + 1] = sy;
@@ -1789,11 +1801,36 @@ final class WebModsWorldBridge {
 				}
 			} catch (Throwable ignored) {
 			}
+			if (containerItems == null) {
+				try {
+					BundleContents bundle = stack.get(DataComponents.BUNDLE_CONTENTS);
+					if (bundle != null && !bundle.isEmpty()) {
+						List<ItemStackTemplate> bItems = bundle.items();
+						if (bItems != null && !bItems.isEmpty()) {
+							JSObject bArr = jsNewArray();
+							int limit = Math.min(bItems.size(), MAX_CONTAINER_SLOTS);
+							for (int i = 0; i < limit; i++) {
+								ItemStackTemplate tpl = bItems.get(i);
+								if (tpl == null) {
+									continue;
+								}
+								Item subItem = tpl.item() != null ? tpl.item().value() : null;
+								jsPushContainerSubItem(bArr, i, itemIdString(subItem), tpl.count());
+							}
+							containerItems = bArr;
+						}
+					}
+				} catch (Throwable ignored) {
+				}
+			}
 		}
 
 		JSObject enchantmentsArr = null;
 		try {
 			ItemEnchantments enchs = stack.get(DataComponents.ENCHANTMENTS);
+			if (enchs == null || enchs.isEmpty()) {
+				enchs = stack.get(DataComponents.STORED_ENCHANTMENTS);
+			}
 			if (enchs != null && !enchs.isEmpty()) {
 				enchantmentsArr = jsNewArray();
 				for (Object2IntMap.Entry<Holder<Enchantment>> entry : enchs.entrySet()) {
@@ -2475,7 +2512,9 @@ final class WebModsWorldBridge {
 		+ "    isInvisible: (flags & 32) !== 0,"
 		+ "    isAlive: (flags & 64) !== 0,"
 		+ "    isCrouching: (flags & 128) !== 0,"
-		+ "    isGlowing: (flags & 256) !== 0"
+		+ "    isGlowing: (flags & 256) !== 0,"
+		+ "    isBaby: (flags & 512) !== 0,"
+		+ "    hasCustomName: (flags & 1024) !== 0"
 		+ "  };"
 		+ "}"
 		+ "return out;")

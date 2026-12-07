@@ -36,7 +36,7 @@ def _src_hash(*paths):
 def build_wasm_decoder(zig="zig"):
     os.makedirs(BUILD_DIR, exist_ok=True)
     tag = _src_hash(CORE_H, WASM_C)
-    cached = os.path.join(BUILD_DIR, "ogvp_v4_decoder_%s.wasm" % tag)
+    cached = os.path.join(BUILD_DIR, "ogvp_v4_decoder_oz_%s.wasm" % tag)
     if os.path.isfile(cached):
         with open(cached, "rb") as f:
             data = f.read()
@@ -48,7 +48,7 @@ def build_wasm_decoder(zig="zig"):
             [
                 zig, "cc",
                 "-target", "wasm32-wasi", "-mexec-model=reactor",
-                "-O2", "-flto",
+                "-Oz", "-flto",
                 "-I" + SCRIPT_DIR, WASM_C,
                 "-Wl,--export=ogvp_prior_size",
                 "-Wl,--export=ogvp_init_setup",
@@ -111,8 +111,8 @@ def encode_ogg_pack(sha_to_path, zig="zig"):
             meta_bytes = f.read()
         with open(audio_path, "rb") as f:
             audio_bytes = f.read()
-    if meta_bytes[:8] != b"OGVP4M01":
-        raise ValueError("Invalid OGVP4M01 metadata header")
+    if meta_bytes[:8] not in (b"OGVP4M01", b"OGVP4M02"):
+        raise ValueError("Invalid OGVP4M metadata header")
     return meta_bytes, audio_bytes, wasm_bytes
 
 
@@ -171,7 +171,9 @@ const inst = new WebAssembly.Instance(mod, {});
 const ex = inst.exports;
 if (typeof ex._initialize === 'function') ex._initialize();
 
-if (meta.subarray(0, 8).toString('ascii') !== 'OGVP4M01') throw new Error('Bad magic');
+const hdrMagic = meta.subarray(0, 8).toString('ascii');
+if (hdrMagic !== 'OGVP4M01' && hdrMagic !== 'OGVP4M02') throw new Error('Bad magic: ' + hdrMagic);
+const isV2 = (hdrMagic === 'OGVP4M02');
 const numSetups = meta.readUInt32LE(8);
 const numEntries = meta.readUInt32LE(12);
 const priorSize = meta.readUInt32LE(16);
@@ -191,12 +193,14 @@ for (let sid = 0; sid < numSetups; sid++) {
   if (rc !== 0) throw new Error('ogvp_init_setup failed: ' + rc);
 }
 let ok = 0;
+let seqAOff = 0;
 for (let i = 0; i < numEntries; i++) {
   const sha = meta.subarray(off, off + 20).toString('hex'); off += 20;
   const origLen = meta.readUInt32LE(off); off += 4;
-  const aOff = meta.readUInt32LE(off); off += 4;
+  const aOff = isV2 ? seqAOff : meta.readUInt32LE(off); if (!isV2) off += 4;
   const aLen = meta.readUInt32LE(off); off += 4;
   const mLen = meta.readUInt32LE(off); off += 4;
+  seqAOff += aLen;
   const recMeta = meta.subarray(off, off + mLen); off += mLen;
   const recAudio = audio.subarray(aOff, aOff + aLen);
   const pM = ex.malloc(mLen) >>> 0;

@@ -105,6 +105,7 @@ final class WebMods3DBridge {
 		jsInstall3DBridge(
 			WebMods3DBridge::get3DCameraMatrices,
 			WebMods3DBridge::submit3DQuads,
+			WebMods3DBridge::submit3DTriangles,
 			WebMods3DBridge::submit3DLines);
 	}
 
@@ -157,6 +158,16 @@ final class WebMods3DBridge {
 	static void resetAll() {
 		onWorldLeave();
 		everUsed3D = false;
+		loggedRenderError = false;
+		if (vertexBuffer != null) {
+			try {
+				vertexBuffer.close();
+			} catch (Throwable ignored) {
+			}
+			vertexBuffer = null;
+			vertexBufferCapacity = 0L;
+		}
+		stagingBuf = null;
 	}
 
 	static void onPostOitRender(final CameraRenderState cameraState, final RenderTarget mainTarget) {
@@ -176,42 +187,47 @@ final class WebMods3DBridge {
 		}
 	}
 
+	private static boolean ensureCameraCaptured() {
+		if (hasCamera) {
+			return true;
+		}
+		Minecraft mc = Minecraft.getInstance();
+		if (mc == null || mc.level == null || mc.gameRenderer == null) {
+			return false;
+		}
+		Camera cam = mc.gameRenderer.mainCamera();
+		if (cam == null) {
+			return false;
+		}
+		Vec3 pos = cam.position();
+		if (pos != null) {
+			camX = pos.x;
+			camY = pos.y;
+			camZ = pos.z;
+		}
+		camYaw = cam.yRot();
+		camPitch = cam.xRot();
+		camPartialTicks = mc.getDeltaTracker() != null ? mc.getDeltaTracker().getGameTimeDeltaPartialTick(true) : 1.0F;
+		RenderTarget target = mc.gameRenderer.mainRenderTarget();
+		int w = target != null && target.width > 0 ? target.width : Math.max(1, mc.getWindow().getWidth());
+		int h = target != null && target.height > 0 ? target.height : Math.max(1, mc.getWindow().getHeight());
+		camViewportW = w;
+		camViewportH = h;
+		camDepthFar = Math.max(256.0F, mc.options.getEffectiveRenderDistance() * 64.0F);
+		cam.getViewRotationMatrix(fallbackMatScratch).get(viewMatScratch);
+		if (fallbackProjScratch == null) {
+			fallbackProjScratch = new Projection();
+		}
+		fallbackProjScratch.setupPerspective(Camera.PROJECTION_Z_NEAR, camDepthFar, Math.max(1.0F, Math.min(175.0F, cam.getFov())), (float) w, (float) h);
+		fallbackProjScratch.getMatrix(fallbackMatScratch).get(projMatScratch);
+		hasCamera = true;
+		return true;
+	}
+
 	private static JSObject get3DCameraMatrices() {
 		markUsed3D();
-		Minecraft mc = Minecraft.getInstance();
-		if (mc == null || mc.level == null) {
+		if (!ensureCameraCaptured()) {
 			return null;
-		}
-		if (!hasCamera) {
-			if (mc.gameRenderer == null) {
-				return null;
-			}
-			Camera cam = mc.gameRenderer.mainCamera();
-			if (cam == null) {
-				return null;
-			}
-			Vec3 pos = cam.position();
-			if (pos != null) {
-				camX = pos.x;
-				camY = pos.y;
-				camZ = pos.z;
-			}
-			camYaw = cam.yRot();
-			camPitch = cam.xRot();
-			camPartialTicks = mc.getDeltaTracker() != null ? mc.getDeltaTracker().getGameTimeDeltaPartialTick(true) : 1.0F;
-			RenderTarget target = mc.gameRenderer.mainRenderTarget();
-			int w = target != null && target.width > 0 ? target.width : Math.max(1, mc.getWindow().getWidth());
-			int h = target != null && target.height > 0 ? target.height : Math.max(1, mc.getWindow().getHeight());
-			camViewportW = w;
-			camViewportH = h;
-			camDepthFar = Math.max(256.0F, mc.options.getEffectiveRenderDistance() * 64.0F);
-			cam.getViewRotationMatrix(fallbackMatScratch).get(viewMatScratch);
-			if (fallbackProjScratch == null) {
-				fallbackProjScratch = new Projection();
-			}
-			fallbackProjScratch.setupPerspective(Camera.PROJECTION_Z_NEAR, camDepthFar, Math.max(1.0F, Math.min(175.0F, cam.getFov())), (float) w, (float) h);
-			fallbackProjScratch.getMatrix(fallbackMatScratch).get(projMatScratch);
-			hasCamera = true;
 		}
 		if (viewMatJs == null) {
 			viewMatJs = Float32Array.create(16);
@@ -232,12 +248,16 @@ final class WebMods3DBridge {
 		if (posColorFloat32 == null || vertCount < 4) {
 			return false;
 		}
-		markUsed3D();
 		int maxByBuf = posColorFloat32.getLength() / INPUT_STRIDE_FLOATS;
 		int usable = Math.min(vertCount, maxByBuf);
 		int quadCount = usable >> 2;
 		if (quadCount <= 0) {
 			return false;
+		}
+		markUsed3D();
+		boolean worldSpace = (flags & FLAG_WORLD_SPACE) != 0;
+		if (worldSpace && !hasCamera) {
+			ensureCameraCaptured();
 		}
 		int outVerts = quadCount * 6;
 		int remaining = MAX_PACKED_VERTICES - packedVertexCount;
@@ -258,7 +278,6 @@ final class WebMods3DBridge {
 		buf.limit(buf.capacity());
 		buf.position(firstVert * VERTEX_BYTES);
 
-		boolean worldSpace = (flags & FLAG_WORLD_SPACE) != 0;
 		double ox = worldSpace ? camX : 0.0;
 		double oy = worldSpace ? camY : 0.0;
 		double oz = worldSpace ? camZ : 0.0;
@@ -310,6 +329,56 @@ final class WebMods3DBridge {
 		return true;
 	}
 
+	private static boolean submit3DTriangles(final Float32Array posColorFloat32, final int vertCount, final int flags) {
+		if (posColorFloat32 == null || vertCount < 3) {
+			return false;
+		}
+		int maxByBuf = posColorFloat32.getLength() / INPUT_STRIDE_FLOATS;
+		int triCount = Math.min(vertCount, maxByBuf) / 3;
+		if (triCount <= 0) {
+			return false;
+		}
+		markUsed3D();
+		boolean worldSpace = (flags & FLAG_WORLD_SPACE) != 0;
+		if (worldSpace && !hasCamera) {
+			ensureCameraCaptured();
+		}
+		int outVerts = triCount * 3;
+		int remaining = (MAX_PACKED_VERTICES - packedVertexCount) / 3 * 3;
+		if (remaining < 3) {
+			return false;
+		}
+		if (outVerts > remaining) {
+			outVerts = remaining;
+		}
+		int firstVert = packedVertexCount;
+		int pipelineKey = flags & 0xF;
+		if (!recordBatch(pipelineKey, firstVert, outVerts)) {
+			return false;
+		}
+		ensureStagingCapacity((firstVert + outVerts) * VERTEX_BYTES);
+		ByteBuffer buf = stagingBuf;
+		buf.limit(buf.capacity());
+		buf.position(firstVert * VERTEX_BYTES);
+
+		double ox = worldSpace ? camX : 0.0;
+		double oy = worldSpace ? camY : 0.0;
+		double oz = worldSpace ? camZ : 0.0;
+
+		for (int v = 0; v < outVerts; v++) {
+			int base = v * INPUT_STRIDE_FLOATS;
+			float px = (float) ((double) posColorFloat32.get(base) - ox);
+			float py = (float) ((double) posColorFloat32.get(base + 1) - oy);
+			float pz = (float) ((double) posColorFloat32.get(base + 2) - oz);
+			int col = packRgba(
+				posColorFloat32.get(base + 3), posColorFloat32.get(base + 4),
+				posColorFloat32.get(base + 5), posColorFloat32.get(base + 6));
+			buf.putFloat(px).putFloat(py).putFloat(pz).putInt(col);
+		}
+		packedVertexCount = firstVert + outVerts;
+		return true;
+	}
+
 	private static boolean submit3DLines(final Float32Array posColorFloat32, final int vertCount, final int flags) {
 		if (posColorFloat32 == null || vertCount < 2) {
 			return false;
@@ -320,6 +389,10 @@ final class WebMods3DBridge {
 			return false;
 		}
 		markUsed3D();
+		boolean worldSpace = (flags & FLAG_WORLD_SPACE) != 0;
+		if (worldSpace && !hasCamera) {
+			ensureCameraCaptured();
+		}
 		int remaining = (MAX_PACKED_VERTICES - packedVertexCount) & ~1;
 		if (remaining < 2) {
 			return false;
@@ -335,7 +408,6 @@ final class WebMods3DBridge {
 		buf.limit(buf.capacity());
 		buf.position(firstVert * VERTEX_BYTES);
 
-		boolean worldSpace = (flags & FLAG_WORLD_SPACE) != 0;
 		double ox = worldSpace ? camX : 0.0;
 		double oy = worldSpace ? camY : 0.0;
 		double oz = worldSpace ? camZ : 0.0;
@@ -557,7 +629,7 @@ final class WebMods3DBridge {
 			double x, double y, double z, float yaw, float pitch, float partialTicks, float depthFar,
 			Float32Array viewRotMat, Float32Array projMat, int viewportW, int viewportH);
 
-	@JSBody(params = {"fnGetCamera", "fnSubmitQuads", "fnSubmitLines"},
+	@JSBody(params = {"fnGetCamera", "fnSubmitQuads", "fnSubmitTriangles", "fnSubmitLines"},
 		script = ""
 		+ "var api = window.EaglerMods;"
 		+ "if (!api) { return; }"
@@ -571,6 +643,13 @@ final class WebMods3DBridge {
 		+ "  var flg = (flags == null) ? 1 : (flags | 0);"
 		+ "  return !!fnSubmitQuads(arr, cnt, flg);"
 		+ "};"
+		+ "api.submit3DTriangles = function(posColorFloat32, vertCount, flags) {"
+		+ "  if (!posColorFloat32) { return false; }"
+		+ "  var arr = (posColorFloat32 instanceof Float32Array) ? posColorFloat32 : new Float32Array(posColorFloat32);"
+		+ "  var cnt = (vertCount == null) ? Math.floor(arr.length / 7) : (vertCount | 0);"
+		+ "  var flg = (flags == null) ? 1 : (flags | 0);"
+		+ "  return !!fnSubmitTriangles(arr, cnt, flg);"
+		+ "};"
 		+ "api.submit3DLines = function(posColorFloat32, vertCount, flags) {"
 		+ "  if (!posColorFloat32) { return false; }"
 		+ "  var arr = (posColorFloat32 instanceof Float32Array) ? posColorFloat32 : new Float32Array(posColorFloat32);"
@@ -581,5 +660,6 @@ final class WebMods3DBridge {
 	private static native void jsInstall3DBridge(
 			VoidToObj fnGetCamera,
 			Submit3DFn fnSubmitQuads,
+			Submit3DFn fnSubmitTriangles,
 			Submit3DFn fnSubmitLines);
 }

@@ -9,6 +9,7 @@ import com.google.gson.JsonParser;
 import com.mojang.blaze3d.platform.NativeImage;
 import java.io.File;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -23,6 +24,7 @@ import java.util.function.Consumer;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.texture.DynamicTexture;
 import net.minecraft.client.web.WebPacks;
+import net.minecraft.client.web.WebSaves;
 import net.minecraft.client.web.shaderpack.ShaderPacks;
 import net.minecraft.resources.Identifier;
 import org.jspecify.annotations.Nullable;
@@ -41,6 +43,7 @@ public final class ModrinthClient {
 	public static final int THUMB_SIZE = 64;
 	private static final int MAX_THUMB_TEXTURES = 160;
 	private static final String LS_INSTALLED_MAP = "minecraft_web:modrinth.installed";
+	private static final String LS_INSTALLED_META = "minecraft_web:modrinth.meta";
 	private static final String RESOURCEPACKS_DIR = "/resourcepacks";
 
 	private static final Map<String, Identifier> THUMB_TEXTURES = new LinkedHashMap<>(64, 0.75F, true) {
@@ -68,12 +71,74 @@ public final class ModrinthClient {
 	private static final Set<String> SESSION_INSTALLED_SLUGS = new HashSet<>();
 	private static final Map<String, String> SESSION_FILE_TO_SLUG = new HashMap<>();
 	private static final Map<String, String> INSTALLED_PROJECT_FILES = new HashMap<>();
+	private static final Map<String, InstalledMeta> INSTALLED_META_BY_FILE = new HashMap<>();
 	private static boolean installedMapLoaded;
+
+	/** Persisted Modrinth source metadata for an installed mod or modpack file. */
+	public static final class InstalledMeta {
+		public final String projectId;
+		public final String slug;
+		public final String versionId;
+		public final String filename;
+		public final String downloadUrl;
+		public final String sha1;
+		public final String sha512;
+		public final String projectType;
+		public final String clientSide;
+		public final String serverSide;
+
+		public InstalledMeta(
+				final String projectId, final String slug, final String versionId, final String filename,
+				final String downloadUrl, final String sha1, final String sha512,
+				final String projectType, final String clientSide, final String serverSide) {
+			this.projectId = projectId == null ? "" : projectId;
+			this.slug = slug == null ? "" : slug;
+			this.versionId = versionId == null ? "" : versionId;
+			this.filename = filename == null ? "" : filename;
+			this.downloadUrl = downloadUrl == null ? "" : downloadUrl;
+			this.sha1 = sha1 == null ? "" : sha1;
+			this.sha512 = sha512 == null ? "" : sha512;
+			this.projectType = projectType == null ? "mod" : projectType;
+			this.clientSide = clientSide == null ? "" : clientSide;
+			this.serverSide = serverSide == null ? "" : serverSide;
+		}
+
+		public boolean isServerUnsupported() {
+			return "unsupported".equalsIgnoreCase(this.serverSide);
+		}
+	}
 
 	private static int searchGeneration;
 	private static int installRevision;
+	private static boolean installInProgress;
 
 	private ModrinthClient() {
+	}
+
+	/** True while a Modrinth mod, modpack, or LAN sync install is currently running. */
+	public static boolean isInstallInProgress() {
+		return installInProgress;
+	}
+
+	@Nullable
+	private static BiConsumer<Boolean, String> acquireInstallSlot(final BiConsumer<Boolean, String> onDone) {
+		if (installInProgress) {
+			if (onDone != null) {
+				onDone.accept(false, "Another mod install is already in progress");
+			}
+			return null;
+		}
+		installInProgress = true;
+		final boolean[] released = new boolean[] { false };
+		return (ok, msg) -> {
+			if (!released[0]) {
+				released[0] = true;
+				installInProgress = false;
+			}
+			if (onDone != null) {
+				onDone.accept(ok, msg);
+			}
+		};
 	}
 
 	/** Monotonic revision bumped whenever an install or uninstall mutates tracked Modrinth state. */
@@ -102,6 +167,7 @@ public final class ModrinthClient {
 		public final String clientSide;
 		public final String serverSide;
 		public final List<String> categories;
+		public final List<String> loaders;
 		public final List<String> gameVersions;
 
 		ProjectHit(
@@ -111,6 +177,18 @@ public final class ModrinthClient {
 				final String latestGameVersion, final boolean supports263,
 				final String clientSide, final String serverSide,
 				final List<String> categories, final List<String> gameVersions) {
+			this(id, slug, title, description, author, projectType, iconUrl, downloads, follows,
+				latestVersion, latestGameVersion, supports263, clientSide, serverSide,
+				categories, Collections.emptyList(), gameVersions);
+		}
+
+		ProjectHit(
+				final String id, final String slug, final String title, final String description,
+				final String author, final String projectType, final String iconUrl,
+				final long downloads, final long follows, final String latestVersion,
+				final String latestGameVersion, final boolean supports263,
+				final String clientSide, final String serverSide,
+				final List<String> categories, final List<String> loaders, final List<String> gameVersions) {
 			this.id = id;
 			this.slug = slug;
 			this.title = title;
@@ -126,7 +204,49 @@ public final class ModrinthClient {
 			this.clientSide = clientSide;
 			this.serverSide = serverSide;
 			this.categories = categories;
+			this.loaders = loaders == null ? Collections.emptyList() : loaders;
 			this.gameVersions = gameVersions;
+		}
+
+		public boolean isModpack() {
+			return "modpack".equals(this.projectType);
+		}
+
+		public boolean isFabricCompatible() {
+			if (this.loaders.isEmpty()) {
+				return true;
+			}
+			for (String l : this.loaders) {
+				if ("fabric".equalsIgnoreCase(l) || "quilt".equalsIgnoreCase(l) || "datapack".equalsIgnoreCase(l)) {
+					return true;
+				}
+			}
+			return false;
+		}
+
+		public String loaderLabel() {
+			if (this.loaders.isEmpty()) {
+				return "";
+			}
+			boolean hasFabric = false;
+			boolean hasQuilt = false;
+			boolean hasForge = false;
+			boolean hasNeo = false;
+			boolean hasDp = false;
+			for (String l : this.loaders) {
+				if ("fabric".equalsIgnoreCase(l)) hasFabric = true;
+				else if ("quilt".equalsIgnoreCase(l)) hasQuilt = true;
+				else if ("forge".equalsIgnoreCase(l)) hasForge = true;
+				else if ("neoforge".equalsIgnoreCase(l)) hasNeo = true;
+				else if ("datapack".equalsIgnoreCase(l)) hasDp = true;
+			}
+			if (hasFabric) return "Fabric";
+			if (hasQuilt) return "Quilt";
+			if (hasDp) return "Datapack";
+			if (hasNeo && hasForge) return "Forge/Neo";
+			if (hasNeo) return "NeoForge";
+			if (hasForge) return "Forge";
+			return capitalize(this.loaders.get(0));
 		}
 
 		public boolean supports263() {
@@ -156,6 +276,9 @@ public final class ModrinthClient {
 		}
 
 		public String typeBadge() {
+			if ("modpack".equals(this.projectType)) {
+				return "[Modpack]";
+			}
 			if ("shader".equals(this.projectType)) {
 				return "[Shader]";
 			}
@@ -165,10 +288,14 @@ public final class ModrinthClient {
 			if ("datapack".equals(this.projectType)) {
 				return "[Data]";
 			}
-			return "[Fabric]";
+			String ll = this.loaderLabel();
+			return ll.isEmpty() ? "[Fabric]" : ("[" + ll + "]");
 		}
 
 		public int typeBadgeColor() {
+			if ("modpack".equals(this.projectType)) {
+				return 0xFFAA77FF;
+			}
 			if ("shader".equals(this.projectType)) {
 				return 0xFFFF77FF;
 			}
@@ -176,6 +303,9 @@ public final class ModrinthClient {
 				return 0xFF55FFFF;
 			}
 			if ("datapack".equals(this.projectType)) {
+				return 0xFFFFAA00;
+			}
+			if (!this.isFabricCompatible()) {
 				return 0xFFFFAA00;
 			}
 			return 0xFF55FF55;
@@ -232,22 +362,137 @@ public final class ModrinthClient {
 		public final List<ProjectHit> hits;
 		public final int offset;
 		public final int limit;
+		public final int rawHitCount;
+		public final int nextOffset;
 		public final int totalHits;
+		public final String appliedLoader;
+		public final String appliedMcVersion;
+		public final String fallbackNote;
 		public final String relayLabel;
 		public final String transport;
 
 		SearchResult(final List<ProjectHit> hits, final int offset, final int limit, final int totalHits,
 				final String relayLabel, final String transport) {
+			this(hits, offset, limit, hits.size(), offset + hits.size(), totalHits, "", "any", "", relayLabel, transport);
+		}
+
+		SearchResult(final List<ProjectHit> hits, final int offset, final int limit,
+				final int rawHitCount, final int nextOffset, final int totalHits,
+				final String appliedLoader, final String appliedMcVersion, final String fallbackNote,
+				final String relayLabel, final String transport) {
 			this.hits = hits;
 			this.offset = offset;
 			this.limit = limit;
+			this.rawHitCount = rawHitCount;
+			this.nextOffset = nextOffset;
 			this.totalHits = totalHits;
+			this.appliedLoader = appliedLoader == null ? "" : appliedLoader;
+			this.appliedMcVersion = appliedMcVersion == null ? "any" : appliedMcVersion;
+			this.fallbackNote = fallbackNote == null ? "" : fallbackNote;
 			this.relayLabel = relayLabel;
 			this.transport = transport;
 		}
 
 		public boolean hasMore() {
-			return this.offset + this.hits.size() < this.totalHits;
+			return this.rawHitCount > 0 && this.nextOffset < this.totalHits;
+		}
+	}
+
+	/** Manifest summary of a Modrinth {@code .mrpack} modpack version. */
+	public static final class ModpackSummary {
+		public final String name;
+		public final String versionId;
+		public final String summary;
+		public final String mcVersion;
+		public final String loader;
+		public final int modCount;
+		public final int resourcePackCount;
+		public final int shaderPackCount;
+		public final int dataPackCount;
+		public final int overrideCount;
+		public final int clientFileCount;
+		public final int skippedServerOnlyCount;
+		public final long totalDownloadBytes;
+		public final List<String> modNames;
+
+		ModpackSummary(final String name, final String versionId, final String summary,
+				final String mcVersion, final String loader, final int modCount,
+				final int resourcePackCount, final int shaderPackCount, final int dataPackCount,
+				final int overrideCount, final int clientFileCount, final int skippedServerOnlyCount,
+				final long totalDownloadBytes, final List<String> modNames) {
+			this.name = name == null ? "" : name;
+			this.versionId = versionId == null ? "" : versionId;
+			this.summary = summary == null ? "" : summary;
+			this.mcVersion = mcVersion == null ? "" : mcVersion;
+			this.loader = loader == null ? "unknown" : loader;
+			this.modCount = modCount;
+			this.resourcePackCount = resourcePackCount;
+			this.shaderPackCount = shaderPackCount;
+			this.dataPackCount = dataPackCount;
+			this.overrideCount = overrideCount;
+			this.clientFileCount = clientFileCount;
+			this.skippedServerOnlyCount = skippedServerOnlyCount;
+			this.totalDownloadBytes = totalDownloadBytes;
+			this.modNames = modNames == null ? Collections.emptyList() : modNames;
+		}
+
+		public String formattedTotalSize() {
+			if (this.totalDownloadBytes <= 0L) {
+				return "";
+			}
+			if (this.totalDownloadBytes >= 1024L * 1024L) {
+				long tenths = (this.totalDownloadBytes * 10L) / (1024L * 1024L);
+				return (tenths / 10L) + "." + (tenths % 10L) + " MB";
+			}
+			return Math.max(1L, this.totalDownloadBytes / 1024L) + " KB";
+		}
+
+		public String shortStats() {
+			List<String> parts = new ArrayList<>();
+			if (this.modCount > 0) {
+				parts.add(this.modCount + (this.modCount == 1 ? " mod" : " mods"));
+			}
+			int packCount = this.resourcePackCount + this.shaderPackCount + this.dataPackCount;
+			if (packCount > 0) {
+				parts.add(packCount + (packCount == 1 ? " pack" : " packs"));
+			}
+			if (this.overrideCount > 0) {
+				parts.add(this.overrideCount + (this.overrideCount == 1 ? " override" : " overrides"));
+			}
+			String size = this.formattedTotalSize();
+			if (!size.isEmpty()) {
+				parts.add(size);
+			}
+			return String.join(" · ", parts);
+		}
+	}
+
+	/** Verified mod download spec used by LAN mod sync ({@code @lan-modsync}). */
+	public static final class SyncModSpec {
+		public final String projectId;
+		public final String slug;
+		public final String versionId;
+		public final String title;
+		public final String filename;
+		public final String downloadUrl;
+		public final String sha1;
+		public final String sha512;
+		public final long fileSize;
+		public final boolean required;
+
+		public SyncModSpec(final String projectId, final String slug, final String versionId,
+				final String title, final String filename, final String downloadUrl,
+				final String sha1, final String sha512, final long fileSize, final boolean required) {
+			this.projectId = projectId == null ? "" : projectId;
+			this.slug = slug == null ? "" : slug;
+			this.versionId = versionId == null ? "" : versionId;
+			this.title = title == null ? "" : title;
+			this.filename = filename == null ? "" : filename;
+			this.downloadUrl = downloadUrl == null ? "" : downloadUrl;
+			this.sha1 = sha1 == null ? "" : sha1;
+			this.sha512 = sha512 == null ? "" : sha512;
+			this.fileSize = Math.max(0L, fileSize);
+			this.required = required;
 		}
 	}
 
@@ -305,6 +550,7 @@ public final class ModrinthClient {
 		public final String filename;
 		public final long fileSize;
 		public final String sha1;
+		public final String sha512;
 		public final int requiredDepCount;
 		public final List<String> requiredDepIds;
 
@@ -312,7 +558,7 @@ public final class ModrinthClient {
 				final String id, final String name, final String versionNumber, final String versionType,
 				final String datePublished, final long downloads, final List<String> gameVersions,
 				final List<String> loaders, final String fileUrl, final String filename,
-				final long fileSize, final String sha1, final int requiredDepCount,
+				final long fileSize, final String sha1, final String sha512, final int requiredDepCount,
 				final List<String> requiredDepIds) {
 			this.id = id;
 			this.name = name;
@@ -326,6 +572,7 @@ public final class ModrinthClient {
 			this.filename = filename;
 			this.fileSize = fileSize;
 			this.sha1 = sha1;
+			this.sha512 = sha512 == null ? "" : sha512;
 			this.requiredDepCount = requiredDepCount;
 			this.requiredDepIds = requiredDepIds;
 		}
@@ -373,7 +620,7 @@ public final class ModrinthClient {
 
 		public boolean supports263() {
 			for (String gv : this.gameVersions) {
-				if ("26.3".equals(gv)) {
+				if (is263Family(gv)) {
 					return true;
 				}
 			}
@@ -389,8 +636,29 @@ public final class ModrinthClient {
 		return jsAvailable();
 	}
 
+	private static int thumbGeneration;
+
 	public static void clearFailedThumbnails() {
 		THUMB_FAILED.clear();
+	}
+
+	/** Cancel queued thumbnail fetches when switching tabs or starting a new search. */
+	public static void cancelPendingThumbnails() {
+		thumbGeneration++;
+		THUMB_INFLIGHT.clear();
+		if (jsAvailable()) {
+			jsCancelPendingThumbnails();
+		}
+	}
+
+	public static void clearSearchCache() {
+		if (jsAvailable()) {
+			jsClearSearchCache();
+		}
+	}
+
+	private static boolean is263Family(final String gv) {
+		return gv != null && ("26.3".equals(gv) || gv.startsWith("26.3.") || gv.startsWith("26.3-"));
 	}
 
 	private static void ensureInstalledMapLoaded() {
@@ -399,23 +667,46 @@ public final class ModrinthClient {
 		}
 		installedMapLoaded = true;
 		String raw = jsLsGet(LS_INSTALLED_MAP);
-		if (raw == null || raw.isEmpty()) {
-			return;
-		}
-		try {
-			JsonElement el = JsonParser.parseString(raw);
-			if (el != null && el.isJsonObject()) {
-				for (Map.Entry<String, JsonElement> entry : el.getAsJsonObject().entrySet()) {
-					if (entry.getValue() != null && !entry.getValue().isJsonNull()) {
-						String pid = entry.getKey();
-						String fn = entry.getValue().getAsString();
-						if (pid != null && !pid.isEmpty() && fn != null && !fn.isEmpty()) {
-							INSTALLED_PROJECT_FILES.put(pid, fn);
+		if (raw != null && !raw.isEmpty()) {
+			try {
+				JsonElement el = JsonParser.parseString(raw);
+				if (el != null && el.isJsonObject()) {
+					for (Map.Entry<String, JsonElement> entry : el.getAsJsonObject().entrySet()) {
+						if (entry.getValue() != null && !entry.getValue().isJsonNull()) {
+							String pid = entry.getKey();
+							String fn = entry.getValue().getAsString();
+							if (pid != null && !pid.isEmpty() && fn != null && !fn.isEmpty()) {
+								INSTALLED_PROJECT_FILES.put(pid, fn);
+							}
 						}
 					}
 				}
+			} catch (Throwable ignored) {
 			}
-		} catch (Throwable ignored) {
+		}
+		String rawMeta = jsLsGet(LS_INSTALLED_META);
+		if (rawMeta != null && !rawMeta.isEmpty()) {
+			try {
+				JsonElement el = JsonParser.parseString(rawMeta);
+				if (el != null && el.isJsonObject()) {
+					for (Map.Entry<String, JsonElement> entry : el.getAsJsonObject().entrySet()) {
+						if (entry.getValue() != null && entry.getValue().isJsonObject()) {
+							JsonObject o = entry.getValue().getAsJsonObject();
+							String fn = strOf(o, "filename");
+							if (fn.isEmpty()) {
+								fn = entry.getKey();
+							}
+							if (!fn.isEmpty()) {
+								INSTALLED_META_BY_FILE.put(fn.toLowerCase(Locale.ROOT), new InstalledMeta(
+									strOf(o, "projectId"), strOf(o, "slug"), strOf(o, "versionId"), fn,
+									strOf(o, "downloadUrl"), strOf(o, "sha1"), strOf(o, "sha512"),
+									strOf(o, "projectType"), strOf(o, "clientSide"), strOf(o, "serverSide")));
+							}
+						}
+					}
+				}
+			} catch (Throwable ignored) {
+			}
 		}
 	}
 
@@ -428,6 +719,77 @@ public final class ModrinthClient {
 			jsLsSet(LS_INSTALLED_MAP, obj.size() == 0 ? "" : obj.toString());
 		} catch (Throwable ignored) {
 		}
+		try {
+			JsonObject metaObj = new JsonObject();
+			for (Map.Entry<String, InstalledMeta> entry : INSTALLED_META_BY_FILE.entrySet()) {
+				InstalledMeta m = entry.getValue();
+				if (m == null || m.filename.isEmpty()) {
+					continue;
+				}
+				JsonObject o = new JsonObject();
+				if (!m.projectId.isEmpty()) o.addProperty("projectId", m.projectId);
+				if (!m.slug.isEmpty()) o.addProperty("slug", m.slug);
+				if (!m.versionId.isEmpty()) o.addProperty("versionId", m.versionId);
+				o.addProperty("filename", m.filename);
+				if (!m.downloadUrl.isEmpty()) o.addProperty("downloadUrl", m.downloadUrl);
+				if (!m.sha1.isEmpty()) o.addProperty("sha1", m.sha1);
+				if (!m.sha512.isEmpty()) o.addProperty("sha512", m.sha512);
+				if (!m.projectType.isEmpty()) o.addProperty("projectType", m.projectType);
+				if (!m.clientSide.isEmpty()) o.addProperty("clientSide", m.clientSide);
+				if (!m.serverSide.isEmpty()) o.addProperty("serverSide", m.serverSide);
+				metaObj.add(entry.getKey(), o);
+			}
+			jsLsSet(LS_INSTALLED_META, metaObj.size() == 0 ? "" : metaObj.toString());
+		} catch (Throwable ignored) {
+		}
+	}
+
+	private static void recordInstalledMeta(final InstalledMeta meta, final boolean saveNow) {
+		if (meta == null || meta.filename.isEmpty()) {
+			return;
+		}
+		ensureInstalledMapLoaded();
+		String fileLow = meta.filename.toLowerCase(Locale.ROOT);
+		INSTALLED_META_BY_FILE.put(fileLow, meta);
+		if (!meta.projectId.isEmpty()) {
+			SESSION_INSTALLED_IDS.add(meta.projectId);
+			INSTALLED_PROJECT_FILES.put(meta.projectId, meta.filename);
+		}
+		if (!meta.slug.isEmpty()) {
+			String slugLow = meta.slug.toLowerCase(Locale.ROOT);
+			SESSION_INSTALLED_SLUGS.add(slugLow);
+			SESSION_FILE_TO_SLUG.put(fileLow, slugLow);
+		}
+		if (saveNow) {
+			saveInstalledMap();
+		}
+	}
+
+	/** Look up persisted Modrinth metadata (projectId, versionId, URL, hashes, clientSide/serverSide) for an installed file. */
+	@Nullable
+	public static InstalledMeta findInstalledMeta(final String filename, final String modId) {
+		ensureInstalledMapLoaded();
+		if (filename != null && !filename.isEmpty()) {
+			InstalledMeta exact = INSTALLED_META_BY_FILE.get(filename.toLowerCase(Locale.ROOT));
+			if (exact != null) {
+				return exact;
+			}
+		}
+		String idFlat = normalizeToken(modId);
+		if (!idFlat.isEmpty()) {
+			for (InstalledMeta m : INSTALLED_META_BY_FILE.values()) {
+				if (normalizeToken(m.slug).equals(idFlat) || normalizeToken(m.projectId).equals(idFlat)) {
+					return m;
+				}
+			}
+		}
+		return null;
+	}
+
+	/** True when Modrinth metadata for this installed file explicitly marks {@code server_side == "unsupported"}. */
+	public static boolean isModrinthServerUnsupported(final String filename, final String modId) {
+		InstalledMeta meta = findInstalledMeta(filename, modId);
+		return meta != null && meta.isServerUnsupported();
 	}
 
 	private static String normalizeToken(final String s) {
@@ -513,6 +875,12 @@ public final class ModrinthClient {
 				return true;
 			}
 		}
+		for (WebMods.InstalledModpack pack : WebMods.listModpacks()) {
+			if (pack.filename.equalsIgnoreCase(filename) || normalizeToken(pack.filename).equals(targetFlat)
+					|| pack.id.equalsIgnoreCase(filename) || normalizeToken(pack.slug).equals(targetFlat)) {
+				return true;
+			}
+		}
 		for (String sp : ShaderPacks.list()) {
 			if (sp.equalsIgnoreCase(filename) || normalizeToken(sp).equals(targetFlat)
 					|| (!targetLow.endsWith(".zip") && sp.equalsIgnoreCase(filename + ".zip"))) {
@@ -531,6 +899,38 @@ public final class ModrinthClient {
 	/** Forget cached/persisted Modrinth install state when a mod/pack is removed from disk. */
 	public static void forgetInstalled(final String modId, final String filename) {
 		ensureInstalledMapLoaded();
+		boolean mapChanged = forgetInstalledInternal(modId, filename);
+		if (mapChanged) {
+			saveInstalledMap();
+		}
+		installRevision++;
+	}
+
+	/** Batch-forget persisted Modrinth state for multiple removed mods with a single storage write. */
+	public static void forgetInstalledBatch(final Collection<String> modIds, final Collection<String> filenames) {
+		ensureInstalledMapLoaded();
+		boolean mapChanged = false;
+		if (filenames != null) {
+			for (String fn : filenames) {
+				if (forgetInstalledInternal("", fn)) {
+					mapChanged = true;
+				}
+			}
+		}
+		if (modIds != null) {
+			for (String id : modIds) {
+				if (forgetInstalledInternal(id, "")) {
+					mapChanged = true;
+				}
+			}
+		}
+		if (mapChanged) {
+			saveInstalledMap();
+		}
+		installRevision++;
+	}
+
+	private static boolean forgetInstalledInternal(final String modId, final String filename) {
 		String idLow = modId == null ? "" : modId.toLowerCase(Locale.ROOT);
 		String idFlat = normalizeToken(modId);
 		String fileLow = filename == null ? "" : filename.toLowerCase(Locale.ROOT);
@@ -540,13 +940,16 @@ public final class ModrinthClient {
 			SESSION_INSTALLED_IDS.remove(modId);
 			SESSION_INSTALLED_SLUGS.remove(idLow);
 		}
+		boolean mapChanged = false;
 		if (!fileLow.isEmpty()) {
 			String mappedSlug = SESSION_FILE_TO_SLUG.remove(fileLow);
 			if (mappedSlug != null) {
 				SESSION_INSTALLED_SLUGS.remove(mappedSlug);
 			}
+			if (INSTALLED_META_BY_FILE.remove(fileLow) != null) {
+				mapChanged = true;
+			}
 		}
-		boolean mapChanged = false;
 		Iterator<Map.Entry<String, String>> it = INSTALLED_PROJECT_FILES.entrySet().iterator();
 		while (it.hasNext()) {
 			Map.Entry<String, String> e = it.next();
@@ -571,10 +974,7 @@ public final class ModrinthClient {
 				}
 			}
 		}
-		if (mapChanged) {
-			saveInstalledMap();
-		}
-		installRevision++;
+		return mapChanged;
 	}
 
 	public static void fetchProjectNames(final List<String> ids, final Consumer<List<String>> onDone) {
@@ -660,6 +1060,15 @@ public final class ModrinthClient {
 				}
 				INSTALLED_PROJECT_FILES.remove(hit.id);
 				SESSION_INSTALLED_IDS.remove(hit.id);
+				if (hit.slug != null && !hit.slug.isEmpty()) {
+					SESSION_INSTALLED_SLUGS.remove(hit.slug.toLowerCase(Locale.ROOT));
+				}
+				String mappedLow = mappedFile.toLowerCase(Locale.ROOT);
+				String mappedSlug = SESSION_FILE_TO_SLUG.remove(mappedLow);
+				if (mappedSlug != null) {
+					SESSION_INSTALLED_SLUGS.remove(mappedSlug);
+				}
+				INSTALLED_META_BY_FILE.remove(mappedLow);
 				saveInstalledMap();
 			}
 		}
@@ -668,6 +1077,16 @@ public final class ModrinthClient {
 		}
 		String slugLow = hit.slug.toLowerCase(Locale.ROOT);
 		String slugFlat = normalizeToken(slugLow);
+		if ("modpack".equals(hit.projectType)) {
+			for (WebMods.InstalledModpack pack : WebMods.listModpacks()) {
+				if ((!hit.id.isEmpty() && hit.id.equalsIgnoreCase(pack.id))
+						|| (!slugLow.isEmpty() && slugLow.equalsIgnoreCase(pack.slug))
+						|| (!slugFlat.isEmpty() && normalizeToken(pack.name).equals(slugFlat))) {
+					return true;
+				}
+			}
+			return false;
+		}
 		if ("shader".equals(hit.projectType)) {
 			String slugBase = stripShaderSuffix(slugFlat);
 			for (String s : ShaderPacks.list()) {
@@ -712,17 +1131,51 @@ public final class ModrinthClient {
 			final int limit,
 			final Consumer<SearchResult> onSuccess,
 			final Consumer<String> onError) {
+		search(gen, query, projectType, mcVersion, "", sort, offset, limit, false, onSuccess, onError);
+	}
+
+	public static void search(
+			final int gen,
+			final String query,
+			final String projectType,
+			final String mcVersion,
+			final String loader,
+			final String sort,
+			final int offset,
+			final int limit,
+			final boolean forceRefresh,
+			final Consumer<SearchResult> onSuccess,
+			final Consumer<String> onError) {
+		search(gen, query, projectType, mcVersion, loader, "", sort, offset, limit, forceRefresh, onSuccess, onError);
+	}
+
+	public static void search(
+			final int gen,
+			final String query,
+			final String projectType,
+			final String mcVersion,
+			final String loader,
+			final String category,
+			final String sort,
+			final int offset,
+			final int limit,
+			final boolean forceRefresh,
+			final Consumer<SearchResult> onSuccess,
+			final Consumer<String> onError) {
 		if (!jsAvailable()) {
 			onError.accept("Modrinth client script not loaded");
 			return;
 		}
-		jsSearch(
+		jsSearchEx(
 			query == null ? "" : query,
 			projectType == null ? "mod" : projectType,
 			mcVersion == null ? "any" : mcVersion,
+			loader == null ? "" : loader,
+			category == null ? "" : category,
 			sort == null ? "relevance" : sort,
 			offset,
 			limit,
+			forceRefresh,
 			(ok, payload) -> {
 				if (gen != searchGeneration) {
 					return;
@@ -794,10 +1247,14 @@ public final class ModrinthClient {
 		if (THUMB_FAILED.contains(iconUrl) || !THUMB_INFLIGHT.add(iconUrl)) {
 			return null;
 		}
+		final int reqGen = thumbGeneration;
 		jsFetchThumb(iconUrl, THUMB_SIZE, (ok, rgba) -> {
 			THUMB_INFLIGHT.remove(iconUrl);
 			if (!ok || rgba == null || rgba.getLength() < THUMB_SIZE * THUMB_SIZE * 4) {
-				THUMB_FAILED.add(iconUrl);
+				// Do not poison THUMB_FAILED if the thumbnail was simply cancelled by a tab switch
+				if (reqGen == thumbGeneration) {
+					THUMB_FAILED.add(iconUrl);
+				}
 				return;
 			}
 			try {
@@ -842,6 +1299,9 @@ public final class ModrinthClient {
 		final String slug;
 		final String title;
 		final String projectType;
+		final String clientSide;
+		final String serverSide;
+		final String versionId;
 		final String versionNumber;
 		final String filename;
 		final String fileUrl;
@@ -851,12 +1311,16 @@ public final class ModrinthClient {
 		final boolean isDependency;
 
 		PlanItem(final String projectId, final String slug, final String title, final String projectType,
+				final String clientSide, final String serverSide, final String versionId,
 				final String versionNumber, final String filename, final String fileUrl,
 				final long fileSize, final String sha1, final String sha512, final boolean isDependency) {
 			this.projectId = projectId;
 			this.slug = slug;
 			this.title = title;
 			this.projectType = projectType;
+			this.clientSide = clientSide == null ? "" : clientSide;
+			this.serverSide = serverSide == null ? "" : serverSide;
+			this.versionId = versionId == null ? "" : versionId;
 			this.versionNumber = versionNumber;
 			this.filename = filename;
 			this.fileUrl = fileUrl;
@@ -907,11 +1371,30 @@ public final class ModrinthClient {
 		return arr.toString();
 	}
 
+	/** Return tracked Modrinth {@code server_side} value for an installed filename, or empty string if unknown. */
+	public static String getTrackedServerSide(final String filename) {
+		InstalledMeta meta = findInstalledMeta(filename, "");
+		return meta == null ? "" : meta.serverSide;
+	}
+
 	public static void quickInstall(
 			final ProjectHit project,
 			final InstallProgressListener onProgress,
 			final BiConsumer<Boolean, String> onDone) {
-		resolveAndInstall(project.id, project.slug, project.title, project.projectType, "", onProgress, onDone);
+		BiConsumer<Boolean, String> guarded = acquireInstallSlot(onDone);
+		if (guarded == null) {
+			return;
+		}
+		try {
+			if ("modpack".equals(project.projectType)) {
+				quickInstallModpackInternal(project, onProgress, guarded);
+				return;
+			}
+			resolveAndInstallInternal(project.id, project.slug, project.title, project.projectType, "",
+				project.clientSide, project.serverSide, onProgress, guarded);
+		} catch (Throwable e) {
+			guarded.accept(false, "Install error: " + e.getMessage());
+		}
 	}
 
 	public static void downloadAndInstall(
@@ -922,15 +1405,660 @@ public final class ModrinthClient {
 			final ProjectVersion version,
 			final InstallProgressListener onProgress,
 			final BiConsumer<Boolean, String> onDone) {
-		resolveAndInstall(projectId, projectSlug, projectTitle, projectType, version.id, onProgress, onDone);
+		downloadAndInstall(projectId, projectSlug, projectTitle, projectType, "", "", version, onProgress, onDone);
 	}
 
-	private static void resolveAndInstall(
+	public static void downloadAndInstall(
+			final String projectId,
+			final String projectSlug,
+			final String projectTitle,
+			final String projectType,
+			final String clientSide,
+			final String serverSide,
+			final ProjectVersion version,
+			final InstallProgressListener onProgress,
+			final BiConsumer<Boolean, String> onDone) {
+		BiConsumer<Boolean, String> guarded = acquireInstallSlot(onDone);
+		if (guarded == null) {
+			return;
+		}
+		try {
+			if ("modpack".equals(projectType)) {
+				installModpackFromUrlInternal(projectId, projectSlug, projectTitle, version.id,
+					version.fileUrl, version.filename, version.sha1, version.sha512, onProgress, guarded);
+				return;
+			}
+			resolveAndInstallInternal(projectId, projectSlug, projectTitle, projectType, version.id,
+				clientSide, serverSide, onProgress, guarded);
+		} catch (Throwable e) {
+			guarded.accept(false, "Install error: " + e.getMessage());
+		}
+	}
+
+	private static void quickInstallModpackInternal(
+			final ProjectHit project,
+			final InstallProgressListener onProgress,
+			final BiConsumer<Boolean, String> onDone) {
+		String title = (project.title == null || project.title.isEmpty()) ? project.slug : project.title;
+		if (onProgress != null) {
+			onProgress.onProgress("Finding compatible version for " + title + "...", 0, 1, 0, 0);
+		}
+		fetchVersions(project.id, "compatible", list -> {
+			if (list.isEmpty()) {
+				fetchVersions(project.id, "", allList -> {
+					ProjectVersion best = pickBestModpackVersion(allList);
+					if (best == null) {
+						onDone.accept(false, "No downloadable .mrpack found for " + title);
+						return;
+					}
+					installModpackFromUrlInternal(project.id, project.slug, title, best.id,
+						best.fileUrl, best.filename, best.sha1, best.sha512, onProgress, onDone);
+				}, err -> onDone.accept(false, err));
+				return;
+			}
+			ProjectVersion best = pickBestModpackVersion(list);
+			if (best == null) {
+				onDone.accept(false, "No downloadable .mrpack found for " + title);
+				return;
+			}
+			installModpackFromUrlInternal(project.id, project.slug, title, best.id,
+				best.fileUrl, best.filename, best.sha1, best.sha512, onProgress, onDone);
+		}, err -> onDone.accept(false, err));
+	}
+
+	@Nullable
+	private static ProjectVersion pickBestModpackVersion(final List<ProjectVersion> list) {
+		if (list == null || list.isEmpty()) {
+			return null;
+		}
+		ProjectVersion best = null;
+		int bestScore = Integer.MAX_VALUE;
+		for (int i = 0; i < list.size(); i++) {
+			ProjectVersion v = list.get(i);
+			if (v == null || v.fileUrl.isEmpty()) {
+				continue;
+			}
+			int mcScore = v.supports263() ? 0 : 1000;
+			int chScore = "release".equalsIgnoreCase(v.versionType) ? 0
+				: ("beta".equalsIgnoreCase(v.versionType) ? 100 : 200);
+			int score = mcScore + chScore + i;
+			if (score < bestScore) {
+				bestScore = score;
+				best = v;
+			}
+		}
+		return best;
+	}
+
+	/** Inspect a Modrinth {@code .mrpack} version (via fast HTTP Range peek) to preview its mod count & contents. */
+	public static void inspectModpack(
+			final String fileUrl,
+			final String sha1,
+			final String sha512,
+			final String filename,
+			final Consumer<ModpackSummary> onSuccess,
+			final Consumer<String> onError) {
+		inspectModpack(fileUrl, sha1, sha512, filename, 0L, onSuccess, onError);
+	}
+
+	/** Inspect a Modrinth {@code .mrpack} version using a known {@code fileSize} hint for single-step HTTP Range peek. */
+	public static void inspectModpack(
+			final String fileUrl,
+			final String sha1,
+			final String sha512,
+			final String filename,
+			final long fileSize,
+			final Consumer<ModpackSummary> onSuccess,
+			final Consumer<String> onError) {
+		if (!jsAvailable()) {
+			onError.accept("Modrinth client script not loaded");
+			return;
+		}
+		jsInspectModpack(fileUrl == null ? "" : fileUrl, sha1 == null ? "" : sha1,
+			sha512 == null ? "" : sha512, filename == null ? "modpack.mrpack" : filename,
+			(double) Math.max(0L, fileSize),
+			(ok, payload) -> {
+				if (!ok) {
+					onError.accept(friendlyError(payload));
+					return;
+				}
+				try {
+					onSuccess.accept(parseModpackSummary(payload));
+				} catch (Throwable e) {
+					onError.accept("Failed to parse modpack manifest: " + e.getMessage());
+				}
+			});
+	}
+
+	/** Download, hash-verify, extract overrides, and install a Modrinth {@code .mrpack} in ONE atomic batch. */
+	public static void installModpackFromUrl(
+			final String projectId,
+			final String slug,
+			final String title,
+			final String versionId,
+			final String fileUrl,
+			final String filename,
+			final String sha1,
+			final String sha512,
+			final InstallProgressListener onProgress,
+			final BiConsumer<Boolean, String> onDone) {
+		BiConsumer<Boolean, String> guarded = acquireInstallSlot(onDone);
+		if (guarded == null) {
+			return;
+		}
+		try {
+			installModpackFromUrlInternal(projectId, slug, title, versionId, fileUrl, filename, sha1, sha512, onProgress, guarded);
+		} catch (Throwable e) {
+			guarded.accept(false, "Modpack install error: " + e.getMessage());
+		}
+	}
+
+	private static void installModpackFromUrlInternal(
+			final String projectId,
+			final String slug,
+			final String title,
+			final String versionId,
+			final String fileUrl,
+			final String filename,
+			final String sha1,
+			final String sha512,
+			final InstallProgressListener onProgress,
+			final BiConsumer<Boolean, String> onDone) {
+		if (!jsAvailable()) {
+			onDone.accept(false, "Modrinth client script not loaded");
+			return;
+		}
+		final String packTitle = (title == null || title.isEmpty())
+			? (slug != null && !slug.isEmpty() ? slug : (filename == null ? "Modpack" : filename))
+			: title;
+		if (onProgress != null) {
+			onProgress.onProgress("Downloading " + packTitle + " (.mrpack)...", 0, 1, 0, 0);
+		}
+		jsDownloadAndPrepareModpack(
+			fileUrl == null ? "" : fileUrl,
+			filename == null ? (packTitle + ".mrpack") : filename,
+			packTitle,
+			sha1 == null ? "" : sha1,
+			sha512 == null ? "" : sha512,
+			(msg, done, total, loaded, totalBytes) -> {
+				if (onProgress != null) {
+					int stepShown = total > 0 ? Math.min(total, Math.max(1, done)) : 0;
+					onProgress.onProgress(msg == null ? ("Installing " + packTitle + "...") : msg,
+						stepShown, Math.max(1, total), loaded, totalBytes);
+				}
+			},
+			batchId -> commitPreparedModpackBatch(batchId, projectId, slug, packTitle, versionId, filename, onDone));
+	}
+
+	/** Install a local dropped or picked {@code .mrpack} archive in ONE atomic batch. */
+	public static void installLocalMrpack(
+			final String filename,
+			final byte[] bytes,
+			final InstallProgressListener onProgress,
+			final BiConsumer<Boolean, String> onDone) {
+		BiConsumer<Boolean, String> guarded = acquireInstallSlot(onDone);
+		if (guarded == null) {
+			return;
+		}
+		try {
+			if (!jsAvailable()) {
+				guarded.accept(false, "Modrinth client script not loaded");
+				return;
+			}
+			if (bytes == null || bytes.length < 22) {
+				guarded.accept(false, "Invalid or empty .mrpack file");
+				return;
+			}
+			final String packName = filename == null ? "modpack.mrpack" : filename;
+			if (onProgress != null) {
+				onProgress.onProgress("Parsing " + packName + "...", 0, 1, 0, bytes.length);
+			}
+			jsPrepareLocalModpack(
+				packName,
+				Int8Array.copyFromJavaArray(bytes),
+				(msg, done, total, loaded, totalBytes) -> {
+					if (onProgress != null) {
+						int stepShown = total > 0 ? Math.min(total, Math.max(1, done)) : 0;
+						onProgress.onProgress(msg == null ? ("Installing " + packName + "...") : msg,
+							stepShown, Math.max(1, total), loaded, totalBytes);
+					}
+				},
+				batchId -> commitPreparedModpackBatch(batchId, "", "", packName, "", packName, guarded));
+		} catch (Throwable e) {
+			guarded.accept(false, "Modpack install error: " + e.getMessage());
+		}
+	}
+
+	private static void commitPreparedModpackBatch(
+			final int batchId,
+			final String projectId,
+			final String slug,
+			final String fallbackTitle,
+			final String versionId,
+			final String mrpackFilename,
+			final BiConsumer<Boolean, String> onDone) {
+		try {
+			boolean ok = jsMrpackBatchOk(batchId);
+			if (!ok) {
+				String err = jsMrpackBatchError(batchId);
+				onDone.accept(false, friendlyError(err.isEmpty() ? "Modpack install failed" : err));
+				return;
+			}
+			String metaJson = jsMrpackBatchManifestJson(batchId);
+			ModpackSummary summary = metaJson.isEmpty() ? null : parseModpackSummary(metaJson);
+			String packName = (summary != null && !summary.name.isEmpty()) ? summary.name : fallbackTitle;
+			String packVer = (summary != null && !summary.versionId.isEmpty()) ? summary.versionId : versionId;
+			String mcVer = summary != null ? summary.mcVersion : "";
+			String loader = summary != null ? summary.loader : "fabric";
+			String packSlug = (slug != null && !slug.isEmpty()) ? slug : normalizeToken(packName);
+			String packId = (projectId != null && !projectId.isEmpty()) ? projectId : packSlug;
+			String storedMrName = (mrpackFilename != null && !mrpackFilename.isEmpty()) ? mrpackFilename : (packSlug + ".mrpack");
+
+			int count = jsMrpackEntryCount(batchId);
+			int modsInstalled = 0;
+			int rpsInstalled = 0;
+			int shadersInstalled = 0;
+			int dpsInstalled = 0;
+			int configsApplied = 0;
+			int entryErrors = 0;
+			List<String> packModFiles = new ArrayList<>();
+			List<String> packRpFiles = new ArrayList<>();
+			List<String> packDpFiles = new ArrayList<>();
+			WebMods.InstalledModpack previousPack = WebMods.findInstalledModpack(packId);
+			if (previousPack == null && !packSlug.isEmpty()) {
+				previousPack = WebMods.findInstalledModpack(packSlug);
+			}
+			Set<String> preExistingMods = new HashSet<>();
+			for (WebMods.InstalledMod existing : WebMods.listMods()) {
+				preExistingMods.add(existing.file);
+			}
+			Set<String> preExistingRps = new HashSet<>(listResourcePackFiles());
+			Set<String> preExistingDps = new HashSet<>();
+			String[] existingDpNames = new File(WebMods.DATAPACKS_DIR).list();
+			if (existingDpNames != null) {
+				for (String dp : existingDpNames) {
+					if (dp != null && !dp.isEmpty()) preExistingDps.add(dp);
+				}
+			}
+			List<String> newlyAddedMods = new ArrayList<>();
+			List<String> newlyAddedRps = new ArrayList<>();
+			List<String> newlyAddedDps = new ArrayList<>();
+			int obsoleteCleaned = 0;
+			boolean committedOk = false;
+
+			WebMods.beginBatch();
+			try {
+				ensureInstalledMapLoaded();
+				for (int i = 0; i < count; i++) {
+					String relPath = jsMrpackEntryPath(batchId, i);
+					String dir = jsMrpackEntryDir(batchId, i);
+					String entryFile = jsMrpackEntryFilename(batchId, i);
+					String fileUrl = jsMrpackEntryFileUrl(batchId, i);
+					String sha1 = jsMrpackEntrySha1(batchId, i);
+					String sha512 = jsMrpackEntrySha512(batchId, i);
+					String envClient = jsMrpackEntryEnvClient(batchId, i);
+					String envServer = jsMrpackEntryEnvServer(batchId, i);
+					Int8Array data = jsMrpackEntryBytes(batchId, i);
+					if (data == null || data.getLength() == 0 || relPath.isEmpty()) {
+						jsReleaseMrpackEntryBytes(batchId, i);
+						continue;
+					}
+					byte[] raw = data.copyToJavaArray();
+					jsReleaseMrpackEntryBytes(batchId, i);
+					if ("mods".equals(dir)) {
+						String err = WebMods.accept(entryFile, raw);
+						if (err == null || err.isEmpty()) {
+							String sanitized = ModJarInspector.sanitizeFilename(entryFile);
+							packModFiles.add(sanitized);
+							if (!preExistingMods.contains(sanitized)) {
+								newlyAddedMods.add(sanitized);
+							}
+							recordInstalledMeta(new InstalledMeta(
+								"", "", "", sanitized, fileUrl, sha1, sha512, "mod", envClient, envServer), false);
+							modsInstalled++;
+						} else {
+							entryErrors++;
+						}
+					} else if ("resourcepacks".equals(dir) && entryFile.toLowerCase(Locale.ROOT).endsWith(".zip")) {
+						String rpName = sanitizeFlatZipName(entryFile);
+						if (!rpName.isEmpty()) {
+							try {
+								WebSaves.mkdirs(RESOURCEPACKS_DIR);
+								WebSaves.writeFile(RESOURCEPACKS_DIR + "/" + rpName, raw);
+								WebMods.queueBatchResourcePack("file/" + rpName);
+								packRpFiles.add(rpName);
+								if (!preExistingRps.contains(rpName)) {
+									newlyAddedRps.add(rpName);
+								}
+								rpsInstalled++;
+							} catch (Throwable ignored) {
+								entryErrors++;
+							}
+						}
+					} else if ("shaderpacks".equals(dir) && entryFile.toLowerCase(Locale.ROOT).endsWith(".zip")) {
+						String err = ShaderPacks.accept(entryFile, raw);
+						if (err == null || err.isEmpty()) {
+							shadersInstalled++;
+						} else {
+							entryErrors++;
+						}
+					} else if ("shaderpacks".equals(dir) && entryFile.toLowerCase(Locale.ROOT).endsWith(".txt")) {
+						String safeTxt = sanitizeFlatZipName(entryFile);
+						if (!safeTxt.isEmpty()) {
+							try {
+								WebSaves.mkdirs("/config/shaderpacks");
+								WebSaves.writeFile("/config/shaderpacks/" + safeTxt, raw);
+								configsApplied++;
+							} catch (Throwable ignored) {
+							}
+						}
+					} else if ("datapacks".equals(dir) && entryFile.toLowerCase(Locale.ROOT).endsWith(".zip")) {
+						String dpName = sanitizeFlatZipName(entryFile);
+						if (!dpName.isEmpty()) {
+							try {
+								WebSaves.mkdirs(WebMods.DATAPACKS_DIR);
+								WebSaves.writeFile(WebMods.DATAPACKS_DIR + "/" + dpName, raw);
+								packDpFiles.add(dpName);
+								if (!preExistingDps.contains(dpName)) {
+									newlyAddedDps.add(dpName);
+								}
+								dpsInstalled++;
+							} catch (Throwable ignored) {
+								entryErrors++;
+							}
+						}
+					} else if ("config".equals(dir)) {
+						if (writeSafeConfigOverride(relPath, raw)) {
+							configsApplied++;
+						}
+					}
+				}
+				// Upgrade / reinstall cleanup: remove exclusive obsolete JARs & RPs/DPs from the previous pack version
+				if (previousPack != null) {
+					List<String> obsoleteMods = WebMods.getExclusiveObsoleteModpackFiles(previousPack, packModFiles);
+					if (!obsoleteMods.isEmpty()) {
+						obsoleteCleaned = WebMods.removeBatch(obsoleteMods);
+					}
+					WebMods.cleanupObsoleteModpackPacks(previousPack, packRpFiles, packDpFiles);
+				}
+				WebMods.recordInstalledModpack(
+					packId, packSlug, packName, packVer, storedMrName, mcVer, loader,
+					packModFiles, packRpFiles, packDpFiles);
+				recordInstalledMeta(new InstalledMeta(
+					packId, packSlug, packVer, storedMrName, "", "", "", "modpack", "required", "optional"), true);
+				installRevision++;
+				committedOk = true;
+			} finally {
+				if (!committedOk) {
+					// Roll back newly staged mods and packs if an unexpected exception aborted commit mid-batch
+					if (!newlyAddedMods.isEmpty()) {
+						try {
+							WebMods.removeBatch(newlyAddedMods);
+						} catch (Throwable ignored) {
+						}
+					}
+					for (String addedRp : newlyAddedRps) {
+						try { new File(RESOURCEPACKS_DIR + "/" + addedRp).delete(); } catch (Throwable ignored) {}
+					}
+					for (String addedDp : newlyAddedDps) {
+						try { new File(WebMods.DATAPACKS_DIR + "/" + addedDp).delete(); } catch (Throwable ignored) {}
+					}
+				}
+				WebMods.endBatch();
+			}
+
+			int failedDownloads = jsMrpackBatchFailedCount(batchId);
+			StringBuilder msg = new StringBuilder();
+			msg.append(previousPack != null ? "Updated modpack " : "Installed modpack ").append(packName);
+			List<String> parts = new ArrayList<>();
+			if (modsInstalled > 0) parts.add(modsInstalled + (modsInstalled == 1 ? " mod" : " mods"));
+			if (obsoleteCleaned > 0) parts.add("replaced " + obsoleteCleaned + " old");
+			if (rpsInstalled > 0) parts.add(rpsInstalled + (rpsInstalled == 1 ? " resourcepack" : " resourcepacks"));
+			if (shadersInstalled > 0) parts.add(shadersInstalled + (shadersInstalled == 1 ? " shader" : " shaders"));
+			if (dpsInstalled > 0) parts.add(dpsInstalled + (dpsInstalled == 1 ? " datapack" : " datapacks"));
+			if (configsApplied > 0) parts.add(configsApplied + " config(s)");
+			if (!parts.isEmpty()) {
+				msg.append(" (").append(String.join(", ", parts)).append(')');
+			}
+			if (failedDownloads > 0 || entryErrors > 0) {
+				msg.append(" [").append(failedDownloads + entryErrors).append(" skipped/failed]");
+			}
+			onDone.accept(true, msg.toString());
+		} catch (Throwable e) {
+			onDone.accept(false, "Modpack install error: " + e.getMessage());
+		} finally {
+			jsClearMrpackBatch(batchId);
+		}
+	}
+
+	private static String sanitizeFlatZipName(final String raw) {
+		if (raw == null || raw.isEmpty()) {
+			return "";
+		}
+		StringBuilder sb = new StringBuilder();
+		for (int i = 0; i < raw.length() && sb.length() < 96; i++) {
+			char c = raw.charAt(i);
+			if (c == '/' || c == '\\' || c == ':' || c == '?' || c == '*' || c == '"'
+					|| c == '<' || c == '>' || c == '|' || c < ' ') {
+				sb.append('_');
+			} else {
+				sb.append(c);
+			}
+		}
+		String out = sb.toString().replace("..", "_");
+		while (out.startsWith(".")) {
+			out = out.substring(1);
+		}
+		return out;
+	}
+
+	private static boolean writeSafeConfigOverride(final String relPath, final byte[] bytes) {
+		if (relPath == null || !relPath.startsWith("config/") || relPath.contains("..") || relPath.contains("\\")
+				|| relPath.contains(":") || relPath.length() > 240) {
+			return false;
+		}
+		for (int i = 0; i < relPath.length(); i++) {
+			if (relPath.charAt(i) < ' ') {
+				return false;
+			}
+		}
+		String target = "/" + relPath;
+		String low = target.toLowerCase(Locale.ROOT);
+		// Protect Webcraft internal state directories/files (mods, world-mods profiles, shaderpacks selection)
+		// from being overwritten or poisoned by untrusted .mrpack overrides
+		if (low.equals("/config/mods")
+				|| low.startsWith("/config/mods/")
+				|| low.equals("/config/world-mods")
+				|| low.startsWith("/config/world-mods/")
+				|| low.equals("/config/shaderpacks")
+				|| low.startsWith("/config/shaderpacks/")) {
+			return false;
+		}
+		int lastSlash = target.lastIndexOf('/');
+		if (lastSlash <= 0) {
+			return false;
+		}
+		String parentDir = target.substring(0, lastSlash);
+		try {
+			WebSaves.mkdirs(parentDir);
+			WebSaves.writeFile(target, bytes);
+			return true;
+		} catch (Throwable ignored) {
+			return false;
+		}
+	}
+
+	/**
+	 * Hash-verified parallel batch downloader and single-batch installer for LAN mod sync.
+	 * Validates URLs against Modrinth / official mrpack hosts, enforces SHA-1/SHA-512 verification,
+	 * skips already-installed matching files (enabling them in the same batch), and installs all
+	 * required mods atomically inside one {@link WebMods#beginBatch()} / {@link WebMods#endBatch()}.
+	 */
+	public static void installVerifiedModList(
+			final List<SyncModSpec> specs,
+			final boolean requireHash,
+			final InstallProgressListener onProgress,
+			final BiConsumer<Boolean, String> onDone) {
+		if (specs == null || specs.isEmpty()) {
+			onDone.accept(true, "No mods required");
+			return;
+		}
+		BiConsumer<Boolean, String> guarded = acquireInstallSlot(onDone);
+		if (guarded == null) {
+			return;
+		}
+		try {
+			installVerifiedModListInternal(specs, requireHash, onProgress, guarded);
+		} catch (Throwable e) {
+			guarded.accept(false, "Mod sync error: " + e.getMessage());
+		}
+	}
+
+	private static void installVerifiedModListInternal(
+			final List<SyncModSpec> specs,
+			final boolean requireHash,
+			final InstallProgressListener onProgress,
+			final BiConsumer<Boolean, String> onDone) {
+		if (!jsAvailable()) {
+			onDone.accept(false, "Modrinth client script not loaded");
+			return;
+		}
+		List<SyncModSpec> toDownload = new ArrayList<>();
+		List<String> toEnableExisting = new ArrayList<>();
+		Map<String, WebMods.InstalledMod> installedByName = new HashMap<>();
+		for (WebMods.InstalledMod m : WebMods.listMods()) {
+			installedByName.put(m.file.toLowerCase(Locale.ROOT), m);
+		}
+		for (SyncModSpec spec : specs) {
+			if (spec == null || spec.filename.isEmpty()) {
+				continue;
+			}
+			String cleanFile = ModJarInspector.sanitizeFilename(spec.filename);
+			WebMods.InstalledMod existing = installedByName.get(cleanFile.toLowerCase(Locale.ROOT));
+			if (existing != null) {
+				boolean hashMatches = true;
+				if (!spec.sha1.isEmpty()) {
+					byte[] stored = WebMods.readStoredModBytes(existing.file);
+					hashMatches = stored != null && ModJarInspector.sha1Hex(stored).equalsIgnoreCase(spec.sha1);
+				}
+				if (hashMatches) {
+					if (!existing.enabled) {
+						toEnableExisting.add(existing.file);
+					}
+					continue;
+				}
+			}
+			if (spec.downloadUrl.isEmpty()) {
+				if (spec.required) {
+					onDone.accept(false, "Missing download URL for required mod " + (spec.title.isEmpty() ? cleanFile : spec.title));
+					return;
+				}
+				continue;
+			}
+			toDownload.add(spec);
+		}
+		if (toDownload.isEmpty()) {
+			if (!toEnableExisting.isEmpty()) {
+				WebMods.enableModsBatch(toEnableExisting);
+			}
+			onDone.accept(true, toEnableExisting.isEmpty()
+				? "All required mods already installed"
+				: ("Enabled " + toEnableExisting.size() + " installed mod(s)"));
+			return;
+		}
+		JsonArray reqArr = new JsonArray();
+		long totalEst = 0L;
+		for (SyncModSpec s : toDownload) {
+			JsonObject o = new JsonObject();
+			o.addProperty("fileUrl", s.downloadUrl);
+			o.addProperty("filename", ModJarInspector.sanitizeFilename(s.filename));
+			o.addProperty("title", s.title.isEmpty() ? s.filename : s.title);
+			o.addProperty("fileSize", s.fileSize);
+			o.addProperty("sha1", s.sha1);
+			o.addProperty("sha512", s.sha512);
+			o.addProperty("allowExternalMrpack", true);
+			reqArr.add(o);
+			totalEst += s.fileSize;
+		}
+		final int totalSteps = toDownload.size();
+		final int estCap = (int) Math.min(Integer.MAX_VALUE, Math.max(0L, totalEst));
+		if (onProgress != null) {
+			onProgress.onProgress("Downloading " + totalSteps + " LAN mod(s)...", 1, totalSteps, 0, estCap);
+		}
+		jsDownloadVerifiedBatch(
+			reqArr.toString(),
+			requireHash,
+			(doneCount, totalCount, loaded, total) -> {
+				if (onProgress != null) {
+					int stepShown = Math.min(totalSteps, Math.max(1, doneCount + 1));
+					int tot = total > 0 ? total : estCap;
+					onProgress.onProgress("Syncing LAN mods (" + doneCount + "/" + totalCount + ")", stepShown, totalSteps, loaded, tot);
+				}
+			},
+			batchId -> {
+				String fatalErr = null;
+				int installedCnt = 0;
+				WebMods.beginBatch();
+				try {
+					ensureInstalledMapLoaded();
+					boolean metaDirty = false;
+					if (!toEnableExisting.isEmpty()) {
+						WebMods.enableModsBatch(toEnableExisting);
+					}
+					for (int i = 0; i < toDownload.size(); i++) {
+						SyncModSpec spec = toDownload.get(i);
+						boolean ok = jsBatchResultOk(batchId, i);
+						Int8Array data = ok ? jsBatchResultBytes(batchId, i) : null;
+						String dlErr = ok ? "" : jsBatchResultErr(batchId, i);
+						if (!ok || data == null || data.getLength() == 0) {
+							if (spec.required) {
+								fatalErr = dlErr.isEmpty() ? ("Download failed for " + spec.filename) : friendlyError(dlErr);
+								break;
+							}
+							continue;
+						}
+						String cleanFile = ModJarInspector.sanitizeFilename(spec.filename);
+						byte[] raw = data.copyToJavaArray();
+						jsReleaseBatchResultBytes(batchId, i);
+						String err = WebMods.accept(cleanFile, raw);
+						if (err != null && !err.isEmpty()) {
+							if (spec.required) {
+								fatalErr = err;
+								break;
+							}
+							continue;
+						}
+						recordInstalledMeta(new InstalledMeta(
+							spec.projectId, spec.slug, spec.versionId, cleanFile,
+							spec.downloadUrl, spec.sha1, spec.sha512, "mod", "", ""), false);
+						metaDirty = true;
+						installedCnt++;
+					}
+					if (metaDirty) {
+						saveInstalledMap();
+					}
+					installRevision++;
+				} finally {
+					jsClearBatch(batchId);
+					WebMods.endBatch();
+				}
+				if (fatalErr != null) {
+					onDone.accept(false, fatalErr);
+					return;
+				}
+				onDone.accept(true, "Synced " + installedCnt + " LAN mod(s)"
+					+ (toEnableExisting.isEmpty() ? "" : (" + enabled " + toEnableExisting.size())));
+			});
+	}
+
+	private static void resolveAndInstallInternal(
 			final String projectId,
 			final String projectSlug,
 			final String projectTitle,
 			final String projectType,
 			final String versionId,
+			final String clientSide,
+			final String serverSide,
 			final InstallProgressListener onProgress,
 			final BiConsumer<Boolean, String> onDone) {
 		if (!jsAvailable()) {
@@ -944,7 +2072,8 @@ public final class ModrinthClient {
 		String loader = "mod".equals(projectType) ? "fabric" : "";
 		jsResolveInstallPlan(
 			projectId, projectSlug, title, projectType, versionId == null ? "" : versionId,
-			loader, buildInstalledTokensJson(),
+			loader, clientSide == null ? "" : clientSide, serverSide == null ? "" : serverSide,
+			buildInstalledTokensJson(),
 			(msg, done, total, loaded, totalBytes) -> {
 				if (onProgress != null) {
 					String label = (msg == null || msg.isEmpty()) ? ("Resolving dependencies for " + title + "...") : msg;
@@ -971,6 +2100,9 @@ public final class ModrinthClient {
 							strOf(o, "slug"),
 							strOf(o, "title"),
 							strOf(o, "projectType"),
+							strOf(o, "clientSide"),
+							strOf(o, "serverSide"),
+							strOf(o, "versionId"),
 							strOf(o, "versionNumber"),
 							strOf(o, "filename"),
 							strOf(o, "fileUrl"),
@@ -1045,6 +2177,9 @@ public final class ModrinthClient {
 						Int8Array data = ok ? jsBatchResultBytes(batchId, i) : null;
 						String dlErr = ok ? "" : jsBatchResultErr(batchId, i);
 						String err = null;
+						boolean isModOrDp = "mod".equals(item.projectType) || "datapack".equals(item.projectType);
+						String prevProjectFile = (isModOrDp && item.projectId != null && !item.projectId.isEmpty())
+							? INSTALLED_PROJECT_FILES.get(item.projectId) : null;
 						if (!ok || data == null || data.getLength() == 0) {
 							err = (dlErr != null && !dlErr.isEmpty())
 								? friendlyError(dlErr)
@@ -1052,6 +2187,7 @@ public final class ModrinthClient {
 						} else {
 							try {
 								byte[] raw = data.copyToJavaArray();
+								jsReleaseBatchResultBytes(batchId, i);
 								if ("shader".equals(item.projectType)) {
 									err = ShaderPacks.accept(item.filename, raw);
 								} else if ("resourcepack".equals(item.projectType)) {
@@ -1071,20 +2207,17 @@ public final class ModrinthClient {
 							fatalErr = err;
 							break;
 						}
-						if (!item.projectId.isEmpty()) {
-							SESSION_INSTALLED_IDS.add(item.projectId);
-							if (!item.filename.isEmpty()) {
-								INSTALLED_PROJECT_FILES.put(item.projectId, item.filename);
-								mapDirty = true;
-							}
+						String storedFile = isModOrDp
+							? ModJarInspector.sanitizeFilename(item.filename)
+							: item.filename;
+						if (prevProjectFile != null && !prevProjectFile.isEmpty() && !prevProjectFile.equalsIgnoreCase(storedFile)) {
+							WebMods.removeBatch(Collections.singletonList(prevProjectFile));
 						}
-						if (!item.slug.isEmpty()) {
-							String slugLow = item.slug.toLowerCase(Locale.ROOT);
-							SESSION_INSTALLED_SLUGS.add(slugLow);
-							if (!item.filename.isEmpty()) {
-								SESSION_FILE_TO_SLUG.put(item.filename.toLowerCase(Locale.ROOT), slugLow);
-							}
-						}
+						recordInstalledMeta(new InstalledMeta(
+							item.projectId, item.slug, item.versionId, storedFile,
+							item.fileUrl, item.sha1, item.sha512, item.projectType,
+							item.clientSide, item.serverSide), false);
+						mapDirty = true;
 						if (item.isDependency) {
 							installedDepNames.add(item.title);
 						}
@@ -1143,12 +2276,22 @@ public final class ModrinthClient {
 				}
 			},
 			(ok, data, dlErr) -> {
+				ensureInstalledMapLoaded();
+				boolean isModOrDp = "mod".equals(item.projectType) || "datapack".equals(item.projectType);
+				String storedFile = isModOrDp ? ModJarInspector.sanitizeFilename(item.filename) : item.filename;
+				String prevProjectFile = (isModOrDp && item.projectId != null && !item.projectId.isEmpty())
+					? INSTALLED_PROJECT_FILES.get(item.projectId) : null;
+				boolean hasSupersede = prevProjectFile != null && !prevProjectFile.isEmpty()
+					&& !prevProjectFile.equalsIgnoreCase(storedFile);
 				String err = null;
 				if (!ok || data == null || data.getLength() == 0) {
 					err = (dlErr != null && !dlErr.isEmpty())
 						? friendlyError(dlErr)
 						: ("Download failed for " + item.filename);
 				} else {
+					if (hasSupersede) {
+						WebMods.beginBatch();
+					}
 					try {
 						byte[] raw = data.copyToJavaArray();
 						if ("shader".equals(item.projectType)) {
@@ -1158,8 +2301,15 @@ public final class ModrinthClient {
 						} else {
 							err = WebMods.accept(item.filename, raw);
 						}
+						if ((err == null || err.isEmpty()) && hasSupersede) {
+							WebMods.removeBatch(Collections.singletonList(prevProjectFile));
+						}
 					} catch (Throwable e) {
 						err = "Install error: " + e.getMessage();
+					} finally {
+						if (hasSupersede) {
+							WebMods.endBatch();
+						}
 					}
 				}
 				if (err != null && !err.isEmpty()) {
@@ -1171,21 +2321,10 @@ public final class ModrinthClient {
 					onDone.accept(false, err);
 					return;
 				}
-				ensureInstalledMapLoaded();
-				if (!item.projectId.isEmpty()) {
-					SESSION_INSTALLED_IDS.add(item.projectId);
-					if (!item.filename.isEmpty()) {
-						INSTALLED_PROJECT_FILES.put(item.projectId, item.filename);
-						saveInstalledMap();
-					}
-				}
-				if (!item.slug.isEmpty()) {
-					String slugLow = item.slug.toLowerCase(Locale.ROOT);
-					SESSION_INSTALLED_SLUGS.add(slugLow);
-					if (!item.filename.isEmpty()) {
-						SESSION_FILE_TO_SLUG.put(item.filename.toLowerCase(Locale.ROOT), slugLow);
-					}
-				}
+				recordInstalledMeta(new InstalledMeta(
+					item.projectId, item.slug, item.versionId, storedFile,
+					item.fileUrl, item.sha1, item.sha512, item.projectType,
+					item.clientSide, item.serverSide), true);
 				installRevision++;
 				if (item.isDependency) {
 					installedDepNames.add(item.title);
@@ -1270,6 +2409,7 @@ public final class ModrinthClient {
 				if (cats.isEmpty()) {
 					cats = strList(o, "categories");
 				}
+				List<String> loaders = strList(o, "loaders");
 				List<String> vers = strList(o, "versions");
 				String latestGv = strOf(o, "latestGameVersion");
 				if (latestGv.isEmpty() && !vers.isEmpty()) {
@@ -1292,16 +2432,44 @@ public final class ModrinthClient {
 					strOf(o, "clientSide"),
 					strOf(o, "serverSide"),
 					cats,
+					loaders,
 					vers));
 			}
 		}
+		int offset = intOf(root, "offset");
+		int rawCount = root.has("rawHitCount") ? intOf(root, "rawHitCount") : hits.size();
+		int nextOff = root.has("nextOffset") ? intOf(root, "nextOffset") : (offset + rawCount);
 		return new SearchResult(
 			hits,
-			intOf(root, "offset"),
+			offset,
 			intOf(root, "limit"),
+			rawCount,
+			nextOff,
 			intOf(root, "totalHits"),
+			strOf(root, "appliedLoader"),
+			strOf(root, "appliedMcVersion"),
+			strOf(root, "fallbackNote"),
 			strOf(root, "relayLabel"),
 			strOf(root, "transport"));
+	}
+
+	private static ModpackSummary parseModpackSummary(final String json) {
+		JsonObject o = JsonParser.parseString(json).getAsJsonObject();
+		return new ModpackSummary(
+			strOf(o, "name"),
+			strOf(o, "versionId"),
+			strOf(o, "summary"),
+			strOf(o, "mcVersion"),
+			strOf(o, "loader"),
+			intOf(o, "modCount"),
+			intOf(o, "resourcePackCount"),
+			intOf(o, "shaderPackCount"),
+			intOf(o, "dataPackCount"),
+			intOf(o, "overrideCount"),
+			intOf(o, "clientFileCount"),
+			intOf(o, "skippedServerOnlyCount"),
+			longOf(o, "totalDownloadBytes"),
+			strList(o, "modNames"));
 	}
 
 	private static ProjectDetail parseProjectDetail(final String json) {
@@ -1359,6 +2527,7 @@ public final class ModrinthClient {
 				strOf(o, "filename"),
 				longOf(o, "fileSize"),
 				strOf(o, "sha1"),
+				strOf(o, "sha512"),
 				intOf(o, "requiredDepCount"),
 				reqDepIds));
 		}
@@ -1461,10 +2630,20 @@ public final class ModrinthClient {
 		+ "cb(false, '[]');")
 	private static native void jsGetProjectNames(String idsJson, TextCallback cb);
 
-	@JSBody(params = {"query", "projectType", "mcVersion", "sort", "offset", "limit", "cb"}, script = ""
+	@JSBody(script = "try { if (window.MinecraftWebModrinth && typeof window.MinecraftWebModrinth.clearSearchCache === 'function') { window.MinecraftWebModrinth.clearSearchCache(); } } catch (e) {}")
+	private static native void jsClearSearchCache();
+
+	@JSBody(script = "try { if (window.MinecraftWebModrinth && typeof window.MinecraftWebModrinth.cancelPendingThumbnails === 'function') { window.MinecraftWebModrinth.cancelPendingThumbnails(); } } catch (e) {}")
+	private static native void jsCancelPendingThumbnails();
+
+	@JSBody(params = {"query", "projectType", "mcVersion", "loader", "category", "sort", "offset", "limit", "forceRefresh", "cb"}, script = ""
 		+ "var run = function(m) {"
 		+ "  if (!m) { cb(false, 'Modrinth wrapper unavailable'); return; }"
-		+ "  m.search({ query: query, projectType: projectType, mcVersion: mcVersion, sort: sort, offset: offset, limit: limit })"
+		+ "  m.search({"
+		+ "    query: query, projectType: projectType, mcVersion: mcVersion,"
+		+ "    loader: loader, category: category, sort: sort, offset: offset, limit: limit,"
+		+ "    forceRefresh: !!forceRefresh"
+		+ "  })"
 		+ "  .then(function(res) { cb(true, JSON.stringify(res)); }, function(err) { cb(false, String(err && err.message ? err.message : err)); });"
 		+ "};"
 		+ "if (window.MinecraftWebModrinth) { run(window.MinecraftWebModrinth); return; }"
@@ -1473,7 +2652,9 @@ public final class ModrinthClient {
 		+ "  return;"
 		+ "}"
 		+ "cb(false, 'Modrinth wrapper unavailable');")
-	private static native void jsSearch(String query, String projectType, String mcVersion, String sort, int offset, int limit, TextCallback cb);
+	private static native void jsSearchEx(
+		String query, String projectType, String mcVersion, String loader, String category,
+		String sort, int offset, int limit, boolean forceRefresh, TextCallback cb);
 
 	@JSBody(params = {"idOrSlug", "cb"}, script = ""
 		+ "var run = function(m) {"
@@ -1503,13 +2684,13 @@ public final class ModrinthClient {
 		+ "cb(false, 'Modrinth wrapper unavailable');")
 	private static native void jsGetVersions(String idOrSlug, String loader, TextCallback cb);
 
-	@JSBody(params = {"projectId", "slug", "title", "projectType", "versionId", "loader", "installedJson", "onProg", "cb"}, script = ""
+	@JSBody(params = {"projectId", "slug", "title", "projectType", "versionId", "loader", "clientSide", "serverSide", "installedJson", "onProg", "cb"}, script = ""
 		+ "var inst = []; try { inst = JSON.parse(installedJson || '[]'); } catch (e) {}"
 		+ "var run = function(m) {"
 		+ "  if (!m || typeof m.resolveInstallPlan !== 'function') { cb(false, 'Modrinth dependency resolver unavailable'); return; }"
 		+ "  m.resolveInstallPlan({"
 		+ "    projectId: projectId, slug: slug, title: title, projectType: projectType,"
-		+ "    versionId: versionId, loader: loader, installed: inst,"
+		+ "    versionId: versionId, loader: loader, clientSide: clientSide, serverSide: serverSide, installed: inst,"
 		+ "    onProgress: function(msg, done, total, loaded, totalBytes) {"
 		+ "      if (onProg) { onProg(msg == null ? '' : String(msg), done | 0, total | 0, loaded | 0, totalBytes | 0); }"
 		+ "    }"
@@ -1524,7 +2705,133 @@ public final class ModrinthClient {
 		+ "cb(false, 'Modrinth dependency resolver unavailable');")
 	private static native void jsResolveInstallPlan(
 		String projectId, String slug, String title, String projectType,
-		String versionId, String loader, String installedJson, PlanProgressCallback onProg, TextCallback cb);
+		String versionId, String loader, String clientSide, String serverSide,
+		String installedJson, PlanProgressCallback onProg, TextCallback cb);
+
+	@JSBody(params = {"fileUrl", "sha1", "sha512", "filename", "fileSize", "cb"}, script = ""
+		+ "var run = function(m) {"
+		+ "  if (!m || typeof m.inspectModpackVersion !== 'function') { cb(false, 'Modpack inspector unavailable'); return; }"
+		+ "  m.inspectModpackVersion(fileUrl, sha1 || '', sha512 || '', filename || 'modpack.mrpack', fileSize > 0 ? fileSize : 0)"
+		+ "  .then(function(res) { cb(true, JSON.stringify(res)); }, function(err) { cb(false, String(err && err.message ? err.message : err)); });"
+		+ "};"
+		+ "if (window.MinecraftWebModrinth) { run(window.MinecraftWebModrinth); return; }"
+		+ "if (typeof window.__minecraftEnsureModrinth === 'function') {"
+		+ "  window.__minecraftEnsureModrinth().then(function() { run(window.MinecraftWebModrinth); }, function() { cb(false, 'Modpack inspector unavailable'); });"
+		+ "  return;"
+		+ "}"
+		+ "cb(false, 'Modpack inspector unavailable');")
+	private static native void jsInspectModpack(String fileUrl, String sha1, String sha512, String filename, double fileSize, TextCallback cb);
+
+	@JSBody(params = {"fileUrl", "filename", "title", "sha1", "sha512", "onProg", "cb"}, script = ""
+		+ "var store = window.__mcModrinthPackBatches || (window.__mcModrinthPackBatches = {});"
+		+ "var seq = (window.__mcModrinthPackSeq || 0) + 1;"
+		+ "window.__mcModrinthPackSeq = seq;"
+		+ "var run = function(m) {"
+		+ "  if (!m || typeof m.downloadAndPrepareModpack !== 'function') {"
+		+ "    store[seq] = { ok: false, error: 'Modpack installer unavailable', entries: [], failedFiles: [] }; cb(seq); return;"
+		+ "  }"
+		+ "  m.downloadAndPrepareModpack(fileUrl, filename, sha1 || '', sha512 || '', { title: title }, function(msg, done, total, loaded, totalBytes) {"
+		+ "    if (onProg) {"
+		+ "      var l = loaded || 0; var t = totalBytes || 0;"
+		+ "      if (l > 2000000000 || t > 2000000000) { l = Math.floor(l / 1024); t = Math.floor(t / 1024); }"
+		+ "      onProg(msg == null ? '' : String(msg), done | 0, total | 0, l | 0, t | 0);"
+		+ "    }"
+		+ "  }).then(function(res) {"
+		+ "    store[seq] = res || { ok: false, error: 'Empty modpack result', entries: [], failedFiles: [] };"
+		+ "    cb(seq);"
+		+ "  }, function(err) {"
+		+ "    store[seq] = { ok: false, error: String(err && err.message ? err.message : err), entries: [], failedFiles: [] };"
+		+ "    cb(seq);"
+		+ "  });"
+		+ "};"
+		+ "if (window.MinecraftWebModrinth) { run(window.MinecraftWebModrinth); return; }"
+		+ "if (typeof window.__minecraftEnsureModrinth === 'function') {"
+		+ "  window.__minecraftEnsureModrinth().then(function() { run(window.MinecraftWebModrinth); }, function() { store[seq] = { ok: false, error: 'Modpack installer unavailable', entries: [], failedFiles: [] }; cb(seq); });"
+		+ "  return;"
+		+ "}"
+		+ "store[seq] = { ok: false, error: 'Modpack installer unavailable', entries: [], failedFiles: [] }; cb(seq);")
+	private static native void jsDownloadAndPrepareModpack(
+		String fileUrl, String filename, String title, String sha1, String sha512,
+		PlanProgressCallback onProg, BatchDoneCallback cb);
+
+	@JSBody(params = {"filename", "data", "onProg", "cb"}, script = ""
+		+ "var store = window.__mcModrinthPackBatches || (window.__mcModrinthPackBatches = {});"
+		+ "var seq = (window.__mcModrinthPackSeq || 0) + 1;"
+		+ "window.__mcModrinthPackSeq = seq;"
+		+ "var run = function(m) {"
+		+ "  if (!m || typeof m.prepareModpackInstall !== 'function') {"
+		+ "    store[seq] = { ok: false, error: 'Modpack installer unavailable', entries: [], failedFiles: [] }; cb(seq); return;"
+		+ "  }"
+		+ "  m.prepareModpackInstall(data, filename || 'modpack.mrpack', {}, function(msg, done, total, loaded, totalBytes) {"
+		+ "    if (onProg) {"
+		+ "      var l = loaded || 0; var t = totalBytes || 0;"
+		+ "      if (l > 2000000000 || t > 2000000000) { l = Math.floor(l / 1024); t = Math.floor(t / 1024); }"
+		+ "      onProg(msg == null ? '' : String(msg), done | 0, total | 0, l | 0, t | 0);"
+		+ "    }"
+		+ "  }).then(function(res) {"
+		+ "    store[seq] = res || { ok: false, error: 'Empty modpack result', entries: [], failedFiles: [] };"
+		+ "    cb(seq);"
+		+ "  }, function(err) {"
+		+ "    store[seq] = { ok: false, error: String(err && err.message ? err.message : err), entries: [], failedFiles: [] };"
+		+ "    cb(seq);"
+		+ "  });"
+		+ "};"
+		+ "if (window.MinecraftWebModrinth) { run(window.MinecraftWebModrinth); return; }"
+		+ "if (typeof window.__minecraftEnsureModrinth === 'function') {"
+		+ "  window.__minecraftEnsureModrinth().then(function() { run(window.MinecraftWebModrinth); }, function() { store[seq] = { ok: false, error: 'Modpack installer unavailable', entries: [], failedFiles: [] }; cb(seq); });"
+		+ "  return;"
+		+ "}"
+		+ "store[seq] = { ok: false, error: 'Modpack installer unavailable', entries: [], failedFiles: [] }; cb(seq);")
+	private static native void jsPrepareLocalModpack(
+		String filename, Int8Array data, PlanProgressCallback onProg, BatchDoneCallback cb);
+
+	@JSBody(params = {"batchId"}, script = "var b = window.__mcModrinthPackBatches && window.__mcModrinthPackBatches[batchId]; return !!(b && b.ok);")
+	private static native boolean jsMrpackBatchOk(int batchId);
+
+	@JSBody(params = {"batchId"}, script = "var b = window.__mcModrinthPackBatches && window.__mcModrinthPackBatches[batchId]; return (b && b.error) ? String(b.error) : '';")
+	private static native String jsMrpackBatchError(int batchId);
+
+	@JSBody(params = {"batchId"}, script = "var b = window.__mcModrinthPackBatches && window.__mcModrinthPackBatches[batchId]; return (b && b.manifest) ? JSON.stringify(b.manifest) : '';")
+	private static native String jsMrpackBatchManifestJson(int batchId);
+
+	@JSBody(params = {"batchId"}, script = "var b = window.__mcModrinthPackBatches && window.__mcModrinthPackBatches[batchId]; return (b && Array.isArray(b.failedFiles)) ? b.failedFiles.length : 0;")
+	private static native int jsMrpackBatchFailedCount(int batchId);
+
+	@JSBody(params = {"batchId"}, script = "var b = window.__mcModrinthPackBatches && window.__mcModrinthPackBatches[batchId]; return (b && Array.isArray(b.entries)) ? b.entries.length : 0;")
+	private static native int jsMrpackEntryCount(int batchId);
+
+	@JSBody(params = {"batchId", "index"}, script = "var b = window.__mcModrinthPackBatches && window.__mcModrinthPackBatches[batchId]; var e = b && b.entries && b.entries[index]; return (e && e.path) ? String(e.path) : '';")
+	private static native String jsMrpackEntryPath(int batchId, int index);
+
+	@JSBody(params = {"batchId", "index"}, script = "var b = window.__mcModrinthPackBatches && window.__mcModrinthPackBatches[batchId]; var e = b && b.entries && b.entries[index]; return (e && e.dir) ? String(e.dir) : '';")
+	private static native String jsMrpackEntryDir(int batchId, int index);
+
+	@JSBody(params = {"batchId", "index"}, script = "var b = window.__mcModrinthPackBatches && window.__mcModrinthPackBatches[batchId]; var e = b && b.entries && b.entries[index]; return (e && e.filename) ? String(e.filename) : '';")
+	private static native String jsMrpackEntryFilename(int batchId, int index);
+
+	@JSBody(params = {"batchId", "index"}, script = "var b = window.__mcModrinthPackBatches && window.__mcModrinthPackBatches[batchId]; var e = b && b.entries && b.entries[index]; return (e && e.fileUrl) ? String(e.fileUrl) : '';")
+	private static native String jsMrpackEntryFileUrl(int batchId, int index);
+
+	@JSBody(params = {"batchId", "index"}, script = "var b = window.__mcModrinthPackBatches && window.__mcModrinthPackBatches[batchId]; var e = b && b.entries && b.entries[index]; return (e && e.sha1) ? String(e.sha1) : '';")
+	private static native String jsMrpackEntrySha1(int batchId, int index);
+
+	@JSBody(params = {"batchId", "index"}, script = "var b = window.__mcModrinthPackBatches && window.__mcModrinthPackBatches[batchId]; var e = b && b.entries && b.entries[index]; return (e && e.sha512) ? String(e.sha512) : '';")
+	private static native String jsMrpackEntrySha512(int batchId, int index);
+
+	@JSBody(params = {"batchId", "index"}, script = "var b = window.__mcModrinthPackBatches && window.__mcModrinthPackBatches[batchId]; var e = b && b.entries && b.entries[index]; return (e && e.envClient) ? String(e.envClient) : '';")
+	private static native String jsMrpackEntryEnvClient(int batchId, int index);
+
+	@JSBody(params = {"batchId", "index"}, script = "var b = window.__mcModrinthPackBatches && window.__mcModrinthPackBatches[batchId]; var e = b && b.entries && b.entries[index]; return (e && e.envServer) ? String(e.envServer) : '';")
+	private static native String jsMrpackEntryEnvServer(int batchId, int index);
+
+	@JSBody(params = {"batchId", "index"}, script = "var b = window.__mcModrinthPackBatches && window.__mcModrinthPackBatches[batchId]; var e = b && b.entries && b.entries[index]; return (e && e.bytes) ? e.bytes : null;")
+	private static native Int8Array jsMrpackEntryBytes(int batchId, int index);
+
+	@JSBody(params = {"batchId", "index"}, script = "var b = window.__mcModrinthPackBatches && window.__mcModrinthPackBatches[batchId]; if (b && b.entries && b.entries[index]) { b.entries[index].bytes = null; }")
+	private static native void jsReleaseMrpackEntryBytes(int batchId, int index);
+
+	@JSBody(params = {"batchId"}, script = "if (window.__mcModrinthPackBatches) { delete window.__mcModrinthPackBatches[batchId]; }")
+	private static native void jsClearMrpackBatch(int batchId);
 
 	@JSBody(params = {"url", "size", "cb"}, script = ""
 		+ "var run = function(m) {"
@@ -1589,11 +2896,44 @@ public final class ModrinthClient {
 		+ "store[seq] = []; cb(seq);")
 	private static native void jsDownloadFilesBatch(String itemsJson, BatchProgressCallback onProg, BatchDoneCallback cb);
 
+	@JSBody(params = {"itemsJson", "requireHash", "onProg", "cb"}, script = ""
+		+ "var store = window.__mcModrinthDlBatches || (window.__mcModrinthDlBatches = {});"
+		+ "var seq = (window.__mcModrinthDlSeq || 0) + 1;"
+		+ "window.__mcModrinthDlSeq = seq;"
+		+ "var items = []; try { items = JSON.parse(itemsJson || '[]'); } catch (e) {}"
+		+ "var run = function(m) {"
+		+ "  if (!m || typeof m.downloadFiles !== 'function') {"
+		+ "    store[seq] = []; cb(seq); return;"
+		+ "  }"
+		+ "  m.downloadFiles(items, function(doneCount, totalCount, loaded, total) {"
+		+ "    onProg(doneCount | 0, totalCount | 0, loaded | 0, total | 0);"
+		+ "  }, { requireHash: !!requireHash, allowExternalMrpack: true }).then(function(results) {"
+		+ "    store[seq] = results || [];"
+		+ "    cb(seq);"
+		+ "  }, function(err) {"
+		+ "    var msg = String(err && err.message ? err.message : err);"
+		+ "    var failArr = [];"
+		+ "    for (var i = 0; i < items.length; i++) { failArr.push({ ok: false, bytes: null, error: msg }); }"
+		+ "    store[seq] = failArr;"
+		+ "    cb(seq);"
+		+ "  });"
+		+ "};"
+		+ "if (window.MinecraftWebModrinth) { run(window.MinecraftWebModrinth); return; }"
+		+ "if (typeof window.__minecraftEnsureModrinth === 'function') {"
+		+ "  window.__minecraftEnsureModrinth().then(function() { run(window.MinecraftWebModrinth); }, function() { store[seq] = []; cb(seq); });"
+		+ "  return;"
+		+ "}"
+		+ "store[seq] = []; cb(seq);")
+	private static native void jsDownloadVerifiedBatch(String itemsJson, boolean requireHash, BatchProgressCallback onProg, BatchDoneCallback cb);
+
 	@JSBody(params = {"batchId", "index"}, script = "var b = window.__mcModrinthDlBatches && window.__mcModrinthDlBatches[batchId]; return !!(b && b[index] && b[index].ok);")
 	private static native boolean jsBatchResultOk(int batchId, int index);
 
 	@JSBody(params = {"batchId", "index"}, script = "var b = window.__mcModrinthDlBatches && window.__mcModrinthDlBatches[batchId]; return (b && b[index] && b[index].bytes) ? b[index].bytes : null;")
 	private static native Int8Array jsBatchResultBytes(int batchId, int index);
+
+	@JSBody(params = {"batchId", "index"}, script = "var b = window.__mcModrinthDlBatches && window.__mcModrinthDlBatches[batchId]; if (b && b[index]) { b[index].bytes = null; }")
+	private static native void jsReleaseBatchResultBytes(int batchId, int index);
 
 	@JSBody(params = {"batchId", "index"}, script = "var b = window.__mcModrinthDlBatches && window.__mcModrinthDlBatches[batchId]; return (b && b[index] && b[index].error) ? String(b[index].error) : '';")
 	private static native String jsBatchResultErr(int batchId, int index);

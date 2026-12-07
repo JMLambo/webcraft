@@ -2086,7 +2086,7 @@ def check_wiring_and_packaging() -> list:
     assert BRIDGE_FILE in stage_site.PAGE_FILES, "stage_site.PAGE_FILES missing bridge"
     staged_names = set(stage_site.PAGE_FILES) | {
         "minecraft_blobstore.js", "boot-logo.png", "favicon.png",
-        "wasm-gc/classes263.wasm-runtime.js",
+        "wasm-gc/classes263.wasm-runtime.js", "asset_pack.js",
     }
     for ref in re.findall(r'(?:src|href)="([^":?#]+)"', idx_text):
         assert ref in staged_names, f"index.html references '{ref}' which stage_site.py does not stage"
@@ -2138,14 +2138,14 @@ def check_css_and_java_mod_sources() -> list:
         assert "<!--" not in lsrc, f"{lname} contains forbidden '<!--'"
         assert "]]>" not in lsrc, f"{lname} contains forbidden ']]>'"
         lod_srcs[lname] = lsrc
-    for lod_sym in ("isEnabled(", "setEnabled(", "getLodDistanceChunks(", "setLodDistanceChunks(", "prepareFrame(", "render(", "onWorldJoin(", "onWorldLeave(", "onChunkLoad(", "adjustVanillaFog(", "isLowEndDevice(", "DISK_IO_STARVATION_FRAMES", "LevelLoadingScreen", "ProceduralRequestHook", "setProceduralRequestHook(", "acceptProceduralChunk(", "acceptProceduralBilinear3x3(", "acceptProceduralBilinear5x5(", "onChunkUnloadBeforeDrop(", "currentWorldId()", "MAX_LOD_DISTANCE_CHUNKS = 256", "isProceduralGenEnabled(", "setProceduralGenEnabled(", "resetConfigToDefaults(", "syncFromVanillaRenderDistance(", "maxRealChunksForVanilla(", "isSolidTerrainBlock(", "resolveIceBlockRgb(", "atlasRegionsDrawn", "web263GlobalMeshSeq()", "refreshNearVanillaMasks("):
+    for lod_sym in ("isEnabled(", "setEnabled(", "getLodDistanceChunks(", "setLodDistanceChunks(", "prepareFrame(", "render(", "renderOpaque(", "renderWater(", "onWorldJoin(", "onWorldLeave(", "onChunkLoad(", "adjustVanillaFog(", "isLowEndDevice(", "DISK_IO_STARVATION_FRAMES", "LevelLoadingScreen", "ProceduralRequestHook", "setProceduralRequestHook(", "acceptProceduralChunk(", "acceptProceduralBilinear3x3(", "acceptProceduralBilinear5x5(", "onChunkUnloadBeforeDrop(", "currentWorldId()", "MAX_LOD_DISTANCE_CHUNKS = 256", "isProceduralGenEnabled(", "setProceduralGenEnabled(", "resetConfigToDefaults(", "syncFromVanillaRenderDistance(", "maxRealChunksForVanilla(", "isSolidTerrainBlock(", "resolveIceBlockRgb(", "atlasRegionsDrawn", "web263GlobalMeshSeq()", "refreshNearVanillaMasks(", "dormantRegionKeys", "dormantMacroKeys", "farBuildScratch"):
         assert lod_sym in lod_srcs["WebLodEngine.java"], f"WebLodEngine.java missing {lod_sym}"
-    for mat_sym in ("classifyBlockState(", "atlasTintFor(", "AtlasUvCache", "MAT_GRASS", "MAT_SAND", "MAT_RED_MUSHROOM", "MAT_SNOWY_GRASS", "MAT_SNOWY_LEAVES", "MAT_BLUE_ICE", "isLeafMaterial(", "trunkMatForLeaf(", "usesStoneOnSteepCliff(", "water_still"):
-        assert mat_sym in lod_srcs["WebLodMaterials.java"], f"WebLodMaterials.java missing Phase-11/11b symbol: {mat_sym}"
-    assert "ensureMipLevel(" in lod_srcs["WebLodChunkData.java"] and "isProcedural" in lod_srcs["WebLodChunkData.java"] and "fillFromCoarseGrid(" in lod_srcs["WebLodChunkData.java"] and "fillFromBilinear3x3(" in lod_srcs["WebLodChunkData.java"] and "fillFromBilinear5x5(" in lod_srcs["WebLodChunkData.java"] and "l4SolidY" in lod_srcs["WebLodChunkData.java"] and "l4WaterY" in lod_srcs["WebLodChunkData.java"] and "merge4SolidMedian(" in lod_srcs["WebLodChunkData.java"] and "solidMat" in lod_srcs["WebLodChunkData.java"] and "mip1SolidMat" in lod_srcs["WebLodChunkData.java"] and "l4SolidMat" in lod_srcs["WebLodChunkData.java"], "WebLodChunkData.java missing lazy ensureMipLevel / fillFromCoarseGrid / fillFromBilinear3x3 / fillFromBilinear5x5 / L4 scalar fields / merge4SolidMedian / solidMat / mip1SolidMat"
+    for mat_sym in ("classifyBlockState(", "atlasTintFor(", "grainWaterTintFor(", "AtlasUvCache", "MAT_GRASS", "MAT_SAND", "MAT_RED_MUSHROOM", "MAT_SNOWY_GRASS", "MAT_SNOWY_LEAVES", "MAT_SNOWY_STONE", "MAT_BLUE_ICE", "isLeafMaterial(", "trunkMatForLeaf(", "usesStoneOnSteepCliff(", "water_still"):
+        assert mat_sym in lod_srcs["WebLodMaterials.java"], f"WebLodMaterials.java missing Phase-11/11b/MultiSpan symbol: {mat_sym}"
+    assert "ensureMipLevel(" in lod_srcs["WebLodChunkData.java"] and "isProcedural" in lod_srcs["WebLodChunkData.java"] and "fillFromCoarseGrid(" in lod_srcs["WebLodChunkData.java"] and "fillFromBilinear3x3(" in lod_srcs["WebLodChunkData.java"] and "fillFromBilinear5x5(" in lod_srcs["WebLodChunkData.java"] and "l4SolidY" in lod_srcs["WebLodChunkData.java"] and "l4WaterY" in lod_srcs["WebLodChunkData.java"] and "l4SubSolidBottomY" in lod_srcs["WebLodChunkData.java"] and "merge4SolidMedian(" in lod_srcs["WebLodChunkData.java"] and "solidMat" in lod_srcs["WebLodChunkData.java"] and "mip1SolidMat" in lod_srcs["WebLodChunkData.java"] and "l4SolidMat" in lod_srcs["WebLodChunkData.java"] and "MipSpans" in lod_srcs["WebLodChunkData.java"] and "compactToL4IfProcedural(" in lod_srcs["WebLodChunkData.java"] and "runMultiSpanSweep4(" in lod_srcs["WebLodChunkData.java"], "WebLodChunkData.java missing Multi-Span / lazy ensureMipLevel / bilinear / L4 fields"
     assert "maxSY * 3" not in lod_srcs["WebLodChunkData.java"], "WebLodChunkData.java must use median mip downsampling (not maxSY * 3 tower amplification)"
-    assert "hasPendingDiskWork(" in lod_srcs["WebLodStorage.java"] and "isProcedural" in lod_srcs["WebLodStorage.java"] and "FORMAT_VERSION = 6" in lod_srcs["WebLodStorage.java"] and "writeByteRle" in lod_srcs["WebLodStorage.java"] and "readByteRle" in lod_srcs["WebLodStorage.java"], "WebLodStorage.java missing hasPendingDiskWork / isProcedural skip / FORMAT_VERSION = 6 / byte-RLE"
-    assert "!chunk.isEmpty()" in lod_srcs["WebLodMesher.java"] and "GRAIN_UV_SCALE" in lod_srcs["WebLodMesher.java"] and "ATLAS_RING_EXTRA_DESKTOP" in lod_srcs["WebLodMesher.java"] and "MAX_ATLAS_CLIFF_TILES" in lod_srcs["WebLodMesher.java"] and "isVanillaChunkCompiled(" in lod_srcs["WebLodMesher.java"] and "CompiledSectionMesh.UNCOMPILED" in lod_srcs["WebLodMesher.java"] and "EDGE_SKIRT_DEPTH_DRY = 3" in lod_srcs["WebLodMesher.java"] and "VANILLA_BORDER_SKIRT_DEPTH_WATER = 2" in lod_srcs["WebLodMesher.java"] and "VANILLA_BORDER_SKIRT_DEPTH_DRY = 4" in lod_srcs["WebLodMesher.java"], "WebLodMesher.java missing Phase-11b/11c symbols"
+    assert "hasPendingDiskWork(" in lod_srcs["WebLodStorage.java"] and "isProcedural" in lod_srcs["WebLodStorage.java"] and "FORMAT_VERSION = 7" in lod_srcs["WebLodStorage.java"] and "writeByteRle" in lod_srcs["WebLodStorage.java"] and "readByteRle" in lod_srcs["WebLodStorage.java"], "WebLodStorage.java missing hasPendingDiskWork / isProcedural skip / FORMAT_VERSION = 7 / byte-RLE"
+    assert "!chunk.isEmpty()" in lod_srcs["WebLodMesher.java"] and "GRAIN_UV_SCALE" in lod_srcs["WebLodMesher.java"] and "ATLAS_RING_EXTRA_DESKTOP" in lod_srcs["WebLodMesher.java"] and "MAX_ATLAS_CLIFF_TILES" in lod_srcs["WebLodMesher.java"] and "isVanillaChunkCompiled(" in lod_srcs["WebLodMesher.java"] and "CompiledSectionMesh.UNCOMPILED" in lod_srcs["WebLodMesher.java"] and "EDGE_SKIRT_DEPTH_DRY = 3" in lod_srcs["WebLodMesher.java"] and "VANILLA_BORDER_SKIRT_DEPTH_WATER = 4" in lod_srcs["WebLodMesher.java"] and "VANILLA_BORDER_SKIRT_DEPTH_DRY = 8" in lod_srcs["WebLodMesher.java"] and "rebuildMacroRegion" in lod_srcs["WebLodMesher.java"] and "emitAtlasFaceWithTrunkSplit(" in lod_srcs["WebLodMesher.java"] and "copyCellL4Overhang(" in lod_srcs["WebLodMesher.java"], "WebLodMesher.java missing Phase-11b/11c/MultiSpan/Macro-L4/#379 symbols"
     assert "lastSkippedByShaders" in lod_srcs["WebLodRenderer.java"] and "AddressMode.REPEAT" in lod_srcs["WebLodRenderer.java"] and "AtlasIds.BLOCKS" in lod_srcs["WebLodRenderer.java"], "WebLodRenderer.java missing lastSkippedByShaders / AddressMode.REPEAT / AtlasIds.BLOCKS"
 
     web_root_dir = MODS_JAVA_DIR.parent
@@ -2155,7 +2155,7 @@ def check_css_and_java_mod_sources() -> list:
     w_net_src = (web_root_dir / "WebWorkerNet.java").read_text(encoding="utf-8")
     w_srv_main_src = (web_root_dir / "WebServerMain.java").read_text(encoding="utf-8")
     assert "currentWorldId()" in w_lifecycle_src, "WebWorkerLifecycle.java missing currentWorldId()"
-    assert "CH_LOD" in w_lod_bridge_src and "acceptProceduralChunk" in w_lod_bridge_src and "acceptProceduralBilinear3x3(" in w_lod_bridge_src and "acceptProceduralBilinear5x5(" in w_lod_bridge_src and "FLAG_HAS_MATERIALS" in w_lod_bridge_src and "FLAG_BILINEAR_3X3" in w_lod_bridge_src and "FLAG_BILINEAR_5X5" in w_lod_bridge_src and "SCRATCH_CORNER_Y_9" in w_lod_bridge_src and "SCRATCH_CORNER_Y_25" in w_lod_bridge_src, "WebWorkerLodBridge.java missing CH_LOD / acceptProceduralBilinear3x3 / acceptProceduralBilinear5x5 / FLAG_BILINEAR_3X3 / FLAG_BILINEAR_5X5"
+    assert "CH_LOD" in w_lod_bridge_src and "acceptProceduralChunk" in w_lod_bridge_src and "acceptProceduralBilinear3x3(" in w_lod_bridge_src and "acceptProceduralBilinear5x5(" in w_lod_bridge_src and "FLAG_HAS_MATERIALS" in w_lod_bridge_src and "FLAG_BILINEAR_3X3" in w_lod_bridge_src and "FLAG_BILINEAR_5X5" in w_lod_bridge_src and "SCRATCH_CORNER_Y_9" in w_lod_bridge_src and "SCRATCH_CORNER_Y_25" in w_lod_bridge_src and "drainPendingBatches(" in w_lod_bridge_src and "clearPendingBatches(" in w_lod_bridge_src, "WebWorkerLodBridge.java missing CH_LOD / acceptProceduralBilinear / drainPendingBatches / clearPendingBatches"
     assert "tickIdle(" in w_lod_sampler_src and "getBaseHeight(" in w_lod_sampler_src and "MAX_RADIUS_CHUNKS = 256" in w_lod_sampler_src and "WORLD_SURFACE_WG" in w_lod_sampler_src and "blendRgb256" in w_lod_sampler_src and "FLAG_HAS_MATERIALS" in w_lod_sampler_src and "FLAG_BILINEAR_3X3" in w_lod_sampler_src and "FLAG_BILINEAR_5X5" in w_lod_sampler_src and "sampleChunkBilinear3x3(" in w_lod_sampler_src and "appendBilinear3x3ToPacket(" in w_lod_sampler_src and "sampleChunkBilinear5x5(" in w_lod_sampler_src and "computeStartRing(" in w_lod_sampler_src and "computeInnerSkipRadius(" in w_lod_sampler_src and "computeDetailRing(" in w_lod_sampler_src and "isSurfaceWaterBiome(" in w_lod_sampler_src and "WebLodMaterials" in w_lod_sampler_src, "WebWorkerLodSampler.java missing Phase-8/9/10/11/11b/11c/11d symbols"
     assert "CH_LOD" in w_net_src, "WebWorkerNet.java missing CH_LOD channel"
     assert "WebWorkerLodSampler.tickIdle" in w_srv_main_src, "WebServerMain.java missing idle WebWorkerLodSampler.tickIdle"
@@ -2473,23 +2473,30 @@ def check_js_files_and_offline_dry_run(skip_sync_check: bool = False) -> list:
     }
     for fmt in make_offline.FORMATS:
         doc = make_offline.render(fmt, parts, dummy_archive, "silent")
-        expected_enc = "b122" if fmt == "html" else "xutf"
-        assert f'id="p-wasm" data-enc="{expected_enc}"' in doc, f"Offline {fmt} missing p-wasm ({expected_enc})"
-        assert f'id="p-rest" data-enc="{expected_enc}"' in doc, f"Offline {fmt} missing p-rest ({expected_enc})"
-        assert "js_translator" in doc and "js_bridge" in doc, f"Offline {fmt} BOOT missing packed script eval"
+        allowed_encs = ("uutf4", "uutf", "b122", "win1252") if fmt == "html" else ("xutf3", "xutf2", "xutf")
         rest_body, rest_enc = make_offline._extract_script_payload_with_enc(doc, "p-rest")
-        assert rest_enc == expected_enc
+        assert rest_enc in allowed_encs, f"Offline {fmt} unexpected p-rest encoding {rest_enc!r} (expected one of {allowed_encs})"
+        assert f'id="p-wasm" data-enc="{rest_enc}"' in doc, f"Offline {fmt} missing p-wasm ({rest_enc})"
+        assert f'id="p-rest" data-enc="{rest_enc}"' in doc, f"Offline {fmt} missing p-rest ({rest_enc})"
+        boot_combined = doc + "\n" + getattr(make_offline, "BOOT_MAIN", "")
+        assert "js_translator" in boot_combined and "js_bridge" in boot_combined, f"Offline {fmt} BOOT missing packed script eval"
         unpacked_rest = minecraft_xz.unpack_container(make_offline._decode_payload_text(rest_body, rest_enc))
         assert b"EaglerJvmTranslator" in unpacked_rest["js_translator"] and b"EaglerJvmBridge" in unpacked_rest["js_bridge"], (
             f"Offline {fmt} packed rest archive missing translator/bridge code"
         )
-        assert "#eagler-drop-overlay" in doc and "#eagler-mod-build-toast" in doc and "#eagler-mod-hud-canvas" in doc, (
+        css_check_blob = doc
+        p_boot_body, _ = make_offline._extract_script_payload_with_enc(doc, "p-boot")
+        if p_boot_body is not None and hasattr(make_offline, "_unpack_p_boot"):
+            boot_slots = make_offline._unpack_p_boot(p_boot_body)
+            if len(boot_slots) >= 2:
+                css_check_blob = boot_slots[1].decode("utf-8", "replace")
+        assert "#eagler-drop-overlay" in css_check_blob and "#eagler-mod-build-toast" in css_check_blob and "#eagler-mod-hud-canvas" in css_check_blob, (
             f"Offline {fmt} output missing Minecraft mod UI CSS rules"
         )
         if fmt != "html":
             parser = xml.parsers.expat.ParserCreate()
             parser.Parse(doc.encode("utf-8"), True)
-    report.append("make_offline.py dry-run passed across all 4 formats (html/b122, xhtml/xml/svg/xutf + packed scripts + expat XML check)")
+    report.append("make_offline.py dry-run passed across all 4 formats (html/uutf4|uutf|b122, xhtml/xml/svg/xutf3|xutf2|xutf + packed scripts + expat XML check)")
     return report
 
 def is_native_linux_binary(path: str) -> bool:

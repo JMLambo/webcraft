@@ -8,25 +8,32 @@ IN is the engine after split_huge_wasm.py; OUT may be the same file. wasm-opt is
 --wasm-opt, then $BINARYEN/bin, then PATH, then emsdk's upstream/bin. Without it, or when its output
 fails a check, OUT is IN unchanged and the build goes on.
 
-By default, closed-world -O3 passes run (--closed-world --traps-never-happen -O3 --type-merging
---skip-pass=dae-optimizing -imcbs 50000). TeaVM hands some function references to JavaScript
-(teavmJso.createClass, defineMethod, defineStaticMethod, defineFunction, teavmAsync.offer), and
-JavaScript calls them. Because --closed-world assumes outside code never calls an unexported
-function reference, every function passed to an import taking a funcref is temporarily exported
-(cw$<index>) for the wasm-opt run and those temporary exports are stripped afterwards. If root
-detection is incomplete, or if closed-world wasm-opt fails or produces a module V8 rejects, the
-script automatically falls back to open-world passes (-O3 / -Oz without --closed-world).
+By default (Option C / T4v2), closed-world -O3 passes run (--closed-world --traps-never-happen
+-O3 -fimfs 15 --type-merging --remove-unused-module-elements --vacuum --dce
+--merge-similar-functions --duplicate-function-elimination --coalesce-locals-learning
+--reorder-locals --reorder-types --strip-producers --strip-target-features
+--skip-pass=dae-optimizing -imcbs 50000), followed by lossless Canon v2 index canonicalization
+(`wsc03.canonicalize_wasm`: top-16 hot-call ftypes + Binaryen ascending ftype + skeleton
+function clustering + top-64/first-use global renumbering). `-fimfs 15` keeps 100% of `-O3`
+speed passes (cfp-reftest, precompute-propagate, merge-locals, optimize-casts, local-cse) and
+all <=15-node hot inlines while trimming 3.8 MB of cold inline bloat. TeaVM hands some function
+references to JavaScript (teavmJso.createClass, defineMethod,
+defineStaticMethod, defineFunction, teavmAsync.offer), and JavaScript calls them. Because
+--closed-world assumes outside code never calls an unexported function reference, every function
+passed to an import taking a funcref is temporarily exported (cw$<index>) for the wasm-opt run
+and those temporary exports are stripped afterwards. If root detection is incomplete, or if
+closed-world wasm-opt fails or produces a module V8 rejects, the script automatically falls back
+to open-world passes (-O3 / -Os without --closed-world).
 
---size switches to -Oz plus aggressive Binaryen size passes (--merge-similar-functions,
---duplicate-function-elimination, --coalesce-locals-learning, --reorder-functions,
---reorder-globals, --reorder-types under closed-world, --strip-producers, --strip-target-features)
-and enables declarative elem sorting by default for minimal-footprint offline/HTML builds.
+--size (T5) switches to -Os plus --remove-unused-module-elements (omitting Binaryen's
+--reorder-functions/--reorder-globals, which hurt XZ/Brotli locality; Canon(F+G) replaces them
+with lossless similarity/first-use clustering that beats old -Oz on both size and speed).
 
 After wasm-opt, the unused TeaVM custom section `teavm.jsBodies.v1` (~332 KB raw, unused by the
 browser runtime; `teavm.runtimeImports` is always preserved) is stripped unless --keep-js-bodies
-is passed. --sort-elem sorts declarative `elem` segments (flags=3, order-independent) in ascending
-function-index order (enabled by default under --size; opt-in on -O3 where it saves ~16 KB XZ-6
-but increases Brotli-9 by ~22-30 KB; pass --no-sort-elem to disable under --size).
+is passed. Declarative `elem` segments (flags=3, order-independent) are sorted ascending by
+function index by default (pass --no-sort-elem to disable), and Canon(F+G) runs by default
+(pass --no-canon to disable), remapping OUT.funcmap accordingly.
 
 OUT is checked as a browser would load it: no function over Chrome's size limit (7,000,000 bytes),
 and V8 must compile it (`node`, with the js-string builtins the page uses).
@@ -43,26 +50,33 @@ import subprocess
 import sys
 import time
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "port263"))
+_SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, _SCRIPTS_DIR)
+sys.path.insert(0, os.path.join(_SCRIPTS_DIR, "..", "port263"))
 from split_huge_wasm import uleb, sleb, encode_uleb, sections_of, oversized  # noqa: E402
+from wsc03 import canonicalize_wasm, remap_funcmap  # noqa: E402
 
 FEATURES = ["--enable-gc", "--enable-reference-types", "--enable-exception-handling",
             "--enable-bulk-memory", "--enable-bulk-memory-opt", "--enable-nontrapping-float-to-int",
             "--enable-sign-ext", "--enable-mutable-globals", "--enable-multivalue", "--enable-simd"]
 COMMON_PASSES = ["--skip-pass=dae-optimizing", "-imcbs", "50000"]
+# Lossless compression-friendly passes shared by default (-O3, T4) and --size (-Os, T5).
+# Binaryen's --reorder-functions/--reorder-globals are intentionally omitted because they destroy
+# locality (+38 KB XZ / +17 KB Br11); wsc03.canonicalize_wasm replaces them with Canon(F+G).
 SIZE_PASSES = [
+    "--vacuum",
+    "--dce",
     "--merge-similar-functions",
     "--duplicate-function-elimination",
     "--coalesce-locals-learning",
-    "--reorder-functions",
-    "--reorder-globals",
+    "--reorder-locals",
 ]
 SIZE_STRIP_PASSES = [
     "--strip-producers",
     "--strip-target-features",
 ]
 PREFIX = b"cw$"
-STRIP_CUSTOM_SECTIONS = (b"teavm.jsBodies.v1",)
+STRIP_CUSTOM_SECTIONS = (b"teavm.jsBodies.v1", b"producers", b"target_features", b"name")
 CHROME_FUNCTION_LIMIT = 7_000_000
 V8_CHECK = ("const fs = require('fs'); WebAssembly.compile(fs.readFileSync(process.argv[1]), { builtins: ['js-string'] })"
             ".then(() => process.exit(0), (e) => { console.error(String(e).slice(0, 400)); process.exit(1); });")
@@ -500,22 +514,22 @@ def largest_function_bytes(data, secs):
 
 
 def build_passes(size_mode, closed_world, traps_never_happen):
-    opt_level = "-Oz" if size_mode else "-O3"
+    opt_level = "-Os" if size_mode else "-O3"
     passes = []
     if closed_world:
         passes.append("--closed-world")
     if traps_never_happen:
         passes.append("--traps-never-happen")
     passes.append(opt_level)
+    if not size_mode:
+        # Keep 100% of -O3 speed passes + all <=15-node hot inlines while trimming 3.8 MB cold inline bloat
+        passes.extend(["-fimfs", "15"])
     if closed_world:
         passes.append("--type-merging")
-    if size_mode:
-        passes.append("--remove-unused-module-elements")
-        passes.extend(SIZE_PASSES)
-        if closed_world:
-            passes.append("--reorder-types")
-    else:
-        passes.append("--duplicate-function-elimination")
+    passes.append("--remove-unused-module-elements")
+    passes.extend(SIZE_PASSES)
+    if closed_world:
+        passes.append("--reorder-types")
     passes.extend(SIZE_STRIP_PASSES)
     passes.extend(COMMON_PASSES)
     return passes
@@ -544,7 +558,7 @@ def main():
     parser.add_argument("output")
     parser.add_argument("--wasm-opt")
     parser.add_argument("--size", action="store_true",
-                        help="optimize for minimal size (-Oz) instead of speed+size (-O3)")
+                        help="optimize for minimal size (-Os, T5) instead of full speed (-O3, T4)")
     parser.add_argument("--open-world", action="store_true",
                         help="skip closed-world root analysis and run open-world passes")
     parser.add_argument("--no-traps-never-happen", action="store_true",
@@ -552,11 +566,13 @@ def main():
     parser.add_argument("--keep-js-bodies", action="store_true",
                         help="keep the unused teavm.jsBodies.v1 custom section")
     parser.add_argument("--sort-elem", action="store_true", default=None,
-                        help="sort declarative elem segments (default on under --size; opt-in on -O3)")
+                        help="sort declarative elem segments (default on)")
     parser.add_argument("--no-sort-elem", dest="sort_elem", action="store_false",
-                        help="do not sort declarative elem segments even under --size")
+                        help="do not sort declarative elem segments")
+    parser.add_argument("--no-canon", action="store_true",
+                        help="skip lossless Canon(F+G) function/global index canonicalization")
     args = parser.parse_args()
-    sort_elem = args.size if args.sort_elem is None else args.sort_elem
+    sort_elem = True if args.sort_elem is None else args.sort_elem
 
     cw_input = args.output + ".cwin.part"
     optimized = args.output + ".opt.part"
@@ -575,6 +591,40 @@ def main():
 
     wasm_opt = find_wasm_opt(args.wasm_opt)
     if not wasm_opt:
+        # Pure-Python lossless fallback: strip dead custom sections & optionally sort declarative elem.
+        with open(args.input, "rb") as f:
+            data = f.read()
+        result = data
+        notes = []
+        if not args.keep_js_bodies:
+            result, dropped = strip_custom_sections(result)
+            if dropped:
+                notes.append("stripped %s (%.1f KB)" % (
+                    ",".join(n for n, _ in dropped), sum(sz for _, sz in dropped) / 1000.0))
+        if sort_elem:
+            result, nseg = sort_declarative_elem(result)
+            if nseg and result != data:
+                notes.append("sorted %d declarative elem" % nseg)
+        if not args.no_canon:
+            canon_res, _ = canonicalize_wasm(result, return_funcmap=True)
+            if canon_res != result:
+                result = canon_res
+                notes.append("Canon(F+G)")
+        if result != data:
+            tmp_py = args.output + ".pyopt.part"
+            try:
+                with open(tmp_py, "wb") as f:
+                    f.write(result)
+                ok, reason, (nfuncs, largest) = verify_output(tmp_py, result, shutil.which("node"))
+                if ok:
+                    os.replace(tmp_py, args.output)
+                    print("pure-python wasm cleanup (%s): %.2f MB -> %.2f MB (%d funcs)" % (
+                        ", ".join(notes), len(data) / 1e6, len(result) / 1e6, nfuncs), flush=True)
+                    return
+                print("pure-python wasm cleanup rejected (%s): falling back" % reason, flush=True)
+            finally:
+                if os.path.exists(tmp_py):
+                    os.remove(tmp_py)
         return unchanged("wasm-opt not found (install Binaryen or pass --wasm-opt)")
 
     with open(args.input, "rb") as f:
@@ -638,21 +688,44 @@ def main():
             result, nseg = sort_declarative_elem(result)
             if nseg:
                 sorted_note = ", sorted %d declarative elem" % nseg
+        canon_note = ""
+        fmap = None
+        if not args.no_canon:
+            canon_res, cand_fmap = canonicalize_wasm(result, return_funcmap=True)
+            with open(optimized, "wb") as f:
+                f.write(canon_res)
+            ok_c, reason_c, (nfuncs_c, largest_c) = verify_output(optimized, canon_res, node)
+            if ok_c:
+                result = canon_res
+                fmap = cand_fmap
+                canon_note = ", Canon(F+G)"
+                ok, reason, (nfuncs, largest) = ok_c, reason_c, (nfuncs_c, largest_c)
+            else:
+                print("Canon(F+G) rejected (%s): keeping pre-canon output" % reason_c, flush=True)
+                with open(optimized, "wb") as f:
+                    f.write(result)
+                ok, reason, (nfuncs, largest) = verify_output(optimized, result, node)
+        else:
+            with open(optimized, "wb") as f:
+                f.write(result)
+            ok, reason, (nfuncs, largest) = verify_output(optimized, result, node)
 
-        with open(optimized, "wb") as f:
-            f.write(result)
-
-        ok, reason, (nfuncs, largest) = verify_output(optimized, result, node)
         if not ok:
             last_reason = "%s: %s" % (mode_label, reason)
             if idx + 1 < len(attempts):
                 print(last_reason + ": falling back to %s" % attempts[idx + 1][0], flush=True)
             continue
 
+        if fmap is not None and os.path.exists(funcmap):
+            with open(funcmap, "r", encoding="utf-8") as f:
+                fm_txt = f.read()
+            with open(funcmap, "w", encoding="utf-8", newline="\n") as f:
+                f.write(remap_funcmap(fm_txt, fmap))
+
         os.replace(optimized, args.output)
         os.replace(funcmap, args.output + ".funcmap")
-        print("optimized engine (%s%s%s): %.2f MB -> %.2f MB (%d funcs, largest %.1f KB) in %.0f s" % (
-            mode_label, dropped_note, sorted_note,
+        print("optimized engine (%s%s%s%s): %.2f MB -> %.2f MB (%d funcs, largest %.1f KB) in %.0f s" % (
+            mode_label, dropped_note, sorted_note, canon_note,
             before / 1e6, len(result) / 1e6, nfuncs, largest / 1000.0, time.time() - began), flush=True)
         return
 

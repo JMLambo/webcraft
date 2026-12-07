@@ -42,25 +42,46 @@ public final class WispTransitSession {
 	}
 
 	public void send(final byte[] mcBytes) {
-		if (!this.closed) {
+		if (!this.closed && mcBytes != null && mcBytes.length <= WispCodec.MAX_FRAME_BYTES - WispCodec.HEADER_BYTES) {
 			this.socket.send(WispCodec.data(this.streamId, mcBytes));
 		}
 	}
 
 	public void onFrame(final byte[] frame) {
-		if (this.closed) {
+		if (this.closed || frame == null) {
 			return;
 		}
-		switch (WispCodec.type(frame)) {
+		if (frame.length < WispCodec.HEADER_BYTES || frame.length > WispCodec.MAX_FRAME_BYTES) {
+			this.closed = true;
+			this.socket.close();
+			this.sink.closed(WispCodec.CLOSE_PROTOCOL_ERROR);
+			return;
+		}
+		int type;
+		int id;
+		try {
+			type = WispCodec.type(frame);
+			id = WispCodec.streamId(frame);
+		} catch (RuntimeException e) {
+			this.closed = true;
+			this.socket.close();
+			this.sink.closed(WispCodec.CLOSE_PROTOCOL_ERROR);
+			return;
+		}
+		switch (type) {
 			case WispCodec.TYPE_DATA -> {
-				if (WispCodec.streamId(frame) == this.streamId) {
-					this.sink.data(frame, WispCodec.HEADER_BYTES, frame.length - WispCodec.HEADER_BYTES);
+				if (id == this.streamId) {
+					int payloadLen = frame.length - WispCodec.HEADER_BYTES;
+					if (payloadLen > 0) {
+						this.sink.data(frame, WispCodec.HEADER_BYTES, payloadLen);
+					}
 				}
 			}
 			case WispCodec.TYPE_CLOSE -> {
-				if (WispCodec.streamId(frame) == this.streamId) {
+				if (id == this.streamId) {
 					this.closed = true;
-					this.sink.closed(WispCodec.closeReason(frame));
+					int reason = frame.length > WispCodec.HEADER_BYTES ? (frame[WispCodec.HEADER_BYTES] & 0xff) : 0;
+					this.sink.closed(reason);
 				}
 			}
 			default -> {

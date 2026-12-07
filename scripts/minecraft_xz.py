@@ -3,11 +3,14 @@
 
 import argparse
 import base64
+import concurrent.futures
 import gzip
+import hashlib
 import json
 import lzma
 import os
 import re
+import shutil
 import struct
 import subprocess
 import tempfile
@@ -20,6 +23,94 @@ MAGIC = b"MCXZ001\0"
 CONTAINER_MAGIC = b"MCXC001\0"
 GZIP_CONTAINER_MAGIC = b"MCGC001\0"
 MAX_BUFFER_BYTES = 1024 * 1024 * 1024
+
+# --- Opt-in Experiment Registry (shared across make_offline.py, stage_site.py, serve_minecraft_web.py, build.py) ---
+EXPERIMENT_SPECS = {
+    "super-compressed-audio": {
+        "summary": "Re-encode SFX with ffmpeg to 16 kbps mono WebM Opus (~54 MB smaller sound HTML, lossy audio)",
+        "expands": ("super-compressed-audio",),
+    },
+    "ultra-audio": {
+        "summary": "Re-encode SFX with ffmpeg to 8 kbps mono WebM Opus VoIP (~62 MB smaller sound HTML, speech-grade audio)",
+        "expands": ("ultra-audio",),
+    },
+    "aac-audio": {
+        "summary": "Re-encode SFX with ffmpeg to 24 kbps mono M4A/MP4 AAC-LC (~47 MB smaller sound HTML, CoreAudio-native Safari/iOS)",
+        "expands": ("aac-audio",),
+    },
+    "compact-textures": {
+        "summary": "Lossy 512x512 WebP panoramas + quantized large PNG textures (~4 MB smaller offline HTML)",
+        "expands": ("compact-textures",),
+    },
+    "english-only": {
+        "summary": "Strip non-English language packs and unifont CJK/Unicode zip archives (~1 MB smaller offline HTML)",
+        "expands": ("english-only",),
+    },
+    "win1252-html": {
+        "summary": "Use windows-1252 raw-byte HTML encoding (+1.18% overhead, file:// local use only; unsafe on UTF-8 HTTP servers)",
+        "expands": ("win1252-html",),
+    },
+    "all-size": {
+        "summary": "Meta-experiment combining super-compressed-audio + compact-textures + english-only (stays UTF-8 HTTP-safe)",
+        "expands": ("super-compressed-audio", "compact-textures", "english-only"),
+    },
+}
+EXPERIMENT_ALIASES = {
+    "en-only": "english-only",
+    "compressed-audio": "super-compressed-audio",
+    "opus-audio": "super-compressed-audio",
+    "tiny-textures": "compact-textures",
+    "win1252": "win1252-html",
+}
+
+def parse_experiments(values):
+    """Parse CLI --experiment args (repeated or comma-separated) into a canonical sorted tuple of tags."""
+    if not values:
+        return ()
+    if isinstance(values, str):
+        values = [values]
+    raw_tokens = []
+    for item in values:
+        if not item:
+            continue
+        for tok in str(item).split(","):
+            t = tok.strip().lower()
+            if t:
+                raw_tokens.append(t)
+    resolved = []
+    seen = set()
+    for tok in raw_tokens:
+        canon = EXPERIMENT_ALIASES.get(tok, tok)
+        spec = EXPERIMENT_SPECS.get(canon)
+        if spec is None:
+            valid = ", ".join(sorted(EXPERIMENT_SPECS))
+            raise ValueError("unknown --experiment tag %r (valid: %s)" % (tok, valid))
+        for tag in spec["expands"]:
+            if tag not in seen:
+                seen.add(tag)
+                resolved.append(tag)
+    # Audio codec precedence if multiple audio experiments are combined: ultra-audio > super-compressed-audio > aac-audio.
+    if "ultra-audio" in seen:
+        resolved = [t for t in resolved if t not in ("super-compressed-audio", "aac-audio")]
+    elif "super-compressed-audio" in seen and "aac-audio" in seen:
+        resolved = [t for t in resolved if t != "aac-audio"]
+    return tuple(sorted(resolved))
+
+def format_experiment_slug(experiments):
+    """Short filesystem-safe filename suffix for an experiment tuple (empty if no experiments)."""
+    if not experiments:
+        return ""
+    exps = set(experiments)
+    if exps == set(EXPERIMENT_SPECS["all-size"]["expands"]):
+        return "exp-all-size"
+    return "exp-" + "+".join(sorted(exps))
+
+def format_experiments_help():
+    lines = ["Available --experiment tags (strictly opt-in; default builds stay 100% lossless):"]
+    for name in sorted(EXPERIMENT_SPECS):
+        lines.append("  %-24s %s" % (name, EXPERIMENT_SPECS[name]["summary"]))
+    lines.append("Aliases: " + ", ".join("%s -> %s" % (k, v) for k, v in sorted(EXPERIMENT_ALIASES.items())))
+    return "\n".join(lines)
 
 def html85(data):
     return base64.b85encode(data).decode("ascii").replace("<", ".")
@@ -319,6 +410,1747 @@ def win1252_html_decode(payload):
         raise ValueError("invalid raw NUL or CR in win1252 payload")
     return _W1252_DEC_RE.sub(_w1252_dec_sub, raw)
 
+# --- UTF-8 Optimal Range Codecs ---
+# uutf  (HTML5 <script>): +12.17% UTF-8 overhead; zero \0/\r/</>/C1/surrogates/nonchars (no </script, <!--, ]]>)
+# xutf2 (XML 1.0 strict): +16.90% UTF-8 overhead; zero </>/&/C0(except \t\n)/C1/DEL/surrogates/nonchars (expat-safe)
+_UUTF_M = 1 << 24
+_UUTF_TOP = 1 << 40
+_UUTF_BOT = 1 << 32
+_UUTF_MASK40 = _UUTF_TOP - 1
+_UUTF_CARRY_LIM = 0xFF << 32
+
+_UUTF_ASCII = tuple(c for c in range(1, 128) if c not in (0x0D, 0x3C, 0x3E))
+assert len(_UUTF_ASCII) == 124
+_UUTF_DECODE_ASCII = [-1] * 128
+for _i, _c in enumerate(_UUTF_ASCII):
+    _UUTF_DECODE_ASCII[_c] = _i
+_UUTF_SPEC = (124, 1888, 61416, 119356, 852, 6, _UUTF_ASCII, _UUTF_DECODE_ASCII)
+assert 124 * 119356 + 1888 * 852 + 61416 * 6 == _UUTF_M
+
+_XUTF2_ASCII = tuple([0x09, 0x0A] + [c for c in range(0x20, 0x7F) if c not in (0x26, 0x3C, 0x3E)])
+assert len(_XUTF2_ASCII) == 94
+_XUTF2_DECODE_ASCII = [-1] * 128
+for _i, _c in enumerate(_XUTF2_ASCII):
+    _XUTF2_DECODE_ASCII[_c] = _i
+_XUTF2_SPEC = (94, 1888, 61400, 145828, 1268, 11, _XUTF2_ASCII, _XUTF2_DECODE_ASCII)
+assert 94 * 145828 + 1888 * 1268 + 61400 * 11 == _UUTF_M
+
+_UUTF_C_SRC = r"""
+#include <stdint.h>
+#include <stddef.h>
+#include <stdlib.h>
+#include <stdio.h>
+#include <string.h>
+
+typedef struct {
+    int n1, n2, n3;
+    uint32_t f1, f2, f3, b1, b2;
+    uint8_t ascii[128];
+} Spec;
+
+static void init_spec(Spec *s, int mode) {
+    int k = 0;
+    if (mode == 0) {
+        for (int c = 1; c < 128; c++) {
+            if (c == 0x0D || c == 0x3C || c == 0x3E) continue;
+            s->ascii[k++] = (uint8_t)c;
+        }
+        s->n1 = 124; s->n2 = 1888; s->n3 = 61416;
+        s->f1 = 119356; s->f2 = 852; s->f3 = 6;
+    } else {
+        s->ascii[k++] = 0x09;
+        s->ascii[k++] = 0x0A;
+        for (int c = 0x20; c <= 0x7E; c++) {
+            if (c == 0x26 || c == 0x3C || c == 0x3E) continue;
+            s->ascii[k++] = (uint8_t)c;
+        }
+        s->n1 = 94; s->n2 = 1888; s->n3 = 61400;
+        s->f1 = 145828; s->f2 = 1268; s->f3 = 11;
+    }
+    s->b1 = (uint32_t)s->n1 * s->f1;
+    s->b2 = s->b1 + (uint32_t)s->n2 * s->f2;
+}
+
+static inline void emit_utf8(uint8_t **p, uint32_t cp) {
+    uint8_t *o = *p;
+    if (cp < 0x80u) { *o++ = (uint8_t)cp; }
+    else if (cp < 0x800u) { *o++ = (uint8_t)(0xC0u | (cp >> 6)); *o++ = (uint8_t)(0x80u | (cp & 63u)); }
+    else { *o++ = (uint8_t)(0xE0u | (cp >> 12)); *o++ = (uint8_t)(0x80u | ((cp >> 6) & 63u)); *o++ = (uint8_t)(0x80u | (cp & 63u)); }
+    *p = o;
+}
+
+static size_t encode_buf(int mode, const uint8_t *in, size_t in_len, uint8_t *out) {
+    Spec s;
+    init_spec(&s, mode);
+    uint8_t *op = out;
+    uint64_t lv = (uint64_t)in_len;
+    uint8_t hdr[5];
+    for (int i = 4; i >= 0; i--) {
+        hdr[i] = s.ascii[lv % (uint64_t)s.n1];
+        lv /= (uint64_t)s.n1;
+    }
+    memcpy(op, hdr, 5); op += 5;
+    if (in_len == 0) return 5;
+
+    const uint64_t TOP = 1ULL << 40;
+    const uint64_t BOT = 1ULL << 32;
+    const uint64_t MASK40 = TOP - 1;
+    const uint64_t CARRY_LIM = 0xFFULL << 32;
+
+    size_t rpos = 0;
+    uint64_t code = 0;
+    for (int i = 0; i < 5; i++) {
+        uint8_t b = (rpos < in_len) ? in[rpos] : (rpos == in_len ? 0x80u : 0x00u);
+        rpos++;
+        code = (code << 8) | b;
+    }
+    uint64_t range = TOP;
+    uint64_t elow = 0;
+    uint32_t ecache_sz = 1;
+    size_t finalized = 0;
+    int started = 0;
+
+    while (finalized < in_len) {
+        uint64_t step = range >> 24;
+        uint64_t val = code / step;
+        if (val >= (1ULL << 24)) val = (1ULL << 24) - 1;
+        uint32_t v = (uint32_t)val;
+        uint32_t start, freq, cp;
+        if (v < s.b1) {
+            uint32_t idx = v / s.f1;
+            start = idx * s.f1;
+            freq = s.f1;
+            cp = s.ascii[idx];
+        } else if (v < s.b2) {
+            uint32_t idx = (v - s.b1) / s.f2;
+            start = s.b1 + idx * s.f2;
+            freq = s.f2;
+            cp = 0x00A0u + idx;
+        } else {
+            uint32_t idx = (v - s.b2) / s.f3;
+            if ((int)idx >= s.n3) idx = (uint32_t)(s.n3 - 1);
+            start = s.b2 + idx * s.f3;
+            freq = s.f3;
+            cp = 0x0800u + idx;
+            if (cp >= 0xD800u) cp += 0x0800u;
+        }
+        emit_utf8(&op, cp);
+
+        uint64_t delta = (uint64_t)start * step;
+        code -= delta;
+        elow += delta;
+        if (start + freq == (1u << 24)) range -= delta;
+        else range = (uint64_t)freq * step;
+
+        while (range < BOT) {
+            uint8_t b = (rpos < in_len) ? in[rpos] : (rpos == in_len ? 0x80u : 0x00u);
+            rpos++;
+            code = ((code << 8) | b) & MASK40;
+            range <<= 8;
+            if ((elow & MASK40) < CARRY_LIM || (elow >> 40) != 0) {
+                if (started) finalized += ecache_sz;
+                else { started = 1; if (ecache_sz > 1) finalized += (ecache_sz - 1); }
+                ecache_sz = 1;
+            } else {
+                ecache_sz++;
+            }
+            elow = (elow & (BOT - 1)) << 8;
+        }
+    }
+    return (size_t)(op - out);
+}
+
+static int decode_buf(int mode, const uint8_t *in, size_t in_len, uint8_t **out_ptr, size_t *out_len_ptr) {
+    Spec s;
+    init_spec(&s, mode);
+    int8_t dec_ascii[128];
+    for (int i = 0; i < 128; i++) dec_ascii[i] = -1;
+    for (int i = 0; i < s.n1; i++) dec_ascii[s.ascii[i]] = (int8_t)i;
+    if (in_len < 5) return -1;
+    uint64_t out_len = 0;
+    for (int i = 0; i < 5; i++) {
+        uint8_t c = in[i];
+        int d = (c < 128) ? dec_ascii[c] : -1;
+        if (d < 0) return -1;
+        out_len = out_len * (uint64_t)s.n1 + (uint64_t)d;
+    }
+    if (out_len > 0xFFFFFFFFULL) return -1;
+    if (out_len == 0) {
+        if (in_len != 5) return -1;
+        *out_ptr = (uint8_t *)malloc(1);
+        *out_len_ptr = 0;
+        return 0;
+    }
+    uint8_t *out = (uint8_t *)malloc((size_t)out_len);
+    if (!out) return -2;
+    size_t w = 0, pos = 5;
+    uint64_t low = 0, range = TOP;
+    uint32_t cache = 0, cache_sz = 1;
+    int started = 0;
+
+    while (pos < in_len) {
+        uint32_t cp;
+        uint8_t b0 = in[pos++];
+        if (b0 < 0x80u) {
+            cp = b0;
+        } else if ((b0 & 0xE0u) == 0xC0u) {
+            if (pos >= in_len) { free(out); return -1; }
+            uint8_t b1 = in[pos++];
+            if ((b1 & 0xC0u) != 0x80u) { free(out); return -1; }
+            cp = ((uint32_t)(b0 & 0x1Fu) << 6) | (uint32_t)(b1 & 0x3Fu);
+            if (cp < 0x80u) { free(out); return -1; }
+        } else if ((b0 & 0xF0u) == 0xE0u) {
+            if (pos + 1 >= in_len) { free(out); return -1; }
+            uint8_t b1 = in[pos++], b2 = in[pos++];
+            if ((b1 & 0xC0u) != 0x80u || (b2 & 0xC0u) != 0x80u) { free(out); return -1; }
+            cp = ((uint32_t)(b0 & 0x0Fu) << 12) | ((uint32_t)(b1 & 0x3Fu) << 6) | (uint32_t)(b2 & 0x3Fu);
+            if (cp < 0x800u || (cp >= 0xD800u && cp <= 0xDFFFu)) { free(out); return -1; }
+        } else {
+            free(out); return -1;
+        }
+        uint32_t start, freq;
+        if (cp < 128u) {
+            int idx = dec_ascii[cp];
+            if (idx < 0) { free(out); return -1; }
+            start = (uint32_t)idx * s.f1;
+            freq = s.f1;
+        } else if (cp >= 0x00A0u && cp <= 0x07FFu) {
+            start = s.b1 + (cp - 0x00A0u) * s.f2;
+            freq = s.f2;
+        } else if ((cp >= 0x0800u && cp <= 0xD7FFu) || (cp >= 0xE000u && cp <= 0xFFFDu)) {
+            uint32_t idx = (cp < 0xD800u) ? (cp - 0x0800u) : (cp - 0x1000u);
+            if ((int)idx >= s.n3) { free(out); return -1; }
+            start = s.b2 + idx * s.f3;
+            freq = s.f3;
+        } else {
+            free(out); return -1;
+        }
+        uint64_t step = range >> 24;
+        uint64_t delta = (uint64_t)start * step;
+        low += delta;
+        if (start + freq == (1u << 24)) range -= delta;
+        else range = (uint64_t)freq * step;
+        while (range < BOT) {
+            if (low < CARRY_LIM || low >= TOP) {
+                uint32_t carry = (low >= TOP) ? 1u : 0u;
+                if (carry) low -= TOP;
+                uint8_t fill = (uint8_t)((0xFFu + carry) & 0xFFu);
+                if (started) {
+                    if (w < out_len) out[w++] = (uint8_t)((cache + carry) & 0xFFu);
+                    cache_sz--;
+                    while (cache_sz > 0) { if (w < out_len) out[w++] = fill; cache_sz--; }
+                } else {
+                    started = 1;
+                    cache_sz--;
+                    while (cache_sz > 0) { if (w < out_len) out[w++] = fill; cache_sz--; }
+                }
+                cache = (uint32_t)(low >> 32);
+                cache_sz = 1;
+            } else {
+                cache_sz++;
+            }
+            low = (low & (BOT - 1)) << 8;
+            range <<= 8;
+        }
+    }
+    for (int i = 0; i < 5; i++) {
+        if (low < CARRY_LIM || low >= TOP) {
+            uint32_t carry = (low >= TOP) ? 1u : 0u;
+            if (carry) low -= TOP;
+            uint8_t fill = (uint8_t)((0xFFu + carry) & 0xFFu);
+            if (started) {
+                if (w < out_len) out[w++] = (uint8_t)((cache + carry) & 0xFFu);
+                cache_sz--;
+                while (cache_sz > 0) { if (w < out_len) out[w++] = fill; cache_sz--; }
+            } else {
+                started = 1;
+                cache_sz--;
+                while (cache_sz > 0) { if (w < out_len) out[w++] = fill; cache_sz--; }
+            }
+            cache = (uint32_t)(low >> 32);
+            cache_sz = 1;
+        } else {
+            cache_sz++;
+        }
+        low = (low & (BOT - 1)) << 8;
+    }
+    if (w != out_len) { free(out); return -1; }
+    *out_ptr = out;
+    *out_len_ptr = (size_t)out_len;
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    if (argc < 4) return 1;
+    int mode = atoi(argv[1]);
+    FILE *fi = fopen(argv[2], "rb");
+    if (!fi) return 2;
+    fseek(fi, 0, SEEK_END); long sz = ftell(fi); fseek(fi, 0, SEEK_SET);
+    if (sz < 0) { fclose(fi); return 2; }
+    size_t n = (size_t)sz;
+    uint8_t *in = (uint8_t *)malloc(n ? n : 1);
+    if (!in || (n && fread(in, 1, n, fi) != n)) { free(in); fclose(fi); return 3; }
+    fclose(fi);
+    uint8_t *out = NULL;
+    size_t olen = 0;
+    if (mode >= 2) {
+        if (decode_buf(mode - 2, in, n, &out, &olen) != 0) { free(in); return 6; }
+    } else {
+        out = (uint8_t *)malloc(n + (n >> 2) + 128);
+        if (!out) { free(in); return 4; }
+        olen = encode_buf(mode, in, n, out);
+    }
+    FILE *fo = fopen(argv[3], "wb");
+    if (!fo || (olen && fwrite(out, 1, olen, fo) != olen)) { if (fo) fclose(fo); free(in); free(out); return 5; }
+    fclose(fo);
+    free(in); free(out);
+    return 0;
+}
+"""
+
+_UUTF_NATIVE_CACHE = {}
+
+def _find_zig_for_uutf(zig=None):
+    cands = [
+        zig,
+        os.environ.get("ZIG"),
+        shutil.which("zig"),
+        os.path.join(os.path.expanduser("~"), "Tools", "zig-0.16.0", "zig.exe" if os.name == "nt" else "zig"),
+    ]
+    for c in cands:
+        if not c:
+            continue
+        r = shutil.which(c) or c
+        if os.path.isfile(r):
+            return r
+    return None
+
+def _get_uutf_native_encoder(zig=None):
+    zig_bin = _find_zig_for_uutf(zig)
+    if not zig_bin:
+        return None
+    if zig_bin in _UUTF_NATIVE_CACHE:
+        return _UUTF_NATIVE_CACHE[zig_bin]
+    repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    build_dir = os.path.join(repo, "build", "uutf_codec")
+    os.makedirs(build_dir, exist_ok=True)
+    tag = hashlib.sha256(_UUTF_C_SRC.encode("utf-8")).hexdigest()[:16]
+    ext = ".exe" if os.name == "nt" else ""
+    exe = os.path.join(build_dir, "uutf_enc_%s%s" % (tag, ext))
+    if not os.path.isfile(exe):
+        with tempfile.TemporaryDirectory(prefix="uutf-cc-") as td:
+            src_p = os.path.join(td, "uutf_enc.c")
+            tmp_exe = exe + ".tmp" + ext
+            with open(src_p, "w", encoding="utf-8", newline="\n") as f:
+                f.write(_UUTF_C_SRC)
+            try:
+                subprocess.run([zig_bin, "cc", "-O3", src_p, "-o", tmp_exe], check=True, timeout=60,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                os.replace(tmp_exe, exe)
+            except (OSError, subprocess.SubprocessError):
+                if os.path.exists(tmp_exe):
+                    try:
+                        os.unlink(tmp_exe)
+                    except OSError:
+                        pass
+                _UUTF_NATIVE_CACHE[zig_bin] = None
+                return None
+    _UUTF_NATIVE_CACHE[zig_bin] = exe
+    return exe
+
+def _range_utf8_encode_py(data, spec):
+    n1, n2, n3, f1, f2, f3, ascii_tbl, _ = spec
+    in_len = len(data)
+    if in_len > 0xFFFFFFFF:
+        raise ValueError("payload exceeds 4 GiB")
+    out = bytearray()
+    lv = in_len
+    hdr = [0] * 5
+    for i in range(4, -1, -1):
+        hdr[i] = ascii_tbl[lv % n1]
+        lv //= n1
+    out.extend(hdr)
+    if in_len == 0:
+        return out.decode("ascii")
+    b1 = n1 * f1
+    b2 = b1 + n2 * f2
+    TOP = _UUTF_TOP
+    BOT = _UUTF_BOT
+    MASK40 = _UUTF_MASK40
+    CARRY_LIM = _UUTF_CARRY_LIM
+    M = _UUTF_M
+    rpos = 0
+    code = 0
+    for _ in range(5):
+        b = data[rpos] if rpos < in_len else (0x80 if rpos == in_len else 0)
+        rpos += 1
+        code = (code << 8) | b
+    rng = TOP
+    elow = 0
+    ecache_sz = 1
+    finalized = 0
+    started = False
+    append = out.append
+    extend = out.extend
+    while finalized < in_len:
+        step = rng >> 24
+        v = code // step
+        if v >= M:
+            v = M - 1
+        if v < b1:
+            idx = v // f1
+            start = idx * f1
+            freq = f1
+            append(ascii_tbl[idx])
+        elif v < b2:
+            idx = (v - b1) // f2
+            start = b1 + idx * f2
+            freq = f2
+            cp = 0x00A0 + idx
+            extend((0xC0 | (cp >> 6), 0x80 | (cp & 63)))
+        else:
+            idx = (v - b2) // f3
+            if idx >= n3:
+                idx = n3 - 1
+            start = b2 + idx * f3
+            freq = f3
+            cp = 0x0800 + idx
+            if cp >= 0xD800:
+                cp += 0x0800
+            extend((0xE0 | (cp >> 12), 0x80 | ((cp >> 6) & 63), 0x80 | (cp & 63)))
+        delta = start * step
+        code -= delta
+        elow += delta
+        if start + freq == M:
+            rng -= delta
+        else:
+            rng = freq * step
+        while rng < BOT:
+            b = data[rpos] if rpos < in_len else (0x80 if rpos == in_len else 0)
+            rpos += 1
+            code = ((code << 8) | b) & MASK40
+            rng <<= 8
+            if (elow & MASK40) < CARRY_LIM or (elow >> 40) != 0:
+                if started:
+                    finalized += ecache_sz
+                else:
+                    started = True
+                    if ecache_sz > 1:
+                        finalized += ecache_sz - 1
+                ecache_sz = 1
+            else:
+                ecache_sz += 1
+            elow = (elow & (BOT - 1)) << 8
+    return out.decode("utf-8")
+
+def _range_utf8_encode(data, mode, spec, zig=None):
+    data = bytes(data)
+    if len(data) >= 65536:
+        exe = _get_uutf_native_encoder(zig)
+        if exe:
+            with tempfile.TemporaryDirectory(prefix="uutf-run-") as td:
+                ip = os.path.join(td, "in.bin")
+                op = os.path.join(td, "out.txt")
+                with open(ip, "wb") as f:
+                    f.write(data)
+                subprocess.run([exe, str(mode), ip, op], check=True, timeout=120)
+                with open(op, "rb") as f:
+                    return f.read().decode("utf-8")
+    return _range_utf8_encode_py(data, spec)
+
+def _range_utf8_decode(text, spec):
+    n1, n2, n3, f1, f2, f3, _, dec_ascii = spec
+    tlen = len(text)
+    if tlen < 5:
+        raise ValueError("truncated range-utf8 payload header")
+    out_len = 0
+    for i in range(5):
+        c = ord(text[i])
+        d = dec_ascii[c] if c < 128 else -1
+        if d < 0:
+            raise ValueError("invalid range-utf8 payload header character")
+        out_len = out_len * n1 + d
+    if out_len > 0xFFFFFFFF:
+        raise ValueError("range-utf8 payload length overflow")
+    if out_len == 0:
+        if tlen != 5:
+            raise ValueError("trailing range-utf8 bytes after empty payload")
+        return b""
+    b1 = n1 * f1
+    b2 = b1 + n2 * f2
+    TOP = _UUTF_TOP
+    BOT = _UUTF_BOT
+    CARRY_LIM = _UUTF_CARRY_LIM
+    M = _UUTF_M
+    out = bytearray(out_len)
+    w = 0
+    low = 0
+    rng = TOP
+    cache = 0
+    cache_sz = 1
+    started = False
+    for p in range(5, tlen):
+        c = ord(text[p])
+        if c < 128:
+            idx = dec_ascii[c]
+            if idx < 0:
+                raise ValueError("invalid range-utf8 ASCII character")
+            start = idx * f1
+            freq = f1
+        elif 0x00A0 <= c <= 0x07FF:
+            start = b1 + (c - 0x00A0) * f2
+            freq = f2
+        elif (0x0800 <= c <= 0xD7FF) or (0xE000 <= c <= 0xFFFD):
+            idx = (c - 0x0800) if c < 0xD800 else (c - 0x1000)
+            if idx >= n3:
+                raise ValueError("invalid range-utf8 3-byte character")
+            start = b2 + idx * f3
+            freq = f3
+        else:
+            raise ValueError("invalid range-utf8 character")
+        step = rng >> 24
+        delta = start * step
+        low += delta
+        rng = (rng - delta) if (start + freq == M) else (freq * step)
+        while rng < BOT:
+            if low < CARRY_LIM or low >= TOP:
+                carry = 1 if low >= TOP else 0
+                if carry:
+                    low -= TOP
+                if started:
+                    if w < out_len:
+                        out[w] = (cache + carry) & 255
+                        w += 1
+                    fill = (0xFF + carry) & 255
+                    cache_sz -= 1
+                    while cache_sz > 0:
+                        if w < out_len:
+                            out[w] = fill
+                            w += 1
+                        cache_sz -= 1
+                else:
+                    started = True
+                    fill = (0xFF + carry) & 255
+                    cache_sz -= 1
+                    while cache_sz > 0:
+                        if w < out_len:
+                            out[w] = fill
+                            w += 1
+                        cache_sz -= 1
+                cache = low >> 32
+                cache_sz = 1
+            else:
+                cache_sz += 1
+            low = (low & (BOT - 1)) << 8
+            rng <<= 8
+    for _ in range(5):
+        if low < CARRY_LIM or low >= TOP:
+            carry = 1 if low >= TOP else 0
+            if carry:
+                low -= TOP
+            if started:
+                if w < out_len:
+                    out[w] = (cache + carry) & 255
+                    w += 1
+                fill = (0xFF + carry) & 255
+                cache_sz -= 1
+                while cache_sz > 0:
+                    if w < out_len:
+                        out[w] = fill
+                        w += 1
+                    cache_sz -= 1
+            else:
+                started = True
+                fill = (0xFF + carry) & 255
+                cache_sz -= 1
+                while cache_sz > 0:
+                    if w < out_len:
+                        out[w] = fill
+                        w += 1
+                    cache_sz -= 1
+            cache = low >> 32
+            cache_sz = 1
+        else:
+            cache_sz += 1
+        low = (low & (BOT - 1)) << 8
+    if w != out_len:
+        raise ValueError("truncated range-utf8 payload (%d != %d)" % (w, out_len))
+    return bytes(out)
+
+def _range_utf8_decode_native(text_bytes, mode, zig=None):
+    exe = _get_uutf_native_encoder(zig)
+    if not exe:
+        return None
+    with tempfile.TemporaryDirectory(prefix="uutf-dec-") as td:
+        in_p = os.path.join(td, "in.txt")
+        out_p = os.path.join(td, "out.bin")
+        with open(in_p, "wb") as f:
+            f.write(text_bytes)
+        proc = subprocess.run([exe, str(mode + 2), in_p, out_p],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if proc.returncode != 0:
+            raise ValueError("invalid range-utf8 payload (native decoder rc=%d)" % proc.returncode)
+        with open(out_p, "rb") as f:
+            return f.read()
+
+def uutf_html_encode(data, zig=None):
+    """Encode binary bytes into UTF-8 HTML5 <script> text (+12.17% overhead; zero NUL/CR/</>/C1/surrogates)."""
+    return _range_utf8_encode(data, 0, _UUTF_SPEC, zig=zig)
+
+def uutf_html_decode(text, zig=None):
+    """Decode uutf HTML5 payload back to exact raw bytes."""
+    if len(text) >= 65536:
+        raw_t = text.encode("utf-8") if isinstance(text, str) else bytes(text)
+        nat = _range_utf8_decode_native(raw_t, 0, zig=zig)
+        if nat is not None:
+            return nat
+    if isinstance(text, (bytes, bytearray)):
+        text = text.decode("utf-8")
+    return _range_utf8_decode(text, _UUTF_SPEC)
+
+def xutf2_xml_encode(data, zig=None):
+    """Encode binary bytes into strict XML 1.0 UTF-8 text (+16.90% overhead; expat-safe)."""
+    return _range_utf8_encode(data, 1, _XUTF2_SPEC, zig=zig)
+
+def xutf2_xml_decode(text, zig=None):
+    """Decode xutf2 XML 1.0 payload back to exact raw bytes."""
+    if len(text) >= 65536:
+        raw_t = text.encode("utf-8") if isinstance(text, str) else bytes(text)
+        nat = _range_utf8_decode_native(raw_t, 1, zig=zig)
+        if nat is not None:
+            return nat
+    if isinstance(text, (bytes, bytearray)):
+        text = text.decode("utf-8")
+    return _range_utf8_decode(text, _XUTF2_SPEC)
+
+# --- uutf4 (HTML5 1-4 byte state-safe UTF-8, 1.11766x) & xutf3 (XHTML CDATA 1-4 byte state-safe UTF-8, 1.16014x) ---
+def _build_uutf4_spec(mode):
+    if mode == 0:
+        ascii_tbl = [c for c in range(1, 128) if c not in (0x0D, 0x3C, 0x5D, 0x3E, 0x2F, 0x21)]
+        ascii_tbl.extend([0x3C, 0x5D, 0x3E, 0x2F, 0x21])  # '<', ']', '>', '/', '!'
+        n1, n4 = 126, 1048576
+        f1, f2, f3, f4 = 7515665, 52643, 367, 3
+    else:
+        ascii_tbl = [0x09, 0x0A] + [c for c in range(0x20, 0x80) if c not in (0x3C, 0x5D, 0x3E, 0x2F, 0x21)]
+        ascii_tbl.extend([0x3C, 0x5D, 0x3E, 0x2F, 0x21])  # '<', ']', '>', '/', '!'
+        n1, n4 = 98, 1048574
+        f1, f2, f3, f4 = 9020817, 75721, 636, 5
+    dec = [-1] * 128
+    for i, c in enumerate(ascii_tbl):
+        dec[c] = i
+    b1 = n1 * f1
+    b2 = b1 + 1920 * f2
+    b3 = b2 + 61438 * f3
+    tot = b3 + n4 * f4  # 1 << 30
+    return (mode, n1, n4, f1, f2, f3, f4, b1, b2, b3, tot, tuple(ascii_tbl), tuple(dec))
+
+_UUTF4_SPEC = _build_uutf4_spec(0)
+_XUTF3_SPEC = _build_uutf4_spec(1)
+_UUTF4_NATIVE_CACHE = {}
+
+_UUTF4_CLI_MAIN_C = r"""
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include <string.h>
+size_t u4_encode_buf(int mode, const uint8_t *in, size_t in_len, uint8_t *out);
+int u4_decode_buf(int mode, const uint8_t *in, size_t in_len, uint8_t *out, size_t max_out, size_t *out_len_ptr);
+int main(int argc, char **argv) {
+    if (argc != 4) return 2;
+    int op = atoi(argv[1]);
+    FILE *fi = fopen(argv[2], "rb");
+    if (!fi) return 3;
+    fseek(fi, 0, SEEK_END);
+    long fl = ftell(fi);
+    if (fl < 0) { fclose(fi); return 4; }
+    size_t n = (size_t)fl;
+    fseek(fi, 0, SEEK_SET);
+    uint8_t *in = (uint8_t *)malloc(n ? n : 1);
+    if (!in) { fclose(fi); return 5; }
+    if (n && fread(in, 1, n, fi) != n) { free(in); fclose(fi); return 6; }
+    fclose(fi);
+    FILE *fo = fopen(argv[3], "wb");
+    if (!fo) { free(in); return 7; }
+    if (op == 0 || op == 1) {
+        size_t cap = n + (n >> 2) + 64;
+        uint8_t *out = (uint8_t *)malloc(cap);
+        if (!out) { free(in); fclose(fo); return 8; }
+        size_t on = u4_encode_buf(op, in, n, out);
+        int ok = (on == 0 || fwrite(out, 1, on, fo) == on);
+        free(out); free(in); fclose(fo);
+        return ok ? 0 : 9;
+    } else if (op == 2 || op == 3) {
+        int mode = op - 2;
+        size_t cap = n + 64;
+        uint8_t *out = (uint8_t *)malloc(cap);
+        if (!out) { free(in); fclose(fo); return 10; }
+        size_t olen = 0;
+        int rc = u4_decode_buf(mode, in, n, out, cap, &olen);
+        int ok = (rc == 0) && (olen == 0 || fwrite(out, 1, olen, fo) == olen);
+        free(out); free(in); fclose(fo);
+        return ok ? 0 : (rc ? 20 - rc : 11);
+    }
+    free(in); fclose(fo);
+    return 12;
+}
+"""
+
+def _get_uutf4_native_codec(zig=None):
+    zig_bin = _find_zig_for_uutf(zig)
+    if not zig_bin:
+        return None
+    if zig_bin in _UUTF4_NATIVE_CACHE:
+        return _UUTF4_NATIVE_CACHE[zig_bin]
+    repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    u4_c = os.path.join(repo, "scripts", "uutf4.c")
+    if not os.path.isfile(u4_c):
+        _UUTF4_NATIVE_CACHE[zig_bin] = None
+        return None
+    with open(u4_c, "rb") as f:
+        c_bytes = f.read()
+    build_dir = os.path.join(repo, "build", "uutf_codec")
+    os.makedirs(build_dir, exist_ok=True)
+    tag = hashlib.sha256(c_bytes + _UUTF4_CLI_MAIN_C.encode("utf-8")).hexdigest()[:16]
+    ext = ".exe" if os.name == "nt" else ""
+    exe = os.path.join(build_dir, "uutf4_codec_%s%s" % (tag, ext))
+    if not os.path.isfile(exe):
+        with tempfile.TemporaryDirectory(prefix="uutf4-cc-") as td:
+            main_p = os.path.join(td, "main.c")
+            tmp_exe = exe + ".tmp" + ext
+            with open(main_p, "w", encoding="utf-8", newline="\n") as f:
+                f.write(_UUTF4_CLI_MAIN_C)
+            try:
+                subprocess.run([zig_bin, "cc", "-O3", u4_c, main_p, "-o", tmp_exe], check=True, timeout=60,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                os.replace(tmp_exe, exe)
+            except (OSError, subprocess.SubprocessError):
+                if os.path.exists(tmp_exe):
+                    try:
+                        os.unlink(tmp_exe)
+                    except OSError:
+                        pass
+                _UUTF4_NATIVE_CACHE[zig_bin] = None
+                return None
+    _UUTF4_NATIVE_CACHE[zig_bin] = exe
+    return exe
+
+def _u4_tail_forbid(mode, prev2, prev1):
+    if prev1 == 0x3C:
+        return 3
+    if prev2 == 0x5D and prev1 == 0x5D:
+        return 3
+    return 0
+
+def _uutf4_encode_py(data, spec):
+    mode, n1, n4, f1, f2, f3, f4, b1, b2, b3, tot, ascii_tbl, _ = spec
+    in_len = len(data)
+    if in_len > 0x7FFFFFFF:
+        raise ValueError("payload exceeds 2 GiB")
+    hdr_base = n1 - 5
+    lv = in_len
+    hdr = [0] * 5
+    for i in range(4, -1, -1):
+        hdr[i] = ascii_tbl[lv % hdr_base]
+        lv //= hdr_base
+    out = bytearray(hdr)
+    if in_len == 0:
+        return out.decode("ascii")
+    TOP = 1 << 56
+    BOT = 1 << 48
+    MASK = TOP - 1
+    CARRY = 0xFF << 48
+    rpos = 0
+    code = 0
+    for _ in range(7):
+        b = data[rpos] if rpos < in_len else (0x80 if rpos == in_len else 0)
+        rpos += 1
+        code = (code << 8) | b
+    rng = TOP
+    elow = 0
+    ecache = 1
+    finalized = 0
+    started = False
+    prev2 = 0
+    prev1 = hdr[4]
+    while finalized < in_len:
+        fb = _u4_tail_forbid(mode, prev2, prev1)
+        cut = fb * f1
+        cur_tot = tot - cut
+        cb1 = b1 - cut
+        cb2 = b2 - cut
+        cb3 = b3 - cut
+        step = (rng >> 30) if fb == 0 else (rng // cur_tot)
+        v = code // step
+        if v >= cur_tot:
+            v = cur_tot - 1
+        if v < cb1:
+            idx = v // f1
+            start = idx * f1
+            freq = f1
+            cp = ascii_tbl[idx]
+            out.append(cp)
+        elif v < cb2:
+            idx = (v - cb1) // f2
+            start = cb1 + idx * f2
+            freq = f2
+            cp = 0x0080 + idx
+            out.append(0xC0 | (cp >> 6))
+            out.append(0x80 | (cp & 63))
+        elif v < cb3:
+            idx = (v - cb2) // f3
+            start = cb2 + idx * f3
+            freq = f3
+            cp = 0x0800 + idx
+            if cp >= 0xD800:
+                cp += 0x0800
+            out.append(0xE0 | (cp >> 12))
+            out.append(0x80 | ((cp >> 6) & 63))
+            out.append(0x80 | (cp & 63))
+        else:
+            idx = (v - cb3) // f4
+            if idx >= n4:
+                idx = n4 - 1
+            start = cb3 + idx * f4
+            freq = f4
+            cp = 0x10000 + idx
+            out.append(0xF0 | (cp >> 18))
+            out.append(0x80 | ((cp >> 12) & 63))
+            out.append(0x80 | ((cp >> 6) & 63))
+            out.append(0x80 | (cp & 63))
+        prev2 = prev1
+        prev1 = cp
+        delta = start * step
+        code -= delta
+        elow += delta
+        if start + freq == cur_tot:
+            rng -= delta
+        else:
+            rng = freq * step
+        while rng < BOT:
+            b = data[rpos] if rpos < in_len else (0x80 if rpos == in_len else 0)
+            rpos += 1
+            code = ((code << 8) | b) & MASK
+            rng <<= 8
+            if (elow & MASK) < CARRY or (elow >> 56) != 0:
+                if started:
+                    finalized += ecache
+                else:
+                    started = True
+                    if ecache > 1:
+                        finalized += ecache - 1
+                ecache = 1
+            else:
+                ecache += 1
+            elow = (elow & (BOT - 1)) << 8
+    return out.decode("utf-8")
+
+def _uutf4_decode_py(text, spec):
+    mode, n1, n4, f1, f2, f3, f4, b1, b2, b3, tot, _, dec_ascii = spec
+    if len(text) < 5:
+        raise ValueError("invalid uutf4/xutf3 header")
+    hdr_base = n1 - 5
+    out_len = 0
+    for ch in text[:5]:
+        oc = ord(ch)
+        d = dec_ascii[oc] if oc < 128 else -1
+        if d < 0 or d >= hdr_base:
+            raise ValueError("invalid uutf4/xutf3 header character")
+        out_len = out_len * hdr_base + d
+    if out_len > 0x7FFFFFFF:
+        raise ValueError("uutf4/xutf3 payload length overflow")
+    if out_len == 0:
+        if len(text) != 5:
+            raise ValueError("trailing uutf4/xutf3 bytes")
+        return b""
+    TOP = 1 << 56
+    BOT = 1 << 48
+    MASK = TOP - 1
+    CARRY = 0xFF << 48
+    out = bytearray(out_len)
+    w = 0
+    low = 0
+    rng = TOP
+    cache = 0
+    cache_sz = 1
+    started = False
+    prev2 = 0
+    prev1 = ord(text[4])
+    for ch in text[5:]:
+        if w >= out_len:
+            raise ValueError("trailing uutf4/xutf3 symbols")
+        cp = ord(ch)
+        fb = _u4_tail_forbid(mode, prev2, prev1)
+        cut = fb * f1
+        cur_tot = tot - cut
+        if cp < 0x80:
+            d = dec_ascii[cp]
+            if d < 0 or d >= n1 - fb:
+                raise ValueError("invalid uutf4/xutf3 ASCII character")
+            start = d * f1
+            freq = f1
+        elif cp < 0x0800:
+            start = (b1 - cut) + (cp - 0x0080) * f2
+            freq = f2
+        elif cp < 0xFFFE and not (0xD800 <= cp <= 0xDFFF):
+            idx = (cp - 0x0800) if cp < 0xD800 else (cp - 0x1000)
+            start = (b2 - cut) + idx * f3
+            freq = f3
+        elif 0x10000 <= cp < 0x10000 + n4:
+            start = (b3 - cut) + (cp - 0x10000) * f4
+            freq = f4
+        else:
+            raise ValueError("invalid uutf4/xutf3 codepoint U+%04X" % cp)
+        prev2 = prev1
+        prev1 = cp
+        step = (rng >> 30) if fb == 0 else (rng // cur_tot)
+        delta = start * step
+        low += delta
+        if start + freq == cur_tot:
+            rng -= delta
+        else:
+            rng = freq * step
+        while rng < BOT:
+            if (low & MASK) < CARRY or (low >> 56) != 0:
+                carry = low >> 56
+                if started:
+                    if w < out_len:
+                        out[w] = (cache + carry) & 0xFF
+                        w += 1
+                    fill = (0xFF + carry) & 0xFF
+                    for _ in range(1, cache_sz):
+                        if w < out_len:
+                            out[w] = fill
+                            w += 1
+                else:
+                    started = True
+                    fill = (0xFF + carry) & 0xFF
+                    for _ in range(1, cache_sz):
+                        if w < out_len:
+                            out[w] = fill
+                            w += 1
+                cache = (low >> 48) & 0xFF
+                cache_sz = 1
+            else:
+                cache_sz += 1
+            low = (low & (BOT - 1)) << 8
+            rng <<= 8
+    if w != out_len:
+        raise ValueError("truncated uutf4/xutf3 payload (%d != %d)" % (w, out_len))
+    return bytes(out)
+
+def _uutf4_encode(data, mode, spec, zig=None):
+    if len(data) >= 16384:
+        exe = _get_uutf4_native_codec(zig)
+        if exe:
+            with tempfile.TemporaryDirectory(prefix="uutf4-enc-") as td:
+                in_p = os.path.join(td, "in.bin")
+                out_p = os.path.join(td, "out.txt")
+                with open(in_p, "wb") as f:
+                    f.write(data)
+                subprocess.run([exe, str(mode), in_p, out_p], check=True,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                with open(out_p, "rb") as f:
+                    return f.read().decode("utf-8")
+    return _uutf4_encode_py(data, spec)
+
+def _uutf4_decode(text, mode, spec, zig=None):
+    if len(text) >= 16384:
+        exe = _get_uutf4_native_codec(zig)
+        if exe:
+            raw_t = text.encode("utf-8") if isinstance(text, str) else bytes(text)
+            with tempfile.TemporaryDirectory(prefix="uutf4-dec-") as td:
+                in_p = os.path.join(td, "in.txt")
+                out_p = os.path.join(td, "out.bin")
+                with open(in_p, "wb") as f:
+                    f.write(raw_t)
+                proc = subprocess.run([exe, str(mode + 2), in_p, out_p],
+                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                if proc.returncode != 0:
+                    raise ValueError("invalid uutf4/xutf3 payload (native rc=%d)" % proc.returncode)
+                with open(out_p, "rb") as f:
+                    return f.read()
+    if isinstance(text, (bytes, bytearray)):
+        text = text.decode("utf-8")
+    return _uutf4_decode_py(text, spec)
+
+def uutf4_html_encode(data, zig=None):
+    """Encode binary bytes into state-safe 1-4 byte UTF-8 HTML5 <script> text (+11.77% overhead)."""
+    return _uutf4_encode(data, 0, _UUTF4_SPEC, zig=zig)
+
+def uutf4_html_decode(text, zig=None):
+    """Decode uutf4 HTML5 payload back to exact raw bytes."""
+    return _uutf4_decode(text, 0, _UUTF4_SPEC, zig=zig)
+
+def xutf3_xml_encode(data, zig=None):
+    """Encode binary bytes into state-safe 1-4 byte UTF-8 XML 1.0 CDATA text (+16.01% overhead)."""
+    return _uutf4_encode(data, 1, _XUTF3_SPEC, zig=zig)
+
+def xutf3_xml_decode(text, zig=None):
+    """Decode xutf3 XML 1.0 CDATA payload back to exact raw bytes."""
+    return _uutf4_decode(text, 1, _XUTF3_SPEC, zig=zig)
+
+WSC01_MAGIC = b"WSC01\x00\x00\x00"
+WSC02_MAGIC = b"WSC02\x00\x00\x00"
+_WSC02_FB_TO_OP = tuple(range(0xC5, 0xD0)) + tuple(range(0xD7, 0xEB))  # 31 unused 1-byte opcodes for 0xFB sub 0..30
+_WSC02_OP_TO_FB = {op: sub for sub, op in enumerate(_WSC02_FB_TO_OP)}
+
+def _wsc_uleb(buf, i):
+    v = s = 0
+    while True:
+        c = buf[i]
+        i += 1
+        v |= (c & 0x7F) << s
+        if not (c & 0x80):
+            return v, i
+        s += 7
+
+def _wsc_put_uleb(out, v):
+    while v >= 0x80:
+        out.append((v & 0x7F) | 0x80)
+        v >>= 7
+    out.append(v)
+
+def _wsc_uleb_len(v):
+    n = 1
+    while v >= 0x80:
+        v >>= 7
+        n += 1
+    return n
+
+def _wsc_skip_leb(buf, i):
+    while buf[i] & 0x80:
+        i += 1
+    return i + 1
+
+def _wsc_skip_reftype(buf, i):
+    if buf[i] in (0x63, 0x64):
+        return _wsc_skip_leb(buf, i + 1)
+    return i + 1
+
+def _wsc_skip_blocktype(buf, i):
+    c = buf[i]
+    if c == 0x40:
+        return i + 1
+    if c in (0x63, 0x64):
+        return _wsc_skip_leb(buf, i + 1)
+    if c in (0x7F, 0x7E, 0x7D, 0x7C, 0x7B, 0x70, 0x6F, 0x6E, 0x6D, 0x6C, 0x6B, 0x6A, 0x69, 0x68, 0x73, 0x72, 0x71):
+        return i + 1
+    return _wsc_skip_leb(buf, i)
+
+def _wsc_walk_func_ops(buf, p, end):
+    """Walk one WASM-GC function body instruction stream until depth-0 end (0x0B). Returns end offset or -1."""
+    depth = 1
+    while p < end:
+        op = buf[p]
+        p += 1
+        if op in (0x00, 0x01, 0x05, 0x0A, 0x0F, 0x1A, 0x1B, 0x19, 0xD1, 0xD3, 0xD4) or (0x45 <= op <= 0xC4):
+            pass
+        elif op == 0x0B:
+            depth -= 1
+            if depth == 0:
+                return p
+        elif op in (0x02, 0x03, 0x04, 0x06, 0x1F):
+            depth += 1
+            p = _wsc_skip_blocktype(buf, p)
+            if op == 0x1F:
+                nc, p = _wsc_uleb(buf, p)
+                for _ in range(nc):
+                    ck = buf[p]
+                    p += 1
+                    if ck in (0, 1):
+                        p = _wsc_skip_leb(buf, p)
+                    p = _wsc_skip_leb(buf, p)
+        elif op == 0x09:
+            depth -= 1
+            p = _wsc_skip_leb(buf, p)
+            if depth == 0:
+                return p
+        elif op in (0x07, 0x08, 0x0C, 0x0D, 0x10, 0x12, 0x14, 0x15, 0x18,
+                    0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x3F, 0x40,
+                    0x41, 0x42, 0xD0, 0xD2, 0xD5, 0xD6):
+            p = _wsc_skip_leb(buf, p)
+        elif op == 0x0E:
+            nt, p = _wsc_uleb(buf, p)
+            for _ in range(nt + 1):
+                p = _wsc_skip_leb(buf, p)
+        elif op in (0x11, 0x13):
+            p = _wsc_skip_leb(buf, p)
+            p = _wsc_skip_leb(buf, p)
+        elif op == 0x1C:
+            nt, p = _wsc_uleb(buf, p)
+            for _ in range(nt):
+                p = _wsc_skip_reftype(buf, p)
+        elif 0x28 <= op <= 0x3E:
+            al, p = _wsc_uleb(buf, p)
+            if al & 0x40:
+                p = _wsc_skip_leb(buf, p)
+            p = _wsc_skip_leb(buf, p)
+        elif op == 0x43:
+            p += 4
+        elif op == 0x44:
+            p += 8
+        elif op == 0xFB:
+            sub, p = _wsc_uleb(buf, p)
+            if sub in (0, 1, 6, 7, 11, 12, 13, 14, 16, 20, 21, 22, 23):
+                p = _wsc_skip_leb(buf, p)
+            elif sub in (2, 3, 4, 5, 8, 9, 10, 17, 18, 19):
+                p = _wsc_skip_leb(buf, p)
+                p = _wsc_skip_leb(buf, p)
+            elif sub in (15, 26, 27, 28, 29, 30, 31):
+                pass
+            elif sub in (24, 25):
+                p += 1
+                p = _wsc_skip_leb(buf, p)
+                p = _wsc_skip_leb(buf, p)
+                p = _wsc_skip_leb(buf, p)
+            else:
+                return -1
+        elif op == 0xFC:
+            sub, p = _wsc_uleb(buf, p)
+            if sub <= 7:
+                pass
+            elif sub in (8, 10, 12, 14):
+                p = _wsc_skip_leb(buf, p)
+                p = _wsc_skip_leb(buf, p)
+            elif sub in (9, 11, 13, 15, 16, 17):
+                p = _wsc_skip_leb(buf, p)
+            else:
+                return -1
+        elif op == 0xFD:
+            sub, p = _wsc_uleb(buf, p)
+            if sub <= 11 or sub in (92, 93):
+                al, p = _wsc_uleb(buf, p)
+                if al & 0x40:
+                    p = _wsc_skip_leb(buf, p)
+                p = _wsc_skip_leb(buf, p)
+            elif sub in (12, 13):
+                p += 16
+            elif 21 <= sub <= 34:
+                p += 1
+            elif 84 <= sub <= 91:
+                al, p = _wsc_uleb(buf, p)
+                if al & 0x40:
+                    p = _wsc_skip_leb(buf, p)
+                p = _wsc_skip_leb(buf, p)
+                p += 1
+        else:
+            return -1
+    return -1
+
+def _wsc02_skip_fb_imms(buf, p, sub):
+    if sub in (0, 1, 6, 7, 11, 12, 13, 14, 16, 20, 21, 22, 23):
+        return _wsc_skip_leb(buf, p)
+    if sub in (2, 3, 4, 5, 8, 9, 10, 17, 18, 19):
+        return _wsc_skip_leb(buf, _wsc_skip_leb(buf, p))
+    if sub in (15, 26, 27, 28, 29, 30, 31):
+        return p
+    if sub in (24, 25):
+        return _wsc_skip_leb(buf, _wsc_skip_leb(buf, _wsc_skip_leb(buf, p + 1)))
+    return -1
+
+def _wsc02_encode_func_ops(buf, p, bend, ops_out, i32_out, i64_out, f32_out, f64_out, gget_out, gset_out, rfn_out):
+    """Transform one WASM-GC function body into WSC02 compact ops + literal/global/ref.func side streams."""
+    depth = 1
+    run_start = p
+    while p < bend:
+        at = p
+        op = buf[p]
+        p += 1
+        if op in (0x00, 0x01, 0x05, 0x0A, 0x0F, 0x1A, 0x1B, 0x19, 0xD1, 0xD3, 0xD4) or (0x45 <= op <= 0xC4):
+            pass
+        elif op == 0x0B:
+            depth -= 1
+            if depth == 0:
+                ops_out += buf[run_start:p]
+                return p == bend
+        elif op in (0x02, 0x03, 0x04, 0x06, 0x1F):
+            depth += 1
+            p = _wsc_skip_blocktype(buf, p)
+            if op == 0x1F:
+                nc, p = _wsc_uleb(buf, p)
+                for _ in range(nc):
+                    ck = buf[p]
+                    p += 1
+                    if ck in (0, 1):
+                        p = _wsc_skip_leb(buf, p)
+                    p = _wsc_skip_leb(buf, p)
+        elif op == 0x09:
+            depth -= 1
+            p = _wsc_skip_leb(buf, p)
+            if depth == 0:
+                ops_out += buf[run_start:p]
+                return p == bend
+        elif op in (0x23, 0x24, 0x41, 0x42, 0xD2):
+            p_end = _wsc_skip_leb(buf, p)
+            ops_out += buf[run_start:p]
+            imm = buf[p:p_end]
+            if op == 0x41:
+                i32_out += imm
+            elif op == 0x42:
+                i64_out += imm
+            elif op == 0x23:
+                gget_out += imm
+            elif op == 0x24:
+                gset_out += imm
+            else:
+                rfn_out += imm
+            p = p_end
+            run_start = p
+        elif op == 0x43:
+            p_end = p + 4
+            ops_out += buf[run_start:p]
+            f32_out += buf[p:p_end]
+            p = p_end
+            run_start = p
+        elif op == 0x44:
+            p_end = p + 8
+            ops_out += buf[run_start:p]
+            f64_out += buf[p:p_end]
+            p = p_end
+            run_start = p
+        elif op in (0x07, 0x08, 0x0C, 0x0D, 0x10, 0x12, 0x14, 0x15, 0x18,
+                    0x20, 0x21, 0x22, 0x25, 0x26, 0x3F, 0x40, 0xD0, 0xD5, 0xD6):
+            p = _wsc_skip_leb(buf, p)
+        elif op == 0x0E:
+            nt, p = _wsc_uleb(buf, p)
+            for _ in range(nt + 1):
+                p = _wsc_skip_leb(buf, p)
+        elif op in (0x11, 0x13):
+            p = _wsc_skip_leb(buf, _wsc_skip_leb(buf, p))
+        elif op == 0x1C:
+            nt, p = _wsc_uleb(buf, p)
+            for _ in range(nt):
+                p = _wsc_skip_reftype(buf, p)
+        elif 0x28 <= op <= 0x3E:
+            al, p = _wsc_uleb(buf, p)
+            if al & 0x40:
+                p = _wsc_skip_leb(buf, p)
+            p = _wsc_skip_leb(buf, p)
+        elif op == 0xFB:
+            sub_start = p
+            sub, p = _wsc_uleb(buf, p)
+            p_end = _wsc02_skip_fb_imms(buf, p, sub)
+            if p_end < 0:
+                return False
+            if sub <= 30 and (p - sub_start) == 1:
+                ops_out += buf[run_start:at]
+                ops_out.append(_WSC02_FB_TO_OP[sub])
+                run_start = p
+            p = p_end
+        elif op == 0xFC:
+            sub, p = _wsc_uleb(buf, p)
+            if sub <= 7:
+                pass
+            elif sub in (8, 10, 12, 14):
+                p = _wsc_skip_leb(buf, _wsc_skip_leb(buf, p))
+            elif sub in (9, 11, 13, 15, 16, 17):
+                p = _wsc_skip_leb(buf, p)
+            else:
+                return False
+        elif op == 0xFD:
+            sub, p = _wsc_uleb(buf, p)
+            if sub <= 11 or sub in (92, 93):
+                al, p = _wsc_uleb(buf, p)
+                if al & 0x40:
+                    p = _wsc_skip_leb(buf, p)
+                p = _wsc_skip_leb(buf, p)
+            elif sub in (12, 13):
+                p += 16
+            elif 21 <= sub <= 34:
+                p += 1
+            elif 84 <= sub <= 91:
+                al, p = _wsc_uleb(buf, p)
+                if al & 0x40:
+                    p = _wsc_skip_leb(buf, p)
+                p = _wsc_skip_leb(buf, p) + 1
+        else:
+            return False
+    return False
+
+def _unpack_wasm_c02(packed):
+    """Losslessly reconstruct exact original WebAssembly binary from WSC02 packed representation."""
+    if len(packed) < 60 or packed[:8] != WSC02_MAGIC:
+        raise ValueError("invalid WSC02 header")
+    (pre_len, post_len, nfuncs, loc_len, ops_len, orig_ops_len,
+     i32_len, i64_len, f32_len, f64_len, gget_len, gset_len, rfn_len) = struct.unpack_from("<13I", packed, 8)
+    off = 60
+    total_in = (off + pre_len + post_len + loc_len + ops_len + i32_len + i64_len
+                + f32_len + f64_len + gget_len + gset_len + rfn_len)
+    if total_in != len(packed):
+        raise ValueError("truncated WSC02 payload")
+    pre = packed[off:off + pre_len]; off += pre_len
+    post = packed[off:off + post_len]; off += post_len
+    loc_buf = packed[off:off + loc_len]; off += loc_len
+    ops_buf = packed[off:off + ops_len]; off += ops_len
+    i32_buf = packed[off:off + i32_len]; off += i32_len
+    i64_buf = packed[off:off + i64_len]; off += i64_len
+    f32_buf = packed[off:off + f32_len]; off += f32_len
+    f64_buf = packed[off:off + f64_len]; off += f64_len
+    gget_buf = packed[off:off + gget_len]; off += gget_len
+    gset_buf = packed[off:off + gset_len]; off += gset_len
+    rfn_buf = packed[off:off + rfn_len]
+
+    l_spans = []
+    lp = 0
+    for _ in range(nfuncs):
+        ls = lp
+        ndecls, lp = _wsc_uleb(loc_buf, lp)
+        for _ in range(ndecls):
+            lp = _wsc_skip_leb(loc_buf, lp)
+            lp = _wsc_skip_reftype(loc_buf, lp)
+        l_spans.append((ls, lp))
+    if lp != loc_len:
+        raise ValueError("WSC02 locals column length mismatch")
+
+    raw_ops = bytearray()
+    o_spans = []
+    p = pi32 = pi64 = pf32 = pf64 = pgget = pgset = prfn = 0
+    for _ in range(nfuncs):
+        os_ = len(raw_ops)
+        depth = 1
+        run_start = p
+        while p < ops_len:
+            at = p
+            op = ops_buf[p]
+            p += 1
+            if op == 0x0B:
+                depth -= 1
+                if depth == 0:
+                    raw_ops += ops_buf[run_start:p]
+                    break
+            elif op in (0x00, 0x01, 0x05, 0x0A, 0x0F, 0x1A, 0x1B, 0x19, 0xD1, 0xD3, 0xD4) or (0x45 <= op <= 0xC4):
+                pass
+            elif op in _WSC02_OP_TO_FB:
+                sub = _WSC02_OP_TO_FB[op]
+                raw_ops += ops_buf[run_start:at]
+                raw_ops.append(0xFB)
+                raw_ops.append(sub)
+                run_start = p
+                p = _wsc02_skip_fb_imms(ops_buf, p, sub)
+                if p < 0:
+                    raise ValueError("WSC02 invalid compact FB subop")
+            elif op in (0x23, 0x24, 0x41, 0x42, 0xD2):
+                raw_ops += ops_buf[run_start:p]
+                run_start = p
+                if op == 0x41:
+                    pe = _wsc_skip_leb(i32_buf, pi32); raw_ops += i32_buf[pi32:pe]; pi32 = pe
+                elif op == 0x42:
+                    pe = _wsc_skip_leb(i64_buf, pi64); raw_ops += i64_buf[pi64:pe]; pi64 = pe
+                elif op == 0x23:
+                    pe = _wsc_skip_leb(gget_buf, pgget); raw_ops += gget_buf[pgget:pe]; pgget = pe
+                elif op == 0x24:
+                    pe = _wsc_skip_leb(gset_buf, pgset); raw_ops += gset_buf[pgset:pe]; pgset = pe
+                else:
+                    pe = _wsc_skip_leb(rfn_buf, prfn); raw_ops += rfn_buf[prfn:pe]; prfn = pe
+            elif op == 0x43:
+                raw_ops += ops_buf[run_start:p]
+                run_start = p
+                raw_ops += f32_buf[pf32:pf32 + 4]; pf32 += 4
+            elif op == 0x44:
+                raw_ops += ops_buf[run_start:p]
+                run_start = p
+                raw_ops += f64_buf[pf64:pf64 + 8]; pf64 += 8
+            elif op in (0x02, 0x03, 0x04, 0x06, 0x1F):
+                depth += 1
+                p = _wsc_skip_blocktype(ops_buf, p)
+                if op == 0x1F:
+                    nc, p = _wsc_uleb(ops_buf, p)
+                    for _ in range(nc):
+                        ck = ops_buf[p]
+                        p += 1
+                        if ck in (0, 1):
+                            p = _wsc_skip_leb(ops_buf, p)
+                        p = _wsc_skip_leb(ops_buf, p)
+            elif op == 0x09:
+                depth -= 1
+                p = _wsc_skip_leb(ops_buf, p)
+                if depth == 0:
+                    raw_ops += ops_buf[run_start:p]
+                    break
+            elif op in (0x07, 0x08, 0x0C, 0x0D, 0x10, 0x12, 0x14, 0x15, 0x18,
+                        0x20, 0x21, 0x22, 0x25, 0x26, 0x3F, 0x40, 0xD0, 0xD5, 0xD6):
+                p = _wsc_skip_leb(ops_buf, p)
+            elif op == 0x0E:
+                nt, p = _wsc_uleb(ops_buf, p)
+                for _ in range(nt + 1):
+                    p = _wsc_skip_leb(ops_buf, p)
+            elif op in (0x11, 0x13):
+                p = _wsc_skip_leb(ops_buf, _wsc_skip_leb(ops_buf, p))
+            elif op == 0x1C:
+                nt, p = _wsc_uleb(ops_buf, p)
+                for _ in range(nt):
+                    p = _wsc_skip_reftype(ops_buf, p)
+            elif 0x28 <= op <= 0x3E:
+                al, p = _wsc_uleb(ops_buf, p)
+                if al & 0x40:
+                    p = _wsc_skip_leb(ops_buf, p)
+                p = _wsc_skip_leb(ops_buf, p)
+            elif op == 0xFB:
+                sub, p = _wsc_uleb(ops_buf, p)
+                p = _wsc02_skip_fb_imms(ops_buf, p, sub)
+                if p < 0:
+                    raise ValueError("WSC02 unknown FB subop")
+            elif op == 0xFC:
+                sub, p = _wsc_uleb(ops_buf, p)
+                if sub <= 7:
+                    pass
+                elif sub in (8, 10, 12, 14):
+                    p = _wsc_skip_leb(ops_buf, _wsc_skip_leb(ops_buf, p))
+                elif sub in (9, 11, 13, 15, 16, 17):
+                    p = _wsc_skip_leb(ops_buf, p)
+                else:
+                    raise ValueError("WSC02 unknown FC subop")
+            elif op == 0xFD:
+                sub, p = _wsc_uleb(ops_buf, p)
+                if sub <= 11 or sub in (92, 93):
+                    al, p = _wsc_uleb(ops_buf, p)
+                    if al & 0x40:
+                        p = _wsc_skip_leb(ops_buf, p)
+                    p = _wsc_skip_leb(ops_buf, p)
+                elif sub in (12, 13):
+                    p += 16
+                elif 21 <= sub <= 34:
+                    p += 1
+                elif 84 <= sub <= 91:
+                    al, p = _wsc_uleb(ops_buf, p)
+                    if al & 0x40:
+                        p = _wsc_skip_leb(ops_buf, p)
+                    p = _wsc_skip_leb(ops_buf, p) + 1
+            else:
+                raise ValueError("WSC02 unknown opcode %#x" % op)
+        if depth != 0:
+            raise ValueError("WSC02 unclosed function")
+        o_spans.append((os_, len(raw_ops)))
+    if (p != ops_len or len(raw_ops) != orig_ops_len or pi32 != i32_len or pi64 != i64_len
+            or pf32 != f32_len or pf64 != f64_len or pgget != gget_len
+            or pgset != gset_len or prfn != rfn_len):
+        raise ValueError("WSC02 stream length mismatch")
+
+    code_len = _wsc_uleb_len(nfuncs)
+    for i in range(nfuncs):
+        bsz = (l_spans[i][1] - l_spans[i][0]) + (o_spans[i][1] - o_spans[i][0])
+        code_len += _wsc_uleb_len(bsz) + bsz
+
+    out = bytearray()
+    out += pre
+    _wsc_put_uleb(out, code_len)
+    _wsc_put_uleb(out, nfuncs)
+    for i in range(nfuncs):
+        ls, le = l_spans[i]
+        os_, oe = o_spans[i]
+        _wsc_put_uleb(out, (le - ls) + (oe - os_))
+        out += loc_buf[ls:le]
+        out += raw_ops[os_:oe]
+    out += post
+    return bytes(out)
+
+def unpack_wasm_c01(packed):
+    """Losslessly reconstruct exact original WebAssembly binary from WSC01 or WSC02 packed representation."""
+    if len(packed) >= 8 and packed[:8] == WSC02_MAGIC:
+        return _unpack_wasm_c02(packed)
+    if len(packed) < 28 or packed[:8] != WSC01_MAGIC:
+        raise ValueError("invalid WSC01 header")
+    pre_len, post_len, nfuncs, loc_len, ops_len = struct.unpack_from("<IIIII", packed, 8)
+    off = 28
+    if off + pre_len + post_len + loc_len + ops_len != len(packed):
+        raise ValueError("truncated WSC01 payload")
+    pre = packed[off:off + pre_len]; off += pre_len
+    post = packed[off:off + post_len]; off += post_len
+    loc_buf = packed[off:off + loc_len]; off += loc_len
+    ops_buf = packed[off:off + ops_len]
+
+    l_spans = []
+    lp = 0
+    for _ in range(nfuncs):
+        ls = lp
+        ndecls, lp = _wsc_uleb(loc_buf, lp)
+        for _ in range(ndecls):
+            lp = _wsc_skip_leb(loc_buf, lp)
+            lp = _wsc_skip_reftype(loc_buf, lp)
+        l_spans.append((ls, lp))
+    if lp != loc_len:
+        raise ValueError("WSC01 locals column length mismatch")
+
+    o_spans = []
+    op_p = 0
+    for _ in range(nfuncs):
+        os_ = op_p
+        op_p = _wsc_walk_func_ops(ops_buf, op_p, ops_len)
+        if op_p < 0:
+            raise ValueError("WSC01 function body walk failed")
+        o_spans.append((os_, op_p))
+    if op_p != ops_len:
+        raise ValueError("WSC01 ops column length mismatch")
+
+    code_len = _wsc_uleb_len(nfuncs)
+    for i in range(nfuncs):
+        bsz = (l_spans[i][1] - l_spans[i][0]) + (o_spans[i][1] - o_spans[i][0])
+        code_len += _wsc_uleb_len(bsz) + bsz
+
+    out = bytearray()
+    out += pre
+    _wsc_put_uleb(out, code_len)
+    _wsc_put_uleb(out, nfuncs)
+    for i in range(nfuncs):
+        ls, le = l_spans[i]
+        os_, oe = o_spans[i]
+        _wsc_put_uleb(out, (le - ls) + (oe - os_))
+        out += loc_buf[ls:le]
+        out += ops_buf[os_:oe]
+    out += post
+    return bytes(out)
+
+def pack_wasm_c01(wasm_bytes):
+    """Losslessly pack WASM-GC code section (WSC02: strip body_size + locals split + 0xFB 1-byte + literal/global/ref.func streams; -564 KB XZ vs raw).
+    Verifies 100% bit-exact roundtrip; falls back to WSC01 or None on unsupported opcodes."""
+    if len(wasm_bytes) < 16 or wasm_bytes[:4] != b"\x00asm":
+        return None
+    i = 8
+    n = len(wasm_bytes)
+    code_sid_end = code_start = code_end = -1
+    while i < n:
+        sid = wasm_bytes[i]
+        i += 1
+        sid_end = i
+        slen, i = _wsc_uleb(wasm_bytes, i)
+        if i + slen > n:
+            return None
+        if sid == 10:
+            code_sid_end = sid_end
+            code_start = i
+            code_end = i + slen
+            break
+        i += slen
+    if code_start < 0:
+        return None
+    code = wasm_bytes[code_start:code_end]
+    try:
+        nfuncs, p = _wsc_uleb(code, 0)
+        loc_col = bytearray()
+        ops_raw_len = 0
+        ops_c2 = bytearray()
+        i32_c = bytearray()
+        i64_c = bytearray()
+        f32_c = bytearray()
+        f64_c = bytearray()
+        gget_c = bytearray()
+        gset_c = bytearray()
+        rfn_c = bytearray()
+        c2_ok = True
+        p0 = p
+        for _ in range(nfuncs):
+            bsz, p = _wsc_uleb(code, p)
+            bend = p + bsz
+            if bend > len(code):
+                return None
+            lstart = p
+            ndecls, p = _wsc_uleb(code, p)
+            for _ in range(ndecls):
+                p = _wsc_skip_leb(code, p)
+                p = _wsc_skip_reftype(code, p)
+            if p > bend:
+                return None
+            loc_col += code[lstart:p]
+            ops_raw_len += (bend - p)
+            if c2_ok:
+                c2_ok = _wsc02_encode_func_ops(
+                    code, p, bend, ops_c2, i32_c, i64_c, f32_c, f64_c, gget_c, gset_c, rfn_c
+                )
+            p = bend
+        if p != len(code):
+            return None
+        pre = wasm_bytes[:code_sid_end]
+        post = wasm_bytes[code_end:]
+        if c2_ok:
+            packed2 = (WSC02_MAGIC
+                       + struct.pack("<13I", len(pre), len(post), nfuncs, len(loc_col), len(ops_c2), ops_raw_len,
+                                     len(i32_c), len(i64_c), len(f32_c), len(f64_c),
+                                     len(gget_c), len(gset_c), len(rfn_c))
+                       + pre + post + bytes(loc_col) + bytes(ops_c2)
+                       + bytes(i32_c) + bytes(i64_c) + bytes(f32_c) + bytes(f64_c)
+                       + bytes(gget_c) + bytes(gset_c) + bytes(rfn_c))
+            if unpack_wasm_c01(packed2) == wasm_bytes:
+                return packed2
+        # Fallback to WSC01
+        ops_col = bytearray()
+        p = p0
+        for _ in range(nfuncs):
+            bsz, p = _wsc_uleb(code, p)
+            bend = p + bsz
+            ndecls, p = _wsc_uleb(code, p)
+            for _ in range(ndecls):
+                p = _wsc_skip_leb(code, p)
+                p = _wsc_skip_reftype(code, p)
+            ops_col += code[p:bend]
+            p = bend
+        packed = (WSC01_MAGIC
+                  + struct.pack("<IIIII", len(pre), len(post), nfuncs, len(loc_col), len(ops_col))
+                  + pre + post + bytes(loc_col) + bytes(ops_col))
+        if unpack_wasm_c01(packed) != wasm_bytes:
+            return None
+        return packed
+    except Exception:
+        return None
+
+_PPMD7_NATIVE_CACHE = {}
+
+def _get_ppmd7_native_codec(zig=None):
+    zig_bin = _find_zig_for_uutf(zig)
+    if not zig_bin:
+        raise RuntimeError("Zig toolchain required for PPMd7 native codec")
+    if zig_bin in _PPMD7_NATIVE_CACHE:
+        return _PPMD7_NATIVE_CACHE[zig_bin]
+    repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    ppmd_c = os.path.join(repo, "scripts", "ppmd7.c")
+    if not os.path.isfile(ppmd_c):
+        raise FileNotFoundError("Missing scripts/ppmd7.c")
+    with open(ppmd_c, "rb") as f:
+        c_bytes = f.read()
+    build_dir = os.path.join(repo, "build", "ppmd7_codec")
+    os.makedirs(build_dir, exist_ok=True)
+    tag = hashlib.sha256(c_bytes).hexdigest()[:16]
+    ext = ".exe" if os.name == "nt" else ""
+    exe = os.path.join(build_dir, "ppmd7_%s%s" % (tag, ext))
+    if not os.path.isfile(exe):
+        tmp_exe = "%s.%d.tmp%s" % (exe, os.getpid(), ext)
+        try:
+            subprocess.run(
+                [zig_bin, "cc", "-O3", "-DPPMD7_CLI", ppmd_c, "-o", tmp_exe],
+                check=True, timeout=120, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            )
+            os.replace(tmp_exe, exe)
+        except Exception:
+            if os.path.exists(tmp_exe):
+                try:
+                    os.unlink(tmp_exe)
+                except OSError:
+                    pass
+            raise
+    _PPMD7_NATIVE_CACHE[zig_bin] = exe
+    return exe
+
+def _validate_ppmd7_params(order, mem_mb):
+    if not isinstance(order, int) or isinstance(order, bool) or not (2 <= order <= 64):
+        raise ValueError("PPMd7 order must be int in 2..64, got %r" % (order,))
+    if not isinstance(mem_mb, int) or isinstance(mem_mb, bool) or not (1 <= mem_mb <= 128):
+        raise ValueError("PPMd7 mem_mb must be int in 1..128, got %r" % (mem_mb,))
+
+def ppmd7_encode(data, order=16, mem_mb=64, zig=None):
+    """Losslessly compress bytes using Shkarin PPMdH / Pavlov PPMd7 (RESTART).
+    Exact wire format: raw PPMd7 range-coded bitstream (0-byte header; caller stores out_len, order, mem_mb).
+    Empty input returns b''. Built-in native decoder self-verifies 100% bit-exactness before returning."""
+    _validate_ppmd7_params(order, mem_mb)
+    raw = bytes(data)
+    if len(raw) == 0:
+        return b""
+    if len(raw) > 0x7FFFFFFF:
+        raise ValueError("PPMd7 input exceeds 2 GiB")
+    exe = _get_ppmd7_native_codec(zig=zig)
+    with tempfile.TemporaryDirectory(prefix="ppmd7-enc-") as td:
+        in_p = os.path.join(td, "in.bin")
+        out_p = os.path.join(td, "out.ppmd")
+        with open(in_p, "wb") as f:
+            f.write(raw)
+        proc = subprocess.run(
+            [exe, "e", in_p, out_p, str(order), str(mem_mb)],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=300,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(
+                "ppmd7_encode failed (rc=%d): %s"
+                % (proc.returncode, proc.stderr.decode("utf-8", "replace").strip())
+            )
+        with open(out_p, "rb") as f:
+            return f.read()
+
+def ppmd7_decode(packed, out_len, order=16, mem_mb=64, zig=None):
+    """Losslessly decompress a raw PPMd7 bitstream back to exact bytes."""
+    _validate_ppmd7_params(order, mem_mb)
+    if not isinstance(out_len, int) or isinstance(out_len, bool) or not (0 <= out_len <= 0x7FFFFFFF):
+        raise ValueError("PPMd7 out_len must be int in 0..0x7FFFFFFF, got %r" % (out_len,))
+    src = bytes(packed)
+    if out_len == 0:
+        if len(src) != 0:
+            raise ValueError("PPMd7 trailing bytes on empty output")
+        return b""
+    exe = _get_ppmd7_native_codec(zig=zig)
+    with tempfile.TemporaryDirectory(prefix="ppmd7-dec-") as td:
+        in_p = os.path.join(td, "in.ppmd")
+        out_p = os.path.join(td, "out.bin")
+        with open(in_p, "wb") as f:
+            f.write(src)
+        proc = subprocess.run(
+            [exe, "d", in_p, out_p, str(out_len), str(order), str(mem_mb)],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=300,
+        )
+        if proc.returncode != 0:
+            raise ValueError(
+                "ppmd7_decode failed (rc=%d): %s"
+                % (proc.returncode, proc.stderr.decode("utf-8", "replace").strip())
+            )
+        with open(out_p, "rb") as f:
+            out = f.read()
+        if len(out) != out_len:
+            raise ValueError("ppmd7_decode output length mismatch (%d != %d)" % (len(out), out_len))
+        return out
+
+PPMD7_PACK_MAGIC = b"PP7P01\x00\x00"
+
+def pack_ppmd7_pack(items, zig=None, max_workers=4):
+    """Pack sequence of (name, raw_bytes, order, mem_mb) into a PP7P01 raw-PPMd7 container.
+    Encodes entries in parallel with built-in per-stream bit-exact decode self-verification."""
+    items = list(items)
+    for name, data, order, mem_mb in items:
+        _validate_ppmd7_params(order, mem_mb)
+        nb = name.encode("utf-8")
+        if len(nb) > 65535:
+            raise ValueError("PP7P01 entry name too long: " + name)
+    def _enc_one(item):
+        name, data, order, mem_mb = item
+        raw = bytes(data)
+        packed = ppmd7_encode(raw, order=order, mem_mb=mem_mb, zig=zig)
+        return name, len(raw), order, mem_mb, packed
+    workers = max(1, min(len(items), max_workers))
+    if workers > 1:
+        # Ensure native codec is compiled once before fanning out threads
+        _get_ppmd7_native_codec(zig=zig)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            encoded = list(pool.map(_enc_one, items))
+    else:
+        encoded = [_enc_one(it) for it in items]
+    out = bytearray(PPMD7_PACK_MAGIC + struct.pack("<I", len(encoded)))
+    for name, raw_len, order, mem_mb, packed in encoded:
+        nb = name.encode("utf-8")
+        out += struct.pack("<HBBII", len(nb), order, mem_mb, raw_len, len(packed))
+        out += nb
+        out += packed
+    return bytes(out)
+
+def unpack_ppmd7_pack(data, zig=None):
+    """Unpack a PP7P01 container back to {name: raw_bytes}."""
+    if len(data) < 12 or data[:8] != PPMD7_PACK_MAGIC:
+        raise ValueError("invalid PP7P01 header")
+    count = struct.unpack_from("<I", data, 8)[0]
+    pos = 12
+    entries = {}
+    for _ in range(count):
+        if pos + 12 > len(data):
+            raise ValueError("truncated PP7P01 record header")
+        nlen, order, mem_mb, raw_len, plen = struct.unpack_from("<HBBII", data, pos)
+        pos += 12
+        if pos + nlen + plen > len(data):
+            raise ValueError("truncated PP7P01 record payload")
+        name = data[pos:pos + nlen].decode("utf-8")
+        pos += nlen
+        packed = data[pos:pos + plen]
+        pos += plen
+        if name in entries:
+            raise ValueError("duplicate PP7P01 entry name: " + name)
+        entries[name] = ppmd7_decode(packed, raw_len, order=order, mem_mb=mem_mb, zig=zig)
+    if pos != len(data):
+        raise ValueError("trailing PP7P01 bytes")
+    return entries
+
 def archive(entries):
     ordered = list(entries.items())
     names = []
@@ -374,7 +2206,45 @@ def unpack_archive(data):
         raise ValueError("trailing MCXZ archive bytes")
     return entries
 
-def compress(data, preset=8, extreme=True, dictionary_mib=None):
+def _find_7z_for_xz():
+    found = shutil.which("7z")
+    if found:
+        return found
+    for cand in (r"C:\Program Files\7-Zip\7z.exe", r"C:\Program Files (x86)\7-Zip\7z.exe"):
+        if os.path.isfile(cand):
+            return cand
+    return None
+
+def _compress_xz_7z(data, dict_mib=64):
+    sevenz = _find_7z_for_xz()
+    if not sevenz:
+        return None
+    d_mb = max(1, min(int(dict_mib or 64), 64))
+    try:
+        with tempfile.TemporaryDirectory(prefix="mcxz-7z-") as td:
+            ip = os.path.join(td, "in.bin")
+            op = os.path.join(td, "out.xz")
+            with open(ip, "wb") as f:
+                f.write(data)
+            proc = subprocess.run(
+                [sevenz, "a", "-txz", "-mx=9",
+                 "-m0=lzma2:d=%dm:fb=273:lc=3:lp=0:pb=0" % d_mb, op, ip],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=600,
+            )
+            if proc.returncode != 0 or not os.path.isfile(op):
+                return None
+            with open(op, "rb") as f:
+                cand = f.read()
+            # Require CRC32 check (check_id == 1) for freestanding WASM xz_dec_stream compatibility.
+            if len(cand) < 12 or cand[:6] != b"\xfd7zXZ\x00" or (cand[7] & 0x0F) != 1:
+                return None
+            if lzma.decompress(cand) != data:
+                return None
+            return cand
+    except (OSError, subprocess.SubprocessError, lzma.LZMAError):
+        return None
+
+def compress(data, preset=8, extreme=True, dictionary_mib=None, prefer_7z=False):
     if not 0 <= preset <= 9:
         raise ValueError("XZ preset must be 0..9")
     flags = preset | (lzma.PRESET_EXTREME if extreme else 0)
@@ -383,15 +2253,22 @@ def compress(data, preset=8, extreme=True, dictionary_mib=None):
         if not 1 <= dictionary_mib <= 128:
             raise ValueError("XZ dictionary must be 1..128 MiB")
         options["dict_size"] = dictionary_mib * 1024 * 1024
-    return lzma.compress(data, format=lzma.FORMAT_XZ, check=lzma.CHECK_CRC32,
-                         filters=[options])
+    py_packed = lzma.compress(data, format=lzma.FORMAT_XZ, check=lzma.CHECK_CRC32,
+                              filters=[options])
+    if prefer_7z and preset >= 8 and extreme and len(data) >= 65536:
+        z7_packed = _compress_xz_7z(data, dict_mib=min(dictionary_mib or 64, 64))
+        if z7_packed is not None and len(z7_packed) < len(py_packed):
+            return z7_packed
+    return py_packed
 
-def container(entries, preset=8, extreme=True, dictionary_mib=None, compression="xz"):
+def container(entries, preset=8, extreme=True, dictionary_mib=None, compression="xz", prefer_7z=False):
     if compression not in ("xz", "gzip"):
         raise ValueError("compression must be xz or gzip")
     raw = archive(entries)
     magic = GZIP_CONTAINER_MAGIC if compression == "gzip" else CONTAINER_MAGIC
-    packed = gzip.compress(raw, compresslevel=9, mtime=0) if compression == "gzip" else compress(raw, preset, extreme, dictionary_mib)
+    packed = gzip.compress(raw, compresslevel=9, mtime=0) if compression == "gzip" else compress(
+        raw, preset, extreme, dictionary_mib, prefer_7z=prefer_7z
+    )
     if len(raw) + len(packed) > MAX_BUFFER_BYTES:
         raise ValueError("compressed and decoded data exceed the 1 GiB decoder buffer limit")
     return magic + struct.pack("<II", len(raw), len(packed)) + packed, len(raw), len(packed)
@@ -516,6 +2393,24 @@ for(const invalid of ['\x00', '\r', '\\', '\\x', 'abc\\', '\u0080', '\u0082', '\
   try { __minecraftWin1252Decode(invalid); } catch(e) { rejected=true; }
   if(!rejected) throw Error('invalid win1252 accepted: '+JSON.stringify(invalid));
 }
+for(const [encoded,hex] of vectors.uutf) {
+  if(Buffer.from(__minecraftUutfDecode(encoded)).toString('hex')!==hex) throw Error('uutf mismatch');
+  if(Buffer.from(__minecraftPayloadDecode({textContent:encoded,getAttribute:()=>'uutf'})).toString('hex')!==hex) throw Error('payload uutf mismatch');
+}
+for(const invalid of ['', 'AAAA', 'AAAAA\x00', 'AAAAA\r', 'AAAAA<', 'AAAAA>', 'AAAAA\u0080', 'AAAAA\u009f', 'AAAAA\uD800', 'AAAAA\uFFFE']) {
+  let rejected=false;
+  try { __minecraftUutfDecode(invalid); } catch(e) { rejected=true; }
+  if(!rejected) throw Error('invalid uutf accepted: '+JSON.stringify(invalid));
+}
+for(const [encoded,hex] of vectors.xutf2) {
+  if(Buffer.from(__minecraftXutf2Decode(encoded)).toString('hex')!==hex) throw Error('xutf2 mismatch');
+  if(Buffer.from(__minecraftPayloadDecode({textContent:encoded,getAttribute:()=>'xutf2'})).toString('hex')!==hex) throw Error('payload xutf2 mismatch');
+}
+for(const invalid of ['', 'AAAA', '     \x00', '     \x08', '     \r', '     <', '     >', '     &', '     \x7f', '     \u0080', '     \uD800', '     \uFFFE']) {
+  let rejected=false;
+  try { __minecraftXutf2Decode(invalid); } catch(e) { rejected=true; }
+  if(!rejected) throw Error('invalid xutf2 accepted: '+JSON.stringify(invalid));
+}
 (async()=>{
  const gzip=Buffer.from(vectors.valid.at(-1),'base64');
  const native=globalThis.DecompressionStream;
@@ -537,7 +2432,34 @@ for(const invalid of ['\x00', '\r', '\\', '\\x', 'abc\\', '\u0080', '\u0082', '\
   try { await __minecraftXZDecode(Buffer.from(text,'base64'),loader); } catch(e) { rejected=true; }
   if(!rejected) throw Error('invalid container accepted');
  }
- console.log('XZ_GZIP_SOURCE_PASS exact bytes; malformed streams/archives rejected; bounded output; prototype/opaque names safe; no host imports');
+ const loaderMod = new WebAssembly.Module(loader);
+ const ppmdJobs = [];
+ for(const v of vectors.ppmd7_valid) {
+  const src = Buffer.from(v.packed, 'base64');
+  const got = await __minecraftPpmd7Decode(src, v.out_len, v.order, v.mem_mb, loaderMod);
+  if(Buffer.from(got).toString('hex') !== v.hex) throw Error('ppmd7 mismatch: ' + v.name);
+  ppmdJobs.push({ src, outLen: v.out_len, order: v.order, memMb: v.mem_mb });
+ }
+ const batchGot = await __minecraftPpmd7DecodeBatch(ppmdJobs, loaderMod);
+ for(let bi = 0; bi < vectors.ppmd7_valid.length; bi++) {
+  if(Buffer.from(batchGot[bi]).toString('hex') !== vectors.ppmd7_valid[bi].hex) throw Error('ppmd7 batch mismatch: ' + vectors.ppmd7_valid[bi].name);
+ }
+ const ppmdPackGot = await __minecraftPpmd7PackDecode(Buffer.from(vectors.ppmd7_pack, 'base64'), loaderMod);
+ if(Object.getPrototypeOf(ppmdPackGot) !== null) throw Error('ppmd7 pack has inherited prototype');
+ for(const v of vectors.ppmd7_valid) {
+  if(Buffer.from(ppmdPackGot[v.name]).toString('hex') !== v.hex) throw Error('ppmd7 pack mismatch: ' + v.name);
+ }
+ const repacked = __minecraftArchivePack(ppmdPackGot);
+ const reunpacked = __minecraftArchiveUnpack(repacked);
+ for(const v of vectors.ppmd7_valid) {
+  if(Buffer.from(reunpacked[v.name]).toString('hex') !== v.hex) throw Error('archive pack/unpack mismatch: ' + v.name);
+ }
+ for(const v of vectors.ppmd7_invalid) {
+  let rejected = false;
+  try { await __minecraftPpmd7Decode(Buffer.from(v.packed, 'base64'), v.out_len, v.order, v.mem_mb, loaderMod); } catch(e) { rejected = true; }
+  if(!rejected) throw Error('invalid ppmd7 accepted: ' + v.name);
+ }
+ console.log('XZ_GZIP_SOURCE_PASS exact bytes; malformed streams/archives/ppmd7 rejected; bounded output; prototype/opaque names safe; no host imports');
 })().catch(e=>{console.error(e);process.exitCode=1});
 """
     with tempfile.NamedTemporaryFile(suffix=".wasm", delete=False) as compiled:
@@ -552,6 +2474,8 @@ for(const invalid of ['\x00', '\r', '\\', '\\x', 'abc\\', '\u0080', '\u0082', '\
         b122_vecs = []
         xutf_vecs = []
         w1252_vecs = []
+        uutf_vecs = []
+        xutf2_vecs = []
         for data in samples:
             h = html85(data)
             assert "<" not in h
@@ -574,16 +2498,81 @@ for(const invalid of ['\x00', '\r', '\\', '\\x', 'abc\\', '\u0080', '\u0082', '\
             assert win1252_html_decode(w) == data
             assert win1252_html_decode(win1252_bytes_to_str(w)) == data
             w1252_vecs.append((base64.b64encode(w).decode("ascii"), data.hex()))
+            u = uutf_html_encode(data, zig=zig)
+            assert not any(c in u for c in "\x00\r<>")
+            assert not any(0x80 <= ord(c) <= 0x9F or 0xD800 <= ord(c) <= 0xDFFF or ord(c) >= 0xFFFE for c in u)
+            assert uutf_html_decode(u) == data
+            uutf_vecs.append((u, data.hex()))
+            x2 = xutf2_xml_encode(data, zig=zig)
+            assert not any(c in x2 for c in "<>&\r")
+            assert not any(ord(c) <= 0x08 or (0x0B <= ord(c) <= 0x1F) or ord(c) == 0x7F or (0x80 <= ord(c) <= 0x9F) for c in x2)
+            assert xutf2_xml_decode(x2) == data
+            p2 = xml.parsers.expat.ParserCreate()
+            p2.Parse(("<r>" + x2 + "</r>").encode("utf-8"), True)
+            xutf2_vecs.append((x2, data.hex()))
+        # High-miss binary burst: triggers PPMD_UPDATE_PROB_1 down to its floor (>1000 misses in a 1-state binary context)
+        bin_miss_burst = b"".join(bytes((0xAA, (i * 37 + 1) & 255)) for i in range(4000))
+        ppmd7_cases = [
+            ("empty", b"", 16, 4),
+            ("tiny", b"Hello PPMd7! " * 5, 8, 4),
+            ("json_like", (b'{"block":"minecraft:stone","props":{"facing":"north","id":123}}\n' * 120), 16, 4),
+            ("bin_miss_burst", bin_miss_burst, 8, 4),
+            ("oom_restart_1m", (bytes((i * 73 + (i >> 3) * 19 + (i & 31)) & 255 for i in range(60000)) + b'{"k":"v"}\n' * 12000), 16, 1),
+        ]
+        ppmd7_pack_bytes = pack_ppmd7_pack(ppmd7_cases, zig=zig)
+        ppmd7_pack_check = unpack_ppmd7_pack(ppmd7_pack_bytes, zig=zig)
+        for pname, pdata, _, _ in ppmd7_cases:
+            assert ppmd7_pack_check[pname] == pdata, f"PP7P01 roundtrip mismatch for {pname}"
+        ppmd7_valid = []
+        ppmd7_invalid = []
+        for pname, pdata, pord, pmem in ppmd7_cases:
+            enc = ppmd7_encode(pdata, order=pord, mem_mb=pmem, zig=zig)
+            dec = ppmd7_decode(enc, len(pdata), order=pord, mem_mb=pmem, zig=zig)
+            assert dec == pdata, f"ppmd7 native roundtrip mismatch for {pname}"
+            ppmd7_valid.append({
+                "name": pname,
+                "packed": base64.b64encode(enc).decode("ascii"),
+                "out_len": len(pdata),
+                "order": pord,
+                "mem_mb": pmem,
+                "hex": pdata.hex(),
+            })
+        # Malformed PPMd7 vectors
+        good_json_enc = base64.b64decode(ppmd7_valid[2]["packed"])
+        good_json_len = ppmd7_valid[2]["out_len"]
+        bad_first = bytearray(good_json_enc); bad_first[0] = 1
+        ppmd7_invalid.extend([
+            {"name": "empty_with_trailing", "packed": base64.b64encode(b"\x00").decode(), "out_len": 0, "order": 16, "mem_mb": 4},
+            {"name": "too_short_hdr", "packed": base64.b64encode(b"\x00\x01\x02").decode(), "out_len": 10, "order": 16, "mem_mb": 4},
+            {"name": "bad_leading_byte", "packed": base64.b64encode(bytes(bad_first)).decode(), "out_len": good_json_len, "order": 16, "mem_mb": 4},
+            {"name": "truncated_mid", "packed": base64.b64encode(good_json_enc[:max(5, len(good_json_enc) // 2)]).decode(), "out_len": good_json_len, "order": 16, "mem_mb": 4},
+            {"name": "trailing_garbage", "packed": base64.b64encode(good_json_enc + b"\x00" * 16).decode(), "out_len": good_json_len, "order": 16, "mem_mb": 4},
+            {"name": "bad_order_low", "packed": base64.b64encode(good_json_enc).decode(), "out_len": good_json_len, "order": 1, "mem_mb": 4},
+            {"name": "bad_order_high", "packed": base64.b64encode(good_json_enc).decode(), "out_len": good_json_len, "order": 65, "mem_mb": 4},
+            {"name": "bad_mem_zero", "packed": base64.b64encode(good_json_enc).decode(), "out_len": good_json_len, "order": 16, "mem_mb": 0},
+        ])
+        for bv in ppmd7_invalid:
+            try:
+                ppmd7_decode(base64.b64decode(bv["packed"]), bv["out_len"], order=bv["order"], mem_mb=bv["mem_mb"], zig=zig)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("invalid ppmd7 accepted natively: " + bv["name"])
         with tempfile.NamedTemporaryFile("w", suffix=".json", encoding="utf-8", delete=False) as vectors:
             json.dump({"base85": [(html85(data), data.hex()) for data in samples],
                        "b122": b122_vecs,
                        "xutf": xutf_vecs,
                        "win1252": w1252_vecs,
+                       "uutf": uutf_vecs,
+                       "xutf2": xutf2_vecs,
+                       "ppmd7_valid": ppmd7_valid,
+                       "ppmd7_pack": base64.b64encode(ppmd7_pack_bytes).decode("ascii"),
+                       "ppmd7_invalid": ppmd7_invalid,
                        "valid": [base64.b64encode(data).decode() for data in valid],
                        "invalid": [base64.b64encode(data).decode() for data in invalid],
                        "expected": {name: data.hex() for name, data in expected.items()}}, vectors)
             vectors_path = vectors.name
-        subprocess.run(["node", "-e", node_test, browser_loader, compiled_path, vectors_path], check=True, timeout=30)
+        subprocess.run(["node", "-e", node_test, browser_loader, compiled_path, vectors_path], check=True, timeout=60)
     finally:
         for p in (compiled_path, vectors_path):
             if p and os.path.exists(p):

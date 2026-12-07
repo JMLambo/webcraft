@@ -172,13 +172,20 @@ public final class WebWorkerLifecycle {
 				}
 			}
 		}
-		net.minecraft.client.web.mods.WebMods.appendDataPacksTo(spec);
+		net.minecraft.client.web.mods.WebMods.appendDataPacksTo(spec, WorldModProfile.getAllowedDataPackModFiles(spec.levelId));
 	}
 
 	public static void requestOpen(final WebLifecycleMsg.OpenSpec spec) {
 		if (!WebWorkerNet.pageStarted()) {
 			System.out.println("[26.3-web] cannot open a singleplayer world: server worker is not ready");
 			return;
+		}
+		LanServers.endLanModSession(0L);
+		resetLanUiDefaults();
+		WorldModProfile.setActiveWorldProfile(spec.levelId);
+		String worldMods = WorldModProfile.serializeForWorld(spec.levelId);
+		if (worldMods != null && !worldMods.isEmpty()) {
+			spec.worldModsJson = worldMods;
 		}
 		Minecraft minecraft = Minecraft.getInstance();
 		if (minecraft != null) {
@@ -191,6 +198,7 @@ public final class WebWorkerLifecycle {
 		post(WebLifecycleMsg.encodeOpen(spec));
 		spec.packData.clear();
 		spec.packNames.clear();
+		pushServerSideModsForWorld(spec.levelId);
 	}
 
 	public static void updateDistances(final int viewDistance, final int simulationDistance) {
@@ -255,6 +263,150 @@ public final class WebWorkerLifecycle {
 	public static String lanPassword = "";
 	public static boolean lanPrivate;
 	public static int lanMaxPlayers = 8;
+	public static String lanModSyncMode = LanGate.SYNC_REQUIRED;
+	public static boolean lanP2pActive;
+
+	public static void resetLanUiDefaults() {
+		lanGameType = -1;
+		lanCommands = -1;
+		lanPassword = "";
+		lanPrivate = false;
+		lanMaxPlayers = 8;
+		lanModSyncMode = LanGate.SYNC_REQUIRED;
+		lanP2pActive = false;
+		stopP2pHostJs();
+	}
+
+	public static LanGate.LanModManifest buildCurrentLanManifest() {
+		String worldId = currentWorldId();
+		String worldName = currentWorldName();
+		WorldModProfile.LanWorldManifest worldManifest = worldId.isEmpty()
+			? WorldModProfile.buildActiveLanWorldManifest()
+			: WorldModProfile.buildLanWorldManifest(worldId);
+		if (worldManifest == null || !worldManifest.modded) {
+			return LanGate.LanModManifest.empty(worldName);
+		}
+		String mode = LanGate.normalizeSyncMode(lanModSyncMode);
+		java.util.List<LanGate.LanModItem> items = new java.util.ArrayList<>(worldManifest.mods.size());
+		long hostTransferTotal = 0L;
+		int hostTransferFiles = 0;
+		for (net.minecraft.client.web.mods.WebMods.LanModEntry e : worldManifest.mods) {
+			if (e == null || !LanGate.isSafeModFilename(e.filename)) {
+				continue;
+			}
+			boolean serverOnly = e.serverOnly || LanGate.SYNC_SERVER_ONLY.equals(mode);
+			boolean clientReq = !serverOnly && e.clientRequired;
+			boolean req = clientReq && LanGate.SYNC_REQUIRED.equals(mode);
+			String sha512 = e.sha512;
+			String sha1 = e.sha1;
+			long fileSize = e.fileSize;
+			boolean noRemoteSource = (e.downloadUrl == null || e.downloadUrl.isEmpty())
+				&& (e.projectId == null || e.projectId.isEmpty())
+				&& (e.versionId == null || e.versionId.isEmpty());
+			boolean hostTransfer = false;
+			if (clientReq && noRemoteSource && hostTransferFiles < LanGate.MAX_HOST_TRANSFER_FILES) {
+				byte[] localBytes = net.minecraft.client.web.mods.WebMods.readStoredModBytes(e.filename);
+				if (localBytes != null && localBytes.length > 0
+						&& localBytes.length <= LanGate.MAX_HOST_TRANSFER_FILE_BYTES
+						&& hostTransferTotal + localBytes.length <= LanGate.MAX_HOST_TRANSFER_TOTAL_BYTES) {
+					fileSize = localBytes.length;
+					if (sha1 == null || sha1.isEmpty()) {
+						sha1 = net.minecraft.client.web.mods.ModJarInspector.sha1Hex(localBytes);
+					}
+					if (sha512 == null || sha512.isEmpty()) {
+						sha512 = sha512Hex(localBytes);
+					}
+					if (!sha512.isEmpty() || !sha1.isEmpty()) {
+						hostTransfer = true;
+						hostTransferTotal += localBytes.length;
+						hostTransferFiles++;
+					}
+				}
+			}
+			items.add(new LanGate.LanModItem(
+				e.id, e.name, e.version, e.filename, sha512, sha1, fileSize,
+				e.projectId, e.versionId, e.downloadUrl, e.environment, req, serverOnly, clientReq, hostTransfer));
+		}
+		return new LanGate.LanModManifest(
+			true, mode, worldName,
+			worldManifest.modpackId, worldManifest.modpackSlug, worldManifest.modpackName, worldManifest.modpackVersion,
+			items, "", "", 0);
+	}
+
+	private static String sha512Hex(final byte[] bytes) {
+		try {
+			java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-512");
+			byte[] digest = md.digest(bytes);
+			char[] hex = new char[digest.length * 2];
+			final char[] digits = "0123456789abcdef".toCharArray();
+			for (int i = 0; i < digest.length; i++) {
+				int v = digest[i] & 0xFF;
+				hex[i * 2] = digits[v >>> 4];
+				hex[i * 2 + 1] = digits[v & 0x0F];
+			}
+			return new String(hex);
+		} catch (Throwable ignored) {
+			return "";
+		}
+	}
+
+	private static void pushHostModBlobsForLan(final LanGate.LanModManifest manifest) {
+		java.util.Map<String, byte[]> blobs = new java.util.LinkedHashMap<>();
+		if (manifest != null && manifest.modded) {
+			long total = 0L;
+			for (LanGate.LanModItem item : manifest.mods) {
+				if (blobs.size() >= LanGate.MAX_HOST_TRANSFER_FILES) {
+					break;
+				}
+				if (item == null || !item.isHostTransferable()) {
+					continue;
+				}
+				byte[] data = net.minecraft.client.web.mods.WebMods.readStoredModBytes(item.filename);
+				if (data == null || data.length == 0 || data.length > LanGate.MAX_HOST_TRANSFER_FILE_BYTES) {
+					continue;
+				}
+				if (total + data.length > LanGate.MAX_HOST_TRANSFER_TOTAL_BYTES) {
+					continue;
+				}
+				total += data.length;
+				blobs.put(item.filename, data);
+			}
+		}
+		post(WebLifecycleMsg.encodeHostModBlobs(blobs));
+	}
+
+	public static void pushServerSideModsForWorld(final String worldFolder) {
+		java.util.List<String> files = (worldFolder != null && !worldFolder.isEmpty())
+			? WorldModProfile.getActiveServerModFiles(worldFolder)
+			: WorldModProfile.getActiveServerModFiles();
+		WebLifecycleMsg.ServerModsSpec spec = new WebLifecycleMsg.ServerModsSpec();
+		if (files != null && !files.isEmpty()) {
+			java.util.Map<String, net.minecraft.client.web.mods.WebMods.InstalledMod> byFile = new java.util.HashMap<>();
+			for (net.minecraft.client.web.mods.WebMods.InstalledMod m : net.minecraft.client.web.mods.WebMods.listMods()) {
+				if (m != null && m.file != null) {
+					byFile.put(m.file, m);
+				}
+			}
+			for (String filename : files) {
+				if (!LanGate.isSafeModFilename(filename)) {
+					continue;
+				}
+				byte[] bytes = net.minecraft.client.web.mods.WebMods.readStoredModBytes(filename);
+				if (bytes == null || bytes.length == 0 || bytes.length > WebLifecycleMsg.MAX_SERVER_MOD_BYTES) {
+					continue;
+				}
+				net.minecraft.client.web.mods.WebMods.InstalledMod m = byFile.get(filename);
+				String modId = m != null && m.info != null ? m.info.id : "";
+				String env = m != null && m.info != null ? m.info.environment : "*";
+				spec.mods.add(new WebLifecycleMsg.ServerModBlob(filename, modId, env, bytes));
+			}
+		}
+		if (!spec.mods.isEmpty()) {
+			spec.translatorSource = readOfflineScriptSourceJs("translator");
+			spec.bridgeSource = readOfflineScriptSourceJs("bridge");
+		}
+		post(WebLifecycleMsg.encodeServerMods(spec));
+	}
 
 	public static void requestLanSettings() {
 		if (open) {
@@ -262,27 +414,110 @@ public final class WebWorkerLifecycle {
 		}
 	}
 
+	public static void requestHostSelfGameMode(final int gameType) {
+		if (open && gameType >= 0 && gameType <= 3) {
+			post(WebLifecycleMsg.encodeHostSelfGameMode(gameType));
+		}
+	}
+
+	public static void requestLanModManifestUpdate() {
+		if (!open) {
+			return;
+		}
+		LanGate.LanModManifest manifest = buildCurrentLanManifest();
+		String reqHash = manifest.enforcesClientMods() ? manifest.sha256Prefix : "";
+		pushHostModBlobsForLan(manifest);
+		post(WebLifecycleMsg.encodeHostModManifest(manifest.canonicalJson, reqHash, manifest.summaryLabel()));
+	}
+
+	private static WebLifecycleMsg.HostSpec buildHostSpec(final String socketUrl, final boolean p2p) {
+		WebLifecycleMsg.HostSpec spec = new WebLifecycleMsg.HostSpec();
+		spec.socketUrl = p2p ? "" : (socketUrl == null ? "" : socketUrl);
+		spec.port = 0;
+		spec.announce = !p2p && !lanPrivate;
+		spec.gameType = lanGameType < 0 ? 0 : lanGameType;
+		spec.commands = lanCommands < 0 ? 0 : lanCommands;
+		spec.passwordHash = LanGate.hash(lanPassword);
+		spec.maxPlayers = lanMaxPlayers;
+		spec.icon = WebProfile.faceIcon();
+		LanGate.LanModManifest manifest = buildCurrentLanManifest();
+		spec.modManifestJson = manifest.canonicalJson;
+		spec.requiredModHash = manifest.enforcesClientMods() ? manifest.sha256Prefix : "";
+		spec.requiredModsSummary = manifest.summaryLabel();
+		spec.p2pMode = p2p;
+		return spec;
+	}
+
 	public static void requestLanOpen(final String socketUrl) {
 		if (!open) {
 			setLanError("no local world is open");
 			return;
 		}
-		WebLifecycleMsg.HostSpec spec = new WebLifecycleMsg.HostSpec();
-		spec.socketUrl = socketUrl == null ? "" : socketUrl;
-		spec.port = 0;
-		spec.announce = !lanPrivate;
-		spec.gameType = lanGameType;
-		spec.commands = lanCommands;
-		spec.passwordHash = LanGate.hash(lanPassword);
-		spec.maxPlayers = lanMaxPlayers;
-		spec.icon = WebProfile.faceIcon();
+		stopP2pHostJs();
+		lanP2pActive = false;
+		pushServerSideModsForWorld(currentWorldId());
+		LanGate.LanModManifest manifest = buildCurrentLanManifest();
+		pushHostModBlobsForLan(manifest);
+		WebLifecycleMsg.HostSpec spec = buildHostSpec(socketUrl, false);
 		lanState = hostState(WebLifecycleMsg.HOST_OPENING, "", -1, "");
 		post(WebLifecycleMsg.encodeHostOpen(spec));
 	}
 
+	public static void requestLanP2pOpen() {
+		if (!open) {
+			setLanError("no local world is open");
+			return;
+		}
+		if (!isP2pSupportedJs()) {
+			setLanError("WebRTC P2P is unavailable in this browser");
+			return;
+		}
+		lanP2pActive = true;
+		startP2pHostJs(frame -> {
+			if (open && lanP2pActive && frame != null) {
+				post(WebLifecycleMsg.encodeP2pFrame(frame.copyToJavaArray()));
+			}
+		});
+		pushServerSideModsForWorld(currentWorldId());
+		LanGate.LanModManifest manifest = buildCurrentLanManifest();
+		pushHostModBlobsForLan(manifest);
+		WebLifecycleMsg.HostSpec spec = buildHostSpec("", true);
+		lanState = hostState(WebLifecycleMsg.HOST_OPENING, "p2p", LanServers.P2P_PORT, "");
+		post(WebLifecycleMsg.encodeHostOpen(spec));
+	}
+
 	public static void requestLanClose() {
+		lanP2pActive = false;
+		stopP2pHostJs();
 		post(WebLifecycleMsg.encodeSimple(WebLifecycleMsg.HOST_CLOSE));
 	}
+
+	@org.teavm.jso.JSFunctor
+	private interface P2pFrameHandler extends org.teavm.jso.JSObject {
+		void onFrame(org.teavm.jso.typedarrays.Int8Array frame);
+	}
+
+	@org.teavm.jso.JSBody(script = "return !!(globalThis.__minecraftP2pLan && globalThis.__minecraftP2pLan.isSupported());")
+	public static native boolean isP2pSupportedJs();
+
+	@org.teavm.jso.JSBody(params = { "cb" }, script = "if (globalThis.__minecraftP2pLan) { globalThis.__minecraftP2pLan.startHost(cb); }")
+	private static native void startP2pHostJs(P2pFrameHandler cb);
+
+	@org.teavm.jso.JSBody(script = "if (globalThis.__minecraftP2pLan) { globalThis.__minecraftP2pLan.stopHost(); }")
+	private static native void stopP2pHostJs();
+
+	@org.teavm.jso.JSBody(params = { "frame" }, script = "if (globalThis.__minecraftP2pLan) { globalThis.__minecraftP2pLan.sendHostWispFrame(frame); }")
+	private static native void sendP2pHostFrameJs(org.teavm.jso.typedarrays.Int8Array frame);
+
+	@org.teavm.jso.JSBody(params = { "kind" }, script = ""
+		+ "try {"
+		+ "  if (typeof globalThis.__minecraftReadJvmModSources === 'function') {"
+		+ "    var src = globalThis.__minecraftReadJvmModSources();"
+		+ "    return (src && typeof src[kind] === 'string') ? src[kind] : '';"
+		+ "  }"
+		+ "} catch (e) {}"
+		+ "return '';")
+	private static native String readOfflineScriptSourceJs(String kind);
 
 	public static byte lanStatus() {
 		return lanState.state;
@@ -336,6 +571,8 @@ public final class WebWorkerLifecycle {
 		current = null;
 		loadTracker = null;
 		lanState = new WebLifecycleMsg.HostState();
+		resetLanUiDefaults();
+		WorldModProfile.clearActiveWorldProfile();
 		pauseSent = -1;
 		System.out.println("[26.3-web] ?worker: worker saved and stopped; worker kept alive for the world list");
 		Screen next = afterStop;
@@ -354,6 +591,8 @@ public final class WebWorkerLifecycle {
 		open = false;
 		loadTracker = null;
 		lanState = new WebLifecycleMsg.HostState();
+		resetLanUiDefaults();
+		WorldModProfile.clearActiveWorldProfile();
 		pauseSent = -1;
 		org.slf4j.LoggerFactory.getLogger("26.3-web").error("worker server failed: " + message);
 		Minecraft minecraft = Minecraft.getInstance();
@@ -448,6 +687,17 @@ public final class WebWorkerLifecycle {
 				WebLifecycleMsg.HostState state = WebLifecycleMsg.decodeHostState(message);
 				if (state != null) {
 					lanState = state;
+					if (state.state == WebLifecycleMsg.HOST_IDLE || state.state == WebLifecycleMsg.HOST_ERROR) {
+						lanP2pActive = false;
+						stopP2pHostJs();
+					}
+				}
+				break;
+			}
+			case WebLifecycleMsg.P2P_FRAME: {
+				byte[] wispFrame = WebLifecycleMsg.decodeP2pFrame(message);
+				if (wispFrame != null && lanP2pActive) {
+					sendP2pHostFrameJs(org.teavm.jso.typedarrays.Int8Array.copyFromJavaArray(wispFrame));
 				}
 				break;
 			}

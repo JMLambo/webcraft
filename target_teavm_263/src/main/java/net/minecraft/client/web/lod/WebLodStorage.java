@@ -26,28 +26,31 @@ import org.teavm.runtime.fs.VirtualFileSystemProvider;
 final class WebLodStorage {
 	private static final String ROOT_DIR = "/config/weblod";
 	private static final int MAGIC = 0x574C4F44; // "WLOD"
-	private static final int FORMAT_VERSION = 6; // v6: real 3D trees, snowy leaves, cyan ice & iceberg snow materials
+	static final int FORMAT_VERSION = 7; // v7: multi-span overhangs (MipSpans, up to 6 spans/col) + MAT_SNOWY_STONE
+	private static final int MAX_EXTRA_SPANS = 256 * WebLodChunkData.MAX_EXTRA_SPANS_PER_COL; // 1280
 	private static final int REGION_SHIFT = 4; // 16x16 chunks per storage region
 	private static final int REGION_SIZE = 1 << REGION_SHIFT;
-	private static final int MAX_STORED_REGIONS_DESKTOP = 64;
-	private static final int MAX_STORED_REGIONS_LOW_END = 32;
-	static final int SAVE_INTERVAL_FRAMES_DESKTOP = 180;
-	static final int SAVE_INTERVAL_FRAMES_LOW_END = 300;
+	private static final int MAX_STORED_REGIONS_DESKTOP = 128;
+	private static final int MAX_STORED_REGIONS_LOW_END = 48;
+	static final int SAVE_INTERVAL_FRAMES_DESKTOP = 60;
+	static final int SAVE_INTERVAL_FRAMES_LOW_END = 120;
 
 	private String activeDir = "";
 	private final LongOpenHashSet knownDiskRegions = new LongOpenHashSet(64);
 	private final LongOpenHashSet loadedDiskRegions = new LongOpenHashSet(64);
 	private final LongOpenHashSet dirtyRegions = new LongOpenHashSet(32);
+	private final LongOpenHashSet evictedRegions = new LongOpenHashSet(32);
 
 	// Reusable serialization scratch buffers (zero steady-state allocations)
 	private byte[] writeBuf = new byte[32768];
 	private int writePos;
 	private final int[] paletteScratch = new int[256];
-	private final byte[] indexScratch = new byte[256];
-	private final short[] skipShortScratch = new short[256];
-	private final int[] skipIntScratch = new int[256];
-	private final byte[] skipByteScratch = new byte[256];
-	private final byte[] zeroMatScratch = new byte[256];
+	private final byte[] indexScratch = new byte[MAX_EXTRA_SPANS];
+	private final short[] skipShortScratch = new short[MAX_EXTRA_SPANS];
+	private final int[] skipIntScratch = new int[MAX_EXTRA_SPANS];
+	private final byte[] skipByteScratch = new byte[MAX_EXTRA_SPANS];
+	private final byte[] spanCountScratch = new byte[256];
+	private final byte[] zeroMatScratch = new byte[MAX_EXTRA_SPANS];
 	// Reusable O(1) open-addressed palette hash table for zero-hitch saves on Celeron Chromebooks
 	private static final int PAL_HASH_SIZE = 512;
 	private static final int PAL_HASH_MASK = PAL_HASH_SIZE - 1;
@@ -67,6 +70,7 @@ final class WebLodStorage {
 		this.knownDiskRegions.clear();
 		this.loadedDiskRegions.clear();
 		this.dirtyRegions.clear();
+		this.evictedRegions.clear();
 		this.framesSinceSave = 0;
 		this.loadedRegionCount = 0;
 
@@ -99,12 +103,14 @@ final class WebLodStorage {
 
 	void closeWorld(final Long2ObjectOpenHashMap<WebLodChunkData> chunkCache) {
 		if (!this.activeDir.isEmpty() && !this.dirtyRegions.isEmpty()) {
-			flushDirtyRegions(chunkCache, 32, true);
+			int flushLimit = Math.min(256, Math.max(32, this.dirtyRegions.size()));
+			flushDirtyRegions(chunkCache, flushLimit, true);
 		}
 		this.activeDir = "";
 		this.knownDiskRegions.clear();
 		this.loadedDiskRegions.clear();
 		this.dirtyRegions.clear();
+		this.evictedRegions.clear();
 		this.framesSinceSave = 0;
 	}
 
@@ -113,6 +119,25 @@ final class WebLodStorage {
 			return;
 		}
 		this.dirtyRegions.add(storageRegionKey(cx, cz));
+	}
+
+	/**
+	 * Records that a real (non-procedural) chunk in this storage region was evicted from RAM so
+	 * returning to the area reloads the persisted {@code .wlod} file from disk and any subsequent
+	 * save of this region merges on-disk chunks first rather than dropping evicted chunks.
+	 */
+	void markRegionEvicted(final int cx, final int cz) {
+		long regionKey = storageRegionKey(cx, cz);
+		this.loadedDiskRegions.remove(regionKey);
+		this.evictedRegions.add(regionKey);
+	}
+
+	boolean isRegionLoadedForTest(final int cx, final int cz) {
+		return this.loadedDiskRegions.contains(storageRegionKey(cx, cz));
+	}
+
+	boolean isRegionEvictedForTest(final int cx, final int cz) {
+		return this.evictedRegions.contains(storageRegionKey(cx, cz));
 	}
 
 	int getLoadedRegionCount() {
@@ -235,6 +260,7 @@ final class WebLodStorage {
 
 			if (bestKey != Long.MIN_VALUE) {
 				this.loadedDiskRegions.add(bestKey);
+				this.evictedRegions.remove(bestKey);
 				loadedChunks = loadRegionFile(bestKey, chunkCache, frameIndex, onChunkLoaded);
 				if (loadedChunks > 0) {
 					this.loadedRegionCount++;
@@ -281,14 +307,20 @@ final class WebLodStorage {
 			it.remove();
 			if (saveRegionFile(regionKey, chunkCache, frameIndex, onMergedChunk)) {
 				this.knownDiskRegions.add(regionKey);
-				this.loadedDiskRegions.add(regionKey);
+				if (!this.evictedRegions.contains(regionKey)) {
+					this.loadedDiskRegions.add(regionKey);
+				}
 				this.savedRegionCount++;
 				saved++;
 			}
 		}
 		if (saved > 0) {
+			int maxFiles = lowEnd ? MAX_STORED_REGIONS_LOW_END : MAX_STORED_REGIONS_DESKTOP;
 			try {
-				WebSaves.trimFiles(this.activeDir, lowEnd ? MAX_STORED_REGIONS_LOW_END : MAX_STORED_REGIONS_DESKTOP);
+				WebSaves.trimFiles(this.activeDir, maxFiles);
+				if (this.knownDiskRegions.size() > maxFiles) {
+					refreshKnownDiskRegions();
+				}
 			} catch (Throwable ignored) {
 			}
 			if (triggerWebSavesFlush) {
@@ -297,6 +329,31 @@ final class WebLodStorage {
 				} catch (Throwable ignored) {
 				}
 			}
+		}
+	}
+
+	private void refreshKnownDiskRegions() {
+		try {
+			VirtualFileSystem vfs = VirtualFileSystemProvider.getInstance();
+			if (vfs == null || this.activeDir.isEmpty()) {
+				return;
+			}
+			VirtualFile dir = vfs.getFile(this.activeDir);
+			if (dir == null || !dir.isDirectory()) {
+				return;
+			}
+			String[] names = dir.listFiles();
+			if (names == null) {
+				return;
+			}
+			this.knownDiskRegions.clear();
+			for (int i = 0; i < names.length; i++) {
+				long key = parseRegionFileName(names[i]);
+				if (key != Long.MIN_VALUE) {
+					this.knownDiskRegions.add(key);
+				}
+			}
+		} catch (Throwable ignored) {
 		}
 	}
 
@@ -322,6 +379,25 @@ final class WebLodStorage {
 		} catch (Throwable ignored) {
 			return 0;
 		}
+		return deserializeRegionBytes(regionKey, bytes, chunkCache, frameIndex, callback);
+	}
+
+	int deserializeRegionBytesForTest(
+		final long regionKey,
+		final byte[] bytes,
+		final Long2ObjectOpenHashMap<WebLodChunkData> chunkCache,
+		final int frameIndex
+	) {
+		return deserializeRegionBytes(regionKey, bytes, chunkCache, frameIndex, null);
+	}
+
+	private int deserializeRegionBytes(
+		final long regionKey,
+		final @Nullable byte[] bytes,
+		final Long2ObjectOpenHashMap<WebLodChunkData> chunkCache,
+		final int frameIndex,
+		final @Nullable RegionLoadedCallback callback
+	) {
 		if (bytes == null || bytes.length < 7) {
 			return 0;
 		}
@@ -339,6 +415,8 @@ final class WebLodStorage {
 			return 0;
 		}
 
+		final int rx = ChunkPos.getX(regionKey);
+		final int rz = ChunkPos.getZ(regionKey);
 		final int baseCx = rx << REGION_SHIFT;
 		final int baseCz = rz << REGION_SHIFT;
 		int restored = 0;
@@ -361,18 +439,19 @@ final class WebLodStorage {
 			WebLodChunkData target = overwrite ? (existing != null ? existing : new WebLodChunkData(cx, cz)) : null;
 			if (target != null) {
 				target.ensureBaseArrays();
+				target.clearSaved3x3Source();
 			}
 			short[] tmpSY = target != null ? target.solidY : this.skipShortScratch;
 			int[] tmpSCL = target != null ? target.solidColorLight : this.skipIntScratch;
 			byte[] tmpSMat = target != null ? target.solidMat : this.skipByteScratch;
 
-			if (!readShortRle(bytes, pos, tmpSY)) {
+			if (!readShortRleN(bytes, pos, tmpSY, 256)) {
 				break;
 			}
-			if (!readColorLightRle(bytes, pos, tmpSCL)) {
+			if (!readColorLightRleN(bytes, pos, tmpSCL, 256)) {
 				break;
 			}
-			if (!readByteRle(bytes, pos, tmpSMat)) {
+			if (!readByteRleN(bytes, pos, tmpSMat, 256)) {
 				break;
 			}
 			if (hasWater) {
@@ -381,34 +460,87 @@ final class WebLodStorage {
 				}
 				short[] tmpWY = target != null ? target.waterY : this.skipShortScratch;
 				int[] tmpWCL = target != null ? target.waterColorLight : this.skipIntScratch;
-				if (!readShortRle(bytes, pos, tmpWY)) {
+				if (!readShortRleN(bytes, pos, tmpWY, 256)) {
 					break;
 				}
-				if (!readColorLightRle(bytes, pos, tmpWCL)) {
+				if (!readColorLightRleN(bytes, pos, tmpWCL, 256)) {
 					break;
 				}
 			} else if (target != null) {
 				target.clearWaterArrays();
 			}
 			if (hasOverhangs) {
+				WebLodChunkData.MipSpans spans = null;
 				if (target != null) {
-					target.ensureOverhangArrays();
+					spans = target.ensureMip0Spans();
+					spans.reset(true);
 				}
-				short[] tmpBotY = target != null ? target.solidBottomY : this.skipShortScratch;
-				short[] tmpSubY = target != null ? target.subSolidY : this.skipShortScratch;
-				int[] tmpSubCL = target != null ? target.subSolidCL : this.skipIntScratch;
-				byte[] tmpSubMat = target != null ? target.subSolidMat : this.skipByteScratch;
-				if (!readShortRle(bytes, pos, tmpBotY)) {
+				short[] tmpBotY = spans != null ? spans.solidBottomY : this.skipShortScratch;
+				if (!readShortRleN(bytes, pos, tmpBotY, 256)) {
 					break;
 				}
-				if (!readShortRle(bytes, pos, tmpSubY)) {
+				if (pos[0] + 2 > bytes.length) {
 					break;
 				}
-				if (!readColorLightRle(bytes, pos, tmpSubCL)) {
+				int extraCount = readShort(bytes, pos) & 0xFFFF;
+				if (extraCount > MAX_EXTRA_SPANS) {
 					break;
 				}
-				if (!readByteRle(bytes, pos, tmpSubMat)) {
-					break;
+				if (extraCount > 0) {
+					byte[] counts = this.spanCountScratch;
+					if (!readByteRleN(bytes, pos, counts, 256)) {
+						break;
+					}
+					int sumCounts = 0;
+					boolean countsValid = true;
+					for (int c = 0; c < 256; c++) {
+						int cnt = counts[c] & 0xFF;
+						if (cnt > WebLodChunkData.MAX_EXTRA_SPANS_PER_COL) {
+							countsValid = false;
+							break;
+						}
+						sumCounts += cnt;
+					}
+					if (!countsValid || sumCounts != extraCount) {
+						break;
+					}
+					short[] tmpETop;
+					short[] tmpEBot;
+					int[] tmpECL;
+					byte[] tmpEMat;
+					if (spans != null) {
+						spans.ensureExtraCap(extraCount);
+						spans.extraSpanCount = extraCount;
+						int off = 0;
+						for (int c = 0; c < 256; c++) {
+							int cnt = counts[c] & 0xFF;
+							if (cnt > 0) {
+								spans.setExtraSpanRange(c, off, cnt);
+								off += cnt;
+							}
+						}
+						tmpETop = spans.extraTopY;
+						tmpEBot = spans.extraBotY;
+						tmpECL = spans.extraCL;
+						tmpEMat = spans.extraMat;
+					} else {
+						tmpETop = this.skipShortScratch;
+						tmpEBot = this.skipShortScratch;
+						tmpECL = this.skipIntScratch;
+						tmpEMat = this.skipByteScratch;
+					}
+					if (!readShortRleN(bytes, pos, tmpETop, extraCount)) {
+						break;
+					}
+					if (!readShortRleN(bytes, pos, tmpEBot, extraCount)) {
+						break;
+					}
+					if (!readColorLightRleN(bytes, pos, tmpECL, extraCount)) {
+						break;
+					}
+					if (!readByteRleN(bytes, pos, tmpEMat, extraCount)) {
+						break;
+					}
 				}
 			} else if (target != null) {
 				target.clearOverhangArrays();
@@ -418,6 +550,7 @@ final class WebLodStorage {
 				target.isProcedural = false;
 				target.proceduralGridN = 0;
 				target.needsLightRecapture = false;
+				target.dirtyModified = false;
 				target.recomputeBounds();
 				target.dirtyForStorage = false;
 				target.lastAccessFrame = frameIndex;
@@ -436,37 +569,68 @@ final class WebLodStorage {
 		return restored;
 	}
 
-	private boolean saveRegionFile(
+	@Nullable byte[] serializeRegionBytesForTest(
 		final long regionKey,
+		final Long2ObjectOpenHashMap<WebLodChunkData> chunkCache
+	) {
+		return serializeRegionBytes(regionKey, chunkCache, null, false);
+	}
+
+	/**
+	 * Eviction-safe merge-on-save serializer: merges any real chunks present in {@code existingDiskBytes}
+	 * that were evicted from {@code chunkCache} without overwriting fresher real chunks in {@code chunkCache}
+	 * and without bloating {@code chunkCache} with evicted chunks.
+	 */
+	@Nullable byte[] mergeAndSerializeRegionBytesForTest(
+		final long regionKey,
+		final @Nullable byte[] existingDiskBytes,
+		final Long2ObjectOpenHashMap<WebLodChunkData> chunkCache
+	) {
+		return mergeAndSerializeRegionBytes(regionKey, existingDiskBytes, chunkCache, 0, false);
+	}
+
+	private @Nullable byte[] mergeAndSerializeRegionBytes(
+		final long regionKey,
+		final @Nullable byte[] existingDiskBytes,
 		final Long2ObjectOpenHashMap<WebLodChunkData> chunkCache,
 		final int frameIndex,
-		final @Nullable RegionLoadedCallback onMergedChunk
+		final boolean clearDirtyFlags
 	) {
-		// Merge any not-yet-loaded chunks from an existing region file so partial saves never drop prior exploration
-		if (this.knownDiskRegions.contains(regionKey) && !this.loadedDiskRegions.contains(regionKey)) {
-			this.loadedDiskRegions.add(regionKey);
-			int merged = loadRegionFile(regionKey, chunkCache, frameIndex, onMergedChunk);
-			if (merged > 0) {
-				this.loadedRegionCount++;
+		Long2ObjectOpenHashMap<WebLodChunkData> diskFallback = null;
+		if (existingDiskBytes != null && existingDiskBytes.length >= 7) {
+			diskFallback = new Long2ObjectOpenHashMap<>(64);
+			deserializeRegionBytes(regionKey, existingDiskBytes, diskFallback, frameIndex, null);
+			if (diskFallback.isEmpty()) {
+				diskFallback = null;
 			}
 		}
+		return serializeRegionBytes(regionKey, chunkCache, diskFallback, clearDirtyFlags);
+	}
+
+	private @Nullable byte[] serializeRegionBytes(
+		final long regionKey,
+		final Long2ObjectOpenHashMap<WebLodChunkData> chunkCache,
+		final @Nullable Long2ObjectOpenHashMap<WebLodChunkData> diskFallback,
+		final boolean clearDirtyFlags
+	) {
 		final int rx = ChunkPos.getX(regionKey);
 		final int rz = ChunkPos.getZ(regionKey);
 		final int baseCx = rx << REGION_SHIFT;
 		final int baseCz = rz << REGION_SHIFT;
 
-		// Count present real (non-procedural) chunks in this 16x16 region
+		// Count present real (non-procedural) chunks in this 16x16 region (live chunkCache wins over diskFallback)
 		int count = 0;
 		for (int lx = 0; lx < REGION_SIZE; lx++) {
 			for (int lz = 0; lz < REGION_SIZE; lz++) {
-				WebLodChunkData data = chunkCache.get(ChunkPos.pack(baseCx | lx, baseCz | lz));
-				if (data != null && data.hasAnyData && !data.isProcedural && data.solidY != null && data.solidColorLight != null) {
+				long ck = ChunkPos.pack(baseCx | lx, baseCz | lz);
+				WebLodChunkData data = pickRealChunkForSave(ck, chunkCache, diskFallback);
+				if (data != null) {
 					count++;
 				}
 			}
 		}
 		if (count == 0) {
-			return false;
+			return null;
 		}
 
 		this.writePos = 0;
@@ -476,35 +640,158 @@ final class WebLodStorage {
 
 		for (int lx = 0; lx < REGION_SIZE; lx++) {
 			for (int lz = 0; lz < REGION_SIZE; lz++) {
-				WebLodChunkData data = chunkCache.get(ChunkPos.pack(baseCx | lx, baseCz | lz));
-				if (data == null || !data.hasAnyData || data.isProcedural || data.solidY == null || data.solidColorLight == null) {
+				long ck = ChunkPos.pack(baseCx | lx, baseCz | lz);
+				WebLodChunkData data = pickRealChunkForSave(ck, chunkCache, diskFallback);
+				if (data == null) {
 					continue;
 				}
 				boolean hasWater = data.hasWater && data.waterY != null && data.waterColorLight != null;
-				boolean hasOverhangs = data.hasOverhangs && data.solidBottomY != null && data.subSolidY != null && data.subSolidCL != null;
+				WebLodChunkData.MipSpans spans = data.hasOverhangs ? data.mip0Spans : null;
+				boolean hasOverhangs = spans != null && spans.solidBottomY != null;
 				writeByte(((lx & 15) << 4) | (lz & 15));
 				writeByte((hasWater ? 1 : 0) | (hasOverhangs ? 2 : 0));
-				writeShortRle(data.solidY);
-				writeColorLightRle(data.solidColorLight);
-				writeByteRle(data.solidMat != null ? data.solidMat : this.zeroMatScratch);
+				writeShortRleN(data.solidY, 256);
+				writeColorLightRleN(data.solidColorLight, 256);
+				writeByteRleN(data.solidMat != null ? data.solidMat : this.zeroMatScratch, 256);
 				if (hasWater) {
-					writeShortRle(data.waterY);
-					writeColorLightRle(data.waterColorLight);
+					writeShortRleN(data.waterY, 256);
+					writeColorLightRleN(data.waterColorLight, 256);
 				}
 				if (hasOverhangs) {
-					writeShortRle(data.solidBottomY);
-					writeShortRle(data.subSolidY);
-					writeColorLightRle(data.subSolidCL);
-					writeByteRle(data.subSolidMat != null ? data.subSolidMat : this.zeroMatScratch);
+					writeShortRleN(spans.solidBottomY, 256);
+					// Compact spans in canonical column order (col 0..255) so offset layout is 100% deterministic
+					byte[] counts = this.spanCountScratch;
+					int totalExtra = 0;
+					for (int c = 0; c < 256; c++) {
+						int cnt = spans.solidBottomY[c] != WebLodChunkData.EMPTY_Y
+							? WebLodChunkData.MipSpans.metaCount(spans.extraSpanMeta[c])
+							: 0;
+						if (cnt > WebLodChunkData.MAX_EXTRA_SPANS_PER_COL) {
+							cnt = WebLodChunkData.MAX_EXTRA_SPANS_PER_COL;
+						}
+						counts[c] = (byte) cnt;
+						totalExtra += cnt;
+					}
+					writeShort(totalExtra);
+					if (totalExtra > 0) {
+						writeByteRleN(counts, 256);
+						short[] packedTop = this.skipShortScratch;
+						int[] packedCL = this.skipIntScratch;
+						byte[] packedMat = this.skipByteScratch;
+						// Pack topY first
+						int dst = 0;
+						for (int c = 0; c < 256; c++) {
+							int cnt = counts[c] & 0xFF;
+							if (cnt > 0) {
+								int off = WebLodChunkData.MipSpans.metaOffset(spans.extraSpanMeta[c]);
+								for (int k = 0; k < cnt; k++) {
+									packedTop[dst++] = spans.extraTopY[off + k];
+								}
+							}
+						}
+						writeShortRleN(packedTop, totalExtra);
+						// Reuse packedTop scratch to pack botY
+						dst = 0;
+						for (int c = 0; c < 256; c++) {
+							int cnt = counts[c] & 0xFF;
+							if (cnt > 0) {
+								int off = WebLodChunkData.MipSpans.metaOffset(spans.extraSpanMeta[c]);
+								for (int k = 0; k < cnt; k++) {
+									packedTop[dst++] = spans.extraBotY[off + k];
+								}
+							}
+						}
+						writeShortRleN(packedTop, totalExtra);
+						// Pack CL and mat
+						dst = 0;
+						final byte[] srcMat = spans.extraMat;
+						for (int c = 0; c < 256; c++) {
+							int cnt = counts[c] & 0xFF;
+							if (cnt > 0) {
+								int off = WebLodChunkData.MipSpans.metaOffset(spans.extraSpanMeta[c]);
+								for (int k = 0; k < cnt; k++) {
+									packedCL[dst] = spans.extraCL[off + k];
+									packedMat[dst] = srcMat != null ? srcMat[off + k] : WebLodMaterials.MAT_NONE;
+									dst++;
+								}
+							}
+						}
+						writeColorLightRleN(packedCL, totalExtra);
+						writeByteRleN(packedMat, totalExtra);
+					}
 				}
-				data.dirtyForStorage = false;
+				if (clearDirtyFlags) {
+					data.dirtyForStorage = false;
+				}
 			}
 		}
 
-		byte[] exact = Arrays.copyOf(this.writeBuf, this.writePos);
+		return Arrays.copyOf(this.writeBuf, this.writePos);
+	}
+
+	private static @Nullable WebLodChunkData pickRealChunkForSave(
+		final long chunkKey,
+		final Long2ObjectOpenHashMap<WebLodChunkData> chunkCache,
+		final @Nullable Long2ObjectOpenHashMap<WebLodChunkData> diskFallback
+	) {
+		WebLodChunkData live = chunkCache.get(chunkKey);
+		if (live != null && live.hasAnyData && !live.isProcedural && live.solidY != null && live.solidColorLight != null) {
+			return live;
+		}
+		if (diskFallback != null) {
+			WebLodChunkData disk = diskFallback.get(chunkKey);
+			if (disk != null && disk.hasAnyData && !disk.isProcedural && disk.solidY != null && disk.solidColorLight != null) {
+				return disk;
+			}
+		}
+		return null;
+	}
+
+	private boolean saveRegionFile(
+		final long regionKey,
+		final Long2ObjectOpenHashMap<WebLodChunkData> chunkCache,
+		final int frameIndex,
+		final @Nullable RegionLoadedCallback onMergedChunk
+	) {
+		final int rx = ChunkPos.getX(regionKey);
+		final int rz = ChunkPos.getZ(regionKey);
+		final String path = regionPath(rx, rz);
+		final boolean wasEvicted = this.evictedRegions.contains(regionKey);
+		final boolean needsDiskMerge = wasEvicted
+			|| (this.knownDiskRegions.contains(regionKey) && !this.loadedDiskRegions.contains(regionKey));
+
+		final byte[] exact;
+		if (needsDiskMerge) {
+			byte[] existingBytes = null;
+			try {
+				existingBytes = WebSaves.readFile(path);
+			} catch (Throwable ignored) {
+			}
+			if (wasEvicted) {
+				// Eviction-safe merge-on-save: preserve all on-disk evicted chunks in the written file
+				// WITHOUT re-bloating chunkCache; evictedRegions stays set so returning reloads them!
+				exact = mergeAndSerializeRegionBytes(regionKey, existingBytes, chunkCache, frameIndex, true);
+			} else {
+				// Region was never loaded into RAM yet: load & merge into chunkCache first so prior
+				// exploration stays visible and persisted.
+				this.loadedDiskRegions.add(regionKey);
+				if (existingBytes != null) {
+					int merged = deserializeRegionBytes(regionKey, existingBytes, chunkCache, frameIndex, onMergedChunk);
+					if (merged > 0) {
+						this.loadedRegionCount++;
+					}
+				}
+				exact = serializeRegionBytes(regionKey, chunkCache, null, true);
+			}
+		} else {
+			exact = serializeRegionBytes(regionKey, chunkCache, null, true);
+		}
+		if (exact == null) {
+			return false;
+		}
 		try {
 			WebSaves.mkdirs(this.activeDir);
-			WebSaves.writeFile(regionPath(rx, rz), exact);
+			WebSaves.writeFile(path, exact);
 			return true;
 		} catch (IOException ignored) {
 			return false;
@@ -539,12 +826,12 @@ final class WebLodStorage {
 		this.writeBuf[this.writePos++] = (byte) v;
 	}
 
-	private void writeShortRle(final short[] arr) {
+	private void writeShortRleN(final short[] arr, final int count) {
 		int i = 0;
-		while (i < 256) {
+		while (i < count) {
 			short val = arr[i];
 			int run = 1;
-			while (i + run < 256 && run < 128 && arr[i + run] == val) {
+			while (i + run < count && run < 128 && arr[i + run] == val) {
 				run++;
 			}
 			if (run >= 2) {
@@ -554,9 +841,9 @@ final class WebLodStorage {
 			} else {
 				int litStart = i;
 				int lit = 1;
-				while (litStart + lit < 256 && lit < 128) {
+				while (litStart + lit < count && lit < 128) {
 					int next = litStart + lit;
-					if (next + 1 < 256 && arr[next] == arr[next + 1]) {
+					if (next + 1 < count && arr[next] == arr[next + 1]) {
 						break;
 					}
 					lit++;
@@ -573,7 +860,7 @@ final class WebLodStorage {
 		}
 	}
 
-	private void writeColorLightRle(final int[] arr) {
+	private void writeColorLightRleN(final int[] arr, final int count) {
 		int[] pal = this.paletteScratch;
 		byte[] idxs = this.indexScratch;
 		int[] hKeys = this.palHashKeys;
@@ -590,7 +877,7 @@ final class WebLodStorage {
 		int lastVal = 0;
 		byte lastIdx = 0;
 
-		for (int i = 0; i < 256; i++) {
+		for (int i = 0; i < count; i++) {
 			int v = arr[i];
 			if (i > 0 && v == lastVal) {
 				idxs[i] = lastIdx;
@@ -622,10 +909,10 @@ final class WebLodStorage {
 		}
 
 		if (overflow) {
-			// Fallback: raw 256 ints (palSize = 0 sentinel)
+			// Fallback: raw count ints (palSize = 0 sentinel)
 			writeShort(0);
-			ensureCapacity(1024);
-			for (int i = 0; i < 256; i++) {
+			ensureCapacity(count * 4);
+			for (int i = 0; i < count; i++) {
 				int v = arr[i];
 				this.writeBuf[this.writePos++] = (byte) (v >>> 24);
 				this.writeBuf[this.writePos++] = (byte) (v >>> 16);
@@ -645,15 +932,15 @@ final class WebLodStorage {
 			this.writeBuf[this.writePos++] = (byte) v;
 		}
 
-		writeByteRle(idxs);
+		writeByteRleN(idxs, count);
 	}
 
-	private void writeByteRle(final byte[] arr) {
+	private void writeByteRleN(final byte[] arr, final int count) {
 		int i = 0;
-		while (i < 256) {
+		while (i < count) {
 			byte val = arr[i];
 			int run = 1;
-			while (i + run < 256 && run < 128 && arr[i + run] == val) {
+			while (i + run < count && run < 128 && arr[i + run] == val) {
 				run++;
 			}
 			if (run >= 3) {
@@ -663,9 +950,9 @@ final class WebLodStorage {
 			} else {
 				int litStart = i;
 				int lit = 1;
-				while (litStart + lit < 256 && lit < 128) {
+				while (litStart + lit < count && lit < 128) {
 					int next = litStart + lit;
-					if (next + 2 < 256 && arr[next] == arr[next + 1] && arr[next] == arr[next + 2]) {
+					if (next + 2 < count && arr[next] == arr[next + 1] && arr[next] == arr[next + 2]) {
 						break;
 					}
 					lit++;
@@ -679,15 +966,15 @@ final class WebLodStorage {
 		}
 	}
 
-	private static boolean readByteRle(final byte[] b, final int[] pos, final byte[] out) {
+	private static boolean readByteRleN(final byte[] b, final int[] pos, final byte[] out, final int count) {
 		int idx = 0;
-		while (idx < 256) {
+		while (idx < count) {
 			if (pos[0] >= b.length) {
 				return false;
 			}
 			int hdr = b[pos[0]++] & 0xFF;
 			int len = (hdr & 0x7F) + 1;
-			if (idx + len > 256) {
+			if (idx + len > count) {
 				return false;
 			}
 			if ((hdr & 0x80) == 0) {
@@ -729,15 +1016,15 @@ final class WebLodStorage {
 			| (b[p + 3] & 0xFF);
 	}
 
-	private static boolean readShortRle(final byte[] b, final int[] pos, final short[] out) {
+	private static boolean readShortRleN(final byte[] b, final int[] pos, final short[] out, final int count) {
 		int idx = 0;
-		while (idx < 256) {
+		while (idx < count) {
 			if (pos[0] >= b.length) {
 				return false;
 			}
 			int hdr = b[pos[0]++] & 0xFF;
 			int len = (hdr & 0x7F) + 1;
-			if (idx + len > 256) {
+			if (idx + len > count) {
 				return false;
 			}
 			if ((hdr & 0x80) == 0) {
@@ -760,16 +1047,16 @@ final class WebLodStorage {
 		return true;
 	}
 
-	private boolean readColorLightRle(final byte[] b, final int[] pos, final int[] out) {
+	private boolean readColorLightRleN(final byte[] b, final int[] pos, final int[] out, final int count) {
 		if (pos[0] + 2 > b.length) {
 			return false;
 		}
 		int palSize = readShort(b, pos) & 0xFFFF;
 		if (palSize == 0) {
-			if (pos[0] + 1024 > b.length) {
+			if (pos[0] + count * 4 > b.length) {
 				return false;
 			}
-			for (int i = 0; i < 256; i++) {
+			for (int i = 0; i < count; i++) {
 				out[i] = readInt(b, pos);
 			}
 			return true;
@@ -782,13 +1069,13 @@ final class WebLodStorage {
 			pal[p] = readInt(b, pos);
 		}
 		int idx = 0;
-		while (idx < 256) {
+		while (idx < count) {
 			if (pos[0] >= b.length) {
 				return false;
 			}
 			int hdr = b[pos[0]++] & 0xFF;
 			int len = (hdr & 0x7F) + 1;
-			if (idx + len > 256) {
+			if (idx + len > count) {
 				return false;
 			}
 			if ((hdr & 0x80) == 0) {

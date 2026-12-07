@@ -203,15 +203,25 @@ static size_t rebuild_ogg(
 
 static int hx(uint8_t c) { return (c>='0'&&c<='9')?(c-'0'):((c>='a'&&c<='f')?(c-'a'+10):((c>='A'&&c<='F')?(c-'A'+10):-1)); }
 static size_t pack_comm(const uint8_t *cp, size_t cl, uint8_t *out) {
-    static const char P[] =
+    static const char P1[] =
         "\x03vorbis\x0c\x00\x00\x00Lavf61.1.100\x03\x00\x00\x00"
         "\x1e\x00\x00\x00" "encoder=Lavc61.3.100 libvorbis"
         "\x0e\x00\x00\x00" "mj_e=\"ogg_aq4\""
         "\x47\x00\x00\x00" "mj_s=\"";
-    if (cl == 155 && memcmp(cp, P, 89) == 0 && cp[153] == '"' && cp[154] == 1) {
+    static const char P2_PRE[] =
+        "\x03vorbis\x0c\x00\x00\x00Lavf61.1.100\x03\x00\x00\x00"
+        "\x1e\x00\x00\x00" "encoder=Lavc61.3.100 libvorbis"
+        "\x47\x00\x00\x00" "mj_s=\"";
+    static const char P2_POST[] = "\"\x0e\x00\x00\x00" "mj_e=\"ogg_aq4\"\x01";
+    if (cl == 155 && memcmp(cp, P1, 89) == 0 && cp[153] == '"' && cp[154] == 1) {
         uint8_t b32[32]; int ok = 1;
         for (int i = 0; i < 32; i++) { int a = hx(cp[89+i*2]), b = hx(cp[89+i*2+1]); if (a<0||b<0) { ok=0; break; } b32[i]=(uint8_t)((a<<4)|b); }
         if (ok) { out[0] = 1; memcpy(out + 1, b32, 32); return 33; }
+    }
+    if (cl == 155 && memcmp(cp, P2_PRE, 71) == 0 && memcmp(cp + 135, P2_POST, 20) == 0) {
+        uint8_t b32[32]; int ok = 1;
+        for (int i = 0; i < 32; i++) { int a = hx(cp[71+i*2]), b = hx(cp[71+i*2+1]); if (a<0||b<0) { ok=0; break; } b32[i]=(uint8_t)((a<<4)|b); }
+        if (ok) { out[0] = 2; memcpy(out + 1, b32, 32); return 33; }
     }
     out[0] = 0; out[1] = (uint8_t)(cl & 255); out[2] = (uint8_t)((cl >> 8) & 255);
     memcpy(out + 3, cp, cl); return 3 + cl;
@@ -310,12 +320,15 @@ int main(int argc, char **argv) {
         SE4 *se = &g_se[sid];
         for (int c = 0; c < P4_TOTAL; c++) {
             uint64_t tot = (uint64_t)se->tz[c] + se->to[c];
-            if (tot < 6) se->pri[c] = 0;
+            if (tot < 12) se->pri[c] = 0;
             else {
-                uint64_t p = ((uint64_t)se->tz[c] * 256ULL + (tot >> 1)) / tot;
-                if (p < 1) p = 1;
-                if (p > 255) p = 255;
-                se->pri[c] = (uint8_t)p;
+                uint64_t p12 = ((uint64_t)se->tz[c] * 4096ULL + (tot >> 1)) / tot;
+                if (p12 < 1) p12 = 1;
+                if (p12 > 4095) p12 = 4095;
+                int lv = (((int)g_v4_stretch[p12] + 2048 + 64) >> 7) << 3;
+                if (lv < 8) lv = 8;
+                if (lv > 248) lv = 248;
+                se->pri[c] = (uint8_t)lv;
             }
         }
     }
@@ -398,10 +411,10 @@ int main(int argc, char **argv) {
     }
     fclose(fa);
 
-    /* Write out_meta.bin */
+    /* Write out_meta.bin (OGVP4M02: omits redundant audio_off; decoder sums audio_len sequentially) */
     FILE *fm = fopen(argv[2], "wb");
     if (!fm) { fprintf(stderr, "Cannot open %s\n", argv[2]); return 10; }
-    fwrite("OGVP4M01", 1, 8, fm);
+    fwrite("OGVP4M02", 1, 8, fm);
     w_u32(fm, (uint32_t)g_nse);
     w_u32(fm, (uint32_t)n);
     w_u32(fm, (uint32_t)P4_TOTAL);
@@ -415,7 +428,6 @@ int main(int argc, char **argv) {
     for (int i = 0; i < n; i++) {
         fwrite(entries[i].sha1, 1, 20, fm);
         w_u32(fm, entries[i].orig_len);
-        w_u32(fm, entries[i].audio_off);
         w_u32(fm, entries[i].audio_len);
         w_u32(fm, entries[i].meta_len);
         fwrite(entries[i].meta_buf, 1, entries[i].meta_len, fm);

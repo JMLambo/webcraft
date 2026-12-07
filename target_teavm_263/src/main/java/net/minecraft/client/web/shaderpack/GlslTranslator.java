@@ -337,13 +337,15 @@ public final class GlslTranslator {
 		+ "  return float(b.r | (b.g << 8) | (b.b << 16)); }\n"
 		+ "vec4 iris_tangent() { vec3 n = iris_faceNormal();\n"
 		+ "  return vec4(abs(n.y) > 0.5 ? vec3(1.0, 0.0, 0.0) : abs(n.x) > 0.5 ? vec3(0.0, 0.0, -n.x) : vec3(n.z, 0.0, 0.0), n.y < -0.5 ? -1.0 : 1.0); }\n"
-		+ "vec2 iris_midTexCoord() { int c = gl_VertexID & 3;\n"
-		+ "  return iris_UV0 + vec2((c == 0 || c == 1) ? 0.00390625 : -0.00390625, (c == 0 || c == 3) ? 0.00390625 : -0.00390625); }\n"
 		+ "vec3 iris_midBlock() { vec3 n = iris_faceNormal(); int c = gl_VertexID & 3;\n"
 		+ "  float yn = abs(n.y) > 0.5 ? -n.y * 0.001 : ((c == 0 || c == 3) ? -0.001 : 0.001);\n"
 		+ "  vec3 p = vec3(iris_Position.x - n.x * 0.001 + (1.0 - abs(n.x)) * 0.0001,\n"
 		+ "    iris_Position.y + yn, iris_Position.z - n.z * 0.001 + (1.0 - abs(n.z)) * 0.0001);\n"
 		+ "  return (floor(p) + 0.5 - iris_Position) * 64.0; }\n";
+
+	private static final String IRIS_MID_TEX_COORD_DECL =
+		"vec2 iris_midTexCoord() { int c = gl_VertexID & 3;\n"
+		+ "  return iris_UV0 + vec2((c == 0 || c == 1) ? 0.00390625 : -0.00390625, (c == 0 || c == 3) ? 0.00390625 : -0.00390625); }\n";
 
 	private static final IdentMap GBUFFERS_ENTITY_FRAG_MAP = new IdentMap()
 		.put("gl_ModelViewProjectionMatrixInverseTranspose",
@@ -1256,6 +1258,7 @@ public final class GlslTranslator {
 			case "mc_midTexCoord":
 				ensureDecl(decls, "in vec2 iris_UV0;\n");
 				if (gbuffers && !entity) {
+					ensureDecl(decls, IRIS_MID_TEX_COORD_DECL);
 					return convertVec2(type, "iris_midTexCoord()");
 				}
 				return convertVec2(type, "iris_UV0");

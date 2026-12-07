@@ -1,5 +1,9 @@
 package net.minecraft.client.web.mods;
 
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import com.mojang.blaze3d.platform.Window;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
@@ -14,6 +18,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import org.jspecify.annotations.Nullable;
 import net.minecraft.SharedConstants;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.components.toasts.SystemToast;
@@ -65,6 +70,8 @@ public final class WebMods {
 	private static final String RESOURCEPACKS_DIR = "/resourcepacks";
 	/** Persisted disable list ({@code disabled=<filename>}). */
 	private static final String STATE_FILE = DIR + "/state.txt";
+	/** Persisted installed modpack registry ({@code /config/mods/modpacks.json}). */
+	private static final String MODPACKS_FILE = DIR + "/modpacks.json";
 	/** localStorage key read synchronously by index.html to choose a baked WASM profile. */
 	public static final String LS_MOD_PROFILE = "minecraft.modprofile.selected";
 	/** Optional localStorage override for the local mod-builder base URL. */
@@ -78,7 +85,10 @@ public final class WebMods {
 
 	private static boolean installed;
 	private static boolean scanned;
+	private static boolean modpacksLoaded;
+	private static boolean modpacksDirty;
 	private static final Map<String, InstalledMod> mods = new LinkedHashMap<>();
+	private static final Map<String, InstalledModpack> modpacks = new LinkedHashMap<>();
 	private static final Set<String> disabledFiles = new HashSet<>();
 	private static final Set<String> runningJsFiles = new HashSet<>();
 	private static final Set<String> runningJvmFiles = new HashSet<>();
@@ -103,6 +113,7 @@ public final class WebMods {
 	private static int lastJvmHookEpoch = -1;
 	private static long lastSyncTickCounter = -1L;
 	private static boolean suppressToggleToasts;
+	private static boolean transientToggleMode;
 
 	// Fast static active-mod & hook flags (zero overhead in Camera / LightmapRenderStateExtractor / onFrame when false)
 	private static boolean hasActiveJsMods;
@@ -286,6 +297,123 @@ public final class WebMods {
 		}
 	}
 
+	/** Persisted metadata for an installed Modrinth {@code .mrpack} modpack. */
+	public static final class InstalledModpack {
+		public final String id;
+		public final String slug;
+		public final String name;
+		public final String version;
+		public final String filename;
+		public final String mcVersion;
+		public final String loader;
+		public final List<String> modFiles;
+		public final List<String> resourcePacks;
+		public final List<String> dataPacks;
+
+		public InstalledModpack(
+				final String id,
+				final String slug,
+				final String name,
+				final String version,
+				final String filename,
+				final String mcVersion,
+				final String loader,
+				final List<String> modFiles) {
+			this(id, slug, name, version, filename, mcVersion, loader, modFiles, Collections.emptyList(), Collections.emptyList());
+		}
+
+		public InstalledModpack(
+				final String id,
+				final String slug,
+				final String name,
+				final String version,
+				final String filename,
+				final String mcVersion,
+				final String loader,
+				final List<String> modFiles,
+				final List<String> resourcePacks,
+				final List<String> dataPacks) {
+			this.id = id == null ? "" : id;
+			this.slug = slug == null ? "" : slug;
+			this.name = name == null ? "" : name;
+			this.version = version == null ? "" : version;
+			this.filename = filename == null ? "" : filename;
+			this.mcVersion = mcVersion == null ? "" : mcVersion;
+			this.loader = loader == null ? "" : loader;
+			this.modFiles = modFiles == null
+				? Collections.emptyList()
+				: Collections.unmodifiableList(new ArrayList<>(modFiles));
+			this.resourcePacks = resourcePacks == null
+				? Collections.emptyList()
+				: Collections.unmodifiableList(new ArrayList<>(resourcePacks));
+			this.dataPacks = dataPacks == null
+				? Collections.emptyList()
+				: Collections.unmodifiableList(new ArrayList<>(dataPacks));
+		}
+
+		public String key() {
+			if (!this.id.isEmpty()) return this.id;
+			if (!this.slug.isEmpty()) return this.slug;
+			if (!this.filename.isEmpty()) return this.filename;
+			return this.name;
+		}
+	}
+
+	/** Structured active-mod manifest entry used by LAN mod sync and per-world mod profiles. */
+	public static final class LanModEntry {
+		public final String id;
+		public final String name;
+		public final String version;
+		public final String filename;
+		public final String sha1;
+		public final String sha512;
+		public final String projectId;
+		public final String versionId;
+		public final String downloadUrl;
+		public final String environment;
+		public final String serverSide;
+		public final long fileSize;
+		public final boolean required;
+		public final boolean serverOnly;
+		public final boolean clientSideOnly;
+		public final boolean clientRequired;
+
+		public LanModEntry(
+				final String id,
+				final String name,
+				final String version,
+				final String filename,
+				final String sha1,
+				final String sha512,
+				final String projectId,
+				final String versionId,
+				final String downloadUrl,
+				final String environment,
+				final String serverSide,
+				final long fileSize,
+				final boolean required,
+				final boolean serverOnly,
+				final boolean clientSideOnly,
+				final boolean clientRequired) {
+			this.id = id == null ? "" : id;
+			this.name = name == null ? "" : name;
+			this.version = version == null ? "" : version;
+			this.filename = filename == null ? "" : filename;
+			this.sha1 = sha1 == null ? "" : sha1;
+			this.sha512 = sha512 == null ? "" : sha512;
+			this.projectId = projectId == null ? "" : projectId;
+			this.versionId = versionId == null ? "" : versionId;
+			this.downloadUrl = downloadUrl == null ? "" : downloadUrl;
+			this.environment = environment == null ? "*" : environment;
+			this.serverSide = serverSide == null ? "" : serverSide;
+			this.fileSize = Math.max(0L, fileSize);
+			this.required = required;
+			this.serverOnly = serverOnly;
+			this.clientSideOnly = clientSideOnly;
+			this.clientRequired = clientRequired;
+		}
+	}
+
 	/**
 	 * Install the hidden mod file input, {@code window.EaglerMods} runtime API, offline JVM-to-JS
 	 * translator hooks, optional local auto-builder HTTP bridge, and load stored mods from
@@ -349,6 +477,11 @@ public final class WebMods {
 			WebMods::lodSetGenEnabled,
 			WebMods::lodIsGenEnabled,
 			WebMods::lodGetStatsJson);
+		installBatchAndManifestApi(
+			WebMods::removeBatchFromJsJson,
+			WebMods::applyPendingChangesFromJsJson,
+			WebMods::buildModpacksListJson,
+			WebMods::exportActiveModManifestJson);
 		net.minecraft.client.Options.web263RenderDistanceChangedHook = totalRd -> {
 			Minecraft mc = Minecraft.getInstance();
 			int effectiveRd = (mc != null && mc.options != null)
@@ -1640,6 +1773,13 @@ public final class WebMods {
 					continue;
 				}
 				byte[] jarBytes = entry.getValue();
+				if (jarBytes == null) {
+					jarBytes = WebSaves.readFile(DIR + "/" + mod.file);
+				}
+				entry.setValue(null);
+				if (jarBytes == null) {
+					continue;
+				}
 				runJavaMod(mod, jarBytes, false);
 				if (mod.jvmTranslated) {
 					loadedCount++;
@@ -1689,11 +1829,30 @@ public final class WebMods {
 		return accept(filename, data.copyToJavaArray());
 	}
 
-	/** Inspect, persist, and activate (when browser-runnable) an uploaded mod file. */
+	/** Inspect, persist, and activate (when browser-runnable) an uploaded mod or {@code .mrpack} file. */
 	public static String accept(final String filename, final byte[] bytes) {
 		if (!scanned) {
 			loadPersistedState();
 			scanStorage();
+		}
+		if (ModJarInspector.looksLikeModpack(filename, bytes)) {
+			final String packLabel = filename == null || filename.isEmpty() ? "modpack.mrpack" : filename;
+			status = "Installing modpack " + packLabel + "...";
+			toast("Installing modpack", truncate(packLabel, 72));
+			notifyChanged();
+			ModrinthClient.installLocalMrpack(packLabel, bytes,
+				(label, step, total, loaded, totalBytes) -> {
+					status = label == null || label.isEmpty() ? ("Installing " + packLabel + "...") : label;
+					notifyChanged();
+				},
+				(ok, msg) -> {
+					status = msg == null || msg.isEmpty()
+						? (ok ? ("Installed modpack " + packLabel) : ("Modpack install failed: " + packLabel))
+						: msg;
+					toast(ok ? "Modpack installed" : "Modpack install failed", truncate(status, 92));
+					notifyChanged();
+				});
+			return null;
 		}
 		ModJarInspector.ModInfo info = ModJarInspector.inspect(filename, bytes);
 		if (info.kind == ModJarInspector.ModKind.INVALID) {
@@ -1704,6 +1863,22 @@ public final class WebMods {
 		}
 
 		String storedName = ModJarInspector.sanitizeFilename(filename);
+		// Detect older installed version(s) of the exact same Fabric/Quilt mod ID so upgrades never leave duplicate JARs colliding
+		List<String> supersededFiles = null;
+		if (info.kind == ModJarInspector.ModKind.FABRIC_NEEDS_BAKE
+				&& info.id != null && info.id.length() >= 2 && !"unknown".equalsIgnoreCase(info.id)) {
+			for (InstalledMod other : mods.values()) {
+				if (other != null && !other.file.equals(storedName)
+						&& other.info != null && other.info.kind == ModJarInspector.ModKind.FABRIC_NEEDS_BAKE
+						&& info.id.equalsIgnoreCase(other.info.id)) {
+					if (supersededFiles == null) {
+						supersededFiles = new ArrayList<>(2);
+					}
+					supersededFiles.add(other.file);
+				}
+			}
+		}
+
 		// Unload prior instance if overwriting an existing mod file.
 		InstalledMod existing = mods.get(storedName);
 		if (existing != null) {
@@ -1720,74 +1895,91 @@ public final class WebMods {
 			return "store failed";
 		}
 
-		boolean nativeLod = isNativeLodInfo(storedName, info);
-		boolean enableNow = info.canRunInBrowser() || info.kind == ModJarInspector.ModKind.FABRIC_NEEDS_BAKE || nativeLod;
-		if (enableNow) {
-			disabledFiles.remove(storedName);
-		} else {
-			disabledFiles.add(storedName);
+		boolean didBatchForSupersede = supersededFiles != null && !supersededFiles.isEmpty();
+		if (didBatchForSupersede) {
+			beginBatch();
 		}
-		if (batchDepth > 0) {
-			batchPersistDirty = true;
-		} else {
-			savePersistedState();
-		}
-
-		InstalledMod mod = new InstalledMod(storedName, info, bytes.length, enableNow);
-		mods.put(storedName, mod);
-
-		if (nativeLod) {
-			mod.jvmTranslated = true;
-			mod.jvmSummary = "Native WasmGC LOD engine";
-			mod.runtimeError = "";
-			lodExplicitlySetByUser = false;
-			syncLodAutoEnable();
-			syncHasJavaModsFlag();
-			status = info.name + " enabled";
-		} else if (info.isJavaScript()) {
-			runJsMod(mod, bytes);
-			if (mod.runtimeError.isEmpty()) {
-				status = "Loaded JS mod: " + info.displayTitle();
-				toast("Added JS mod", info.displayTitle());
+		try {
+			boolean nativeLod = isNativeLodInfo(storedName, info);
+			boolean enableNow = info.canRunInBrowser() || info.kind == ModJarInspector.ModKind.FABRIC_NEEDS_BAKE || nativeLod;
+			if (enableNow) {
+				disabledFiles.remove(storedName);
 			} else {
-				status = "JS error in " + storedName + ": " + mod.runtimeError;
-				toast("JS mod error: " + info.name, truncate(mod.runtimeError, 80));
-			}
-		} else if (info.kind == ModJarInspector.ModKind.DATA_ASSET_MOD) {
-			String extracted = extractModPacksInternal(mod, bytes, true);
-			status = "Loaded " + info.displayTitle() + " (" + extracted + ")";
-			toast("Added data/asset mod", info.name + ": " + extracted);
-		} else if (info.kind == ModJarInspector.ModKind.FABRIC_NEEDS_BAKE) {
-			if (info.canExtractPack()) {
-				extractModPacksInternal(mod, bytes, true);
+				disabledFiles.add(storedName);
 			}
 			if (batchDepth > 0) {
-				batchDeferredJvmMods.put(storedName, bytes);
-				mod.jvmSummary = "Queued for batch activation...";
+				batchPersistDirty = true;
 			} else {
-				runJavaMod(mod, bytes, true);
-				applyJavaModLoadStatus(mod, bytes, false);
+				savePersistedState();
 			}
-			syncHasJavaModsFlag();
-		} else if (info.kind == ModJarInspector.ModKind.FORGE_UNSUPPORTED) {
-			status = info.name + ": Forge/NeoForge bytecode is unsupported in browser";
-			toast("Forge mod unsupported", "Stored for inspection; Forge bytecode cannot run in TeaVM WASM.");
-		} else {
-			status = info.name + ": " + info.compatibilitySummary;
-			toast("Stored mod archive", info.compatibilitySummary);
-		}
 
-		ModrinthClient.bumpInstallRevision();
-		if (batchDepth > 0) {
-			batchSavesDirty = true;
-			batchNotifyDirty = true;
-		} else {
+			InstalledMod mod = new InstalledMod(storedName, info, bytes.length, enableNow);
+			mods.put(storedName, mod);
+
+			if (didBatchForSupersede) {
+				retargetModpackModFileReferences(supersededFiles, storedName);
+				removeBatch(supersededFiles);
+			}
+
+			if (nativeLod) {
+				mod.jvmTranslated = true;
+				mod.jvmSummary = "Native WasmGC LOD engine";
+				mod.runtimeError = "";
+				lodExplicitlySetByUser = false;
+				syncLodAutoEnable();
+				syncHasJavaModsFlag();
+				status = info.name + " enabled";
+			} else if (info.isJavaScript()) {
+				runJsMod(mod, bytes);
+				if (mod.runtimeError.isEmpty()) {
+					status = "Loaded JS mod: " + info.displayTitle();
+					toast("Added JS mod", info.displayTitle());
+				} else {
+					status = "JS error in " + storedName + ": " + mod.runtimeError;
+					toast("JS mod error: " + info.name, truncate(mod.runtimeError, 80));
+				}
+			} else if (info.kind == ModJarInspector.ModKind.DATA_ASSET_MOD) {
+				String extracted = extractModPacksInternal(mod, bytes, true);
+				status = "Loaded " + info.displayTitle() + " (" + extracted + ")";
+				toast("Added data/asset mod", info.name + ": " + extracted);
+			} else if (info.kind == ModJarInspector.ModKind.FABRIC_NEEDS_BAKE) {
+				if (info.canExtractPack()) {
+					extractModPacksInternal(mod, bytes, true);
+				}
+				if (batchDepth > 0) {
+					// Avoid pinning multi-megabyte JAR byte[] copies in WasmGC heap across 75-140 mod packs;
+					// endBatch() reads large JARs on demand from TVfs right before activating them.
+					batchDeferredJvmMods.put(storedName, bytes.length > 4 * 1024 * 1024 ? null : bytes);
+					mod.jvmSummary = "Queued for batch activation...";
+				} else {
+					runJavaMod(mod, bytes, true);
+					applyJavaModLoadStatus(mod, bytes, false);
+				}
+				syncHasJavaModsFlag();
+			} else if (info.kind == ModJarInspector.ModKind.FORGE_UNSUPPORTED) {
+				status = info.name + ": Forge/NeoForge bytecode is unsupported in browser";
+				toast("Forge mod unsupported", "Stored for inspection; Forge bytecode cannot run in TeaVM WASM.");
+			} else {
+				status = info.name + ": " + info.compatibilitySummary;
+				toast("Stored mod archive", info.compatibilitySummary);
+			}
+
+			ModrinthClient.bumpInstallRevision();
 			ModJarInspector.clearUnzipCache();
-			WebSaves.flush();
-			notifyChanged();
+			if (batchDepth > 0) {
+				batchSavesDirty = true;
+				batchNotifyDirty = true;
+			} else {
+				WebSaves.flush();
+				notifyChanged();
+			}
+			System.out.println("[webmods] added " + storedName + " kind=" + info.kind + " (" + bytes.length + " bytes)");
+			return null;
+		} finally {
+			if (didBatchForSupersede) {
+				endBatch();
+			}
 		}
-		System.out.println("[webmods] added " + storedName + " kind=" + info.kind + " (" + bytes.length + " bytes)");
-		return null;
 	}
 
 	/**
@@ -1904,15 +2096,16 @@ public final class WebMods {
 			return false;
 		}
 		mod.enabled = enabled;
+		boolean persistState = !transientToggleMode;
 		if (isNativeLodMod(mod)) {
 			if (enabled) {
-				disabledFiles.remove(filename);
+				if (persistState) disabledFiles.remove(filename);
 				mod.jvmTranslated = true;
 				mod.jvmSummary = "Native WasmGC LOD engine";
 				mod.runtimeError = "";
 				status = mod.info.name + " enabled";
 			} else {
-				disabledFiles.add(filename);
+				if (persistState) disabledFiles.add(filename);
 				unloadModRuntime(mod, true);
 				status = "Disabled " + mod.info.name;
 			}
@@ -1920,27 +2113,31 @@ public final class WebMods {
 			syncLodAutoEnable();
 			syncHasJavaModsFlag();
 			if (batchDepth > 0) {
-				batchPersistDirty = true;
-				batchSavesDirty = true;
+				if (persistState) {
+					batchPersistDirty = true;
+					batchSavesDirty = true;
+				}
 				batchNotifyDirty = true;
 			} else {
 				ModJarInspector.clearUnzipCache();
-				savePersistedState();
-				WebSaves.flush();
+				if (persistState) {
+					savePersistedState();
+					WebSaves.flush();
+				}
 				notifyChanged();
 			}
 			return true;
 		}
 		if (mod.canRunViaTranslator()) {
 			if (enabled) {
-				disabledFiles.remove(filename);
+				if (persistState) disabledFiles.remove(filename);
 				byte[] bytes = WebSaves.readFile(DIR + "/" + filename);
 				if (bytes != null) {
 					if (mod.info.canExtractPack()) {
 						extractModPacksInternal(mod, bytes, true);
 					}
 					if (batchDepth > 0) {
-						batchDeferredJvmMods.put(filename, bytes);
+						batchDeferredJvmMods.put(filename, bytes.length > 4 * 1024 * 1024 ? null : bytes);
 						mod.jvmSummary = "Queued for batch activation...";
 					} else {
 						runJavaMod(mod, bytes, true);
@@ -1950,9 +2147,9 @@ public final class WebMods {
 					status = "Could not read " + filename + " from browser storage.";
 				}
 			} else {
-				disabledFiles.add(filename);
+				if (persistState) disabledFiles.add(filename);
 				unloadModRuntime(mod, true);
-				if (isBuilderConnected() || isModInBootedProfile(filename, mod.info.id)) {
+				if (persistState && (isBuilderConnected() || isModInBootedProfile(filename, mod.info.id))) {
 					status = "Disabled " + mod.info.name + " - updating engine...";
 					builderActive = true;
 					jsRemoveFabricJar(filename);
@@ -1962,19 +2159,23 @@ public final class WebMods {
 			}
 			syncHasJavaModsFlag();
 			if (batchDepth > 0) {
-				batchPersistDirty = true;
-				batchSavesDirty = true;
+				if (persistState) {
+					batchPersistDirty = true;
+					batchSavesDirty = true;
+				}
 				batchNotifyDirty = true;
 			} else {
 				ModJarInspector.clearUnzipCache();
-				savePersistedState();
-				WebSaves.flush();
+				if (persistState) {
+					savePersistedState();
+					WebSaves.flush();
+				}
 				notifyChanged();
 			}
 			return true;
 		}
 		if (enabled) {
-			disabledFiles.remove(filename);
+			if (persistState) disabledFiles.remove(filename);
 			byte[] bytes = WebSaves.readFile(DIR + "/" + filename);
 			if (bytes != null) {
 				if (mod.info.isJavaScript()) {
@@ -1988,18 +2189,22 @@ public final class WebMods {
 				}
 			}
 		} else {
-			disabledFiles.add(filename);
+			if (persistState) disabledFiles.add(filename);
 			unloadModRuntime(mod, true);
 			status = "Disabled " + mod.info.name;
 		}
 		if (batchDepth > 0) {
-			batchPersistDirty = true;
-			batchSavesDirty = true;
+			if (persistState) {
+				batchPersistDirty = true;
+				batchSavesDirty = true;
+			}
 			batchNotifyDirty = true;
 		} else {
 			ModJarInspector.clearUnzipCache();
-			savePersistedState();
-			WebSaves.flush();
+			if (persistState) {
+				savePersistedState();
+				WebSaves.flush();
+			}
 			notifyChanged();
 		}
 		return true;
@@ -2011,6 +2216,19 @@ public final class WebMods {
 	 * topological order. Returns the number of mods whose state actually changed.
 	 */
 	public static int applyEnabledChanges(final Map<String, Boolean> desiredStates) {
+		return applyEnabledChangesInternal(desiredStates, false);
+	}
+
+	/**
+	 * Crash-safe session-only variant of {@link #applyEnabledChanges(Map)} used for per-world / LAN
+	 * runtime mod overrides: applies runtime enable/disable toggles in ONE atomic batch WITHOUT
+	 * mutating {@code disabledFiles} or writing {@code /config/mods/state.txt}.
+	 */
+	public static int applyEnabledChangesTransient(final Map<String, Boolean> desiredStates) {
+		return applyEnabledChangesInternal(desiredStates, true);
+	}
+
+	private static int applyEnabledChangesInternal(final Map<String, Boolean> desiredStates, final boolean transientOnly) {
 		if (desiredStates == null || desiredStates.isEmpty()) {
 			return 0;
 		}
@@ -2057,7 +2275,9 @@ public final class WebMods {
 		}
 		int changed = 0;
 		boolean prevSuppress = suppressToggleToasts;
+		boolean prevTransient = transientToggleMode;
 		suppressToggleToasts = true;
+		transientToggleMode = transientOnly;
 		beginBatch();
 		try {
 			for (Map.Entry<String, Boolean> entry : expanded.entrySet()) {
@@ -2071,8 +2291,10 @@ public final class WebMods {
 				}
 			}
 			if (changed > 0) {
-				batchPersistDirty = true;
-				batchSavesDirty = true;
+				if (!transientOnly) {
+					batchPersistDirty = true;
+					batchSavesDirty = true;
+				}
 				batchNotifyDirty = true;
 			}
 		} finally {
@@ -2080,6 +2302,7 @@ public final class WebMods {
 				endBatch();
 			} finally {
 				suppressToggleToasts = prevSuppress;
+				transientToggleMode = prevTransient;
 			}
 		}
 		return changed;
@@ -2112,39 +2335,806 @@ public final class WebMods {
 		return changed;
 	}
 
-	/** Bulk remove multiple installed mods in a single batched reload/flush. */
+	/** Bulk enable multiple installed mods in a single batched reload/flush. */
+	public static int enableModsBatch(final Collection<String> filenames) {
+		return setEnabledBatch(filenames, true);
+	}
+
+	/**
+	 * Apply staged mod removals and staged enable/disable changes together inside ONE atomic batch
+	 * (single storage write, single translator/bridge unload pass, single resource-pack reload,
+	 * single IndexedDB flush, single UI update).
+	 */
+	public static int applyPendingChanges(final Collection<String> removals, final Map<String, Boolean> enabledChanges) {
+		return applyPendingChanges(removals, enabledChanges, null);
+	}
+
+	/**
+	 * Apply staged modpack removals, mod removals, and enable/disable changes together inside ONE
+	 * atomic batch (single storage write, single translator/bridge unload pass, single resource-pack
+	 * reload, single IndexedDB flush, single UI update).
+	 */
+	public static int applyPendingChanges(
+			final Collection<String> removals,
+			final Map<String, Boolean> enabledChanges,
+			final @Nullable Collection<String> modpackIdsToRemove) {
+		boolean hasPackRemovals = modpackIdsToRemove != null && !modpackIdsToRemove.isEmpty();
+		boolean hasRemovals = removals != null && !removals.isEmpty();
+		boolean hasToggles = enabledChanges != null && !enabledChanges.isEmpty();
+		if (!hasPackRemovals && !hasRemovals && !hasToggles) {
+			return 0;
+		}
+		int removedPacksCount = 0;
+		int removedCount = 0;
+		int toggledCount = 0;
+		Set<String> removedSet = new LinkedHashSet<>();
+		boolean prevSuppress = suppressToggleToasts;
+		suppressToggleToasts = true;
+		beginBatch();
+		try {
+			if (hasPackRemovals) {
+				removedPacksCount = removeModpacksInternal(modpackIdsToRemove);
+			}
+			if (hasRemovals) {
+				for (String f : removals) {
+					if (f != null && !f.isEmpty()) {
+						removedSet.add(f);
+					}
+				}
+				removedCount = removeBatch(removedSet);
+			}
+			if (hasToggles) {
+				Map<String, Boolean> filtered = new LinkedHashMap<>();
+				for (Map.Entry<String, Boolean> e : enabledChanges.entrySet()) {
+					if (e.getKey() != null && e.getValue() != null && !removedSet.contains(e.getKey())) {
+						filtered.put(e.getKey(), e.getValue());
+					}
+				}
+				if (!filtered.isEmpty()) {
+					toggledCount = applyEnabledChanges(filtered);
+				}
+			}
+		} finally {
+			try {
+				endBatch();
+			} finally {
+				suppressToggleToasts = prevSuppress;
+			}
+		}
+		if (removedPacksCount > 0) {
+			status = "Removed " + removedPacksCount + (removedPacksCount == 1 ? " modpack" : " modpacks")
+				+ (removedCount > 0 ? (" (" + removedCount + (removedCount == 1 ? " mod)" : " mods)")) : "");
+		} else if (removedCount > 0 && toggledCount > 0) {
+			status = "Removed " + removedCount + (removedCount == 1 ? " mod" : " mods")
+				+ " and updated " + toggledCount + (toggledCount == 1 ? " mod" : " mods");
+		} else if (removedCount > 0) {
+			status = "Removed " + removedCount + (removedCount == 1 ? " mod" : " mods");
+		} else if (toggledCount > 0) {
+			status = "Updated " + toggledCount + (toggledCount == 1 ? " mod" : " mods");
+		}
+		return removedPacksCount + removedCount + toggledCount;
+	}
+
+	private static int removeModpacksInternal(final Collection<String> packIdsOrSlugs) {
+		ensureModpacksLoaded();
+		if (packIdsOrSlugs == null || packIdsOrSlugs.isEmpty() || modpacks.isEmpty()) {
+			return 0;
+		}
+		Set<String> keysToRemove = new LinkedHashSet<>();
+		List<InstalledModpack> packsToRemove = new ArrayList<>();
+		for (String idOrSlug : packIdsOrSlugs) {
+			if (idOrSlug == null || idOrSlug.isEmpty()) continue;
+			String needle = idOrSlug.toLowerCase(Locale.ROOT);
+			for (Map.Entry<String, InstalledModpack> e : modpacks.entrySet()) {
+				InstalledModpack p = e.getValue();
+				if (e.getKey().equals(needle) || p.id.equalsIgnoreCase(idOrSlug)
+						|| p.slug.equalsIgnoreCase(idOrSlug) || p.key().equalsIgnoreCase(idOrSlug)) {
+					if (keysToRemove.add(e.getKey())) {
+						packsToRemove.add(p);
+					}
+				}
+			}
+		}
+		if (packsToRemove.isEmpty()) {
+			return 0;
+		}
+		// Compute resourcepacks/datapacks still referenced by remaining modpacks so shared packs stay intact
+		Set<String> keptRps = new HashSet<>();
+		Set<String> keptDps = new HashSet<>();
+		for (Map.Entry<String, InstalledModpack> e : modpacks.entrySet()) {
+			if (keysToRemove.contains(e.getKey())) continue;
+			InstalledModpack keep = e.getValue();
+			for (String rp : keep.resourcePacks) keptRps.add(rp.toLowerCase(Locale.ROOT));
+			for (String dp : keep.dataPacks) keptDps.add(dp.toLowerCase(Locale.ROOT));
+		}
+		List<String> forgetIds = new ArrayList<>();
+		List<String> forgetFiles = new ArrayList<>();
+		for (String k : keysToRemove) {
+			modpacks.remove(k);
+		}
+		for (InstalledModpack p : packsToRemove) {
+			if (!p.id.isEmpty()) forgetIds.add(p.id);
+			if (!p.slug.isEmpty()) forgetIds.add(p.slug);
+			if (!p.filename.isEmpty()) forgetFiles.add(p.filename);
+			for (String rp : p.resourcePacks) {
+				if (rp != null && !rp.isEmpty() && !keptRps.contains(rp.toLowerCase(Locale.ROOT)) && isSafePackName(rp)) {
+					new File(RESOURCEPACKS_DIR + "/" + rp).delete();
+					removeResourcePackFromRepo("file/" + rp);
+				}
+			}
+			for (String dp : p.dataPacks) {
+				if (dp != null && !dp.isEmpty() && !keptDps.contains(dp.toLowerCase(Locale.ROOT)) && isSafePackName(dp)) {
+					new File(DATAPACKS_DIR + "/" + dp).delete();
+				}
+			}
+		}
+		modpacksDirty = true;
+		ModrinthClient.forgetInstalledBatch(forgetIds, forgetFiles);
+		batchPersistDirty = true;
+		batchSavesDirty = true;
+		batchNotifyDirty = true;
+		return packsToRemove.size();
+	}
+
+	/**
+	 * Bulk remove multiple installed mods in ONE atomic pass (single translator/bridge unload,
+	 * single resource-pack reload, single Modrinth state update, single IndexedDB flush).
+	 */
 	public static int removeBatch(final Collection<String> filenames) {
 		if (filenames == null || filenames.isEmpty()) {
 			return 0;
 		}
-		int removed = 0;
-		List<String> copy = new ArrayList<>(filenames);
+		if (!scanned) {
+			loadPersistedState();
+			scanStorage();
+		}
+		List<InstalledMod> toRemove = new ArrayList<>();
+		Set<String> seenFiles = new LinkedHashSet<>();
+		for (String f : filenames) {
+			if (f == null || f.isEmpty() || !seenFiles.add(f)) {
+				continue;
+			}
+			InstalledMod m = mods.get(f);
+			if (m != null) {
+				toRemove.add(m);
+			}
+		}
+		if (toRemove.isEmpty()) {
+			return 0;
+		}
+		List<String> removedFiles = new ArrayList<>(toRemove.size());
+		List<String> removedModIds = new ArrayList<>(toRemove.size());
+		Set<String> jvmKeysToUnload = new LinkedHashSet<>();
+		List<String> fabricFilesForBuilder = new ArrayList<>();
+		boolean anyRuntimeChanged = false;
+		boolean anyNativeLodRemoved = false;
+
 		beginBatch();
 		try {
-			for (String f : copy) {
-				if (mods.containsKey(f)) {
-					remove(f);
-					removed++;
+			for (InstalledMod mod : toRemove) {
+				String fn = mod.file;
+				String modId = mod.info != null && mod.info.id != null ? mod.info.id : "";
+				mods.remove(fn);
+				pendingJvmLoads.remove(fn);
+				batchDeferredJvmMods.remove(fn);
+				disabledFiles.remove(fn);
+				removedFiles.add(fn);
+				if (!modId.isEmpty()) {
+					removedModIds.add(modId);
 				}
+
+				if (mod.info != null && mod.info.isJavaScript()) {
+					jsUnloadModQuiet(fn);
+					mod.jsRunning = false;
+					runningJsFiles.remove(fn);
+					anyRuntimeChanged = true;
+				}
+				boolean nativeLod = isNativeLodMod(mod);
+				if (mod.canRunViaTranslator() || nativeLod) {
+					if (nativeLod) {
+						anyNativeLodRemoved = true;
+					} else {
+						jvmKeysToUnload.add(fn);
+						if (!modId.isEmpty()) {
+							jvmKeysToUnload.add(modId);
+						}
+					}
+					clearJvmFields(mod);
+					runningJvmFiles.remove(fn);
+					anyRuntimeChanged = true;
+				}
+				if (mod.isFabricBakeable() && (isBuilderConnected() || isModInBootedProfile(fn, modId))) {
+					fabricFilesForBuilder.add(fn);
+				}
+
+				if (mod.extractedResourcePack != null) {
+					String rpId = "file/" + mod.extractedResourcePack;
+					new File(RESOURCEPACKS_DIR + "/" + mod.extractedResourcePack).delete();
+					mod.extractedResourcePack = null;
+					removeResourcePackFromRepo(rpId);
+				}
+				String legacyRpName = legacyResourcePackFileName(fn);
+				File legacyRpFile = new File(RESOURCEPACKS_DIR + "/" + legacyRpName);
+				if (legacyRpFile.exists()) {
+					legacyRpFile.delete();
+					removeResourcePackFromRepo("file/" + legacyRpName);
+				}
+				if (mod.extractedDataPack != null) {
+					new File(DATAPACKS_DIR + "/" + mod.extractedDataPack).delete();
+					mod.extractedDataPack = null;
+				}
+				new File(DIR + "/" + fn).delete();
 			}
-			if (removed > 0) {
-				batchPersistDirty = true;
-				batchSavesDirty = true;
-				batchNotifyDirty = true;
+
+			if (!jvmKeysToUnload.isEmpty()) {
+				jsUnloadJavaModsBatch(toJsonStringArray(jvmKeysToUnload));
 			}
+			if (anyNativeLodRemoved) {
+				lodExplicitlySetByUser = false;
+			}
+			if (anyRuntimeChanged) {
+				refreshJvmHookFlags();
+			} else if (anyNativeLodRemoved) {
+				syncLodAutoEnable();
+			}
+			syncHasJavaModsFlag();
+			pruneEmptyModpacks(removedModIds, removedFiles);
+			ModrinthClient.forgetInstalledBatch(removedModIds, removedFiles);
+
+			batchPersistDirty = true;
+			batchSavesDirty = true;
+			batchNotifyDirty = true;
 		} finally {
 			endBatch();
 		}
-		if (removed > 0) {
-			status = "Removed " + removed + (removed == 1 ? " mod" : " mods");
+
+		if (!fabricFilesForBuilder.isEmpty()) {
+			builderActive = true;
+			jsRemoveFabricJarsBatch(toJsonStringArray(fabricFilesForBuilder));
 		}
+		int removed = toRemove.size();
+		status = "Removed " + removed + (removed == 1 ? " mod" : " mods");
+		System.out.println("[webmods] batch-removed " + removed + " mod(s)");
 		return removed;
+	}
+
+	private static String toJsonStringArray(final Collection<String> items) {
+		JsonArray arr = new JsonArray();
+		if (items != null) {
+			for (String s : items) {
+				if (s != null && !s.isEmpty()) {
+					arr.add(s);
+				}
+			}
+		}
+		return arr.toString();
+	}
+
+	private static void retargetModpackModFileReferences(final Collection<String> oldFiles, final String newFile) {
+		if (oldFiles == null || oldFiles.isEmpty() || newFile == null || newFile.isEmpty()) {
+			return;
+		}
+		ensureModpacksLoaded();
+		if (modpacks.isEmpty()) {
+			return;
+		}
+		Set<String> oldLow = new HashSet<>(oldFiles.size());
+		for (String f : oldFiles) {
+			if (f != null && !f.isEmpty()) {
+				oldLow.add(f.toLowerCase(Locale.ROOT));
+			}
+		}
+		boolean anyUpdated = false;
+		for (Map.Entry<String, InstalledModpack> e : modpacks.entrySet()) {
+			InstalledModpack pack = e.getValue();
+			if (pack == null || pack.modFiles.isEmpty()) {
+				continue;
+			}
+			boolean hit = false;
+			for (String mf : pack.modFiles) {
+				if (mf != null && oldLow.contains(mf.toLowerCase(Locale.ROOT))) {
+					hit = true;
+					break;
+				}
+			}
+			if (!hit) {
+				continue;
+			}
+			List<String> updated = new ArrayList<>(pack.modFiles.size());
+			Set<String> seenLow = new HashSet<>(pack.modFiles.size());
+			for (String mf : pack.modFiles) {
+				if (mf == null || mf.isEmpty()) {
+					continue;
+				}
+				String candidate = oldLow.contains(mf.toLowerCase(Locale.ROOT)) ? newFile : mf;
+				if (seenLow.add(candidate.toLowerCase(Locale.ROOT))) {
+					updated.add(candidate);
+				}
+			}
+			e.setValue(new InstalledModpack(
+				pack.id, pack.slug, pack.name, pack.version, pack.filename,
+				pack.mcVersion, pack.loader, updated, pack.resourcePacks, pack.dataPacks));
+			anyUpdated = true;
+		}
+		if (anyUpdated) {
+			modpacksDirty = true;
+			if (batchDepth > 0) {
+				batchPersistDirty = true;
+				batchSavesDirty = true;
+			}
+		}
+	}
+
+	private static void pruneEmptyModpacks(final List<String> extraForgetIds, final List<String> extraForgetFiles) {
+		ensureModpacksLoaded();
+		if (modpacks.isEmpty()) {
+			return;
+		}
+		List<String> toDeleteKeys = new ArrayList<>();
+		for (Map.Entry<String, InstalledModpack> e : modpacks.entrySet()) {
+			InstalledModpack pack = e.getValue();
+			if (pack == null || pack.modFiles.isEmpty()) {
+				continue;
+			}
+			boolean anyStillInstalled = false;
+			for (String mf : pack.modFiles) {
+				if (mods.containsKey(mf)) {
+					anyStillInstalled = true;
+					break;
+				}
+			}
+			if (!anyStillInstalled) {
+				toDeleteKeys.add(e.getKey());
+				if (!pack.id.isEmpty()) extraForgetIds.add(pack.id);
+				if (!pack.slug.isEmpty()) extraForgetIds.add(pack.slug);
+				if (!pack.filename.isEmpty()) extraForgetFiles.add(pack.filename);
+			}
+		}
+		if (!toDeleteKeys.isEmpty()) {
+			for (String k : toDeleteKeys) {
+				modpacks.remove(k);
+			}
+			modpacksDirty = true;
+		}
+	}
+
+	/** Queue a resource pack ID for activation inside an active batch (or activate immediately if not batched). */
+	public static void queueBatchResourcePack(final String packId) {
+		if (packId == null || packId.isEmpty()) {
+			return;
+		}
+		activateResourcePackInRepo(packId);
+	}
+
+	/** Return all tracked installed modpacks from {@code /config/mods/modpacks.json}. */
+	public static List<InstalledModpack> listModpacks() {
+		ensureModpacksLoaded();
+		return new ArrayList<>(modpacks.values());
+	}
+
+	/** Find a tracked installed modpack by id, slug, or canonical key, or null if not installed. */
+	@Nullable
+	public static InstalledModpack findInstalledModpack(final String idOrSlug) {
+		if (idOrSlug == null || idOrSlug.isEmpty()) {
+			return null;
+		}
+		ensureModpacksLoaded();
+		String needle = idOrSlug.toLowerCase(Locale.ROOT);
+		InstalledModpack exact = modpacks.get(needle);
+		if (exact != null) {
+			return exact;
+		}
+		for (InstalledModpack p : modpacks.values()) {
+			if (p != null && (p.id.equalsIgnoreCase(idOrSlug) || p.slug.equalsIgnoreCase(idOrSlug)
+					|| p.key().equalsIgnoreCase(idOrSlug))) {
+				return p;
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * When upgrading or reinstalling an already-installed modpack, return previously tracked mod
+	 * filenames that are NOT in {@code nextModFiles} and NOT referenced by any OTHER installed modpack.
+	 */
+	public static List<String> getExclusiveObsoleteModpackFiles(
+			final @Nullable InstalledModpack previousPack,
+			final Collection<String> nextModFiles) {
+		if (previousPack == null || previousPack.modFiles.isEmpty()) {
+			return Collections.emptyList();
+		}
+		ensureModpacksLoaded();
+		Set<String> keepLow = new HashSet<>();
+		if (nextModFiles != null) {
+			for (String nf : nextModFiles) {
+				if (nf != null && !nf.isEmpty()) {
+					keepLow.add(nf.toLowerCase(Locale.ROOT));
+				}
+			}
+		}
+		String prevKeyLow = previousPack.key().toLowerCase(Locale.ROOT);
+		for (Map.Entry<String, InstalledModpack> e : modpacks.entrySet()) {
+			InstalledModpack other = e.getValue();
+			if (other == null || e.getKey().equals(prevKeyLow) || other.key().equalsIgnoreCase(prevKeyLow)) {
+				continue;
+			}
+			for (String mf : other.modFiles) {
+				if (mf != null && !mf.isEmpty()) {
+					keepLow.add(mf.toLowerCase(Locale.ROOT));
+				}
+			}
+		}
+		List<String> obsolete = new ArrayList<>();
+		for (String oldMf : previousPack.modFiles) {
+			if (oldMf != null && mods.containsKey(oldMf) && !keepLow.contains(oldMf.toLowerCase(Locale.ROOT))) {
+				obsolete.add(oldMf);
+			}
+		}
+		return obsolete;
+	}
+
+	/**
+	 * Remove obsolete resourcepacks and datapacks from a superseded modpack version while preserving
+	 * any pack still present in the new version or referenced by another installed modpack.
+	 */
+	public static void cleanupObsoleteModpackPacks(
+			final @Nullable InstalledModpack previousPack,
+			final Collection<String> nextRps,
+			final Collection<String> nextDps) {
+		if (previousPack == null || (previousPack.resourcePacks.isEmpty() && previousPack.dataPacks.isEmpty())) {
+			return;
+		}
+		ensureModpacksLoaded();
+		Set<String> keepRps = new HashSet<>();
+		Set<String> keepDps = new HashSet<>();
+		if (nextRps != null) {
+			for (String rp : nextRps) if (rp != null) keepRps.add(rp.toLowerCase(Locale.ROOT));
+		}
+		if (nextDps != null) {
+			for (String dp : nextDps) if (dp != null) keepDps.add(dp.toLowerCase(Locale.ROOT));
+		}
+		String prevKeyLow = previousPack.key().toLowerCase(Locale.ROOT);
+		for (Map.Entry<String, InstalledModpack> e : modpacks.entrySet()) {
+			InstalledModpack other = e.getValue();
+			if (other == null || e.getKey().equals(prevKeyLow) || other.key().equalsIgnoreCase(prevKeyLow)) {
+				continue;
+			}
+			for (String rp : other.resourcePacks) if (rp != null) keepRps.add(rp.toLowerCase(Locale.ROOT));
+			for (String dp : other.dataPacks) if (dp != null) keepDps.add(dp.toLowerCase(Locale.ROOT));
+		}
+		for (String oldRp : previousPack.resourcePacks) {
+			if (oldRp != null && !oldRp.isEmpty() && !keepRps.contains(oldRp.toLowerCase(Locale.ROOT)) && isSafePackName(oldRp)) {
+				new File(RESOURCEPACKS_DIR + "/" + oldRp).delete();
+				removeResourcePackFromRepo("file/" + oldRp);
+			}
+		}
+		for (String oldDp : previousPack.dataPacks) {
+			if (oldDp != null && !oldDp.isEmpty() && !keepDps.contains(oldDp.toLowerCase(Locale.ROOT)) && isSafePackName(oldDp)) {
+				new File(DATAPACKS_DIR + "/" + oldDp).delete();
+			}
+		}
+	}
+
+	/** Record or update an installed {@code .mrpack} modpack in {@code /config/mods/modpacks.json}. */
+	public static void recordInstalledModpack(
+			final String id,
+			final String slug,
+			final String name,
+			final String version,
+			final String filename,
+			final String mcVersion,
+			final String loader,
+			final List<String> modFiles) {
+		recordInstalledModpack(id, slug, name, version, filename, mcVersion, loader, modFiles, Collections.emptyList(), Collections.emptyList());
+	}
+
+	/** Record or update an installed {@code .mrpack} modpack (including its resourcepacks &amp; datapacks). */
+	public static void recordInstalledModpack(
+			final String id,
+			final String slug,
+			final String name,
+			final String version,
+			final String filename,
+			final String mcVersion,
+			final String loader,
+			final List<String> modFiles,
+			final List<String> resourcePacks,
+			final List<String> dataPacks) {
+		ensureModpacksLoaded();
+		String key = (id != null && !id.isEmpty()) ? id
+			: ((slug != null && !slug.isEmpty()) ? slug : (filename != null && !filename.isEmpty() ? filename : name));
+		if (key == null || key.isEmpty()) {
+			return;
+		}
+		InstalledModpack pack = new InstalledModpack(id, slug, name, version, filename, mcVersion, loader, modFiles, resourcePacks, dataPacks);
+		modpacks.put(key.toLowerCase(Locale.ROOT), pack);
+		modpacksDirty = true;
+		if (batchDepth > 0) {
+			batchPersistDirty = true;
+			batchSavesDirty = true;
+			batchNotifyDirty = true;
+		} else {
+			saveModpacksState();
+			WebSaves.flush();
+			notifyChanged();
+		}
+	}
+
+	/**
+	 * Return currently installed mod filenames that belong EXCLUSIVELY to {@code packIdOrSlug}
+	 * (i.e. NOT referenced by any other installed modpack), so removing a modpack never breaks
+	 * mods shared with another installed pack.
+	 */
+	public static List<String> getExclusiveModpackFiles(final String packIdOrSlug) {
+		if (packIdOrSlug == null || packIdOrSlug.isEmpty()) {
+			return Collections.emptyList();
+		}
+		if (!scanned) {
+			loadPersistedState();
+			scanStorage();
+		}
+		ensureModpacksLoaded();
+		String needle = packIdOrSlug.toLowerCase(Locale.ROOT);
+		String targetKey = null;
+		InstalledModpack target = null;
+		for (Map.Entry<String, InstalledModpack> e : modpacks.entrySet()) {
+			InstalledModpack p = e.getValue();
+			if (e.getKey().equals(needle) || p.id.equalsIgnoreCase(packIdOrSlug)
+					|| p.slug.equalsIgnoreCase(packIdOrSlug) || p.key().equalsIgnoreCase(packIdOrSlug)) {
+				targetKey = e.getKey();
+				target = p;
+				break;
+			}
+		}
+		if (target == null) {
+			return Collections.emptyList();
+		}
+		Set<String> sharedWithOtherPacks = new HashSet<>();
+		for (Map.Entry<String, InstalledModpack> e : modpacks.entrySet()) {
+			if (e.getKey().equals(targetKey)) continue;
+			for (String mf : e.getValue().modFiles) {
+				if (mf != null) sharedWithOtherPacks.add(mf.toLowerCase(Locale.ROOT));
+			}
+		}
+		List<String> exclusive = new ArrayList<>();
+		for (String mf : target.modFiles) {
+			if (mf != null && mods.containsKey(mf) && !sharedWithOtherPacks.contains(mf.toLowerCase(Locale.ROOT))) {
+				exclusive.add(mf);
+			}
+		}
+		return exclusive;
+	}
+
+	/** Return how many currently installed mods in {@code packIdOrSlug} are also shared with another installed modpack. */
+	public static int getSharedModpackFileCount(final String packIdOrSlug) {
+		if (packIdOrSlug == null || packIdOrSlug.isEmpty()) {
+			return 0;
+		}
+		if (!scanned) {
+			loadPersistedState();
+			scanStorage();
+		}
+		ensureModpacksLoaded();
+		String needle = packIdOrSlug.toLowerCase(Locale.ROOT);
+		String targetKey = null;
+		InstalledModpack target = null;
+		for (Map.Entry<String, InstalledModpack> e : modpacks.entrySet()) {
+			InstalledModpack p = e.getValue();
+			if (e.getKey().equals(needle) || p.id.equalsIgnoreCase(packIdOrSlug)
+					|| p.slug.equalsIgnoreCase(packIdOrSlug) || p.key().equalsIgnoreCase(packIdOrSlug)) {
+				targetKey = e.getKey();
+				target = p;
+				break;
+			}
+		}
+		if (target == null) {
+			return 0;
+		}
+		Set<String> otherFiles = new HashSet<>();
+		for (Map.Entry<String, InstalledModpack> e : modpacks.entrySet()) {
+			if (e.getKey().equals(targetKey)) continue;
+			for (String mf : e.getValue().modFiles) {
+				if (mf != null) otherFiles.add(mf.toLowerCase(Locale.ROOT));
+			}
+		}
+		int shared = 0;
+		for (String mf : target.modFiles) {
+			if (mf != null && mods.containsKey(mf) && otherFiles.contains(mf.toLowerCase(Locale.ROOT))) {
+				shared++;
+			}
+		}
+		return shared;
+	}
+
+	/** Remove a tracked modpack record by id or slug. */
+	public static boolean removeModpackRecord(final String idOrSlug) {
+		if (idOrSlug == null || idOrSlug.isEmpty()) {
+			return false;
+		}
+		ensureModpacksLoaded();
+		String needle = idOrSlug.toLowerCase(Locale.ROOT);
+		String foundKey = null;
+		InstalledModpack foundPack = null;
+		for (Map.Entry<String, InstalledModpack> e : modpacks.entrySet()) {
+			InstalledModpack p = e.getValue();
+			if (e.getKey().equals(needle) || p.id.equalsIgnoreCase(idOrSlug) || p.slug.equalsIgnoreCase(idOrSlug)) {
+				foundKey = e.getKey();
+				foundPack = p;
+				break;
+			}
+		}
+		if (foundKey == null) {
+			return false;
+		}
+		modpacks.remove(foundKey);
+		modpacksDirty = true;
+		if (foundPack != null) {
+			ModrinthClient.forgetInstalled(foundPack.id.isEmpty() ? foundPack.slug : foundPack.id, foundPack.filename);
+		}
+		if (batchDepth > 0) {
+			batchPersistDirty = true;
+			batchSavesDirty = true;
+			batchNotifyDirty = true;
+		} else {
+			saveModpacksState();
+			WebSaves.flush();
+			notifyChanged();
+		}
+		return true;
+	}
+
+	/**
+	 * True when this mod runs strictly client-side (Fabric/Quilt {@code environment == "client"},
+	 * known client-only utility/HUD/performance mod, native WebLodEngine mod, or Modrinth
+	 * {@code server_side == "unsupported"}). Client-only mods never mark a world or LAN session modded.
+	 */
+	public static boolean isClientSideOnly(final InstalledMod mod) {
+		if (mod == null || mod.info == null) {
+			return true;
+		}
+		if (isNativeLodMod(mod)) {
+			return true;
+		}
+		if (mod.info.isClientSideOnly()) {
+			return true;
+		}
+		return ModrinthClient.isModrinthServerUnsupported(mod.file, mod.info.id);
+	}
+
+	/** True when the installed mod identified by {@code filename} is client-side-only. */
+	public static boolean isClientSideOnly(final String filename) {
+		if (filename == null || filename.isEmpty()) {
+			return true;
+		}
+		if (!scanned) {
+			loadPersistedState();
+			scanStorage();
+		}
+		InstalledMod mod = mods.get(filename);
+		if (mod != null) {
+			return isClientSideOnly(mod);
+		}
+		return ModrinthClient.isModrinthServerUnsupported(filename, "");
+	}
+
+	/** Safely read raw bytes for a stored mod filename under {@code /config/mods/}, rejecting path traversal. */
+	@Nullable
+	public static byte[] readStoredModBytes(final String filename) {
+		if (filename == null || filename.isEmpty() || filename.length() > 160) {
+			return null;
+		}
+		if (filename.contains("/") || filename.contains("\\") || filename.contains("..")
+				|| filename.contains(":") || filename.startsWith(".")) {
+			return null;
+		}
+		for (int i = 0; i < filename.length(); i++) {
+			if (filename.charAt(i) < ' ') {
+				return null;
+			}
+		}
+		return WebSaves.readFile(DIR + "/" + filename);
+	}
+
+	/** Build a LAN/World manifest entry for a single installed mod. */
+	public static LanModEntry toLanModEntry(final InstalledMod mod) {
+		if (mod == null || mod.info == null) {
+			return new LanModEntry("", "", "", "", "", "", "", "", "", "*", "", 0L, false, false, true, false);
+		}
+		boolean clientOnly = isClientSideOnly(mod);
+		boolean serverOnly = mod.info.isServerOnly();
+		ModrinthClient.InstalledMeta meta = ModrinthClient.findInstalledMeta(mod.file, mod.info.id);
+		String sha1 = meta != null ? meta.sha1 : "";
+		if (sha1.isEmpty()) {
+			byte[] raw = readStoredModBytes(mod.file);
+			if (raw != null && raw.length > 0) {
+				sha1 = ModJarInspector.sha1Hex(raw);
+			}
+		}
+		String sha512 = meta != null ? meta.sha512 : "";
+		String projectId = meta != null ? meta.projectId : "";
+		String versionId = meta != null ? meta.versionId : "";
+		String downloadUrl = meta != null ? meta.downloadUrl : "";
+		String serverSide = meta != null ? meta.serverSide : "";
+		if (serverSide.isEmpty()) {
+			serverSide = clientOnly ? "unsupported" : (serverOnly ? "required" : "optional");
+		}
+		boolean required = !clientOnly && !serverOnly;
+		boolean clientRequired = !clientOnly && !serverOnly;
+		return new LanModEntry(
+			mod.info.id,
+			mod.info.name,
+			mod.info.version,
+			mod.file,
+			sha1,
+			sha512,
+			projectId,
+			versionId,
+			downloadUrl,
+			mod.info.environment,
+			serverSide,
+			mod.byteSize,
+			required,
+			serverOnly,
+			clientOnly,
+			clientRequired);
+	}
+
+	/** Export structured manifest entries for all currently enabled mods. */
+	public static List<LanModEntry> exportActiveModManifest() {
+		List<InstalledMod> active = listMods();
+		List<LanModEntry> out = new ArrayList<>();
+		for (InstalledMod mod : active) {
+			if (mod != null && mod.enabled) {
+				out.add(toLanModEntry(mod));
+			}
+		}
+		return out;
+	}
+
+	/** Serialize {@link #exportActiveModManifest()} as a JSON array string. */
+	public static String exportActiveModManifestJson() {
+		List<LanModEntry> entries = exportActiveModManifest();
+		JsonArray arr = new JsonArray();
+		for (LanModEntry e : entries) {
+			JsonObject o = new JsonObject();
+			o.addProperty("id", e.id);
+			o.addProperty("name", e.name);
+			o.addProperty("version", e.version);
+			o.addProperty("filename", e.filename);
+			o.addProperty("sha1", e.sha1);
+			o.addProperty("sha512", e.sha512);
+			o.addProperty("projectId", e.projectId);
+			o.addProperty("versionId", e.versionId);
+			o.addProperty("downloadUrl", e.downloadUrl);
+			o.addProperty("environment", e.environment);
+			o.addProperty("serverSide", e.serverSide);
+			o.addProperty("fileSize", e.fileSize);
+			o.addProperty("required", e.required);
+			o.addProperty("serverOnly", e.serverOnly);
+			o.addProperty("clientSideOnly", e.clientSideOnly);
+			o.addProperty("clientRequired", e.clientRequired);
+			arr.add(o);
+		}
+		return arr.toString();
+	}
+
+	/** Return filenames of all currently enabled server-capable (non-client-only) mods. */
+	public static List<String> listServerSideModFiles() {
+		List<InstalledMod> active = listMods();
+		List<String> out = new ArrayList<>();
+		for (InstalledMod mod : active) {
+			if (mod != null && mod.enabled && !isClientSideOnly(mod)) {
+				out.add(mod.file);
+			}
+		}
+		return out;
 	}
 
 	/** Delete a stored mod and clean up live JS listeners, extracted packs, and staged Fabric builds. */
 	public static void remove(final String filename) {
 		InstalledMod mod = mods.remove(filename);
 		pendingJvmLoads.remove(filename);
+		batchDeferredJvmMods.remove(filename);
 		boolean wasFabric = mod != null && mod.isFabricBakeable();
 		String modId = mod != null ? mod.info.id : "";
 		boolean syncBuilder = wasFabric && (isBuilderConnected() || isModInBootedProfile(filename, modId));
@@ -2157,7 +3147,12 @@ public final class WebMods {
 		}
 		syncLodAutoEnable();
 		syncHasJavaModsFlag();
-		ModrinthClient.forgetInstalled(modId, filename);
+		List<String> forgetIds = new ArrayList<>();
+		List<String> forgetFiles = new ArrayList<>();
+		if (modId != null && !modId.isEmpty()) forgetIds.add(modId);
+		if (filename != null && !filename.isEmpty()) forgetFiles.add(filename);
+		pruneEmptyModpacks(forgetIds, forgetFiles);
+		ModrinthClient.forgetInstalledBatch(forgetIds, forgetFiles);
 		disabledFiles.remove(filename);
 		new File(DIR + "/" + filename).delete();
 		if (batchDepth > 0) {
@@ -2217,8 +3212,55 @@ public final class WebMods {
 	 * world's {@link WebLifecycleMsg.OpenSpec}. Call from {@code WebWorkerLifecycle.collectDataPacks}.
 	 */
 	public static void appendDataPacksTo(final WebLifecycleMsg.OpenSpec spec) {
+		appendDataPacksTo(spec, null);
+	}
+
+	/**
+	 * Append extracted mod datapacks into a world's {@link WebLifecycleMsg.OpenSpec}, optionally
+	 * filtering to only datapacks belonging to {@code allowedModFiles} (when non-null).
+	 */
+	public static void appendDataPacksTo(final WebLifecycleMsg.OpenSpec spec, final @Nullable Collection<String> allowedModFiles) {
 		if (spec == null) {
 			return;
+		}
+		Set<String> allowedPackNames = null;
+		if (allowedModFiles != null) {
+			if (allowedModFiles.isEmpty()) {
+				return;
+			}
+			allowedPackNames = new HashSet<>();
+			Set<String> allowedModLow = new HashSet<>(allowedModFiles.size());
+			for (String mf : allowedModFiles) {
+				if (mf != null && !mf.isEmpty()) {
+					String mfLow = mf.toLowerCase(Locale.ROOT);
+					allowedModLow.add(mfLow);
+					allowedPackNames.add(dataPackFileName(mf).toLowerCase(Locale.ROOT));
+					if (mfLow.endsWith(".zip")) {
+						allowedPackNames.add(mfLow);
+					}
+				}
+			}
+			// Include standalone datapacks (.zip) belonging to any installed modpack active in this world
+			ensureModpacksLoaded();
+			for (InstalledModpack pack : modpacks.values()) {
+				if (pack == null || pack.dataPacks.isEmpty()) {
+					continue;
+				}
+				boolean packActive = false;
+				for (String pmf : pack.modFiles) {
+					if (pmf != null && allowedModLow.contains(pmf.toLowerCase(Locale.ROOT))) {
+						packActive = true;
+						break;
+					}
+				}
+				if (packActive) {
+					for (String dp : pack.dataPacks) {
+						if (dp != null && !dp.isEmpty()) {
+							allowedPackNames.add(dp.toLowerCase(Locale.ROOT));
+						}
+					}
+				}
+			}
 		}
 		File dir = new File(DATAPACKS_DIR);
 		String[] names = dir.list();
@@ -2229,6 +3271,9 @@ public final class WebMods {
 		long totalBytes = 0;
 		for (String name : names) {
 			if (!isSafePackName(name)) {
+				continue;
+			}
+			if (allowedPackNames != null && !allowedPackNames.contains(name.toLowerCase(Locale.ROOT))) {
 				continue;
 			}
 			if (spec.packNames.contains(name)) {
@@ -2595,6 +3640,109 @@ public final class WebMods {
 		}
 	}
 
+	private static void ensureModpacksLoaded() {
+		if (modpacksLoaded) {
+			return;
+		}
+		modpacksLoaded = true;
+		modpacks.clear();
+		byte[] raw = WebSaves.readFile(MODPACKS_FILE);
+		if (raw == null || raw.length == 0) {
+			return;
+		}
+		try {
+			JsonElement root = JsonParser.parseString(new String(raw, StandardCharsets.UTF_8));
+			if (root == null || !root.isJsonArray()) {
+				return;
+			}
+			for (JsonElement el : root.getAsJsonArray()) {
+				if (el == null || !el.isJsonObject()) {
+					continue;
+				}
+				JsonObject o = el.getAsJsonObject();
+				String id = jsonStr(o, "id");
+				String slug = jsonStr(o, "slug");
+				String name = jsonStr(o, "name");
+				String version = jsonStr(o, "version");
+				String filename = jsonStr(o, "filename");
+				String mcVersion = jsonStr(o, "mcVersion");
+				String loader = jsonStr(o, "loader");
+				List<String> files = readJsonStringArray(o, "modFiles");
+				List<String> rps = readJsonStringArray(o, "resourcePacks");
+				List<String> dps = readJsonStringArray(o, "dataPacks");
+				String key = !id.isEmpty() ? id : (!slug.isEmpty() ? slug : (!filename.isEmpty() ? filename : name));
+				if (!key.isEmpty()) {
+					modpacks.put(key.toLowerCase(Locale.ROOT),
+						new InstalledModpack(id, slug, name, version, filename, mcVersion, loader, files, rps, dps));
+				}
+			}
+		} catch (Throwable e) {
+			System.out.println("[webmods] could not load modpacks.json: " + e);
+		}
+	}
+
+	private static void saveModpacksState() {
+		modpacksDirty = false;
+		try {
+			WebSaves.mkdirs(DIR);
+			WebSaves.writeFile(MODPACKS_FILE, buildModpacksListJson().getBytes(StandardCharsets.UTF_8));
+		} catch (Throwable e) {
+			System.out.println("[webmods] could not save modpacks.json: " + e);
+		}
+	}
+
+	private static String buildModpacksListJson() {
+		ensureModpacksLoaded();
+		JsonArray arr = new JsonArray();
+		for (InstalledModpack p : modpacks.values()) {
+			JsonObject o = new JsonObject();
+			o.addProperty("id", p.id);
+			o.addProperty("slug", p.slug);
+			o.addProperty("name", p.name);
+			o.addProperty("version", p.version);
+			o.addProperty("filename", p.filename);
+			o.addProperty("mcVersion", p.mcVersion);
+			o.addProperty("loader", p.loader);
+			JsonArray mf = new JsonArray();
+			for (String f : p.modFiles) {
+				mf.add(f);
+			}
+			o.add("modFiles", mf);
+			if (!p.resourcePacks.isEmpty()) {
+				JsonArray rpa = new JsonArray();
+				for (String rp : p.resourcePacks) rpa.add(rp);
+				o.add("resourcePacks", rpa);
+			}
+			if (!p.dataPacks.isEmpty()) {
+				JsonArray dpa = new JsonArray();
+				for (String dp : p.dataPacks) dpa.add(dp);
+				o.add("dataPacks", dpa);
+			}
+			arr.add(o);
+		}
+		return arr.toString();
+	}
+
+	private static List<String> readJsonStringArray(final JsonObject o, final String key) {
+		List<String> out = new ArrayList<>();
+		if (o.has(key) && o.get(key).isJsonArray()) {
+			for (JsonElement fe : o.getAsJsonArray(key)) {
+				if (fe != null && !fe.isJsonNull()) {
+					String s = fe.getAsString();
+					if (!s.isEmpty()) {
+						out.add(s);
+					}
+				}
+			}
+		}
+		return out;
+	}
+
+	private static String jsonStr(final JsonObject o, final String key) {
+		JsonElement e = o.get(key);
+		return (e != null && !e.isJsonNull()) ? e.getAsString() : "";
+	}
+
 	private static void savePersistedState() {
 		try {
 			WebSaves.mkdirs(DIR);
@@ -2608,6 +3756,9 @@ public final class WebMods {
 		} catch (Throwable e) {
 			System.out.println("[webmods] could not save mod state: " + e);
 		}
+		if (modpacksDirty) {
+			saveModpacksState();
+		}
 	}
 
 	private static void scanStorage() {
@@ -2616,6 +3767,7 @@ public final class WebMods {
 
 	private static void scanStorage(final Map<String, byte[]> enabledBytesOut) {
 		scanned = true;
+		ensureModpacksLoaded();
 		mods.clear();
 		WebSaves.mkdirs(DIR);
 		File dir = new File(DIR);
@@ -2625,7 +3777,10 @@ public final class WebMods {
 		}
 		try {
 			for (String name : names) {
-				if (name.equals("state.txt") || name.equals("datapacks")) {
+				if (name.equals("state.txt") || name.equals("modpacks.json") || name.equals("datapacks")) {
+					continue;
+				}
+				if (ModJarInspector.looksLikeModpackFilename(name)) {
 					continue;
 				}
 				if (!ModJarInspector.looksLikeModFilename(name) && !name.toLowerCase(Locale.ROOT).endsWith(".zip")) {
@@ -3465,6 +4620,52 @@ public final class WebMods {
 		notifyChanged();
 	}
 
+	private static int removeBatchFromJsJson(final String filesJson) {
+		List<String> files = parseJsonStringList(filesJson);
+		return removeBatch(files);
+	}
+
+	private static int applyPendingChangesFromJsJson(final String removalsJson, final String enabledJson) {
+		List<String> removals = parseJsonStringList(removalsJson);
+		Map<String, Boolean> toggles = new LinkedHashMap<>();
+		if (enabledJson != null && !enabledJson.isEmpty()) {
+			try {
+				JsonElement el = JsonParser.parseString(enabledJson);
+				if (el != null && el.isJsonObject()) {
+					for (Map.Entry<String, JsonElement> e : el.getAsJsonObject().entrySet()) {
+						if (e.getValue() != null && !e.getValue().isJsonNull()) {
+							toggles.put(e.getKey(), e.getValue().getAsBoolean());
+						}
+					}
+				}
+			} catch (Throwable ignored) {
+			}
+		}
+		return applyPendingChanges(removals, toggles);
+	}
+
+	private static List<String> parseJsonStringList(final String json) {
+		if (json == null || json.isEmpty()) {
+			return Collections.emptyList();
+		}
+		List<String> out = new ArrayList<>();
+		try {
+			JsonElement el = JsonParser.parseString(json);
+			if (el != null && el.isJsonArray()) {
+				for (JsonElement item : el.getAsJsonArray()) {
+					if (item != null && !item.isJsonNull()) {
+						String s = item.getAsString();
+						if (!s.isEmpty()) {
+							out.add(s);
+						}
+					}
+				}
+			}
+		} catch (Throwable ignored) {
+		}
+		return out;
+	}
+
 	private static void reloadAllMods() {
 		for (InstalledMod mod : mods.values()) {
 			if (mod.info.isJavaScript()) {
@@ -3805,6 +5006,8 @@ public final class WebMods {
 			sb.append(",\"kind\":\"").append(m.info.kind.name()).append('"');
 			sb.append(",\"badge\":\"").append(ModJarInspector.escapeJson(m.info.kind.badge())).append('"');
 			sb.append(",\"loader\":\"").append(ModJarInspector.escapeJson(m.info.loader)).append('"');
+			sb.append(",\"environment\":\"").append(ModJarInspector.escapeJson(m.info.environment)).append('"');
+			sb.append(",\"clientSideOnly\":").append(isClientSideOnly(m));
 			sb.append(",\"enabled\":").append(m.enabled);
 			sb.append(",\"running\":").append(m.jsRunning || m.jvmTranslated);
 			sb.append(",\"jvmTranslated\":").append(m.jvmTranslated);
@@ -3949,6 +5152,16 @@ public final class WebMods {
 		void call(boolean a, boolean b);
 	}
 
+	@JSFunctor
+	private interface StringToInt extends JSObject {
+		int call(String a);
+	}
+
+	@JSFunctor
+	private interface TwoStringToInt extends JSObject {
+		int call(String a, String b);
+	}
+
 	@JSBody(params = {"k"}, script = "try { return window.localStorage.getItem(k); } catch (e) { return null; }")
 	private static native String lsGet(String k);
 
@@ -3978,7 +5191,7 @@ public final class WebMods {
 		+ "window.__mcWebModsEndBatch = function() { onEndBatch(); };"
 		+ "var input = document.createElement('input');"
 		+ "input.type = 'file';"
-		+ "input.accept = '.js,.mjs,.jar,.zip,application/java-archive,application/javascript,application/zip';"
+		+ "input.accept = '.js,.mjs,.jar,.zip,.mrpack,application/java-archive,application/javascript,application/zip';"
 		+ "input.multiple = true;"
 		+ "input.id = 'minecraft-mod-file';"
 		+ "input.style.display = 'none';"
@@ -4303,6 +5516,11 @@ public final class WebMods {
 		+ "    }"
 		+ "    clearHudItems(file);"
 		+ "    if (removedAny) { notifyListenersChanged(); }"
+		+ "  },"
+		+ "  unloadModQuiet: function(file) {"
+		+ "    var prevSuppress = suppressListenerNotify;"
+		+ "    suppressListenerNotify = true;"
+		+ "    try { internal.unloadMod(file); } finally { suppressListenerNotify = prevSuppress; }"
 		+ "  },"
 		+ "  evalMod: function(file, id, name, version, source) {"
 		+ "    var prevOwner = currentOwner;"
@@ -4666,7 +5884,9 @@ public final class WebMods {
 		+ "}"
 		+ "var b = window.EaglerJvmBridge;"
 		+ "if (b) {"
-		+ "  if (typeof b.clearHudOverlay === 'function') {"
+		+ "  if (typeof b.onModsUnloaded === 'function') {"
+		+ "    try { b.onModsUnloaded([filename]); } catch (e) { console.error('[webmods] onModsUnloaded error:', e); }"
+		+ "  } else if (typeof b.clearHudOverlay === 'function') {"
 		+ "    try { b.clearHudOverlay(); } catch (e) {}"
 		+ "  } else if (typeof b.getOverlayCanvas === 'function') {"
 		+ "    try {"
@@ -4677,6 +5897,45 @@ public final class WebMods {
 		+ "}"
 		+ "return ok;")
 	private static native boolean jsUnloadJavaMod(String filename);
+
+	@JSBody(params = {"keysJson"}, script = ""
+		+ "var keys = []; try { keys = JSON.parse(keysJson || '[]'); } catch (e) {}"
+		+ "if (!Array.isArray(keys) || !keys.length) { return 0; }"
+		+ "var reports = window.__eaglerJvmReports;"
+		+ "if (reports) {"
+		+ "  for (var ri = 0; ri < keys.length; ri++) {"
+		+ "    if (reports[keys[ri]]) { delete reports[keys[ri]]; }"
+		+ "  }"
+		+ "}"
+		+ "var t = window.EaglerJvmTranslator;"
+		+ "var count = 0;"
+		+ "if (t) {"
+		+ "  if (typeof t.unloadMods === 'function') {"
+		+ "    try {"
+		+ "      var res = t.unloadMods(keys);"
+		+ "      count = (res && typeof res.count === 'number') ? (res.count | 0) : keys.length;"
+		+ "    } catch (e) { console.error('[webmods] unloadMods batch error:', e); }"
+		+ "  } else if (typeof t.unloadMod === 'function') {"
+		+ "    for (var ti = 0; ti < keys.length; ti++) {"
+		+ "      try { if (t.unloadMod(keys[ti])) { count++; } } catch (e) { console.error('[webmods] unloadMod error (' + keys[ti] + '):', e); }"
+		+ "    }"
+		+ "  }"
+		+ "}"
+		+ "var b = window.EaglerJvmBridge;"
+		+ "if (b) {"
+		+ "  if (typeof b.onModsUnloaded === 'function') {"
+		+ "    try { b.onModsUnloaded(keys); } catch (e) { console.error('[webmods] onModsUnloaded batch error:', e); }"
+		+ "  } else if (typeof b.clearHudOverlay === 'function') {"
+		+ "    try { b.clearHudOverlay(); } catch (e) {}"
+		+ "  } else if (typeof b.getOverlayCanvas === 'function') {"
+		+ "    try {"
+		+ "      var ov = b.getOverlayCanvas();"
+		+ "      if (ov) { var c2 = ov.getContext('2d'); if (c2) { c2.clearRect(0, 0, ov.width, ov.height); } }"
+		+ "    } catch (e) {}"
+		+ "  }"
+		+ "}"
+		+ "return count | 0;")
+	private static native int jsUnloadJavaModsBatch(String keysJson);
 
 	@JSBody(params = {"filename", "modId"}, script = ""
 		+ "var t = window.EaglerJvmTranslator;"
@@ -5123,6 +6382,9 @@ public final class WebMods {
 	@JSBody(params = {"file"}, script = "var rt = window.__eaglerModsInternal; if (rt) { rt.unloadMod(file); }")
 	private static native void jsUnloadMod(String file);
 
+	@JSBody(params = {"file"}, script = "var rt = window.__eaglerModsInternal; if (rt) { if (typeof rt.unloadModQuiet === 'function') { rt.unloadModQuiet(file); } else { rt.unloadMod(file); } }")
+	private static native void jsUnloadModQuiet(String file);
+
 	@JSBody(params = {"file", "id", "name", "version", "source"},
 		script = "var rt = window.__eaglerModsInternal; return rt ? rt.evalMod(file, id, name, version, source) : 'runtime not installed';")
 	private static native String jsEvalMod(String file, String id, String name, String version, String source);
@@ -5253,6 +6515,31 @@ public final class WebMods {
 			BoolToBool fnSetGenEnabled,
 			BooleanSupplierJs fnIsGenEnabled,
 			StringSupplier fnGetStatsJson);
+
+	@JSBody(params = {"fnRemoveBatchJson", "fnApplyPendingJson", "fnListModpacksJson", "fnExportManifestJson"},
+		script = ""
+		+ "var api = window.EaglerMods;"
+		+ "if (!api) { return; }"
+		+ "api.removeBatch = function(files) {"
+		+ "  var arr = Array.isArray(files) ? files : [];"
+		+ "  return fnRemoveBatchJson(JSON.stringify(arr)) | 0;"
+		+ "};"
+		+ "api.applyPendingChanges = function(removals, enabledMap) {"
+		+ "  var rem = Array.isArray(removals) ? removals : [];"
+		+ "  var map = (enabledMap && typeof enabledMap === 'object') ? enabledMap : {};"
+		+ "  return fnApplyPendingJson(JSON.stringify(rem), JSON.stringify(map)) | 0;"
+		+ "};"
+		+ "api.listModpacks = function() {"
+		+ "  try { return JSON.parse(fnListModpacksJson() || '[]'); } catch (e) { return []; }"
+		+ "};"
+		+ "api.exportActiveModManifest = function() {"
+		+ "  try { return JSON.parse(fnExportManifestJson() || '[]'); } catch (e) { return []; }"
+		+ "};")
+	private static native void installBatchAndManifestApi(
+			StringToInt fnRemoveBatchJson,
+			TwoStringToInt fnApplyPendingJson,
+			StringSupplier fnListModpacksJson,
+			StringSupplier fnExportManifestJson);
 
 	@JSBody(params = {
 			"fnToast", "fnIsSafeAutoReload", "fnIsInWorld", "fnReloadNow",
@@ -5760,6 +7047,62 @@ public final class WebMods {
 		+ "    });"
 		+ "  }).catch(function() {});"
 		+ "}"
+		+ "function removeFabricJarsBatch(files) {"
+		+ "  if (!Array.isArray(files) || !files.length) { return; }"
+		+ "  if (files.length === 1) { removeFabricJar(files[0]); return; }"
+		+ "  cancelAutoReload();"
+		+ "  for (var ri = 0; ri < files.length; ri++) {"
+		+ "    delete state.fileStates[files[ri]]; delete state.fileErrors[files[ri]];"
+		+ "  }"
+		+ "  bump();"
+		+ "  discoverBase(false).then(function(base) {"
+		+ "    if (base === null) { return; }"
+		+ "    var chain = Promise.resolve(null);"
+		+ "    var enqueueRemove = function(fname, isLast) {"
+		+ "      chain = chain.then(function() {"
+		+ "        return fetch(base + '/api/mods/remove', {"
+		+ "          method: 'POST',"
+		+ "          headers: { 'Content-Type': 'application/json' },"
+		+ "          body: JSON.stringify({ profile: 'dropped', filename: fname, autobuild: isLast })"
+		+ "        }).then(function(resp) { return resp.json(); });"
+		+ "      });"
+		+ "    };"
+		+ "    for (var i = 0; i < files.length; i++) {"
+		+ "      enqueueRemove(files[i], i === files.length - 1);"
+		+ "    }"
+		+ "    return chain.then(function(res) {"
+		+ "      if (!res) { return; }"
+		+ "      var st = String(res.state || '').toLowerCase();"
+		+ "      if (st === 'vanilla' || res.remainingCodeMods === 0) {"
+		+ "        stopPolling();"
+		+ "        lsSetSafe('minecraft.modprofile.selected', '');"
+		+ "        state.building = false; state.buildState = 'vanilla';"
+		+ "        if (fnBootedProfile()) {"
+		+ "          state.readyForReload = true;"
+		+ "          state.statusText = 'All Fabric mods removed - reload to return to Vanilla';"
+		+ "          bump();"
+		+ "          showReadyState('Switched to Vanilla', 'All Fabric mods removed. Reload to boot Vanilla.', false, fnIsInWorld() ? 'Save & Reload' : 'Reload to Vanilla');"
+		+ "        } else {"
+		+ "          state.readyForReload = false; state.buildState = 'idle'; state.statusText = '';"
+		+ "          bump(); hideToastEl();"
+		+ "        }"
+		+ "      } else if (st === 'ready') {"
+		+ "        stopPolling();"
+		+ "        lsSetSafe('minecraft.modprofile.selected', String(res.profile || 'dropped'));"
+		+ "        state.building = false; state.readyForReload = true; state.buildState = 'ready';"
+		+ "        state.statusText = extractReason(res) || 'Updated mod engine ready! Click Reload Now';"
+		+ "        bump();"
+		+ "        showReadyState('Mods updated!', state.statusText, false, null);"
+		+ "      } else if (st === 'queued' || st === 'building') {"
+		+ "        state.building = true; state.readyForReload = false; state.buildState = st; state.progress = 10;"
+		+ "        state.statusText = extractReason(res) || 'Rebuilding remaining Fabric mods...';"
+		+ "        bump();"
+		+ "        renderMcToast('building', 'Rebuilding Fabric Mods', state.statusText, true, 10, [], false, 0);"
+		+ "        startPolling(res.jobId || 'latest', false);"
+		+ "      }"
+		+ "    });"
+		+ "  }).catch(function() {});"
+		+ "}"
 		+ "function triggerBuild(profile) {"
 		+ "  cancelAutoReload();"
 		+ "  var prof = profile || 'dropped';"
@@ -5839,6 +7182,7 @@ public final class WebMods {
 		+ "  probe: function() { setTimeout(function() { discoverBase(true); }, 0); },"
 		+ "  importJar: importFabricJar,"
 		+ "  removeJar: removeFabricJar,"
+		+ "  removeJarsBatch: removeFabricJarsBatch,"
 		+ "  triggerBuild: triggerBuild,"
 		+ "  isModInProfile: isModInProfile,"
 		+ "  setSavingState: function() {"
@@ -5877,6 +7221,15 @@ public final class WebMods {
 	@JSBody(params = {"filename"},
 		script = "var b = window.__eaglerModBuilder; if (b) { b.removeJar(filename); }")
 	private static native void jsRemoveFabricJar(String filename);
+
+	@JSBody(params = {"filesJson"},
+		script = ""
+		+ "var b = window.__eaglerModBuilder;"
+		+ "if (!b) { return; }"
+		+ "var arr = []; try { arr = JSON.parse(filesJson || '[]'); } catch (e) {}"
+		+ "if (typeof b.removeJarsBatch === 'function') { b.removeJarsBatch(arr); }"
+		+ "else { for (var i = 0; i < arr.length; i++) { b.removeJar(arr[i]); } }")
+	private static native void jsRemoveFabricJarsBatch(String filesJson);
 
 	@JSBody(params = {"profile"},
 		script = "var b = window.__eaglerModBuilder; if (b) { b.triggerBuild(profile); }")

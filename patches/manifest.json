@@ -615,7 +615,7 @@
         {
           "path": "port263/java/net/minecraft/client/Options.java",
           "edits": "port263/net/minecraft/client/Options.json",
-          "sha256": "a785f2e37354dc998e88a05fca73c106ab7093a8ffebb454f132d46744575050"
+          "sha256": "8a9fe5c364ed2262b740b16095f83d09fa3e9b90d11c629c290e93489aea46ab"
         }
       ]
     },
@@ -955,7 +955,7 @@
         {
           "path": "port263/java/net/minecraft/client/gui/screens/options/VideoSettingsScreen.java",
           "edits": "port263/net/minecraft/client/gui/screens/options/VideoSettingsScreen.json",
-          "sha256": "26632b4cbb8ae7af81cf756bd588c10d64981364539ef64d3c2ce18cdfafce4e"
+          "sha256": "9f45518ef807bfe1e40598e4b88b6c502ff9ee865ae44bf91099f5e541235a41"
         }
       ]
     },
@@ -990,7 +990,7 @@
         {
           "path": "port263/java/net/minecraft/client/gui/screens/worldselection/CreateWorldScreen.java",
           "edits": "port263/net/minecraft/client/gui/screens/worldselection/CreateWorldScreen.json",
-          "sha256": "9ecbc81f7eb6cf907084cbf0bcd4262cae46eb6f4a8ebff3035456b52fc0d864"
+          "sha256": "9561202d4c49c52eaf9902e4434fb75cfb3274d7a6e5557e53936bfabb8918f9"
         }
       ]
     },
@@ -1010,7 +1010,7 @@
         {
           "path": "port263/java/net/minecraft/client/gui/screens/worldselection/SelectWorldScreen.java",
           "edits": "port263/net/minecraft/client/gui/screens/worldselection/SelectWorldScreen.json",
-          "sha256": "946646db8f7b54471741764706eb320318077ec955fd410958b6b67e4d10c5be"
+          "sha256": "cb301399a1708a227bc41d9a9906ee0f54b40e57552647b58f45167786d825b7"
         }
       ]
     },
@@ -1030,7 +1030,7 @@
         {
           "path": "port263/java/net/minecraft/client/gui/screens/worldselection/WorldSelectionList.java",
           "edits": "port263/net/minecraft/client/gui/screens/worldselection/WorldSelectionList.json",
-          "sha256": "fe1916ef37d96c0217c3020607074442eec36f74862b1d85592ffe47654dc49c"
+          "sha256": "dbd2ea314a423c33b2076fb9b40949661ce9e2fd2c6be713170aee902dac1d2c"
         }
       ]
     },
@@ -1051,7 +1051,7 @@
         {
           "path": "target_teavm_263/src/main/java/net/minecraft/client/multiplayer/AccountProfileKeyPairManager.java",
           "edits": "twins/net/minecraft/client/multiplayer/AccountProfileKeyPairManager.json",
-          "sha256": "a372a9bd066fcdb8debf3718d5928f5959ba0bff25e9d04e13841fa5369df907"
+          "sha256": "13e8a8c6cf63c120a4b21c22f442d289d4eef105d7f066ff5d4e004d563d045b"
         }
       ]
     },
@@ -1081,7 +1081,7 @@
         {
           "path": "port263/java/net/minecraft/client/multiplayer/ClientLevel.java",
           "edits": "port263/net/minecraft/client/multiplayer/ClientLevel.json",
-          "sha256": "444f05555722caa57fe7d4a0fae5396b8d0361fb9599b5c0842326f301b9d7f7"
+          "sha256": "2d3ed4435616f091197d7f6ce6afacaaef7e066284207d26dba0c6539eb3e7ac"
         }
       ]
     },

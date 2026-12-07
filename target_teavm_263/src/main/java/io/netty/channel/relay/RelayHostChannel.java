@@ -16,6 +16,9 @@ import java.util.Queue;
 
 public class RelayHostChannel extends AbstractChannel {
 	public static final int MAX_FLUSH_BYTES = 256 * 1024;
+	public static final int MAX_INBOUND_PAYLOAD_BYTES = 256 * 1024;
+	public static final int MAX_OUTBOUND_QUEUE_BYTES = 4 * 1024 * 1024;
+	public static final int MAX_OUTBOUND_QUEUE_PACKETS = 2048;
 
 	public static int largePacketBytes = 2048;
 
@@ -38,10 +41,16 @@ public class RelayHostChannel extends AbstractChannel {
 				int shift = 0;
 				byte b;
 				do {
+					if (at >= end || shift >= 21) {
+						throw new CorruptedFrameException("corrupt outbound packet varint length");
+					}
 					b = buffer[at++];
 					size |= (b & 127) << shift;
 					shift += 7;
 				} while ((b & 128) != 0);
+				if (size < 0 || at + size > end) {
+					throw new CorruptedFrameException("corrupt outbound packet length: " + size);
+				}
 				byte[] packet = new byte[size];
 				System.arraycopy(buffer, at, packet, 0, size);
 				at += size;
@@ -55,6 +64,7 @@ public class RelayHostChannel extends AbstractChannel {
 	private final Queue<ByteBuf> outbound = new ArrayDeque<>();
 	private boolean compressing;
 	private int plainQueued;
+	private int outboundBytes;
 	private int packetsOut;
 	private int bytesOut;
 
@@ -64,7 +74,13 @@ public class RelayHostChannel extends AbstractChannel {
 	}
 
 	public void onData(final byte[] payload) {
-		if (!this.isOpen()) {
+		if (!this.isOpen() || payload == null) {
+			return;
+		}
+		if (payload.length == 0 || payload.length > MAX_INBOUND_PAYLOAD_BYTES) {
+			this.pipeline().fireExceptionCaught(new CorruptedFrameException(
+				"inbound LAN payload out of bounds (" + payload.length + " bytes)"));
+			this.close();
 			return;
 		}
 		this.pipeline().fireChannelRead(Unpooled.wrappedBuffer(WebSocketChannel.withLengthPrefix(payload)));
@@ -76,6 +92,10 @@ public class RelayHostChannel extends AbstractChannel {
 
 	public int bytesOut() {
 		return this.bytesOut;
+	}
+
+	public int outboundQueuedBytes() {
+		return this.outboundBytes;
 	}
 
 	@Override
@@ -100,6 +120,14 @@ public class RelayHostChannel extends AbstractChannel {
 			promise.tryFailure(new IllegalArgumentException("relay host channel writes ByteBufs, got " + msg));
 			return;
 		}
+		int readable = buf.readableBytes();
+		if (this.outbound.size() >= MAX_OUTBOUND_QUEUE_PACKETS
+				|| this.outboundBytes + readable > MAX_OUTBOUND_QUEUE_BYTES) {
+			ReferenceCountUtil.release(buf);
+			promise.tryFailure(new IllegalStateException("peer outbound backpressure limit exceeded"));
+			this.close();
+			return;
+		}
 		if (!this.compressing) {
 			if (this.pipeline().get("compress") != null) {
 				this.compressing = true;
@@ -108,6 +136,7 @@ public class RelayHostChannel extends AbstractChannel {
 			}
 		}
 		this.outbound.add(buf);
+		this.outboundBytes += readable;
 		promise.trySuccess();
 	}
 
@@ -135,12 +164,13 @@ public class RelayHostChannel extends AbstractChannel {
 			int at = headroom;
 			for (int i = 0; i < count; i++) {
 				ByteBuf buf = this.outbound.poll();
+				int size = buf.readableBytes();
+				this.outboundBytes = Math.max(0, this.outboundBytes - size);
 				boolean plain = this.plainQueued > 0;
 				if (plain) {
 					this.plainQueued--;
 				}
 				try {
-					int size = buf.readableBytes();
 					buf.getBytes(buf.readerIndex(), buffer, at, size);
 					int length = 0;
 					int read = 0;
@@ -182,6 +212,7 @@ public class RelayHostChannel extends AbstractChannel {
 		while ((buf = this.outbound.poll()) != null) {
 			ReferenceCountUtil.release(buf);
 		}
+		this.outboundBytes = 0;
 		this.plainQueued = 0;
 	}
 

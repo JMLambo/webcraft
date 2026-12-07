@@ -33,21 +33,35 @@ static size_t w4_emit_pg(uint8_t *out, size_t out_cap, size_t pos,
 }
 
 static size_t w4_unpack_comm(const uint8_t *src, size_t avail, size_t *consumed, uint8_t *out, size_t out_cap) {
-    static const char P[] =
+    static const char P1[] =
         "\x03vorbis\x0c\x00\x00\x00Lavf61.1.100\x03\x00\x00\x00"
         "\x1e\x00\x00\x00" "encoder=Lavc61.3.100 libvorbis"
         "\x0e\x00\x00\x00" "mj_e=\"ogg_aq4\""
         "\x47\x00\x00\x00" "mj_s=\"";
+    static const char P2_PRE[] =
+        "\x03vorbis\x0c\x00\x00\x00Lavf61.1.100\x03\x00\x00\x00"
+        "\x1e\x00\x00\x00" "encoder=Lavc61.3.100 libvorbis"
+        "\x47\x00\x00\x00" "mj_s=\"";
+    static const char P2_POST[] = "\"\x0e\x00\x00\x00" "mj_e=\"ogg_aq4\"\x01";
     static const char HEX[] = "0123456789abcdef";
     if (avail < 1) return 0;
     if (src[0] == 1) {
         if (avail < 33 || out_cap < 155) return 0;
-        memcpy(out, P, 89);
+        memcpy(out, P1, 89);
         for (int i = 0; i < 32; i++) {
             out[89 + i * 2]     = (uint8_t)HEX[(src[1 + i] >> 4) & 15];
             out[89 + i * 2 + 1] = (uint8_t)HEX[src[1 + i] & 15];
         }
         out[153] = '"'; out[154] = 1; *consumed = 33; return 155;
+    } else if (src[0] == 2) {
+        if (avail < 33 || out_cap < 155) return 0;
+        memcpy(out, P2_PRE, 71);
+        for (int i = 0; i < 32; i++) {
+            out[71 + i * 2]     = (uint8_t)HEX[(src[1 + i] >> 4) & 15];
+            out[71 + i * 2 + 1] = (uint8_t)HEX[src[1 + i] & 15];
+        }
+        memcpy(out + 135, P2_POST, 20);
+        *consumed = 33; return 155;
     } else if (src[0] == 0) {
         if (avail < 3) return 0;
         size_t cl = (size_t)src[1] | ((size_t)src[2] << 8);

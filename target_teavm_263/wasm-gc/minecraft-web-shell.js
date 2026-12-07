@@ -117,6 +117,47 @@
 	}
 	T.currentServer = T.linkServer;
 
+	function parseExperimentTags() {
+		var tags = [];
+		var seen = Object.create(null);
+		function addList(raw) {
+			if (!raw) { return; }
+			var parts = String(raw).split(",");
+			for (var i = 0; i < parts.length; i++) {
+				var t = parts[i].trim().toLowerCase().replace(/[^a-z0-9._-]/g, "");
+				if (t && t !== "none" && t !== "0" && t !== "false" && !seen[t]) {
+					seen[t] = true;
+					tags.push(t);
+				}
+			}
+		}
+		try {
+			var metaEl = document.querySelector('meta[name="webcraft-experiments"]');
+			if (metaEl && metaEl.content) { addList(metaEl.content); }
+		} catch (e) {}
+		try {
+			if (typeof params.getAll === "function") {
+				var qAll = params.getAll("experiment");
+				for (var qi = 0; qi < qAll.length; qi++) { addList(qAll[qi]); }
+				var qAll2 = params.getAll("experiments");
+				for (var qj = 0; qj < qAll2.length; qj++) { addList(qAll2[qj]); }
+			} else {
+				addList(params.get("experiment"));
+				addList(params.get("experiments"));
+			}
+		} catch (e) {}
+		return tags;
+	}
+	var activeExperiments = parseExperimentTags();
+	T.experiments = activeExperiments;
+	T.hasExperiment = function (tag) {
+		return activeExperiments.indexOf(String(tag || "").trim().toLowerCase()) >= 0;
+	};
+	window.__webcraftExperiments = activeExperiments.slice();
+	if (activeExperiments.length) {
+		console.info("[webcraft-experiment] active: " + activeExperiments.join(", "));
+	}
+
 	function el(tag, attrs, children) {
 		var node = document.createElement(tag);
 		Object.keys(attrs || {}).forEach(function (k) {
@@ -173,6 +214,24 @@
 		if (T.linkServer) {
 			var j = document.getElementById("joining");
 			if (j) { j.textContent = "Joining " + T.linkServer; j.hidden = false; }
+		}
+		if (activeExperiments.length && !document.getElementById("wc-exp-badge")) {
+			var expBadge = el("div", {
+				id: "wc-exp-badge",
+				role: "status",
+				title: "Experimental build/runtime flags active: " + activeExperiments.join(", ")
+			}, [
+				el("span", { class: "wc-exp-tag", text: "EXP" }),
+				el("span", { class: "wc-exp-list", text: activeExperiments.join(", ") }),
+				el("button", {
+					type: "button",
+					class: "wc-exp-close",
+					"aria-label": "Dismiss experiment badge",
+					text: "x",
+					onclick: function () { expBadge.hidden = true; }
+				})
+			]);
+			document.body.appendChild(expBadge);
 		}
 	});
 
@@ -351,16 +410,27 @@
 			T.emit("reloaded");
 		}
 	}
-	["log", "info"].forEach(function (level) {
-		var original = console[level];
-		console[level] = function () {
+	var authGuard = window.__webcraftAuthGuard;
+	if (authGuard && typeof authGuard.onScrubbedConsoleLine === "function") {
+		authGuard.onScrubbedConsoleLine(function (line) {
 			try {
-				var first = arguments[0];
-				if (typeof first === "string" && first.length < 400) { onLogLine(first); }
+				if (typeof line === "string" && line.length < 400) { onLogLine(line); }
 			} catch (e) {}
-			return original.apply(this, arguments);
-		};
-	});
+		});
+	} else {
+		["log", "info"].forEach(function (level) {
+			try {
+				var original = console[level];
+				console[level] = function () {
+					try {
+						var first = arguments[0];
+						if (typeof first === "string" && first.length < 400) { onLogLine(first); }
+					} catch (e) {}
+					return original.apply(this, arguments);
+				};
+			} catch (e) {}
+		});
+	}
 
 	var nativeRaf = window.requestAnimationFrame.bind(window);
 	var nativeCancel = window.cancelAnimationFrame.bind(window);

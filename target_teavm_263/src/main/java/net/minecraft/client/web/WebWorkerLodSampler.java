@@ -42,8 +42,8 @@ public final class WebWorkerLodSampler {
 	private static final long TRICKLE_BUDGET_NS = 750_000L; // 0.75 ms hard cap while WebGenLane is busy
 	private static final int MAX_BATCH_CHUNKS_DESKTOP = 8;
 	private static final int MAX_BATCH_CHUNKS_LOW_END = 4;
-	private static final int MAX_FAR_BATCH_DESKTOP = 24;
-	private static final int MAX_FAR_BATCH_LOW_END = 12;
+	private static final int MAX_FAR_BATCH_DESKTOP = 64;
+	private static final int MAX_FAR_BATCH_LOW_END = 24;
 	private static final int DETAIL_RING_DESKTOP = 24;
 	private static final int DETAIL_RING_LOW_END = 16;
 	private static final int MID_RING_MAX = 64;
@@ -101,10 +101,17 @@ public final class WebWorkerLodSampler {
 	private static int reqLodDist = 48;
 	private static boolean reqLowEnd;
 
-	// Outward spiral ring state + lazily allocated 2-bit/chunk sent-detail tracker
-	private static int curRing;
-	private static int curEdge; // 0=North, 1=South, 2=West, 3=East
-	private static int curStep;
+	// Dual-cursor outward spiral state (near 5x5/3x3 cursor resets on move; far L4 cursor persists across flight!)
+	private static int nearRing;
+	private static int nearEdge; // 0=North, 1=South, 2=West, 3=East
+	private static int nearStep;
+	private static boolean nearComplete;
+	private static int farRing;
+	private static int farEdge;
+	private static int farStep;
+	private static boolean farComplete;
+	private static int farAnchorCx;
+	private static int farAnchorCz;
 	private static byte @Nullable [] sentDetailBits;
 	private static int trackOriginCx;
 	private static int trackOriginCz;
@@ -147,6 +154,14 @@ public final class WebWorkerLodSampler {
 	public static void reset() {
 		active = false;
 		ringComplete = false;
+		nearComplete = false;
+		farComplete = false;
+		nearRing = 0;
+		nearEdge = 0;
+		nearStep = 0;
+		farRing = MID_RING_MAX + 1;
+		farEdge = 0;
+		farStep = 0;
 		reqDimKey = "";
 		reqDimBytes = new byte[0];
 		sentDetailBits = null;
@@ -234,6 +249,43 @@ public final class WebWorkerLodSampler {
 		trackOriginCz = newOriginCz;
 	}
 
+	/**
+	 * Clears {@code sentDetailBits} entries strictly outside Chebyshev radius {@code keepRadius}
+	 * around {@code (centerCx, centerCz)} so chunks evicted by the client cache are guaranteed to
+	 * be resampled when the player flies back or expands render distance.
+	 */
+	static void clearOutsideRadius(final int centerCx, final int centerCz, final int keepRadius) {
+		byte[] bits = sentDetailBits;
+		if (bits == null || !trackOriginValid) {
+			return;
+		}
+		final int minKeepLx = Math.max(0, centerCx - keepRadius - trackOriginCx + TRACK_HALF);
+		final int maxKeepLx = Math.min(TRACK_SIDE - 1, centerCx + keepRadius - trackOriginCx + TRACK_HALF);
+		final int minKeepLz = Math.max(0, centerCz - keepRadius - trackOriginCz + TRACK_HALF);
+		final int maxKeepLz = Math.min(TRACK_SIDE - 1, centerCz + keepRadius - trackOriginCz + TRACK_HALF);
+		if (minKeepLx > maxKeepLx || minKeepLz > maxKeepLz) {
+			Arrays.fill(bits, (byte) 0);
+			return;
+		}
+		for (int lz = 0; lz < TRACK_SIDE; lz++) {
+			final int row = lz * TRACK_SIDE;
+			if (lz < minKeepLz || lz > maxKeepLz) {
+				int byteStart = row >>> 2;
+				int byteEnd = (row + TRACK_SIDE) >>> 2;
+				Arrays.fill(bits, byteStart, byteEnd, (byte) 0);
+				continue;
+			}
+			for (int lx = 0; lx < minKeepLx; lx++) {
+				int cell = row + lx;
+				bits[cell >>> 2] &= (byte) ~(3 << ((cell & 3) << 1));
+			}
+			for (int lx = maxKeepLx + 1; lx < TRACK_SIDE; lx++) {
+				int cell = row + lx;
+				bits[cell >>> 2] &= (byte) ~(3 << ((cell & 3) << 1));
+			}
+		}
+	}
+
 	static void initTrackForTest(final int originCx, final int originCz) {
 		clearTrackAt(originCx, originCz);
 	}
@@ -244,6 +296,25 @@ public final class WebWorkerLodSampler {
 
 	static void setSentDetailForTest(final int cx, final int cz, final int level) {
 		setSentDetail(cx, cz, level);
+	}
+
+	static int getNearRingForTest() {
+		return nearRing;
+	}
+
+	static int getFarRingForTest() {
+		return farRing;
+	}
+
+	static void setFarRingForTest(final int ring) {
+		farRing = ring;
+		farEdge = 0;
+		farStep = 0;
+		farComplete = false;
+	}
+
+	static boolean isFarCompleteForTest() {
+		return farComplete;
 	}
 
 	private static int getSentDetail(final int cx, final int cz) {
@@ -313,6 +384,10 @@ public final class WebWorkerLodSampler {
 		}
 		String dimKey = new String(msg, p, dimLen, StandardCharsets.UTF_8);
 
+		final int prevCamCx = reqCamCx;
+		final int prevCamCz = reqCamCz;
+		final int prevLodDist = reqLodDist;
+
 		boolean sessionChanged = (epoch != reqEpoch) || !dimKey.equals(reqDimKey);
 		boolean movedOrResized = sessionChanged
 			|| camCx != reqCamCx
@@ -334,6 +409,8 @@ public final class WebWorkerLodSampler {
 		active = !dimKey.isEmpty() && lodDist > vanillaRd;
 
 		if (!active) {
+			nearComplete = true;
+			farComplete = true;
 			ringComplete = true;
 			return;
 		}
@@ -344,16 +421,64 @@ public final class WebWorkerLodSampler {
 			cachedRandomState = null;
 			cachedBiomeResolver = null;
 			biomePathCache.clear();
-		} else if (Math.abs(camCx - trackOriginCx) > TRACK_RECENTER_DIST
+			nearRing = computeStartRing(vanillaRd);
+			nearEdge = 0;
+			nearStep = 0;
+			nearComplete = false;
+			farRing = MID_RING_MAX + 1;
+			farEdge = 0;
+			farStep = 0;
+			farComplete = (lodDist <= MID_RING_MAX);
+			farAnchorCx = camCx;
+			farAnchorCz = camCz;
+			ringComplete = false;
+			return;
+		}
+
+		if (Math.abs(camCx - trackOriginCx) > TRACK_RECENTER_DIST
 			|| Math.abs(camCz - trackOriginCz) > TRACK_RECENTER_DIST) {
 			recenterTrackAt(camCx, camCz);
+			clearOutsideRadius(camCx, camCz, lodDist + 4);
+		}
+		if (lodDist < prevLodDist) {
+			// Client cache will evict chunks outside the shrunk radius; clear their sent bits immediately
+			clearOutsideRadius(camCx, camCz, lodDist + 4);
+		} else if (lodDist > prevLodDist) {
+			// Expanding horizon: clear any stale bits outside previous radius and resume far sweep cleanly
+			clearOutsideRadius(camCx, camCz, prevLodDist + 4);
+			if (lodDist > MID_RING_MAX) {
+				int resumeRing = Math.max(MID_RING_MAX + 1, Math.min(farRing, prevLodDist + 1));
+				if (farComplete || farRing > resumeRing || farRing < MID_RING_MAX + 1) {
+					farRing = resumeRing;
+					farEdge = 0;
+					farStep = 0;
+				}
+				farComplete = false;
+			}
 		}
 
 		if (movedOrResized) {
-			curRing = computeStartRing(vanillaRd);
-			curEdge = 0;
-			curStep = 0;
-			ringComplete = false;
+			// Always reset near cursor so 5x5 / 3x3 detail around moving camera upgrades immediately
+			nearRing = computeStartRing(vanillaRd);
+			nearEdge = 0;
+			nearStep = 0;
+			nearComplete = false;
+
+			// Persistent far cursor: NEVER reset farRing on normal flight steps so r=65..256 never starves!
+			if (lodDist <= MID_RING_MAX) {
+				farComplete = true;
+			} else {
+				boolean teleported = Math.abs(camCx - prevCamCx) > 48 || Math.abs(camCz - prevCamCz) > 48;
+				if (teleported || farComplete || farRing < MID_RING_MAX + 1 || farRing > lodDist) {
+					farRing = MID_RING_MAX + 1;
+					farEdge = 0;
+					farStep = 0;
+					farAnchorCx = camCx;
+					farAnchorCz = camCz;
+					farComplete = false;
+				}
+			}
+			ringComplete = nearComplete && farComplete;
 		}
 	}
 
@@ -436,7 +561,8 @@ public final class WebWorkerLodSampler {
 		final long budgetNs = genBusy
 			? TRICKLE_BUDGET_NS
 			: (lowEnd ? IDLE_BUDGET_LOW_END_NS : IDLE_BUDGET_DESKTOP_NS);
-		final long deadlineNs = System.nanoTime() + budgetNs;
+		final long startNs = System.nanoTime();
+		final long deadlineNs = startNs + budgetNs;
 		final int maxR = Math.min(reqLodDist, MAX_RADIUS_CHUNKS);
 		final int maxRadSq = (maxR + 1) * (maxR + 1);
 		final int innerSkip = computeInnerSkipRadius(reqVanillaRd);
@@ -446,9 +572,13 @@ public final class WebWorkerLodSampler {
 			? (lowEnd ? 1 : 2)
 			: (lowEnd ? MAX_BATCH_CHUNKS_LOW_END : MAX_BATCH_CHUNKS_DESKTOP);
 		final int maxBatchFar = genBusy
-			? (lowEnd ? 3 : 6)
+			? (lowEnd ? 6 : 16)
 			: (lowEnd ? MAX_FAR_BATCH_LOW_END : MAX_FAR_BATCH_DESKTOP);
-		final int maxSkipCheck = genBusy ? 128 : 512;
+		final boolean farPending = (maxR > MID_RING_MAX) && !farComplete;
+		final int nearCap = farPending ? Math.max(1, maxBatchNear >>> 1) : maxBatchNear;
+		final long nearDeadlineNs = farPending ? (startNs + (budgetNs >>> 1)) : deadlineNs;
+		final int maxSkipCheck = genBusy ? 512 : 2048;
+		final int nearMaxR = Math.min(maxR, MID_RING_MAX);
 		final boolean isEnd = "minecraft:the_end".equals(reqDimKey);
 		final int seaLevel = gen.getSeaLevel();
 		final int minY = level.getMinY();
@@ -456,7 +586,7 @@ public final class WebWorkerLodSampler {
 		byte[] dimBytes = reqDimBytes;
 		int dimLen = Math.min(dimBytes.length, 0xFFFF);
 		int headerSize = 1 + 4 + 2 + dimLen + 2;
-		ensurePacketCap(headerSize + maxBatchFar * 32);
+		ensurePacketCap(headerSize + nearCap * 192 + maxBatchFar * 32);
 		packetBuf[0] = WebWorkerLodBridge.OP_BATCH;
 		WebWorkerLodBridge.writeInt(packetBuf, 1, reqEpoch);
 		WebWorkerLodBridge.writeShort(packetBuf, 5, dimLen);
@@ -465,56 +595,53 @@ public final class WebWorkerLodSampler {
 		packetPos = headerSize;
 
 		int batchCount = 0;
+		int nearSent = 0;
 		int skippedThisTurn = 0;
 
-		while (curRing <= maxR) {
-			int curBatchCap = curRing > MID_RING_MAX ? maxBatchFar : maxBatchNear;
-			if (batchCount >= curBatchCap) {
+		// Phase 1: Near/mid cursor (innerSkip .. min(maxR, 64)) for 5x5 / 3x3 detail
+		// Capped to half budget & nearCap when far horizon is still filling so flight never starves Phase 2!
+		while (!nearComplete && nearRing <= nearMaxR) {
+			if (nearSent >= nearCap) {
 				break;
 			}
-			if (batchCount > 0 && System.nanoTime() >= deadlineNs) {
+			if (nearSent > 0 && System.nanoTime() >= nearDeadlineNs) {
 				break;
 			}
-			// Guard against scanning thousands of already-sent ring coordinates in one turn
-			if (skippedThisTurn >= maxSkipCheck && System.nanoTime() >= deadlineNs) {
+			if (skippedThisTurn >= maxSkipCheck && System.nanoTime() >= nearDeadlineNs) {
 				break;
 			}
 
-			int r = curRing;
+			int r = nearRing;
 			int dx;
 			int dz;
-			if (curEdge == 0) {
-				// North edge: dz = -r, dx = -r .. +r
-				dx = -r + curStep;
+			if (nearEdge == 0) {
+				dx = -r + nearStep;
 				dz = -r;
-				if (++curStep > 2 * r) {
-					curEdge = 1;
-					curStep = 0;
+				if (++nearStep > 2 * r) {
+					nearEdge = 1;
+					nearStep = 0;
 				}
-			} else if (curEdge == 1) {
-				// South edge: dz = +r, dx = -r .. +r
-				dx = -r + curStep;
+			} else if (nearEdge == 1) {
+				dx = -r + nearStep;
 				dz = r;
-				if (++curStep > 2 * r) {
-					curEdge = 2;
-					curStep = 0;
+				if (++nearStep > 2 * r) {
+					nearEdge = 2;
+					nearStep = 0;
 				}
-			} else if (curEdge == 2) {
-				// West edge: dx = -r, dz = -(r-1) .. +(r-1)
+			} else if (nearEdge == 2) {
 				dx = -r;
-				dz = -(r - 1) + curStep;
-				if (++curStep >= 2 * r - 1) {
-					curEdge = 3;
-					curStep = 0;
+				dz = -(r - 1) + nearStep;
+				if (++nearStep >= 2 * r - 1) {
+					nearEdge = 3;
+					nearStep = 0;
 				}
 			} else {
-				// East edge: dx = +r, dz = -(r-1) .. +(r-1)
 				dx = r;
-				dz = -(r - 1) + curStep;
-				if (++curStep >= 2 * r - 1) {
-					curRing++;
-					curEdge = 0;
-					curStep = 0;
+				dz = -(r - 1) + nearStep;
+				if (++nearStep >= 2 * r - 1) {
+					nearRing++;
+					nearEdge = 0;
+					nearStep = 0;
 				}
 			}
 
@@ -526,7 +653,6 @@ public final class WebWorkerLodSampler {
 			int cx = reqCamCx + dx;
 			int cz = reqCamCz + dz;
 
-			// 3 adaptive detail tiers: 5x5 bilinear corners near (<=detailRing), 3x3 bilinear mid (<=64), 1x1 far (>64..256)
 			int gridN;
 			int wantDetail;
 			boolean useBilinear5x5 = false;
@@ -538,13 +664,10 @@ public final class WebWorkerLodSampler {
 				gridN = 4;
 				wantDetail = 3;
 				useBilinear5x5 = true;
-			} else if (r <= MID_RING_MAX) {
+			} else {
 				gridN = 2;
 				wantDetail = 2;
 				useBilinear3x3 = true;
-			} else {
-				gridN = 1;
-				wantDetail = 1;
 			}
 
 			if (getSentDetail(cx, cz) >= wantDetail) {
@@ -564,9 +687,9 @@ public final class WebWorkerLodSampler {
 					appendChunkToPacket(cx, cz, gridN, hasWater);
 				}
 				setSentDetail(cx, cz, wantDetail);
+				nearSent++;
 				batchCount++;
 			} catch (Throwable t) {
-				// Never disrupt server loop on a generator edge case, but log first 3 occurrences
 				if (sampleErrorCount < 3) {
 					sampleErrorCount++;
 					System.out.println("[weblod-srv] sample error at (" + cx + "," + cz + "): " + t);
@@ -575,10 +698,110 @@ public final class WebWorkerLodSampler {
 				break;
 			}
 		}
-
-		if (curRing > maxR) {
-			ringComplete = true;
+		if (nearRing > nearMaxR) {
+			nearComplete = true;
 		}
+
+		// Phase 2: Persistent far cursor (65 .. maxR) for 1x1 L4 horizon (runs concurrently with
+		// Phase 1 in every tick whenever deadline has headroom -> 256ch fills smoothly even during flight!)
+		if (maxR <= MID_RING_MAX) {
+			farComplete = true;
+		} else if (!farComplete && System.nanoTime() < deadlineNs) {
+			if (farRing <= MID_RING_MAX) {
+				farRing = MID_RING_MAX + 1;
+				farEdge = 0;
+				farStep = 0;
+			}
+			int farSent = 0;
+			while (farRing <= maxR) {
+				if (farSent >= maxBatchFar) {
+					break;
+				}
+				if (farSent > 0 && System.nanoTime() >= deadlineNs) {
+					break;
+				}
+				if (skippedThisTurn >= maxSkipCheck && System.nanoTime() >= deadlineNs) {
+					break;
+				}
+
+				int r = farRing;
+				int dx;
+				int dz;
+				if (farEdge == 0) {
+					dx = -r + farStep;
+					dz = -r;
+					if (++farStep > 2 * r) {
+						farEdge = 1;
+						farStep = 0;
+					}
+				} else if (farEdge == 1) {
+					dx = -r + farStep;
+					dz = r;
+					if (++farStep > 2 * r) {
+						farEdge = 2;
+						farStep = 0;
+					}
+				} else if (farEdge == 2) {
+					dx = -r;
+					dz = -(r - 1) + farStep;
+					if (++farStep >= 2 * r - 1) {
+						farEdge = 3;
+						farStep = 0;
+					}
+				} else {
+					dx = r;
+					dz = -(r - 1) + farStep;
+					if (++farStep >= 2 * r - 1) {
+						farRing++;
+						farEdge = 0;
+						farStep = 0;
+					}
+				}
+
+				final int distSq = dx * dx + dz * dz;
+				if (distSq < innerSkipSq || distSq > maxRadSq) {
+					skippedThisTurn++;
+					continue;
+				}
+				int cx = reqCamCx + dx;
+				int cz = reqCamCz + dz;
+				final int wantDetail = cachedIsFlat ? 3 : 1;
+				if (getSentDetail(cx, cz) >= wantDetail) {
+					skippedThisTurn++;
+					continue;
+				}
+
+				try {
+					boolean hasWater = sampleChunk(level, gen, rs, cachedBiomeResolver, cx, cz, 1, seaLevel, minY, isEnd);
+					appendChunkToPacket(cx, cz, 1, hasWater);
+					setSentDetail(cx, cz, wantDetail);
+					farSent++;
+					batchCount++;
+				} catch (Throwable t) {
+					if (sampleErrorCount < 3) {
+						sampleErrorCount++;
+						System.out.println("[weblod-srv] sample error at (" + cx + "," + cz + "): " + t);
+					}
+					setSentDetail(cx, cz, wantDetail);
+					break;
+				}
+			}
+
+			if (farRing > maxR) {
+				if (reqCamCx != farAnchorCx || reqCamCz != farAnchorCz) {
+					// Player moved during far sweep -> re-anchor once to fill leading/trailing crescent
+					farAnchorCx = reqCamCx;
+					farAnchorCz = reqCamCz;
+					farRing = MID_RING_MAX + 1;
+					farEdge = 0;
+					farStep = 0;
+				} else {
+					farComplete = true;
+				}
+			}
+		}
+
+		ringComplete = nearComplete && farComplete;
 
 		if (batchCount > 0) {
 			WebWorkerLodBridge.writeShort(packetBuf, countOffset, batchCount);
@@ -666,6 +889,61 @@ public final class WebWorkerLodSampler {
 		return clamped > floorY ? clamped : EMPTY_Y;
 	}
 
+	private static final short[] sCornerClampScratch = new short[25];
+
+	/**
+	 * Lower median (2nd smallest) of 4 heights: rejects both single-point and 2-point vertical
+	 * spires as well as single-point cave/ravine pits while preserving 3-of-4 plateaus and slopes.
+	 */
+	static int lowerMedian4(int a, int b, int c, int d) {
+		int t;
+		if (a > b) { t = a; a = b; b = t; }
+		if (c > d) { t = c; c = d; d = t; }
+		if (a > c) { t = a; a = c; c = t; }
+		if (b > d) { t = b; b = d; d = t; }
+		if (b > c) { t = b; b = c; c = t; }
+		return b;
+	}
+
+	/**
+	 * Clamps isolated interior corner spikes ({@code 1 <= gx, gz <= side - 2}) without modifying
+	 * any boundary corner ({@code 0} or {@code side - 1}), keeping chunk seams 100% crack-free
+	 * while suppressing narrow procedural terrain spires.
+	 */
+	static void clampInteriorCornerSpikes(final short[] corners, final int side, final int maxExcess) {
+		if (corners == null || side < 3 || corners.length < side * side) {
+			return;
+		}
+		final int total = side * side;
+		for (int i = 0; i < total; i++) {
+			sCornerClampScratch[i] = corners[i];
+		}
+		for (int gz = 1; gz < side - 1; gz++) {
+			final int row = gz * side;
+			for (int gx = 1; gx < side - 1; gx++) {
+				final short cur = sCornerClampScratch[row + gx];
+				if (cur == EMPTY_Y) {
+					continue;
+				}
+				final short n0 = sCornerClampScratch[row - side + gx];
+				final short n1 = sCornerClampScratch[row + side + gx];
+				final short n2 = sCornerClampScratch[row + gx - 1];
+				final short n3 = sCornerClampScratch[row + gx + 1];
+				if (n0 == EMPTY_Y || n1 == EMPTY_Y || n2 == EMPTY_Y || n3 == EMPTY_Y) {
+					continue;
+				}
+				int maxN = n0;
+				if (n1 > maxN) maxN = n1;
+				if (n2 > maxN) maxN = n2;
+				if (n3 > maxN) maxN = n3;
+				int cap = maxN + maxExcess;
+				if (cur > cap) {
+					corners[row + gx] = (short) cap;
+				}
+			}
+		}
+	}
+
 	/**
 	 * Samples a chunk-border-continuous 5x5 corner height grid ({@code lx, lz in 0,4,8,12,16})
 	 * paired with 4x4 cell biome/material/water properties so {@code WebLodChunkData.fillFromBilinear5x5}
@@ -700,6 +978,9 @@ public final class WebWorkerLodSampler {
 				}
 			}
 		}
+		if (!isEnd) {
+			clampInteriorCornerSpikes(sCornerY25, 5, 24);
+		}
 
 		// 2. Sample 4x4 cell biome / material / water using the 4 bounding corners (zero extra solid height calls!)
 		boolean hasWater = false;
@@ -727,18 +1008,27 @@ public final class WebWorkerLodSampler {
 
 				int avgY = (c00 + c10 + c01 + c11 + 2) >> 2;
 				int minC = c00;
+				int maxC = c00;
 				int lowWx = baseX + (gx << 2);
 				int lowWz = baseZ + (gz << 2);
 				if (c10 < minC) { minC = c10; lowWx = baseX + ((gx + 1) << 2); lowWz = baseZ + (gz << 2); }
+				if (c10 > maxC) { maxC = c10; }
 				if (c01 < minC) { minC = c01; lowWx = baseX + (gx << 2); lowWz = baseZ + ((gz + 1) << 2); }
+				if (c01 > maxC) { maxC = c01; }
 				if (c11 < minC) { minC = c11; lowWx = baseX + ((gx + 1) << 2); lowWz = baseZ + ((gz + 1) << 2); }
+				if (c11 > maxC) { maxC = c11; }
 
 				int sampleBiomeY = Math.max(avgY, seaLevel);
 				Holder<Biome> holder = biomeResolver.getNoiseBiome(wx >> 2, sampleBiomeY >> 2, wz >> 2);
 				Biome biome = holder != null ? holder.value() : null;
 				String bPath = holder != null ? biomePath(holder) : "";
 
-				if (minC < seaLevel) {
+				boolean steepDryCliff = (maxC - minC) >= 24
+					&& !isSurfaceWaterBiome(bPath)
+					&& !bPath.contains("river")
+					&& !bPath.contains("swamp")
+					&& !bPath.contains("beach");
+				if (minC < seaLevel && !steepDryCliff) {
 					int surfY;
 					if (isSurfaceWaterBiome(bPath)) {
 						surfY = seaLevel - 1;
@@ -829,6 +1119,9 @@ public final class WebWorkerLodSampler {
 				}
 			}
 		}
+		if (!isEnd) {
+			clampInteriorCornerSpikes(sCornerY9, 3, 28);
+		}
 
 		// 2. Sample 2x2 cell biome / material / water using the 4 bounding corners
 		boolean hasWater = false;
@@ -856,18 +1149,27 @@ public final class WebWorkerLodSampler {
 
 				int avgY = (c00 + c10 + c01 + c11 + 2) >> 2;
 				int minC = c00;
+				int maxC = c00;
 				int lowWx = baseX + (gx << 3);
 				int lowWz = baseZ + (gz << 3);
 				if (c10 < minC) { minC = c10; lowWx = baseX + ((gx + 1) << 3); lowWz = baseZ + (gz << 3); }
+				if (c10 > maxC) { maxC = c10; }
 				if (c01 < minC) { minC = c01; lowWx = baseX + (gx << 3); lowWz = baseZ + ((gz + 1) << 3); }
+				if (c01 > maxC) { maxC = c01; }
 				if (c11 < minC) { minC = c11; lowWx = baseX + ((gx + 1) << 3); lowWz = baseZ + ((gz + 1) << 3); }
+				if (c11 > maxC) { maxC = c11; }
 
 				int sampleBiomeY = Math.max(avgY, seaLevel);
 				Holder<Biome> holder = biomeResolver.getNoiseBiome(wx >> 2, sampleBiomeY >> 2, wz >> 2);
 				Biome biome = holder != null ? holder.value() : null;
 				String bPath = holder != null ? biomePath(holder) : "";
 
-				if (minC < seaLevel) {
+				boolean steepDryCliff = (maxC - minC) >= 24
+					&& !isSurfaceWaterBiome(bPath)
+					&& !bPath.contains("river")
+					&& !bPath.contains("swamp")
+					&& !bPath.contains("beach");
+				if (minC < seaLevel && !steepDryCliff) {
 					int surfY;
 					if (isSurfaceWaterBiome(bPath)) {
 						surfY = seaLevel - 1;
@@ -954,7 +1256,33 @@ public final class WebWorkerLodSampler {
 			for (int gx = 0; gx < gridN; gx++) {
 				final int wx = baseX + gx * step + halfStep;
 				final int idx = row + gx;
-				final int h = gen.getBaseHeight(wx, wz, Heightmap.Types.OCEAN_FLOOR_WG, level, rs) - 1;
+				final int h;
+				int surfSampleX = wx;
+				int surfSampleZ = wz;
+				if (gridN == 1 && !isEnd) {
+					// 4-quadrant lower-median sampling prevents a single narrow mountain/badlands spire
+					// at (baseX+8, baseZ+8) from lifting an entire 16x16 L4 chunk column into the sky.
+					int h0 = gen.getBaseHeight(baseX + 4, baseZ + 4, Heightmap.Types.OCEAN_FLOOR_WG, level, rs) - 1;
+					int h1 = gen.getBaseHeight(baseX + 12, baseZ + 4, Heightmap.Types.OCEAN_FLOOR_WG, level, rs) - 1;
+					int h2 = gen.getBaseHeight(baseX + 4, baseZ + 12, Heightmap.Types.OCEAN_FLOOR_WG, level, rs) - 1;
+					int h3 = gen.getBaseHeight(baseX + 12, baseZ + 12, Heightmap.Types.OCEAN_FLOOR_WG, level, rs) - 1;
+					h = lowerMedian4(h0, h1, h2, h3);
+					if (h == h0) {
+						surfSampleX = baseX + 4;
+						surfSampleZ = baseZ + 4;
+					} else if (h == h1) {
+						surfSampleX = baseX + 12;
+						surfSampleZ = baseZ + 4;
+					} else if (h == h2) {
+						surfSampleX = baseX + 4;
+						surfSampleZ = baseZ + 12;
+					} else {
+						surfSampleX = baseX + 12;
+						surfSampleZ = baseZ + 12;
+					}
+				} else {
+					h = gen.getBaseHeight(wx, wz, Heightmap.Types.OCEAN_FLOOR_WG, level, rs) - 1;
+				}
 
 				if (isEnd) {
 					if (h <= minY) {
@@ -977,11 +1305,11 @@ public final class WebWorkerLodSampler {
 				Biome biome = holder != null ? holder.value() : null;
 				String bPath = holder != null ? biomePath(holder) : "";
 
-				if (solidY < seaLevel) {
+				if (solidY != EMPTY_Y && solidY < seaLevel) {
 					int surfY = isSurfaceWaterBiome(bPath)
 						? (seaLevel - 1)
-						: resolveSubmergedSurfaceY(solidY, gen.getBaseHeight(wx, wz, Heightmap.Types.WORLD_SURFACE_WG, level, rs) - 1, seaLevel);
-					if (surfY != EMPTY_Y && surfY > solidY) {
+						: resolveSubmergedSurfaceY(solidY, gen.getBaseHeight(surfSampleX, surfSampleZ, Heightmap.Types.WORLD_SURFACE_WG, level, rs) - 1, seaLevel);
+					if (surfY != EMPTY_Y && surfY <= seaLevel - 1 && solidY < surfY) {
 						hasWater = true;
 						sWaterY[idx] = (short) surfY;
 						int wRgb = biome != null ? (biome.getWaterColor() & 0xFFFFFF) : DEFAULT_WATER_RGB;
@@ -1089,13 +1417,7 @@ public final class WebWorkerLodSampler {
 			return MYCELIUM_RGB;
 		}
 
-		// Snowy conifer forests (snowy_taiga, grove): keep 3D snow-dusted spruce canopy below timberline
-		if ((path.contains("snowy_taiga") || path.contains("grove")) && wy < 138) {
-			lastSampledMat = WebLodMaterials.MAT_SNOWY_LEAVES;
-			return SPRUCE_LEAF_RGB;
-		}
-
-		// High peaks / snowline check
+		// High peaks / snowline check (including snowy_taiga and grove as honest snowy ground, never fake trees)
 		boolean snowyBiome = path.contains("snowy") || path.contains("frozen")
 			|| path.contains("jagged_peaks") || path.contains("grove");
 		if (!snowyBiome && biome != null) {
@@ -1135,43 +1457,38 @@ public final class WebWorkerLodSampler {
 
 		int grassRgb = scaleRgb256(resolveGrassRgb(biome, path), GRASS_TEX_LUMA_256);
 
-		// Emit true canopy foliage colors & leaf materials so WebLodChunkData stamps 3D procedural trees
-		// over natural biome ground at Mip 0/1 and dappled wooded slopes at Mip 2+
+		// Render honest biome ground materials (never MAT_*_LEAVES) with subtle foliage-dappled
+		// biome ground tinting so opt-in distant terrain never invents fake trees or leaf blocks.
 		int h = hash2d(wx >> 3, wz >> 3) & 7;
-		int canopyWeight = 160 + (h << 3); // rich canopy tint (keeps blendRgb256 alive for subtle variation)
+		int dappleWeight = 48 + (h << 2); // gentle biome ground variation via blendRgb256
 		if (path.contains("cherry_grove")) {
-			lastSampledMat = WebLodMaterials.MAT_CHERRY_LEAVES;
-			return CHERRY_BLOSSOM_RGB;
+			lastSampledMat = WebLodMaterials.MAT_GRASS;
+			return blendRgb256(grassRgb, CHERRY_BLOSSOM_RGB, dappleWeight);
 		}
 		if (path.contains("pale_garden")) {
-			lastSampledMat = WebLodMaterials.MAT_PALE_OAK_LEAVES;
-			return blendRgb256(grassRgb, 0x6E766D, canopyWeight);
+			lastSampledMat = WebLodMaterials.MAT_GRASS;
+			return blendRgb256(grassRgb, 0x6E766D, dappleWeight + 24);
 		}
 		if (path.contains("birch")) {
-			lastSampledMat = WebLodMaterials.MAT_BIRCH_LEAVES;
-			return blendRgb256(grassRgb, scaleRgb256(0x80A755, FOLIAGE_TEX_LUMA_256), canopyWeight);
+			lastSampledMat = WebLodMaterials.MAT_GRASS;
+			return blendRgb256(grassRgb, scaleRgb256(0x80A755, FOLIAGE_TEX_LUMA_256), dappleWeight);
 		}
 		if (path.contains("dark_forest")) {
-			lastSampledMat = WebLodMaterials.MAT_DARK_OAK_LEAVES;
-			return blendRgb256(grassRgb, scaleRgb256(0x4A722F, FOLIAGE_TEX_LUMA_256), Math.min(256, canopyWeight + 32));
+			lastSampledMat = WebLodMaterials.MAT_GRASS;
+			return blendRgb256(grassRgb, scaleRgb256(0x4A722F, FOLIAGE_TEX_LUMA_256), dappleWeight + 24);
 		}
 		if (path.contains("taiga")) {
-			lastSampledMat = WebLodMaterials.MAT_SPRUCE_LEAVES;
-			return SPRUCE_LEAF_RGB;
+			lastSampledMat = WebLodMaterials.MAT_GRASS;
+			return blendRgb256(grassRgb, SPRUCE_LEAF_RGB, dappleWeight);
 		}
 		if (path.contains("jungle") || path.contains("bamboo")) {
-			lastSampledMat = WebLodMaterials.MAT_JUNGLE_LEAVES;
-			return blendRgb256(grassRgb, scaleRgb256(0x30BB0B, FOLIAGE_TEX_LUMA_256), Math.min(256, canopyWeight + 24));
+			lastSampledMat = WebLodMaterials.MAT_GRASS;
+			return blendRgb256(grassRgb, scaleRgb256(0x30BB0B, FOLIAGE_TEX_LUMA_256), dappleWeight + 16);
 		}
-		if (path.contains("mangrove")) {
-			lastSampledMat = WebLodMaterials.MAT_MANGROVE_LEAVES;
+		if (path.contains("mangrove") || path.contains("forest") || path.contains("swamp")) {
+			lastSampledMat = WebLodMaterials.MAT_GRASS;
 			int foliageRgb = scaleRgb256(resolveFoliageRgb(biome, path), FOLIAGE_TEX_LUMA_256);
-			return blendRgb256(grassRgb, foliageRgb, canopyWeight);
-		}
-		if (path.contains("forest") || path.contains("swamp")) {
-			lastSampledMat = WebLodMaterials.MAT_OAK_LEAVES;
-			int foliageRgb = scaleRgb256(resolveFoliageRgb(biome, path), FOLIAGE_TEX_LUMA_256);
-			return blendRgb256(grassRgb, foliageRgb, canopyWeight);
+			return blendRgb256(grassRgb, foliageRgb, dappleWeight);
 		}
 		lastSampledMat = WebLodMaterials.MAT_GRASS;
 		return grassRgb;

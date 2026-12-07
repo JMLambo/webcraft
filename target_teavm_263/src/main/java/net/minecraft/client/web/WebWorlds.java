@@ -4,7 +4,9 @@ package net.minecraft.client.web;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -13,12 +15,15 @@ import java.util.Map;
 import java.util.TreeMap;
 import java.util.function.Predicate;
 import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
 import java.util.zip.ZipOutputStream;
 import net.minecraft.SharedConstants;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.gui.screens.worldselection.CreateWorldScreen;
 import net.minecraft.client.gui.screens.worldselection.EditWorldScreen;
 import net.minecraft.client.gui.screens.worldselection.SelectWorldScreen;
+import net.minecraft.client.gui.screens.worldselection.WorldSelectionList;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.NbtAccounter;
 import net.minecraft.nbt.NbtIo;
@@ -40,8 +45,131 @@ public final class WebWorlds {
 		installWorldInput(WebWorlds::acceptImport);
 		SelectWorldScreen.importWorldOverride = WebWorlds::importWorld;
 		SelectWorldScreen.importWorldTitleOverride = Component.literal("Import World");
+		SelectWorldScreen.editWorldModsOverride = WebWorlds::openExistingWorldMods;
 		EditWorldScreen.openWorldFolderOverride = WebWorlds::exportWorld;
 		EditWorldScreen.openWorldFolderTitleOverride = Component.literal("Download World (.zip)");
+		installWorldModHooks();
+	}
+
+	private static void installWorldModHooks() {
+		CreateWorldScreen.openWorldModsHook = WebWorlds::openCreateWorldMods;
+		CreateWorldScreen.worldModsLabelHook = screen -> {
+			WorldModProfile draft = draftProfileOf(screen);
+			Component label = Component.literal(draft.createButtonLabel());
+			if (draft.hasModpack()) {
+				return label.copy().withColor(0xFFD48BFF);
+			}
+			if (draft.isModded()) {
+				return label.copy().withColor(0xFFFFCC44);
+			}
+			return label;
+		};
+		CreateWorldScreen.worldModsTooltipHook = screen -> {
+			WorldModProfile draft = draftProfileOf(screen);
+			return draft.isModded() ? Component.literal(draft.tooltipText()) : null;
+		};
+		CreateWorldScreen.onWorldCreatingHook = (screen, worldFolder) -> {
+			WorldModProfile draft = draftProfileOf(screen);
+			WorldModProfile.saveForWorld(worldFolder, draft);
+			// In split worker mode, WebWorkerLifecycle.requestOpen activates the profile after verifying
+			// worker readiness and clearing any prior LAN mod session, avoiding double-apply & duplicate toasts.
+			if (!WebWorkerLifecycle.hosted()) {
+				WorldModProfile.setActiveWorldProfile(worldFolder);
+			}
+		};
+		CreateWorldScreen.onRecreateInitHook = (screen, sourceWorldFolder) -> {
+			WorldModProfile source = WorldModProfile.loadForWorld(sourceWorldFolder);
+			if (source.isModded()) {
+				screen.webWorldModsState = source;
+			}
+		};
+
+		WorldSelectionList.worldBadgeHook = levelId -> {
+			restoreClientModsIfAtMenu();
+			WorldModProfile profile = WorldModProfile.loadForWorld(levelId);
+			if (!profile.isModded()) {
+				return null;
+			}
+			String text = profile.badgeText();
+			if (text.isEmpty()) {
+				return null;
+			}
+			Minecraft mc = Minecraft.getInstance();
+			if (mc != null && mc.font != null) {
+				text = fitBadgeText(mc.font, text, 116);
+			}
+			return Component.literal(text).withColor(profile.hasModpack() ? 0xFFD48BFF : 0xFFFFCC44);
+		};
+		WorldSelectionList.worldBadgeTooltipHook = levelId -> {
+			WorldModProfile profile = WorldModProfile.loadForWorld(levelId);
+			return profile.isModded() ? Component.literal(profile.tooltipText()) : null;
+		};
+		WorldSelectionList.worldBadgeBgColorHook = levelId -> {
+			WorldModProfile profile = WorldModProfile.loadForWorld(levelId);
+			return profile.hasModpack() ? 0xB8281640 : 0xB8362508;
+		};
+		WorldSelectionList.onWorldJoinHook = levelId -> {
+			if (!WebWorkerLifecycle.hosted()) {
+				WorldModProfile.setActiveWorldProfile(levelId);
+			}
+		};
+		WorldSelectionList.onWorldDeletedHook = WorldModProfile::deleteForWorld;
+	}
+
+	private static void restoreClientModsIfAtMenu() {
+		if (!WorldModProfile.hasActiveClientModOverride() && LanServers.activeLanModSessionId() == 0L) {
+			return;
+		}
+		Minecraft mc = Minecraft.getInstance();
+		if (mc != null && mc.level == null && !WebWorkerLifecycle.active()) {
+			LanServers.endLanModSession(0L);
+			WorldModProfile.clearActiveWorldProfile();
+		}
+	}
+
+	/** Pixel-width-safe badge clamping so wide/Unicode modpack names never overflow the pill. */
+	static String fitBadgeText(final net.minecraft.client.gui.Font font, final String text, final int maxPixels) {
+		if (font == null || text == null || text.isEmpty() || maxPixels <= 0 || font.width(text) <= maxPixels) {
+			return text == null ? "" : text;
+		}
+		boolean bracketed = text.startsWith("[") && text.endsWith("]") && text.length() > 2;
+		String suffix = bracketed ? "...]" : "...";
+		int suffixW = font.width(suffix);
+		if (maxPixels <= suffixW) {
+			return font.plainSubstrByWidth(text, maxPixels);
+		}
+		String body = bracketed ? text.substring(0, text.length() - 1) : text;
+		return font.plainSubstrByWidth(body, maxPixels - suffixW) + suffix;
+	}
+
+	private static WorldModProfile draftProfileOf(final CreateWorldScreen screen) {
+		if (screen != null && screen.webWorldModsState instanceof WorldModProfile profile) {
+			return profile;
+		}
+		return WorldModProfile.empty();
+	}
+
+	private static void openCreateWorldMods(final CreateWorldScreen screen) {
+		Minecraft mc = Minecraft.getInstance();
+		if (mc == null || mc.gui == null || screen == null) {
+			return;
+		}
+		WorldModProfile initial = draftProfileOf(screen);
+		mc.gui.setScreen(WorldModsScreen.forNewWorld(screen, initial, updated -> {
+			screen.webWorldModsState = updated;
+		}));
+	}
+
+	private static void openExistingWorldMods(final SelectWorldScreen screen, final net.minecraft.world.level.storage.LevelSummary summary) {
+		Minecraft mc = Minecraft.getInstance();
+		if (mc == null || mc.gui == null || screen == null || summary == null) {
+			return;
+		}
+		mc.gui.setScreen(WorldModsScreen.forExistingWorld(
+			screen,
+			summary.getLevelId(),
+			summary.getLevelName(),
+			screen::reloadWorldList));
 	}
 
 	public static void importWorld() {
@@ -80,6 +208,8 @@ public final class WebWorlds {
 		}
 
 		String folder = freeFolder(folderName(filename, root), WebWorlds::exists);
+		// Clear any orphaned page-realm config tombstone for this newly allocated folder name.
+		WorldModProfile.deleteConfigOnly(folder);
 		int written = 0;
 		long bytes = 0;
 		try {
@@ -88,19 +218,30 @@ public final class WebWorlds {
 				if (relative == null || relative.equals(LOCK)) {
 					continue;
 				}
-				WebSaves.writeFile(SAVES + "/" + folder + "/" + relative, entry.getValue());
+				byte[] payload = entry.getValue();
+				if (WorldModProfile.FILE_NAME.equalsIgnoreCase(relative)) {
+					relative = WorldModProfile.FILE_NAME;
+					payload = WorldModProfile.sanitizeImportedJson(payload);
+					if (payload == null) {
+						continue;
+					}
+				}
+				WebSaves.writeFile(SAVES + "/" + folder + "/" + relative, payload);
 				written++;
-				bytes += entry.getValue().length;
+				bytes += payload.length;
 			}
 		} catch (Throwable e) {
 			return "could not write " + folder + ": " + e;
 		}
+		WorldModProfile.invalidateWorld(folder);
 		System.out.println("[26.3-web] imported world " + folder + " (" + written + " files, " + bytes + " bytes)");
 		WebSaves.flush();
 		return null;
 	}
 
 	static void refreshWorldList() {
+		restoreClientModsIfAtMenu();
+		WorldModProfile.invalidateCache();
 		Screen screen = currentScreen();
 		if (screen instanceof SelectWorldScreen selectWorld) {
 			selectWorld.reloadWorldList();
@@ -225,7 +366,119 @@ public final class WebWorlds {
 	}
 
 	public static void download(final String name, final byte[] zip) {
-		downloadFile(name, Int8Array.copyFromJavaArray(zip));
+		byte[] payload = zip;
+		if (!WebWorkerTransport.inWorker() && name != null && name.toLowerCase(Locale.ROOT).endsWith(".zip")
+				&& zip != null && zip.length > 0) {
+			String levelId = name.substring(0, name.length() - 4);
+			if (WorldModProfile.isValidWorldFolder(levelId)) {
+				WorldModProfile profile = WorldModProfile.loadForWorld(levelId);
+				byte[] desired = profile.isModded() ? profile.toJson().getBytes(StandardCharsets.UTF_8) : null;
+				payload = syncArchiveWithProfileBytes(levelId, zip, desired);
+			}
+		}
+		downloadFile(name, Int8Array.copyFromJavaArray(payload));
+	}
+
+	/**
+	 * Ensure an exported world {@code .zip} contains the exact authoritative {@code webcraft-world-mods.json}
+	 * bytes (or omits any stale one when reset to Vanilla). Performs zero re-compression when the
+	 * archive already matches {@code desiredProfileBytes}.
+	 */
+	public static byte[] syncArchiveWithProfileBytes(
+			final String levelId, final byte[] zipBytes, final byte[] desiredProfileBytes) {
+		if (zipBytes == null || zipBytes.length == 0 || !WorldModProfile.isValidWorldFolder(levelId)) {
+			return zipBytes;
+		}
+		String expectedEntry = levelId + "/" + WorldModProfile.FILE_NAME;
+		String detectedRoot = null;
+		Map<String, byte[]> profileCandidates = new LinkedHashMap<>();
+		try (ZipInputStream zis = new ZipInputStream(new ByteArrayInputStream(zipBytes))) {
+			ZipEntry ze;
+			while ((ze = zis.getNextEntry()) != null) {
+				String entryName = ze.getName().replace('\\', '/');
+				if (entryName.equals("level.dat") || entryName.endsWith("/level.dat")) {
+					String root = entryName.substring(0, entryName.length() - "level.dat".length());
+					if (detectedRoot == null || root.length() < detectedRoot.length()) {
+						detectedRoot = root;
+					}
+				}
+				if (entryName.equalsIgnoreCase(WorldModProfile.FILE_NAME)
+						|| entryName.toLowerCase(Locale.ROOT).endsWith("/" + WorldModProfile.FILE_NAME)) {
+					profileCandidates.put(entryName, readZipEntryLimited(zis, 256 * 1024));
+				}
+			}
+		} catch (Throwable e) {
+			return zipBytes;
+		}
+		if (detectedRoot == null) {
+			detectedRoot = levelId + "/";
+		}
+
+		String targetProfileEntry = detectedRoot + WorldModProfile.FILE_NAME;
+		byte[] existing = null;
+		boolean foundEntry = false;
+		boolean hasMisplacedDuplicate = false;
+		for (Map.Entry<String, byte[]> cand : profileCandidates.entrySet()) {
+			String name = cand.getKey();
+			if (name.equals(targetProfileEntry)) {
+				foundEntry = true;
+				existing = cand.getValue();
+			} else if (name.equalsIgnoreCase(targetProfileEntry) || name.equalsIgnoreCase(expectedEntry)) {
+				hasMisplacedDuplicate = true;
+			}
+		}
+
+		boolean matches = !hasMisplacedDuplicate
+			&& ((!foundEntry && desiredProfileBytes == null)
+				|| (foundEntry && desiredProfileBytes != null && Arrays.equals(existing, desiredProfileBytes)));
+		if (matches) {
+			return zipBytes;
+		}
+
+		ByteArrayOutputStream out = new ByteArrayOutputStream(zipBytes.length + 512);
+		try (ZipInputStream zis = new ZipInputStream(new ByteArrayInputStream(zipBytes));
+				ZipOutputStream zos = new ZipOutputStream(out)) {
+			zos.setLevel(1);
+			byte[] buf = new byte[8192];
+			ZipEntry ze;
+			while ((ze = zis.getNextEntry()) != null) {
+				String entryName = ze.getName().replace('\\', '/');
+				if (entryName.equalsIgnoreCase(expectedEntry) || entryName.equalsIgnoreCase(targetProfileEntry)) {
+					continue;
+				}
+				zos.putNextEntry(new ZipEntry(entryName));
+				if (!ze.isDirectory()) {
+					int n;
+					while ((n = zis.read(buf)) > 0) {
+						zos.write(buf, 0, n);
+					}
+				}
+				zos.closeEntry();
+			}
+			if (desiredProfileBytes != null && desiredProfileBytes.length > 0) {
+				zos.putNextEntry(new ZipEntry(targetProfileEntry));
+				zos.write(desiredProfileBytes);
+				zos.closeEntry();
+			}
+		} catch (Throwable e) {
+			return zipBytes;
+		}
+		return out.toByteArray();
+	}
+
+	private static byte[] readZipEntryLimited(final ZipInputStream zis, final int maxBytes) throws java.io.IOException {
+		ByteArrayOutputStream baos = new ByteArrayOutputStream();
+		byte[] buf = new byte[4096];
+		int total = 0;
+		int n;
+		while ((n = zis.read(buf)) > 0) {
+			total += n;
+			if (total > maxBytes) {
+				return null;
+			}
+			baos.write(buf, 0, n);
+		}
+		return baos.toByteArray();
 	}
 
 	static byte[] zipEntries(final Map<String, byte[]> entries) {
@@ -269,7 +522,11 @@ public final class WebWorlds {
 		return WebSaves.readFile(SAVES + "/" + levelId + "/level.dat");
 	}
 
-	public static final String[] SHADOW_FILES = {"data/minecraft/world_gen_settings.dat", "data/minecraft/game_rules.dat"};
+	public static final String[] SHADOW_FILES = {
+		"data/minecraft/world_gen_settings.dat",
+		"data/minecraft/game_rules.dat",
+		WorldModProfile.FILE_NAME
+	};
 
 	public static byte[] levelFile(final String levelId, final String relative) {
 		byte[] bytes = WebSaves.readFile(SAVES + "/" + levelId + "/" + relative);
@@ -286,6 +543,7 @@ public final class WebWorlds {
 			return false;
 		}
 		deleteTree(SAVES + "/" + levelId);
+		WorldModProfile.deleteForWorld(levelId);
 		WebSaves.flush();
 		return levelDat(levelId) == null;
 	}
@@ -322,6 +580,12 @@ public final class WebWorlds {
 	}
 
 	public static void deleteTree(final String path) {
+		if (path != null && path.startsWith(SAVES + "/")) {
+			String folder = path.substring(SAVES.length() + 1);
+			if (WorldModProfile.isValidWorldFolder(folder)) {
+				WorldModProfile.deleteConfigOnly(folder);
+			}
+		}
 		java.io.File file = new java.io.File(path);
 		java.io.File[] children = file.listFiles();
 		if (children != null) {

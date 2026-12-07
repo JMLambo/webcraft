@@ -7,7 +7,11 @@
 [![GitHub stars](https://img.shields.io/github/stars/chiikabu/webcraft?style=for-the-badge&color=4c9a6e&labelColor=111827)](https://github.com/chiikabu/webcraft/stargazers)
 [![Last commit](https://img.shields.io/github/last-commit/chiikabu/webcraft?style=for-the-badge&color=7c6ce6&labelColor=111827)](https://github.com/chiikabu/webcraft/commits)
 
-<br />
+<p align="center">
+  <a href="https://discord.gg/2DJyqZBRC7">
+    <img src="docs/media/discord-button.svg" alt="Join our Discord" width="352" />
+  </a>
+</p>
 
 <img src="docs/media/shaders-dusk.webp" alt="webcraft running Complementary Unbound shaders at 4K and 32-chunk render distance on WebGPU" width="800" />
 

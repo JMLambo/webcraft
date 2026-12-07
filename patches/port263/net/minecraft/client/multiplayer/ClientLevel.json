@@ -7,7 +7,7 @@
   {
     "start": 7135,
     "delete": 0,
-    "insert": "   public static int web263LightUpdateSeq;\n   public static @Nullable Consumer<Entity> webEntityLoadHook;\n   public static @Nullable Consumer<Entity> webEntityUnloadHook;\n"
+    "insert": "   public interface WebBlockChangeHook {\n      void onBlockChanged(int x, int y, int z);\n   }\n\n   public static int web263LightUpdateSeq;\n   public static @Nullable Consumer<Entity> webEntityLoadHook;\n   public static @Nullable Consumer<Entity> webEntityUnloadHook;\n   public static @Nullable WebBlockChangeHook webBlockChangeHook;\n"
   },
   {
     "start": 12975,
@@ -258,6 +258,16 @@
       },
       ";\n"
     ]
+  },
+  {
+    "start": 35622,
+    "delete": 0,
+    "insert": "      WebBlockChangeHook hook = webBlockChangeHook;\n      if (hook != null) {\n         hook.onBlockChanged(pos.getX(), pos.getY(), pos.getZ());\n      }\n"
+  },
+  {
+    "start": 35813,
+    "delete": 0,
+    "insert": "      WebBlockChangeHook hook = webBlockChangeHook;\n      if (hook != null) {\n         hook.onBlockChanged(pos.getX(), pos.getY(), pos.getZ());\n      }\n"
   },
   {
     "start": 40015,

@@ -35,6 +35,7 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 BUILD = os.path.join(ROOT, "build")
 PATCHES = os.path.join(ROOT, "patches")
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
+from minecraft_xz import format_experiments_help, parse_experiments
 
 def fail(message):
     sys.exit("build.py: " + message)
@@ -475,7 +476,7 @@ def step_link(inputs):
         # the engine stays as linked.
         opt_cmd = [sys.executable, os.path.join(ROOT, "scripts", "optimize_engine.py"),
                    os.path.join(engine, "classes263.wasm"), os.path.join(engine, "classes263.wasm")]
-        if getattr(inputs, "size", False):
+        if getattr(inputs, "size", False) or getattr(inputs, "experiments", ()):
             opt_cmd.append("--size")
         run(opt_cmd)
     shutil.copyfile(os.path.join(linked, "classes263.wasm-runtime.js"),
@@ -517,6 +518,8 @@ def step_site(inputs):
         cmd += ["--relays", inputs.relays]
     if getattr(inputs, "no_relays", False):
         cmd += ["--no-relays"]
+    for exp_tag in getattr(inputs, "experiments", ()) or ():
+        cmd += ["--experiment", exp_tag]
     run(cmd)
     if saved_warm and old_baked_sha:
         new_baked_sha = _site_baked_sha256(out)
@@ -556,14 +559,25 @@ def main():
                         help="link: optimize the linked wasm engine for minimal size (-Oz) instead of speed (-O3)")
     parser.add_argument("--force", action="store_true",
                         help="rebuild even when cached outputs match current inputs")
-    parser.add_argument("--brotli-quality", type=int, default=9, choices=range(12), metavar="0-11",
-                        help="site: Brotli quality of the .br files (default 9; 11 makes the engine "
-                             "download about 14%% smaller and takes about 4 more minutes)")
+    parser.add_argument("--brotli-quality", type=int, default=11, choices=range(12), metavar="0-11",
+                        help="site: Brotli quality of the .br files (default 11 with lgwin=24, SHA-256 cached; "
+                             "pass 9 for faster uncached builds)")
     parser.add_argument("--relays", default=None,
                         help="site: bake obfuscated built-in relays from this file into staged site/")
     parser.add_argument("--no-relays", action="store_true",
                         help="site: do not auto-load relays.local.txt")
+    parser.add_argument("--experiment", action="append", default=[], metavar="TAG[,TAG...]",
+                        help="opt-in experimental lossy/altering optimizations (use --list-experiments)")
+    parser.add_argument("--list-experiments", action="store_true",
+                        help="print available --experiment tags and exit")
+    if "--list-experiments" in sys.argv[1:]:
+        print(format_experiments_help())
+        return
     args = parser.parse_args()
+    try:
+        experiments = parse_experiments(args.experiment)
+    except ValueError as err:
+        parser.error(str(err))
     inputs = Inputs(args)
     inputs.link_memory_mb = args.link_memory_mb
     inputs.wasm_opt = not args.no_wasm_opt
@@ -574,6 +588,7 @@ def main():
     inputs.force = args.force
     inputs.relays = args.relays
     inputs.no_relays = args.no_relays
+    inputs.experiments = experiments
     for name in (ALL_STEPS if args.step == "all" else [args.step]):
         print("== " + name, flush=True)
         STEPS[name](inputs)

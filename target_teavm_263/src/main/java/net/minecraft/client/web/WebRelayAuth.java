@@ -65,11 +65,21 @@ public final class WebRelayAuth {
 	}
 
 	public static String linkedName() {
-		return linkedName;
+		if (!linkedName.isEmpty()) {
+			return linkedName;
+		}
+		if (WebAccountVault.hasRelayAccount()) {
+			String vaulted = WebAccountVault.linkedName();
+			if (!vaulted.isEmpty()) {
+				linkedName = vaulted;
+				return vaulted;
+			}
+		}
+		return "";
 	}
 
 	public static boolean hasStoredAccount() {
-		return !storageGet(KEY_ACCOUNT).isEmpty();
+		return WebAccountVault.hasRelayAccount();
 	}
 
 	public static void setListener(@Nullable final Runnable onChange) {
@@ -90,40 +100,32 @@ public final class WebRelayAuth {
 	}
 
 	public static UUID linkedUuid() {
-		String account = storageGet(KEY_ACCOUNT);
-		String id = field(field(account, "profile"), "id").replace("-", "");
-		if (id.length() != 32) {
-			return null;
-		}
-		try {
-			return UUID.fromString(id.substring(0, 8) + "-" + id.substring(8, 12) + "-"
-				+ id.substring(12, 16) + "-" + id.substring(16, 20) + "-" + id.substring(20));
-		} catch (IllegalArgumentException e) {
-			return null;
-		}
+		return WebAccountVault.linkedUuid();
 	}
 
 	public static void restore() {
-		nextEpoch();
+		final long epoch = nextEpoch();
 		inFlight = false;
 		error = "";
-		String account = storageGet(KEY_ACCOUNT);
-		linkedName = storageGet(KEY_NAME);
-		if (account.isEmpty()) {
-			state = UNLINKED;
-			linkedName = "";
-			return;
-		}
-		if (!jsonObject(account)) {
-			unlink();
-			error = "Stored Relay account is invalid -- link again";
+		WebAccountVault.init();
+		WebAccountVault.restore(() -> {
+			if (!current(epoch)) {
+				return;
+			}
+			if (!WebAccountVault.hasRelayAccount()) {
+				state = UNLINKED;
+				linkedName = "";
+				changed();
+				return;
+			}
+			String name = WebAccountVault.linkedName();
+			linkedName = name == null ? "" : name;
+			state = LINKED;
+			if (WebProfile.microsoftMode() && !linkedName.isEmpty()) {
+				WebProfile.applySession(linkedName);
+			}
 			changed();
-			return;
-		}
-		state = LINKED;
-		if (WebProfile.microsoftMode() && !linkedName.isEmpty()) {
-			WebProfile.applySession(linkedName);
-		}
+		});
 	}
 
 	public static void startLink() {
@@ -219,13 +221,12 @@ public final class WebRelayAuth {
 
 	public static void join(final String serverId, final byte[] publicKeyDer, final byte[] challenge, final JoinCallback callback) {
 		final long epoch = authEpoch;
-		String account = storageGet(KEY_ACCOUNT);
-		if (account.isEmpty() || !jsonObject(account)) {
+		if (!WebAccountVault.hasRelayAccount()) {
 			callback.done(JoinResult.fail("Link a Microsoft account to join this server"));
 			return;
 		}
-		String body = "{\"account\":" + account
-			+ ",\"serverId\":\"" + escape(serverId)
+		// Sealed account blob is injected strictly inside WebAccountVault's JS closure; never crosses into Java memory.
+		String body = "{\"serverId\":\"" + escape(serverId)
 			+ "\",\"publicKey\":\"" + b64(publicKeyDer)
 			+ "\",\"verifyToken\":\"" + b64(challenge)
 			+ "\"}";
@@ -241,7 +242,7 @@ public final class WebRelayAuth {
 				return;
 			}
 			if (status != 200) {
-				String msg = message(text);
+				String msg = WebAccountVault.scrub(message(text));
 				callback.done(JoinResult.fail(msg.isEmpty() ? "Relay join failed (HTTP " + status + ")" : msg));
 				return;
 			}
@@ -269,8 +270,7 @@ public final class WebRelayAuth {
 			return cached;
 		}
 		cachedCertificates = null;
-		String account = storageGet(KEY_ACCOUNT);
-		if (account.isEmpty() || !jsonObject(account)) {
+		if (!WebAccountVault.hasRelayAccount()) {
 			return null;
 		}
 		prefetchCertificates(authEpoch);
@@ -281,12 +281,11 @@ public final class WebRelayAuth {
 		if (!current(epoch)) {
 			return;
 		}
-		String account = storageGet(KEY_ACCOUNT);
-		if (account.isEmpty() || certificatesInFlightEpoch == epoch) {
+		if (!WebAccountVault.hasRelayAccount() || certificatesInFlightEpoch == epoch) {
 			return;
 		}
 		certificatesInFlightEpoch = epoch;
-		post("/auth/certificates", "{\"account\":" + account + "}", (status, text) -> {
+		post("/auth/certificates", "{}", (status, text) -> {
 			if (!current(epoch)) {
 				return;
 			}
@@ -298,7 +297,7 @@ public final class WebRelayAuth {
 				return;
 			}
 			if (status != 200) {
-				System.out.println("[26.3-web] relay: certificates unavailable (relay status " + status + " " + message(text) + ")");
+				System.out.println("[26.3-web] relay: certificates unavailable (relay status " + status + " " + WebAccountVault.scrub(message(text)) + ")");
 				return;
 			}
 			String sig = field(text, "publicKeySignatureV2");
@@ -381,32 +380,26 @@ public final class WebRelayAuth {
 		certificatesInFlightEpoch = -1L;
 		storageRemove(KEY_ACCOUNT);
 		storageRemove(KEY_NAME);
+		if (WebAccountVault.hasRelayAccount()) {
+			WebAccountVault.signOut();
+		}
 		changed();
 	}
 
 	private static boolean store(final String body) {
-		String account = account(body);
-		if (!account.isEmpty() && !jsonObject(account)) {
-			return false;
-		}
-		if (!account.isEmpty()) {
-			storageSet(KEY_ACCOUNT, account);
-		}
 		String name = field(field(body, "profile"), "name");
+		if (name.isEmpty()) {
+			name = WebAccountVault.linkedName();
+		}
 		if (!name.isEmpty() && validName(name)) {
 			linkedName = name;
-			storageSet(KEY_NAME, name);
 		}
-		return true;
+		return WebAccountVault.hasRelayAccount();
 	}
 
 	private static boolean storeRequiredAccount(final String body) {
-		return !account(body).isEmpty() && store(body);
-	}
-
-	private static String account(final String body) {
-		String account = field(body, "account");
-		return account.isEmpty() ? field(body, "blob") : account;
+		boolean rotated = "true".equals(field(body, "__vaultAccountRotated"));
+		return (rotated || WebAccountVault.hasRelayAccount()) && store(body);
 	}
 
 	private static void applyIdentity(final long epoch, @Nullable final Runnable afterSkin) {
@@ -418,17 +411,16 @@ public final class WebRelayAuth {
 			return;
 		}
 		WebProfile.applySession(linkedName);
-		String account = storageGet(KEY_ACCOUNT);
-		if (account.isEmpty()) {
+		if (!WebAccountVault.hasRelayAccount()) {
 			afterSkin(afterSkin);
 			return;
 		}
-		post("/auth/skin", "{\"account\":" + account + "}", (status, body) -> {
+		post("/auth/skin", "{}", (status, body) -> {
 			if (!current(epoch)) {
 				return;
 			}
 			if (status != 200) {
-				System.out.println("[26.3-web] relay: skin unavailable (HTTP " + status + " " + message(body) + ")");
+				System.out.println("[26.3-web] relay: skin unavailable (HTTP " + status + " " + WebAccountVault.scrub(message(body)) + ")");
 				afterSkin(afterSkin);
 				return;
 			}
@@ -479,7 +471,7 @@ public final class WebRelayAuth {
 	}
 
 	private static String message(final String body) {
-		return field(body, "message");
+		return WebAccountVault.scrub(field(body, "message"));
 	}
 
 	private static void changed() {
@@ -608,7 +600,7 @@ public final class WebRelayAuth {
 	}
 
 	private static void post(final String path, final String body, final ResponseHandler handler) {
-		WebRelayRpc.post(path, body, handler::response);
+		WebAccountVault.relayPost(relaySocketUrl(), path, body, handler::response);
 	}
 
 	private interface ResponseHandler {

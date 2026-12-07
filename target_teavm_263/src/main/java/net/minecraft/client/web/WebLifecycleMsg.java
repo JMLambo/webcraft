@@ -25,6 +25,16 @@ public final class WebLifecycleMsg {
 	public static final byte HOST_SETTINGS = 9;
 	public static final byte DISTANCES = 10;
 	public static final byte PAUSE = 11;
+	public static final byte SERVER_MODS = 12;
+	public static final byte HOST_SELF_GAMEMODE = 13;
+	public static final byte HOST_MOD_MANIFEST = 14;
+	public static final byte P2P_HOST_OPEN = 15;
+	public static final byte P2P_FRAME = 16;
+	public static final byte HOST_MOD_BLOBS = 17;
+
+	public static final int MAX_SERVER_MODS = 128;
+	public static final int MAX_SERVER_MOD_BYTES = 32 * 1024 * 1024;
+	public static final int MAX_SERVER_MODS_TOTAL_BYTES = 128 * 1024 * 1024;
 
 	public static final byte HOST_IDLE = 0;
 	public static final byte HOST_OPENING = 1;
@@ -58,6 +68,7 @@ public final class WebLifecycleMsg {
 		public java.util.List<String> features = new java.util.ArrayList<>();
 		public java.util.List<String> packNames = new java.util.ArrayList<>();
 		public java.util.List<byte[]> packData = new java.util.ArrayList<>();
+		public String worldModsJson = "";
 	}
 
 	public static final class ProgressSnapshot {
@@ -79,6 +90,30 @@ public final class WebLifecycleMsg {
 		public String passwordHash = "";
 		public int maxPlayers = 8;
 		public byte[] icon = new byte[0];
+		public String modManifestJson = "";
+		public String requiredModHash = "";
+		public String requiredModsSummary = "";
+		public boolean p2pMode;
+	}
+
+	public static final class ServerModBlob {
+		public final String filename;
+		public final String modId;
+		public final String environment;
+		public final byte[] bytes;
+
+		public ServerModBlob(final String filename, final String modId, final String environment, final byte[] bytes) {
+			this.filename = filename == null ? "" : filename;
+			this.modId = modId == null ? "" : modId;
+			this.environment = environment == null ? "*" : environment;
+			this.bytes = bytes == null ? new byte[0] : bytes;
+		}
+	}
+
+	public static final class ServerModsSpec {
+		public final java.util.List<ServerModBlob> mods = new java.util.ArrayList<>();
+		public String translatorSource = "";
+		public String bridgeSource = "";
 	}
 
 	public static final class HostState {
@@ -133,6 +168,13 @@ public final class WebLifecycleMsg {
 				out.writeInt(data.length);
 				out.write(data);
 			}
+			if (spec.worldModsJson != null && !spec.worldModsJson.isEmpty()) {
+				byte[] wm = spec.worldModsJson.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+				if (wm.length <= LanGate.MAX_MANIFEST_BYTES) {
+					out.writeInt(wm.length);
+					out.write(wm);
+				}
+			}
 		});
 	}
 
@@ -181,18 +223,264 @@ public final class WebLifecycleMsg {
 
 	public static byte[] encodeHostOpen(final HostSpec spec) {
 		return encode(out -> {
-			out.writeByte(HOST_OPEN);
-			out.writeUTF(spec.socketUrl);
+			out.writeByte(spec.p2pMode ? P2P_HOST_OPEN : HOST_OPEN);
+			out.writeUTF(spec.socketUrl == null ? "" : spec.socketUrl);
 			out.writeInt(spec.port);
-			out.writeUTF(truncate(spec.motd));
+			out.writeUTF(truncate(spec.motd == null ? "" : spec.motd));
 			out.writeBoolean(spec.announce);
 			out.writeInt(spec.gameType);
 			out.writeInt(spec.commands);
-			out.writeUTF(spec.passwordHash);
+			out.writeUTF(spec.passwordHash == null ? "" : spec.passwordHash);
 			out.writeInt(spec.maxPlayers);
-			out.writeInt(spec.icon.length);
-			out.write(spec.icon);
+			byte[] icon = spec.icon == null ? new byte[0] : spec.icon;
+			out.writeInt(icon.length);
+			out.write(icon);
+			byte[] manifestBytes = spec.modManifestJson == null ? new byte[0]
+				: spec.modManifestJson.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+			if (manifestBytes.length > LanGate.MAX_MANIFEST_BYTES) {
+				manifestBytes = new byte[0];
+			}
+			out.writeInt(manifestBytes.length);
+			out.write(manifestBytes);
+			out.writeUTF(truncateShort(spec.requiredModHash, 64));
+			out.writeUTF(truncateShort(spec.requiredModsSummary, 256));
+			out.writeBoolean(spec.p2pMode);
 		});
+	}
+
+	public static byte[] encodeHostSelfGameMode(final int gameType) {
+		return encode(out -> {
+			out.writeByte(HOST_SELF_GAMEMODE);
+			out.writeInt(gameType);
+		});
+	}
+
+	public static int decodeHostSelfGameMode(final byte[] message) {
+		try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(message))) {
+			if (in.readByte() != HOST_SELF_GAMEMODE) {
+				return -1;
+			}
+			int mode = in.readInt();
+			return in.available() == 0 && mode >= 0 && mode <= 3 ? mode : -1;
+		} catch (IOException | RuntimeException e) {
+			return -1;
+		}
+	}
+
+	public static byte[] encodeHostModManifest(final String manifestJson, final String requiredModHash, final String requiredModsSummary) {
+		return encode(out -> {
+			out.writeByte(HOST_MOD_MANIFEST);
+			byte[] manifestBytes = manifestJson == null ? new byte[0]
+				: manifestJson.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+			if (manifestBytes.length > LanGate.MAX_MANIFEST_BYTES) {
+				manifestBytes = new byte[0];
+			}
+			out.writeInt(manifestBytes.length);
+			out.write(manifestBytes);
+			out.writeUTF(truncateShort(requiredModHash, 64));
+			out.writeUTF(truncateShort(requiredModsSummary, 256));
+		});
+	}
+
+	public static String[] decodeHostModManifest(final byte[] message) {
+		try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(message))) {
+			if (in.readByte() != HOST_MOD_MANIFEST) {
+				return null;
+			}
+			int len = in.readInt();
+			if (len < 0 || len > LanGate.MAX_MANIFEST_BYTES || len > in.available()) {
+				return null;
+			}
+			byte[] bytes = new byte[len];
+			in.readFully(bytes);
+			String json = new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
+			String hash = in.readUTF();
+			String summary = in.readUTF();
+			return in.available() == 0 ? new String[] { json, hash, summary } : null;
+		} catch (IOException | RuntimeException e) {
+			return null;
+		}
+	}
+
+	public static byte[] encodeP2pFrame(final byte[] wispFrame) {
+		return encode(out -> {
+			out.writeByte(P2P_FRAME);
+			byte[] data = wispFrame == null ? new byte[0] : wispFrame;
+			out.writeInt(data.length);
+			out.write(data);
+		});
+	}
+
+	public static byte[] decodeP2pFrame(final byte[] message) {
+		try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(message))) {
+			if (in.readByte() != P2P_FRAME) {
+				return null;
+			}
+			int len = in.readInt();
+			if (len < WispCodec.HEADER_BYTES || len > WispCodec.MAX_FRAME_BYTES || len > in.available()) {
+				return null;
+			}
+			byte[] data = new byte[len];
+			in.readFully(data);
+			return in.available() == 0 ? data : null;
+		} catch (IOException | RuntimeException e) {
+			return null;
+		}
+	}
+
+	public static byte[] encodeHostModBlobs(final java.util.Map<String, byte[]> blobs) {
+		return encode(out -> {
+			out.writeByte(HOST_MOD_BLOBS);
+			if (blobs == null || blobs.isEmpty()) {
+				out.writeInt(0);
+				return;
+			}
+			java.util.List<java.util.Map.Entry<String, byte[]>> safe = new java.util.ArrayList<>();
+			long total = 0L;
+			for (java.util.Map.Entry<String, byte[]> e : blobs.entrySet()) {
+				if (safe.size() >= LanGate.MAX_HOST_TRANSFER_FILES) {
+					break;
+				}
+				String name = e.getKey();
+				byte[] data = e.getValue();
+				if (!LanGate.isSafeModFilename(name) || data == null || data.length == 0
+						|| data.length > LanGate.MAX_HOST_TRANSFER_FILE_BYTES) {
+					continue;
+				}
+				if (total + data.length > LanGate.MAX_HOST_TRANSFER_TOTAL_BYTES) {
+					continue;
+				}
+				total += data.length;
+				safe.add(e);
+			}
+			out.writeInt(safe.size());
+			for (java.util.Map.Entry<String, byte[]> e : safe) {
+				out.writeUTF(truncateShort(e.getKey(), 128));
+				out.writeInt(e.getValue().length);
+				out.write(e.getValue());
+			}
+		});
+	}
+
+	public static java.util.Map<String, byte[]> decodeHostModBlobs(final byte[] message) {
+		java.util.Map<String, byte[]> out = new java.util.LinkedHashMap<>();
+		try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(message))) {
+			if (in.readByte() != HOST_MOD_BLOBS) {
+				return null;
+			}
+			int count = in.readInt();
+			if (count < 0 || count > LanGate.MAX_HOST_TRANSFER_FILES) {
+				return null;
+			}
+			long total = 0L;
+			for (int i = 0; i < count; i++) {
+				String filename = in.readUTF();
+				int len = in.readInt();
+				if (len <= 0 || len > LanGate.MAX_HOST_TRANSFER_FILE_BYTES || len > in.available()) {
+					return null;
+				}
+				total += len;
+				if (total > LanGate.MAX_HOST_TRANSFER_TOTAL_BYTES) {
+					return null;
+				}
+				byte[] data = new byte[len];
+				in.readFully(data);
+				if (LanGate.isSafeModFilename(filename)) {
+					out.put(filename, data);
+				}
+			}
+			return in.available() == 0 ? out : null;
+		} catch (IOException | RuntimeException e) {
+			return null;
+		}
+	}
+
+	public static byte[] encodeServerMods(final ServerModsSpec spec) {
+		return encode(out -> {
+			out.writeByte(SERVER_MODS);
+			java.util.List<ServerModBlob> list = spec == null ? java.util.Collections.emptyList() : spec.mods;
+			int count = Math.min(list.size(), MAX_SERVER_MODS);
+			out.writeInt(count);
+			for (int i = 0; i < count; i++) {
+				ServerModBlob b = list.get(i);
+				out.writeUTF(truncateShort(b.filename, 128));
+				out.writeUTF(truncateShort(b.modId, 96));
+				out.writeUTF(truncateShort(b.environment, 16));
+				out.writeInt(b.bytes.length);
+				out.write(b.bytes);
+			}
+			writeLongUtf(out, spec == null ? "" : spec.translatorSource);
+			writeLongUtf(out, spec == null ? "" : spec.bridgeSource);
+		});
+	}
+
+	public static ServerModsSpec decodeServerMods(final byte[] message) {
+		ServerModsSpec out = new ServerModsSpec();
+		try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(message))) {
+			if (in.readByte() != SERVER_MODS) {
+				return null;
+			}
+			int count = in.readInt();
+			if (count < 0 || count > MAX_SERVER_MODS) {
+				return null;
+			}
+			long total = 0L;
+			for (int i = 0; i < count; i++) {
+				String filename = in.readUTF();
+				String modId = in.readUTF();
+				String env = in.readUTF();
+				int len = in.readInt();
+				if (len < 0 || len > MAX_SERVER_MOD_BYTES || len > in.available()) {
+					return null;
+				}
+				total += len;
+				if (total > MAX_SERVER_MODS_TOTAL_BYTES) {
+					return null;
+				}
+				byte[] data = new byte[len];
+				in.readFully(data);
+				if (LanGate.isSafeModFilename(filename)) {
+					out.mods.add(new ServerModBlob(filename, modId, env, data));
+				}
+			}
+			if (in.available() > 0) {
+				out.translatorSource = readLongUtf(in, 8 * 1024 * 1024);
+				out.bridgeSource = readLongUtf(in, 8 * 1024 * 1024);
+			}
+			return out;
+		} catch (IOException | RuntimeException e) {
+			return null;
+		}
+	}
+
+	private static void writeLongUtf(final DataOutputStream out, final String value) throws IOException {
+		if (value == null || value.isEmpty()) {
+			out.writeInt(0);
+			return;
+		}
+		byte[] bytes = value.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+		out.writeInt(bytes.length);
+		out.write(bytes);
+	}
+
+	private static String readLongUtf(final DataInputStream in, final int maxBytes) throws IOException {
+		int len = in.readInt();
+		if (len <= 0) {
+			return "";
+		}
+		if (len > maxBytes || len > in.available()) {
+			throw new IOException("UTF payload exceeds limit: " + len);
+		}
+		byte[] bytes = new byte[len];
+		in.readFully(bytes);
+		return new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
+	}
+
+	private static String truncateShort(final String s, final int max) {
+		if (s == null) {
+			return "";
+		}
+		return s.length() <= max ? s : s.substring(0, max);
 	}
 
 	public static byte[] encodeHostSettings(final int gameType, final int commands, final String passwordHash, final int maxPlayers) {
@@ -336,6 +624,14 @@ public final class WebLifecycleMsg {
 						spec.packData.add(data);
 					}
 				}
+				if (in.available() >= 4) {
+					int wmLen = in.readInt();
+					if (wmLen > 0 && wmLen <= LanGate.MAX_MANIFEST_BYTES && wmLen <= in.available()) {
+						byte[] wmBytes = new byte[wmLen];
+						in.readFully(wmBytes);
+						spec.worldModsJson = new String(wmBytes, java.nio.charset.StandardCharsets.UTF_8);
+					}
+				}
 			}
 		} catch (IOException | RuntimeException e) {
 			return null;
@@ -389,9 +685,11 @@ public final class WebLifecycleMsg {
 	public static HostSpec decodeHostOpen(final byte[] message) {
 		HostSpec spec = new HostSpec();
 		try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(message))) {
-			if (in.readByte() != HOST_OPEN) {
+			byte op = in.readByte();
+			if (op != HOST_OPEN && op != P2P_HOST_OPEN) {
 				return null;
 			}
+			spec.p2pMode = op == P2P_HOST_OPEN;
 			spec.socketUrl = in.readUTF();
 			spec.port = in.readInt();
 			spec.motd = in.readUTF();
@@ -401,18 +699,33 @@ public final class WebLifecycleMsg {
 			spec.passwordHash = in.readUTF();
 			spec.maxPlayers = in.readInt();
 			int iconLength = in.readInt();
-			if (iconLength < 0 || iconLength > MAX_ICON_BYTES) {
+			if (iconLength < 0 || iconLength > MAX_ICON_BYTES || iconLength > in.available()) {
 				return null;
 			}
 			spec.icon = new byte[iconLength];
 			in.readFully(spec.icon);
+			if (in.available() > 0) {
+				int mLen = in.readInt();
+				if (mLen < 0 || mLen > LanGate.MAX_MANIFEST_BYTES || mLen > in.available()) {
+					return null;
+				}
+				byte[] mb = new byte[mLen];
+				in.readFully(mb);
+				spec.modManifestJson = new String(mb, java.nio.charset.StandardCharsets.UTF_8);
+				spec.requiredModHash = in.readUTF();
+				spec.requiredModsSummary = in.readUTF();
+				if (in.available() > 0) {
+					boolean flag = in.readBoolean();
+					spec.p2pMode = spec.p2pMode || flag;
+				}
+			}
 			if (in.available() != 0) {
 				return null;
 			}
 		} catch (IOException | RuntimeException e) {
 			return null;
 		}
-		if ((!spec.socketUrl.startsWith("ws://") && !spec.socketUrl.startsWith("wss://"))
+		if ((!spec.p2pMode && !spec.socketUrl.startsWith("ws://") && !spec.socketUrl.startsWith("wss://"))
 				|| spec.port < 0 || spec.port > 65535 || !validMaxPlayers(spec.maxPlayers)) {
 			return null;
 		}

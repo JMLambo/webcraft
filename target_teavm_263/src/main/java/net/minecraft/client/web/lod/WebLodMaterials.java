@@ -98,14 +98,17 @@ public final class WebLodMaterials {
 	public static final byte MAT_BLUE_ICE = 60;
 	public static final byte MAT_SPRUCE_LOG = 61;
 	public static final byte MAT_BIRCH_LOG = 62;
+	public static final byte MAT_SNOWY_STONE = 63;
 
-	public static final int MATERIAL_COUNT = 63;
+	public static final int MATERIAL_COUNT = 64;
 
 	// Inverse luminance scaling factors to recover exact raw vanilla biome tint for grayscale atlas sprites:
 	// grass_block_top average luma = 220/256 -> inverse = 298/256
 	// water_still average luma     = 212/256 -> inverse = 309/256
+	// PixelGrain average luma      = 227/256 -> inverse = 288/256 (prevents double-darkening Grain water)
 	private static final int GRASS_UNSCALE_256 = 298;
 	private static final int WATER_UNSCALE_256 = 309;
+	private static final int GRAIN_WATER_UNSCALE_256 = 288;
 
 	private static final String[] TOP_SPRITE_NAMES = new String[MATERIAL_COUNT];
 	private static final String[] CLIFF_TOP_SPRITE_NAMES = new String[MATERIAL_COUNT];
@@ -124,10 +127,10 @@ public final class WebLodMaterials {
 
 		reg(MAT_NONE, "block/white_wool", "block/white_wool", "block/stone");
 		reg(MAT_GRASS, "block/grass_block_top", "block/dirt", "block/stone");
-		reg(MAT_DIRT, "block/dirt", "block/dirt", "block/dirt");
-		reg(MAT_COARSE_DIRT, "block/coarse_dirt", "block/coarse_dirt", "block/dirt");
-		reg(MAT_PODZOL, "block/podzol_top", "block/dirt", "block/dirt");
-		reg(MAT_MYCELIUM, "block/mycelium_top", "block/dirt", "block/dirt");
+		reg(MAT_DIRT, "block/dirt", "block/dirt", "block/stone");
+		reg(MAT_COARSE_DIRT, "block/coarse_dirt", "block/coarse_dirt", "block/stone");
+		reg(MAT_PODZOL, "block/podzol_top", "block/dirt", "block/stone");
+		reg(MAT_MYCELIUM, "block/mycelium_top", "block/dirt", "block/stone");
 		reg(MAT_SAND, "block/sand", "block/sand", "block/sandstone");
 		reg(MAT_RED_SAND, "block/red_sand", "block/red_sand", "block/red_sandstone");
 		reg(MAT_SANDSTONE, "block/sandstone_top", "block/sandstone", "block/sandstone");
@@ -141,8 +144,8 @@ public final class WebLodMaterials {
 		reg(MAT_MUD, "block/mud", "block/mud", "block/mud");
 		reg(MAT_SOUL_SAND, "block/soul_sand", "block/soul_sand", "block/soul_sand");
 		reg(MAT_MOSS, "block/moss_block", "block/moss_block", "block/stone");
-		reg(MAT_DIRT_PATH, "block/dirt_path_top", "block/dirt", "block/dirt");
-		reg(MAT_FARMLAND, "block/farmland", "block/dirt", "block/dirt");
+		reg(MAT_DIRT_PATH, "block/dirt_path_top", "block/dirt", "block/stone");
+		reg(MAT_FARMLAND, "block/farmland", "block/dirt", "block/stone");
 
 		reg(MAT_TERRACOTTA, "block/terracotta", "block/terracotta", "block/terracotta");
 		reg(MAT_ORANGE_TERRACOTTA, "block/orange_terracotta", "block/orange_terracotta", "block/terracotta");
@@ -190,6 +193,7 @@ public final class WebLodMaterials {
 		reg(MAT_BLUE_ICE, "block/blue_ice", "block/blue_ice", "block/blue_ice");
 		reg(MAT_SPRUCE_LOG, "block/spruce_log_top", "block/spruce_log", "block/spruce_log");
 		reg(MAT_BIRCH_LOG, "block/birch_log_top", "block/birch_log", "block/birch_log");
+		reg(MAT_SNOWY_STONE, "block/snow", "block/stone", "block/stone");
 	}
 
 	private static void reg(final byte mat, final String top, final String cliffTop, final String cliffDeep) {
@@ -311,6 +315,7 @@ public final class WebLodMaterials {
 		return mat == MAT_NONE
 			|| mat == MAT_GRASS
 			|| mat == MAT_SNOWY_GRASS
+			|| mat == MAT_SNOWY_STONE
 			|| mat == MAT_DIRT
 			|| mat == MAT_COARSE_DIRT
 			|| mat == MAT_PODZOL
@@ -325,6 +330,14 @@ public final class WebLodMaterials {
 	 */
 	public static int atlasWaterTintFor(final int storedWaterRgb) {
 		return scaleRgbClamp256(storedWaterRgb, WATER_UNSCALE_256);
+	}
+
+	/**
+	 * Compensates for {@code WebLodRenderer}'s {@code 227/256} average pixel-grain luminance on
+	 * mid/far greedy-merged water quads so Grain water matches vanilla/Atlas {@code water_still} RGB.
+	 */
+	public static int grainWaterTintFor(final int storedWaterRgb) {
+		return scaleRgbClamp256(storedWaterRgb, GRAIN_WATER_UNSCALE_256);
 	}
 
 	private static int scaleRgbClamp256(final int rgb, final int scale256) {

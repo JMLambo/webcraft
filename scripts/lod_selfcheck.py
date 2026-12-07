@@ -1,0 +1,930 @@
+#!/usr/bin/env python3
+"""Standalone JDK 25 Self-Check Suite for Distant Horizons / WebLOD.
+
+Verifies both static source/patch invariants and live compiled bytecode behavior:
+  1. Real-chunk-first default (proceduralGenEnabled=false), legacy key migration,
+     and strict rejection of procedural chunks while disabled.
+  2. Real-chunk priority (procedural never overwrites real) and immediate purge of
+     all procedural chunks when disabling distant approximation.
+  3. Immediate block-edit dirty recapture (interior, positive border, negative border).
+  4. Storage v7 roundtrip (procedural excluded) + eviction-safe merge-on-save so
+     evicted chunks survive saves without bloating RAM or overwriting fresher edits.
+  5. Per-world & per-dimension key isolation (SP, worker, MP IP, transient P2P).
+  6. Zero fake procedural trees across all 5 bilinear fill paths and WebWorkerLodSampler.
+  7. Multi-span MipSpans downsampling: Mip 2..4 wafer suppression, no quorum=1 speckles,
+     real thick arches & Mip 1 roofs preserved.
+  8. Tall jungle/spruce/dark-oak trunk depth in WebLodMesher.emitAtlasFaceWithTrunkSplit.
+  9. WebWorkerLodSampler.lowerMedian4 spire/pit rejection (all 24 permutations).
+ 10. WebWorkerLodSampler.clampInteriorCornerSpikes spike clamping with 100% seam safety.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+LOD_DIR = REPO / "target_teavm_263" / "src" / "main" / "java" / "net" / "minecraft" / "client" / "web" / "lod"
+WEB_DIR = REPO / "target_teavm_263" / "src" / "main" / "java" / "net" / "minecraft" / "client" / "web"
+PORT_DIR = REPO / "port263" / "java"
+CLASSES_MAIN = REPO / "target_teavm_263" / "build" / "classes" / "java" / "main"
+
+
+def _jdk25_tool_candidates(name: str) -> list[Path]:
+    exe = f"{name}.exe" if os.name == "nt" else name
+    cands: list[Path] = []
+    for env_var in ("JDK25_HOME", "JAVA25_HOME"):
+        val = os.environ.get(env_var)
+        if val:
+            cands.append(Path(val) / "bin" / exe)
+    cands.append(Path.home() / "Tools" / "jdk-25" / "bin" / exe)
+    java_home = os.environ.get("JAVA_HOME")
+    if java_home:
+        cands.append(Path(java_home) / "bin" / exe)
+    return cands
+
+
+JAVAC_CANDIDATES = _jdk25_tool_candidates("javac")
+JAVA_CANDIDATES = _jdk25_tool_candidates("java")
+
+
+def find_tool(candidates: list[Path], name: str) -> str:
+    for c in candidates:
+        if c.is_file():
+            return str(c)
+    found = shutil.which(name)
+    if found:
+        return found
+    raise FileNotFoundError(f"Could not locate {name}")
+
+
+def discover_classpath() -> list[str]:
+    if not CLASSES_MAIN.is_dir():
+        raise FileNotFoundError(
+            f"Compiled classes directory missing: {CLASSES_MAIN}. Run :target_teavm_263:compileJava first."
+        )
+    cp: list[str] = [str(CLASSES_MAIN)]
+
+    # Prefer patched client jar (non-flipped JDK 25 bytecode matches host JDK 25 cleanly)
+    for jar in (
+        REPO / "build" / "client-26.3-patched.jar",
+        REPO / "game263" / "build" / "libs" / "game263-reconstructed-flipped.jar",
+    ):
+        if jar.is_file():
+            cp.append(str(jar))
+            break
+
+    # Pull runtime libs (fastutil, joml, jspecify, slf4j, guava, gson, etc.) from build/javac.args
+    javac_args = REPO / "build" / "javac.args"
+    if javac_args.is_file():
+        lines = javac_args.read_text(encoding="utf-8", errors="replace").splitlines()
+        for i, line in enumerate(lines):
+            if line.strip() == "-cp" and i + 1 < len(lines):
+                raw_cp = lines[i + 1].strip().strip('"')
+                for entry in raw_cp.split(os.pathsep):
+                    entry = entry.strip()
+                    if entry and Path(entry).exists() and entry not in cp:
+                        # Avoid putting raw unpatched 26.3.jar ahead of client-26.3-patched.jar
+                        cp.append(entry)
+                break
+
+    # TeaVM jso-apis jar (for @JSBody / JSObject class resolution if loaded)
+    for search_root in (
+        REPO / "build" / "teavm" / "maven" / "org" / "teavm",
+        Path.home() / ".gradle" / "caches" / "modules-2" / "files-2.1" / "org.teavm",
+    ):
+        if search_root.is_dir():
+            for jar in sorted(search_root.rglob("teavm-jso-apis-*.jar")):
+                s = str(jar)
+                if s not in cp:
+                    cp.append(s)
+                    break
+
+    return cp
+
+
+def run_static_checks() -> None:
+    print("=== Part A: Static LOD Source & Mojang Patch Checks ===")
+
+    chunk_src = (LOD_DIR / "WebLodChunkData.java").read_text(encoding="utf-8")
+    for forbidden in ("stampProceduralTree", "forestBump", "forestDensityThreshold", "hashTreeCell"):
+        assert forbidden not in chunk_src, f"Forbidden fake-tree symbol still in WebLodChunkData.java: {forbidden}"
+    print("  [PASS] WebLodChunkData.java: zero fake tree stamping symbols remain")
+
+    sampler_src = (WEB_DIR / "WebWorkerLodSampler.java").read_text(encoding="utf-8")
+    leaf_assigns = re.findall(r"lastSampledMat\s*=\s*WebLodMaterials\.MAT_[A-Z_]*LEAVES", sampler_src)
+    assert not leaf_assigns, f"WebWorkerLodSampler still emits leaf materials: {leaf_assigns}"
+    for req in ("lowerMedian4(", "clampInteriorCornerSpikes(sCornerY25, 5, 24)", "clampInteriorCornerSpikes(sCornerY9, 3, 28)"):
+        assert req in sampler_src, f"Missing spire-suppression call in WebWorkerLodSampler.java: {req}"
+    print("  [PASS] WebWorkerLodSampler.java: zero MAT_*_LEAVES emissions + 5x5/3x3/L4 spire guards present")
+
+    engine_src = (LOD_DIR / "WebLodEngine.java").read_text(encoding="utf-8")
+    for req in (
+        "private static volatile boolean proceduralGenEnabled = false;",
+        'STORAGE_KEY_GEN = "webcraft.lod.approx"',
+        'STORAGE_KEY_GEN_LEGACY = "webcraft.lod.gen"',
+        "ClientLevel.webBlockChangeHook = WebLodEngine::onBlockChanged;",
+        "blockChangeHookInstalled",
+        "Options.web263LodApproxChangedHook = WebLodEngine::onOptionsLodApproxChanged;",
+        "purgeProceduralChunks()",
+    ):
+        assert req in engine_src, f"Missing real-chunk-first contract in WebLodEngine.java: {req}"
+    print("  [PASS] WebLodEngine.java: real-chunk-first default, legacy migration, block/option hooks, purge wired")
+
+    client_level_src = (PORT_DIR / "net" / "minecraft" / "client" / "multiplayer" / "ClientLevel.java").read_text(encoding="utf-8")
+    for req in ("public interface WebBlockChangeHook", "public static @Nullable WebBlockChangeHook webBlockChangeHook", "hook.onBlockChanged(pos.getX(), pos.getY(), pos.getZ())"):
+        assert req in client_level_src, f"Missing hook in ClientLevel.java: {req}"
+    print("  [PASS] ClientLevel.java: WebBlockChangeHook wired into sendBlockUpdated & setBlocksDirty")
+
+    options_src = (PORT_DIR / "net" / "minecraft" / "client" / "Options.java").read_text(encoding="utf-8")
+    for req in (
+        "web263LodApproxChangedHook",
+        "private final OptionInstance<Boolean> lodDistantApprox",
+        '"LOD Source"',
+        '"Visited Chunks"',
+        '"Visited + Distant"',
+        "public OptionInstance<Boolean> lodDistantApprox()",
+        'access.process("lodDistantApprox", this.lodDistantApprox);',
+    ):
+        assert req in options_src, f"Missing LOD Source option in Options.java: {req}"
+    anon_slots = len(re.findall(r"new\s+Object\s*\(\s*\)\s*\{\s*\}", options_src))
+    assert anon_slots == 1, f"Expected exactly 1 anonymous slot in Options.java, found {anon_slots}"
+    print("  [PASS] Options.java: lodDistantApprox option + hook + persistence, anonymous slot count preserved (1)")
+
+    video_src = (PORT_DIR / "net" / "minecraft" / "client" / "gui" / "screens" / "options" / "VideoSettingsScreen.java").read_text(encoding="utf-8")
+    for req in ("Options.web263LodRenderDistanceEnabled", "options.lodDistantApprox()"):
+        assert req in video_src, f"Missing LOD Source control in VideoSettingsScreen.java: {req}"
+    print("  [PASS] VideoSettingsScreen.java: LOD Source toggle exposed in Quality options when LOD active")
+
+
+LOD_TEST_JAVA = r"""
+package net.minecraft.client.web.lod;
+
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import java.lang.reflect.Method;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.Map;
+import net.minecraft.world.level.ChunkPos;
+
+public final class LodSelfCheckRunner {
+	private static int passed = 0;
+
+	private static void check(final boolean cond, final String msg) {
+		if (!cond) {
+			throw new AssertionError("FAIL: " + msg);
+		}
+	}
+
+	private static void pass(final String name, final String detail) {
+		passed++;
+		System.out.println("  [PASS] " + name + " (" + detail + ")");
+	}
+
+	private static WebLodChunkData makeRealFlatChunk(
+		final int cx,
+		final int cz,
+		final short solidY,
+		final byte mat,
+		final int rgb,
+		final short waterY
+	) {
+		WebLodChunkData d = new WebLodChunkData(cx, cz);
+		d.isProcedural = false;
+		d.proceduralGridN = 0;
+		d.hasAnyData = true;
+		d.capturedAtFrame = 10;
+		d.lastAccessFrame = 10;
+		d.dirtyForStorage = true;
+		d.dirtyModified = false;
+		int cl = WebLodChunkData.packColorLight(rgb, 0, 15);
+		Arrays.fill(d.solidY, solidY);
+		Arrays.fill(d.solidColorLight, cl);
+		Arrays.fill(d.solidMat, mat);
+		if (waterY != WebLodChunkData.EMPTY_Y) {
+			d.ensureWaterArrays();
+			d.hasWater = true;
+			Arrays.fill(d.waterY, waterY);
+			Arrays.fill(d.waterColorLight, WebLodChunkData.packColorLight(0x2F5F9F, 0, 15));
+		}
+		d.recomputeBounds();
+		return d;
+	}
+
+	private static void test1DefaultVisitedOnlyAndLegacyMigration() {
+		Map<String, String> store = new HashMap<>();
+		// Simulate an existing user upgrading from an older build where legacy key was "1"
+		store.put("webcraft.lod.gen", "1");
+		store.put("webcraft.lod.dist", "256");
+		WebLodEngine.testStorageBackend = new WebLodEngine.SettingsStorageBackend() {
+			@Override public String get(final String key) { return store.getOrDefault(key, ""); }
+			@Override public void set(final String key, final String val) { store.put(key, val); }
+			@Override public void remove(final String key) { store.remove(key); }
+		};
+		WebLodEngine.setLowEndOverrideForTest(0);
+		WebLodEngine.resetDistanceUserSetForTest();
+		WebLodEngine.setEnabled(true);
+		WebLodEngine.setActiveDimKeyForTest("minecraft:overworld");
+
+		check(!WebLodEngine.isProceduralGenEnabled(), "Default proceduralGenEnabled must be false (Visited Chunks)");
+		check(!store.containsKey("webcraft.lod.gen"), "Legacy webcraft.lod.gen key must be purged on load");
+		check(!store.containsKey("webcraft.lod.dist"), "Legacy webcraft.lod.dist key must be purged on load");
+
+		// Incoming procedural chunks MUST be rejected while proceduralGenEnabled == false
+		short[] c25 = new short[25];
+		Arrays.fill(c25, (short) 64);
+		int[] rgb16 = new int[16];
+		Arrays.fill(rgb16, 0x55AA44);
+		byte[] mat16 = new byte[16];
+		Arrays.fill(mat16, WebLodMaterials.MAT_GRASS);
+		short[] c9 = new short[9];
+		Arrays.fill(c9, (short) 64);
+		int[] rgb4 = new int[4];
+		Arrays.fill(rgb4, 0x55AA44);
+		byte[] mat4 = new byte[4];
+		Arrays.fill(mat4, WebLodMaterials.MAT_GRASS);
+
+		WebLodEngine.acceptProceduralChunk("minecraft:overworld", 10, 10, 1, new short[]{64}, new int[]{0x55AA44}, new byte[]{WebLodMaterials.MAT_GRASS}, null, null);
+		WebLodEngine.acceptProceduralBilinear3x3("minecraft:overworld", 11, 11, c9, rgb4, mat4, null, null);
+		WebLodEngine.acceptProceduralBilinear5x5("minecraft:overworld", 12, 12, c25, rgb16, mat16, null, null);
+
+		Long2ObjectOpenHashMap<WebLodChunkData> cache = WebLodEngine.getChunkCacheForTest();
+		check(cache != null && cache.isEmpty(), "Procedural chunks must be rejected when proceduralGenEnabled=false");
+
+		// Explicit opt-in persists across reload, then resetConfigToDefaults returns to false
+		WebLodEngine.setProceduralGenEnabled(true);
+		check(WebLodEngine.isProceduralGenEnabled(), "Opt-in must enable distant approximation");
+		check("1".equals(store.get(WebLodEngine.STORAGE_KEY_GEN)), "Opt-in must persist under webcraft.lod.approx");
+		WebLodEngine.simulateReloadSettingsForTest();
+		check(WebLodEngine.isProceduralGenEnabled(), "Reload must honor explicit user opt-in");
+
+		WebLodEngine.resetConfigToDefaults();
+		check(!WebLodEngine.isProceduralGenEnabled(), "resetConfigToDefaults must restore Visited Chunks (false)");
+
+		pass("test1_default_visited_only_and_legacy_migration", "default=false, legacy purged, procedural rejected");
+	}
+
+	private static void test2RealPriorityAndPurgeOnDisable() {
+		WebLodEngine.setEnabled(true);
+		WebLodEngine.setActiveDimKeyForTest("minecraft:overworld");
+		Long2ObjectOpenHashMap<WebLodChunkData> cache = WebLodEngine.getChunkCacheForTest();
+		check(cache != null, "chunkCache must be initialized");
+		cache.clear();
+
+		// Place a real player-built chunk at (0, 0)
+		WebLodChunkData real = makeRealFlatChunk(0, 0, (short) 80, WebLodMaterials.MAT_BRICKS, 0x994433, WebLodChunkData.EMPTY_Y);
+		cache.put(ChunkPos.pack(0, 0), real);
+
+		// Opt in to distant approximation
+		WebLodEngine.setProceduralGenEnabled(true);
+
+		short[] c25 = new short[25];
+		Arrays.fill(c25, (short) 64);
+		int[] rgb16 = new int[16];
+		Arrays.fill(rgb16, 0x55AA44);
+		byte[] mat16 = new byte[16];
+		Arrays.fill(mat16, WebLodMaterials.MAT_GRASS);
+		short[] c9 = new short[9];
+		Arrays.fill(c9, (short) 64);
+		int[] rgb4 = new int[4];
+		Arrays.fill(rgb4, 0x55AA44);
+		byte[] mat4 = new byte[4];
+		Arrays.fill(mat4, WebLodMaterials.MAT_GRASS);
+
+		// Attempt to overwrite real (0, 0) via all 3 procedural ingestion methods
+		WebLodEngine.acceptProceduralChunk("minecraft:overworld", 0, 0, 1, new short[]{64}, new int[]{0x55AA44}, new byte[]{WebLodMaterials.MAT_GRASS}, null, null);
+		WebLodEngine.acceptProceduralBilinear3x3("minecraft:overworld", 0, 0, c9, rgb4, mat4, null, null);
+		WebLodEngine.acceptProceduralBilinear5x5("minecraft:overworld", 0, 0, c25, rgb16, mat16, null, null);
+
+		WebLodChunkData kept = cache.get(ChunkPos.pack(0, 0));
+		check(kept == real && !kept.isProcedural && kept.solidY[0] == 80 && kept.solidMat[0] == WebLodMaterials.MAT_BRICKS,
+			"Procedural chunks must NEVER overwrite a real chunk");
+
+		// Accept procedural chunks into empty unvisited slots
+		WebLodEngine.acceptProceduralChunk("minecraft:overworld", 5, 5, 1, new short[]{64}, new int[]{0x55AA44}, new byte[]{WebLodMaterials.MAT_GRASS}, null, null);
+		WebLodEngine.acceptProceduralBilinear3x3("minecraft:overworld", 6, 6, c9, rgb4, mat4, null, null);
+		WebLodEngine.acceptProceduralBilinear5x5("minecraft:overworld", 7, 7, c25, rgb16, mat16, null, null);
+		check(cache.size() == 4, "Expected 1 real + 3 procedural chunks, got " + cache.size());
+
+		// Toggle distant approximation OFF -> all 3 procedural chunks immediately purged, real (0,0) preserved!
+		WebLodEngine.setProceduralGenEnabled(false);
+		check(cache.size() == 1, "All procedural chunks must be purged on disable, remaining=" + cache.size());
+		check(cache.containsKey(ChunkPos.pack(0, 0)) && !cache.get(ChunkPos.pack(0, 0)).isProcedural,
+			"Real chunk (0,0) must survive procedural purge");
+		check(!cache.containsKey(ChunkPos.pack(5, 5)) && !cache.containsKey(ChunkPos.pack(6, 6)) && !cache.containsKey(ChunkPos.pack(7, 7)),
+			"Every procedural chunk must be removed on disable");
+
+		pass("test2_real_priority_and_purge_on_disable", "real protected across all 3 paths; 3/3 procedural purged on disable");
+	}
+
+	private static void test3BlockEditDirtyRecaptureAndBorders() {
+		WebLodEngine.setEnabled(true);
+		Long2ObjectOpenHashMap<WebLodChunkData> cache = WebLodEngine.getChunkCacheForTest();
+		check(cache != null, "chunkCache must be initialized");
+		cache.clear();
+
+		WebLodChunkData cCenter = makeRealFlatChunk(2, 3, (short) 70, WebLodMaterials.MAT_GRASS, 0x66AA44, WebLodChunkData.EMPTY_Y);
+		WebLodChunkData cEast = makeRealFlatChunk(3, 3, (short) 70, WebLodMaterials.MAT_GRASS, 0x66AA44, WebLodChunkData.EMPTY_Y);
+		WebLodChunkData cNorth = makeRealFlatChunk(2, 2, (short) 70, WebLodMaterials.MAT_GRASS, 0x66AA44, WebLodChunkData.EMPTY_Y);
+		WebLodChunkData cWest = makeRealFlatChunk(1, 3, (short) 70, WebLodMaterials.MAT_GRASS, 0x66AA44, WebLodChunkData.EMPTY_Y);
+		cache.put(ChunkPos.pack(2, 3), cCenter);
+		cache.put(ChunkPos.pack(3, 3), cEast);
+		cache.put(ChunkPos.pack(2, 2), cNorth);
+		cache.put(ChunkPos.pack(1, 3), cWest);
+
+		// Clear capture queue cleanly via disable+enable cycle (keeps our test isolated)
+		WebLodEngine.setEnabled(false);
+		WebLodEngine.setEnabled(true);
+		cache = WebLodEngine.getChunkCacheForTest();
+		cache.put(ChunkPos.pack(2, 3), cCenter);
+		cache.put(ChunkPos.pack(3, 3), cEast);
+		cache.put(ChunkPos.pack(2, 2), cNorth);
+		cache.put(ChunkPos.pack(1, 3), cWest);
+
+		// 1. Interior edit in (2, 3): lx=8, lz=8
+		WebLodEngine.onBlockChanged(2 * 16 + 8, 70, 3 * 16 + 8);
+		check(cCenter.dirtyModified, "Interior edit must set dirtyModified=true on owning chunk");
+		check(WebLodEngine.isChunkQueuedForCaptureForTest(2, 3), "Owning chunk must be queued");
+		check(!cEast.dirtyModified && !cNorth.dirtyModified && !cWest.dirtyModified,
+			"Interior edit must NOT dirty neighbor chunks");
+
+		// 2. Border corner edit in (2, 3): lx=15 (+X border), lz=0 (-Z border)
+		WebLodEngine.onBlockChanged(2 * 16 + 15, 71, 3 * 16 + 0);
+		check(cEast.dirtyModified && WebLodEngine.isChunkQueuedForCaptureForTest(3, 3),
+			"lx==15 edit must dirty & queue +X neighbor (3, 3)");
+		check(cNorth.dirtyModified && WebLodEngine.isChunkQueuedForCaptureForTest(2, 2),
+			"lz==0 edit must dirty & queue -Z neighbor (2, 2)");
+		check(!cWest.dirtyModified && !WebLodEngine.isChunkQueuedForCaptureForTest(1, 3),
+			"lx==15 edit must NOT dirty -X neighbor (1, 3)");
+
+		// 3. Negative coordinate border edit: x=-1 (cx=-1, lx=15), z=-16 (cz=-1, lz=0)
+		WebLodEngine.onBlockChanged(-1, 64, -16);
+		check(WebLodEngine.isChunkQueuedForCaptureForTest(-1, -1), "Negative chunk (-1,-1) must be queued");
+		check(WebLodEngine.isChunkQueuedForCaptureForTest(0, -1), "Negative +X border (0,-1) must be queued");
+		check(WebLodEngine.isChunkQueuedForCaptureForTest(-1, -2), "Negative -Z border (-1,-2) must be queued");
+
+		pass("test3_block_edit_dirty_recapture_and_borders", "interior + positive/negative border recapture exact");
+	}
+
+	private static void test4StorageV7RoundtripAndEvictionSafeMerge() {
+		WebLodStorage storage = new WebLodStorage();
+		long rKey = WebLodStorage.storageRegionKey(1, 1); // region (0, 0)
+		Long2ObjectOpenHashMap<WebLodChunkData> cache = new Long2ObjectOpenHashMap<>();
+
+		WebLodChunkData chunkA = makeRealFlatChunk(1, 1, (short) 72, WebLodMaterials.MAT_SAND, 0xD8CE9B, (short) 62);
+		WebLodChunkData chunkB = makeRealFlatChunk(2, 2, (short) 90, WebLodMaterials.MAT_OAK_PLANKS, 0xA88854, WebLodChunkData.EMPTY_Y);
+		// Add a real overhang span on chunkB so v7 overhang RLE roundtrip is also verified!
+		WebLodChunkData.MipSpans sp = chunkB.ensureMip0Spans();
+		sp.reset(true);
+		sp.solidBottomY[0] = 86;
+		sp.ensureExtraCap(1);
+		sp.extraTopY[0] = 64;
+		sp.extraBotY[0] = WebLodChunkData.EMPTY_Y;
+		sp.extraCL[0] = WebLodChunkData.packColorLight(0x707070, 0, 12);
+		sp.extraMat[0] = WebLodMaterials.MAT_STONE;
+		sp.extraSpanCount = 1;
+		sp.setExtraSpanRange(0, 0, 1);
+		chunkB.hasOverhangs = true;
+
+		WebLodChunkData chunkProc = makeRealFlatChunk(3, 3, (short) 64, WebLodMaterials.MAT_GRASS, 0x55AA44, WebLodChunkData.EMPTY_Y);
+		chunkProc.isProcedural = true;
+
+		cache.put(ChunkPos.pack(1, 1), chunkA);
+		cache.put(ChunkPos.pack(2, 2), chunkB);
+		cache.put(ChunkPos.pack(3, 3), chunkProc);
+
+		byte[] initialDisk = storage.serializeRegionBytesForTest(rKey, cache);
+		check(initialDisk != null && initialDisk.length > 20, "Initial v7 region bytes must be non-empty");
+
+		// Verify procedural chunk is excluded from serialized disk bytes
+		Long2ObjectOpenHashMap<WebLodChunkData> verifyInit = new Long2ObjectOpenHashMap<>();
+		int initRestored = storage.deserializeRegionBytesForTest(rKey, initialDisk, verifyInit, 50);
+		check(initRestored == 2, "Only 2 real chunks should serialize (procedural excluded), got " + initRestored);
+		check(!verifyInit.containsKey(ChunkPos.pack(3, 3)), "Procedural chunk must never persist to disk");
+
+		// Simulate RAM eviction of chunk A while keeping B, modifying B, and adding new real chunk C=(4,4)
+		cache.remove(ChunkPos.pack(1, 1));
+		cache.remove(ChunkPos.pack(3, 3));
+		storage.markRegionEvicted(1, 1);
+		check(storage.isRegionEvictedForTest(0, 0), "Region (0,0) must be marked evicted");
+		check(!storage.isRegionLoadedForTest(0, 0), "Eviction must clear loadedDiskRegions so returning reloads");
+
+		// Modify B in RAM (player built a stone tower to y=105)
+		Arrays.fill(chunkB.solidY, (short) 105);
+		Arrays.fill(chunkB.solidMat, WebLodMaterials.MAT_STONE_BRICKS);
+		chunkB.dirtyModified = true;
+		chunkB.recomputeBounds();
+		WebLodChunkData chunkC = makeRealFlatChunk(4, 4, (short) 65, WebLodMaterials.MAT_GRASS, 0x60A840, WebLodChunkData.EMPTY_Y);
+		cache.put(ChunkPos.pack(4, 4), chunkC);
+
+		// Eviction-safe merge-on-save!
+		byte[] mergedDisk = storage.mergeAndSerializeRegionBytesForTest(rKey, initialDisk, cache);
+		check(mergedDisk != null && mergedDisk.length > 20, "Merged v7 region bytes must be non-empty");
+		check(!cache.containsKey(ChunkPos.pack(1, 1)), "Merge-on-save must NOT re-bloat live chunkCache with evicted chunk A");
+
+		// Simulate fresh world reload into empty cache
+		Long2ObjectOpenHashMap<WebLodChunkData> reloaded = new Long2ObjectOpenHashMap<>();
+		int reloadedCount = storage.deserializeRegionBytesForTest(rKey, mergedDisk, reloaded, 200);
+		check(reloadedCount == 3, "Reloaded region must contain ALL 3 real chunks (evicted A + updated B + new C), got " + reloadedCount);
+
+		WebLodChunkData rA = reloaded.get(ChunkPos.pack(1, 1));
+		WebLodChunkData rB = reloaded.get(ChunkPos.pack(2, 2));
+		WebLodChunkData rC = reloaded.get(ChunkPos.pack(4, 4));
+		check(rA != null && !rA.isProcedural && rA.solidY[0] == 72 && rA.solidMat[0] == WebLodMaterials.MAT_SAND && rA.hasWater && rA.waterY[0] == 62,
+			"Evicted chunk A must survive merge-on-save intact with water");
+		check(rB != null && !rB.isProcedural && rB.solidY[0] == 105 && rB.solidMat[0] == WebLodMaterials.MAT_STONE_BRICKS && !rB.dirtyModified,
+			"Modified chunk B must keep fresher RAM edits (y=105, STONE_BRICKS) over stale disk (y=90)");
+		check(rB.hasOverhangs && rB.mip0Spans != null && rB.mip0Spans.solidBottomY[0] == 86 && rB.mip0Spans.extraSpanCount == 1 && rB.mip0Spans.extraTopY[0] == 64,
+			"Chunk B multi-span overhangs must roundtrip cleanly");
+		check(rC != null && !rC.isProcedural && rC.solidY[0] == 65 && rC.solidMat[0] == WebLodMaterials.MAT_GRASS,
+			"New chunk C must persist cleanly");
+
+		pass("test4_storage_v7_roundtrip_and_eviction_safe_merge",
+			"v7 bytes=" + mergedDisk.length + "B, evicted A preserved, updated B won, overhangs intact, RAM unbloated");
+	}
+
+	private static void test5WorldAndDimensionKeyIsolation() throws Exception {
+		String w1 = WebLodEngine.resolveWorldKeyParts("Survival 1", null, null, null, null);
+		String w2 = WebLodEngine.resolveWorldKeyParts("Creative 2", null, null, null, null);
+		String wWorker = WebLodEngine.resolveWorldKeyParts(null, "world_uuid_42", "Fallback", null, null);
+		String wMp = WebLodEngine.resolveWorldKeyParts(null, null, null, "play.example.org:25565", "Example");
+		String wP2p1 = WebLodEngine.resolveWorldKeyParts(null, null, null, "p2p://ABCD-1111", "Friends SMP");
+		String wP2p2 = WebLodEngine.resolveWorldKeyParts(null, null, null, "p2p://WXYZ-9999", "Friends SMP");
+
+		check(!w1.equals(w2), "Different SP worlds must have distinct keys");
+		check("sp_world_uuid_42".equals(wWorker), "Worker world ID must resolve stably: " + wWorker);
+		check("mp_play.example.org:25565".equals(wMp), "MP IP must resolve stably: " + wMp);
+		check(wP2p1.equals(wP2p2) && wP2p1.contains("Friends SMP"),
+			"Transient P2P codes for same named world must map to stable key: " + wP2p1 + " vs " + wP2p2);
+
+		Method san = WebLodStorage.class.getDeclaredMethod("sanitizeKey", String.class, String.class);
+		san.setAccessible(true);
+		String dOver = (String) san.invoke(null, "minecraft:overworld", "d");
+		String dNether = (String) san.invoke(null, "minecraft:the_nether", "d");
+		String dEnd = (String) san.invoke(null, "minecraft:the_end", "d");
+		check(!dOver.equals(dNether) && !dOver.equals(dEnd) && !dNether.equals(dEnd),
+			"Dimensions must sanitize to distinct directory segments");
+
+		pass("test5_world_and_dimension_key_isolation", "SP/Worker/MP/P2P + 3 dimensions cleanly isolated");
+	}
+
+	private static void test6ZeroFakeTreesInAllBilinearPaths() {
+		byte[] leafMats = new byte[]{
+			WebLodMaterials.MAT_OAK_LEAVES,
+			WebLodMaterials.MAT_JUNGLE_LEAVES,
+			WebLodMaterials.MAT_SPRUCE_LEAVES,
+			WebLodMaterials.MAT_BIRCH_LEAVES,
+			WebLodMaterials.MAT_DARK_OAK_LEAVES,
+			WebLodMaterials.MAT_CHERRY_LEAVES,
+			WebLodMaterials.MAT_SNOWY_LEAVES,
+			WebLodMaterials.MAT_PALE_OAK_LEAVES,
+			WebLodMaterials.MAT_MANGROVE_LEAVES,
+		};
+		short[] c25 = new short[25];
+		Arrays.fill(c25, (short) 64);
+		int[] rgb16 = new int[16];
+		Arrays.fill(rgb16, 0x3A8A2A);
+		short[] c9 = new short[9];
+		Arrays.fill(c9, (short) 64);
+		int[] rgb4 = new int[4];
+		Arrays.fill(rgb4, 0x3A8A2A);
+
+		int checkedChunks = 0;
+		for (int mIdx = 0; mIdx < leafMats.length; mIdx++) {
+			byte leafMat = leafMats[mIdx];
+			byte[] mat16 = new byte[16];
+			Arrays.fill(mat16, leafMat);
+			byte[] mat4 = new byte[4];
+			Arrays.fill(mat4, leafMat);
+
+			for (int k = 0; k < 5; k++) {
+				int cx = mIdx * 7 + k;
+				int cz = -mIdx * 3 + k * 2;
+
+				// 1. fillFromBilinear5x5
+				WebLodChunkData d1 = new WebLodChunkData(cx, cz);
+				check(d1.fillFromBilinear5x5(c25, rgb16, mat16, null, null, 15), "5x5 fill failed");
+				check(d1.minY == 64 && d1.maxY == 64 && !d1.hasOverhangs && d1.mip0Spans == null,
+					"5x5 invented height/overhang tree: min=" + d1.minY + " max=" + d1.maxY);
+				for (int i = 0; i < 256; i++) {
+					check(d1.solidY[i] == 64 && !WebLodMaterials.isLeafMaterial(d1.solidMat[i]),
+						"5x5 emitted fake tree height or leaf material at col " + i);
+				}
+
+				// 2. fillFromBilinear3x3
+				WebLodChunkData d2 = new WebLodChunkData(cx, cz);
+				check(d2.fillFromBilinear3x3(c9, rgb4, mat4, null, null, 15), "3x3 fill failed");
+				check(d2.minY == 64 && d2.maxY == 64 && !d2.hasOverhangs && d2.mip0Spans == null,
+					"3x3 invented height/overhang tree");
+				for (int i = 0; i < 256; i++) {
+					check(d2.solidY[i] == 64 && !WebLodMaterials.isLeafMaterial(d2.solidMat[i]),
+						"3x3 emitted fake tree height or leaf material at col " + i);
+				}
+
+				// 3. fillFromBilinear5x5CompactMip1
+				WebLodChunkData d3 = new WebLodChunkData(cx, cz, true);
+				check(d3.fillFromBilinear5x5CompactMip1(c25, rgb16, mat16, null, null, 15, true), "5x5 compact mip1 failed");
+				check(d3.minY == 64 && d3.maxY == 64 && !d3.hasOverhangs && d3.mip1Spans == null,
+					"5x5 compact mip1 invented height/overhang tree");
+				for (int i = 0; i < 64; i++) {
+					check(d3.mip1SolidY[i] == 64 && !WebLodMaterials.isLeafMaterial(d3.mip1SolidMat[i]),
+						"5x5 compact mip1 emitted fake tree at cell " + i);
+				}
+
+				// 4. fillFromBilinear3x3CompactMip1
+				WebLodChunkData d4 = new WebLodChunkData(cx, cz, true);
+				check(d4.fillFromBilinear3x3CompactMip1(c9, rgb4, mat4, null, null, 15, true), "3x3 compact mip1 failed");
+				check(d4.minY == 64 && d4.maxY == 64 && !d4.hasOverhangs && d4.mip1Spans == null,
+					"3x3 compact mip1 invented height/overhang tree");
+				for (int i = 0; i < 64; i++) {
+					check(d4.mip1SolidY[i] == 64 && !WebLodMaterials.isLeafMaterial(d4.mip1SolidMat[i]),
+						"3x3 compact mip1 emitted fake tree at cell " + i);
+				}
+
+				// 5. fillFromBilinear3x3CompactMip2
+				WebLodChunkData d5 = new WebLodChunkData(cx, cz, true);
+				check(d5.fillFromBilinear3x3CompactMip2(c9, rgb4, mat4, null, null, 15), "3x3 compact mip2 failed");
+				check(d5.minY == 64 && d5.maxY == 64 && !d5.hasOverhangs,
+					"3x3 compact mip2 invented height/overhang tree");
+				for (int i = 0; i < 16; i++) {
+					check(d5.mip2SolidY[i] == 64, "3x3 compact mip2 invented height bump at cell " + i);
+				}
+				checkedChunks += 5;
+			}
+		}
+
+		pass("test6_zero_fake_trees_in_all_bilinear_paths", checkedChunks + " chunk fills across 9 leaf types & 5 paths: 0 fake trees");
+	}
+
+	private static void test7MultiSpanWaferSuppressionAndRealArchPreservation() {
+		int groundCL = WebLodChunkData.packColorLight(0x55AA44, 0, 12);
+		int stoneCL = WebLodChunkData.packColorLight(0x888888, 0, 15);
+
+		// Case A: 1-block thick floating wafer at y=90..90 over ground y=64 across all 256 columns
+		WebLodChunkData wafer = makeRealFlatChunk(0, 0, (short) 90, WebLodMaterials.MAT_STONE, 0x888888, WebLodChunkData.EMPTY_Y);
+		WebLodChunkData.MipSpans wSp = wafer.ensureMip0Spans();
+		wSp.reset(true);
+		wSp.ensureExtraCap(256);
+		for (int c = 0; c < 256; c++) {
+			wSp.solidBottomY[c] = 90; // 1-block thick detached wafer!
+			wSp.extraTopY[c] = 64;
+			wSp.extraBotY[c] = WebLodChunkData.EMPTY_Y;
+			wSp.extraCL[c] = groundCL;
+			wSp.extraMat[c] = WebLodMaterials.MAT_GRASS;
+			wSp.setExtraSpanRange(c, c, 1);
+		}
+		wSp.extraSpanCount = 256;
+		wafer.hasOverhangs = true;
+		wafer.builtMipMask = 0;
+		wafer.ensureMipLevel(1);
+		wafer.ensureMipLevel(2);
+		wafer.ensureMipLevel(3);
+		wafer.ensureMipLevel(4);
+
+		check(wafer.mip1SolidY[0] == 90 && wafer.mip1Spans != null && wafer.mip1Spans.solidBottomY[0] == 90,
+			"Mip 1 should preserve full-coverage real 1-block roof/canopy");
+		check(wafer.mip2SolidY[0] == 64 && wafer.mip2Spans == null,
+			"Mip 2 must suppress 1-block floating wafers (got top=" + wafer.mip2SolidY[0] + ", spans=" + wafer.mip2Spans + ")");
+		check(wafer.mip3SolidY[0] == 64 && wafer.mip3Spans == null,
+			"Mip 3 must suppress 1-block floating wafers");
+		check(wafer.l4SolidY == 64 && wafer.l4SolidBottomY == WebLodChunkData.EMPTY_Y,
+			"L4 must suppress 1-block floating wafers (got l4Y=" + wafer.l4SolidY + ", l4Bot=" + wafer.l4SolidBottomY + ")");
+
+		// Case B: Isolated 1-of-4-column floating fragment (3 blocks thick y=95..93, only at even lx & even lz)
+		WebLodChunkData speckle = makeRealFlatChunk(1, 0, (short) 64, WebLodMaterials.MAT_GRASS, 0x55AA44, WebLodChunkData.EMPTY_Y);
+		WebLodChunkData.MipSpans sSp = speckle.ensureMip0Spans();
+		sSp.reset(true);
+		sSp.ensureExtraCap(64);
+		int extraIdx = 0;
+		for (int lz = 0; lz < 16; lz += 2) {
+			for (int lx = 0; lx < 16; lx += 2) {
+				int c = (lz << 4) | lx;
+				speckle.solidY[c] = 95;
+				speckle.solidColorLight[c] = stoneCL;
+				speckle.solidMat[c] = WebLodMaterials.MAT_STONE;
+				sSp.solidBottomY[c] = 93; // 3-block fragment in ONLY 1/4 columns!
+				sSp.extraTopY[extraIdx] = 64;
+				sSp.extraBotY[extraIdx] = WebLodChunkData.EMPTY_Y;
+				sSp.extraCL[extraIdx] = groundCL;
+				sSp.extraMat[extraIdx] = WebLodMaterials.MAT_GRASS;
+				sSp.setExtraSpanRange(c, extraIdx, 1);
+				extraIdx++;
+			}
+		}
+		sSp.extraSpanCount = extraIdx;
+		speckle.hasOverhangs = true;
+		speckle.builtMipMask = 0;
+		speckle.ensureMipLevel(1);
+		speckle.ensureMipLevel(2);
+		speckle.ensureMipLevel(3);
+		speckle.ensureMipLevel(4);
+
+		check(speckle.mip1SolidY[0] == 64 && speckle.mip1Spans == null,
+			"Mip 1 must drop 1-of-4 isolated floating speckles (got y=" + speckle.mip1SolidY[0] + ")");
+		check(speckle.l4SolidY == 64 && speckle.l4SolidBottomY == WebLodChunkData.EMPTY_Y,
+			"L4 must drop isolated floating speckles");
+
+		// Case C: Real thick 10-block mountain arch (y=110..101 over ground y=64 across all 256 columns)
+		WebLodChunkData arch = makeRealFlatChunk(2, 0, (short) 110, WebLodMaterials.MAT_STONE, 0x888888, WebLodChunkData.EMPTY_Y);
+		WebLodChunkData.MipSpans aSp = arch.ensureMip0Spans();
+		aSp.reset(true);
+		aSp.ensureExtraCap(256);
+		for (int c = 0; c < 256; c++) {
+			aSp.solidBottomY[c] = 101; // 10-block thick real mountain arch
+			aSp.extraTopY[c] = 64;
+			aSp.extraBotY[c] = WebLodChunkData.EMPTY_Y;
+			aSp.extraCL[c] = groundCL;
+			aSp.extraMat[c] = WebLodMaterials.MAT_GRASS;
+			aSp.setExtraSpanRange(c, c, 1);
+		}
+		aSp.extraSpanCount = 256;
+		arch.hasOverhangs = true;
+		arch.builtMipMask = 0;
+		arch.ensureMipLevel(1);
+		arch.ensureMipLevel(2);
+		arch.ensureMipLevel(3);
+		arch.ensureMipLevel(4);
+
+		check(arch.mip1SolidY[0] == 110 && arch.mip1Spans != null && arch.mip1Spans.solidBottomY[0] == 101,
+			"Mip 1 must preserve real thick mountain arch");
+		check(arch.mip2SolidY[0] == 110 && arch.mip2Spans != null && arch.mip2Spans.solidBottomY[0] == 101,
+			"Mip 2 must preserve real thick mountain arch");
+		check(arch.mip3SolidY[0] == 110 && arch.mip3Spans != null && arch.mip3Spans.solidBottomY[0] == 101,
+			"Mip 3 must preserve real thick mountain arch");
+		check(arch.l4SolidY == 110 && arch.l4SolidBottomY == 101 && arch.l4SubSolidY == 64,
+			"L4 must preserve real thick mountain arch (got y=" + arch.l4SolidY + " bot=" + arch.l4SolidBottomY + " sub=" + arch.l4SubSolidY + ")");
+
+		pass("test7_multispan_wafer_suppression_and_arch_preservation",
+			"wafer dropped at Mip2..4, 1/4 speckles dropped at Mip1..4, 10-block real arch kept at Mip1..4");
+	}
+
+	private static void test8TallTreeTrunkDepthInMesher() throws Exception {
+		WebLodMesher mesher = new WebLodMesher();
+		WebLodMaterials.AtlasUvCache atlas = new WebLodMaterials.AtlasUvCache();
+		for (int i = 0; i < WebLodMaterials.MATERIAL_COUNT; i++) {
+			float u = (i + 1) * 0.01F;
+			atlas.topU0[i] = u; atlas.topU1[i] = u + 0.005F;
+			atlas.topV0[i] = 0.0F; atlas.topV1[i] = 0.5F;
+			atlas.cliffTopU0[i] = u; atlas.cliffTopU1[i] = u + 0.005F;
+			atlas.cliffTopV0[i] = 0.0F; atlas.cliffTopV1[i] = 0.5F;
+			atlas.cliffDeepU0[i] = u; atlas.cliffDeepU1[i] = u + 0.005F;
+			atlas.cliffDeepV0[i] = 0.0F; atlas.cliffDeepV1[i] = 0.5F;
+		}
+		atlas.bakeUvBits();
+
+		Method m = WebLodMesher.class.getDeclaredMethod(
+			"emitAtlasFaceWithTrunkSplit",
+			int.class, int.class, int.class, int.class, int.class,
+			int.class, int.class, int.class, boolean.class, int.class,
+			int.class, float.class, byte.class, int.class, int.class,
+			int.class, boolean.class, WebLodMaterials.AtlasUvCache.class
+		);
+		m.setAccessible(true);
+
+		int bx0 = Float.floatToRawIntBits(0.0F);
+		int bx1 = Float.floatToRawIntBits(1.0F);
+		int bz0 = Float.floatToRawIntBits(0.0F);
+		int bz1 = Float.floatToRawIntBits(1.0F);
+
+		// 1. 20-block tall real Jungle tree (spanTopSurf=100, segBot=80): must emit JUNGLE_LEAVES (97..100) + JUNGLE_LOG (80..97), ZERO stone!
+		mesher.opaqueIntCount = 0;
+		m.invoke(mesher, 0, bx0, bx1, bz0, bz1, 80, 100, 100, true, 0, 1, 0.0F,
+			WebLodMaterials.MAT_JUNGLE_LEAVES, 0x30BB0B, 0x00F000F0, 0, false, atlas);
+		check(mesher.opaqueIntCount > 0, "Expected quads emitted for 20-block jungle tree");
+		int jungleLeafQuads = 0;
+		int jungleLogQuads = 0;
+		int stoneQuads = 0;
+		int uLeaf = Float.floatToRawIntBits((WebLodMaterials.clampIndex(WebLodMaterials.MAT_JUNGLE_LEAVES) + 1) * 0.01F);
+		byte jungleTrunkMat = WebLodMaterials.trunkMatForLeaf(WebLodMaterials.MAT_JUNGLE_LEAVES);
+		check(jungleTrunkMat != WebLodMaterials.MAT_JUNGLE_LEAVES, "Jungle leaves must resolve to a trunk material");
+		int uLog = Float.floatToRawIntBits((WebLodMaterials.clampIndex(jungleTrunkMat) + 1) * 0.01F);
+		int uStone = Float.floatToRawIntBits((WebLodMaterials.clampIndex(WebLodMaterials.MAT_STONE) + 1) * 0.01F);
+		for (int p = 0; p < mesher.opaqueIntCount; p += 28) {
+			int uBits = mesher.opaqueInts[p + 4];
+			if (uBits == uLeaf) jungleLeafQuads++;
+			else if (uBits == uLog) jungleLogQuads++;
+			else if (uBits == uStone) stoneQuads++;
+		}
+		check(jungleLeafQuads > 0 && jungleLogQuads > 0 && stoneQuads == 0,
+			"20-block jungle tree must emit leaves+log with 0 stone (leaf=" + jungleLeafQuads + " log=" + jungleLogQuads + " stone=" + stoneQuads + ")");
+
+		// 2. 30-block drop below jungle canopy (segBot=70): log down to 76 (100-24), stone below 76!
+		mesher.opaqueIntCount = 0;
+		m.invoke(mesher, 0, bx0, bx1, bz0, bz1, 70, 100, 100, true, 0, 1, 0.0F,
+			WebLodMaterials.MAT_JUNGLE_LEAVES, 0x30BB0B, 0x00F000F0, 0, false, atlas);
+		float lowestLogY = 999.0F;
+		float highestStoneY = -999.0F;
+		for (int p = 0; p < mesher.opaqueIntCount; p += 28) {
+			int uBits = mesher.opaqueInts[p + 4];
+			float yTop = Float.intBitsToFloat(mesher.opaqueInts[p + 1]);
+			float yBot = Float.intBitsToFloat(mesher.opaqueInts[p + 8]);
+			if (uBits == uLog) lowestLogY = Math.min(lowestLogY, yBot);
+			if (uBits == uStone) highestStoneY = Math.max(highestStoneY, yTop);
+		}
+		check(Math.abs(lowestLogY - 76.0F) < 0.01F && Math.abs(highestStoneY - 76.0F) < 0.01F,
+			"Jungle trunk/stone split must occur at spanTopSurf-24=76 (logBot=" + lowestLogY + " stoneTop=" + highestStoneY + ")");
+
+		// 3. Regular Oak tree (15-block drop segBot=85): split at 100-10=90
+		mesher.opaqueIntCount = 0;
+		m.invoke(mesher, 0, bx0, bx1, bz0, bz1, 85, 100, 100, true, 0, 1, 0.0F,
+			WebLodMaterials.MAT_OAK_LEAVES, 0x48B518, 0x00F000F0, 0, false, atlas);
+		byte oakTrunkMat = WebLodMaterials.trunkMatForLeaf(WebLodMaterials.MAT_OAK_LEAVES);
+		int uOakLog = Float.floatToRawIntBits((WebLodMaterials.clampIndex(oakTrunkMat) + 1) * 0.01F);
+		float lowestOakLogY = 999.0F;
+		float highestOakStoneY = -999.0F;
+		for (int p = 0; p < mesher.opaqueIntCount; p += 28) {
+			int uBits = mesher.opaqueInts[p + 4];
+			float yTop = Float.intBitsToFloat(mesher.opaqueInts[p + 1]);
+			float yBot = Float.intBitsToFloat(mesher.opaqueInts[p + 8]);
+			if (uBits == uOakLog) lowestOakLogY = Math.min(lowestOakLogY, yBot);
+			if (uBits == uStone) highestOakStoneY = Math.max(highestOakStoneY, yTop);
+		}
+		check(Math.abs(lowestOakLogY - 90.0F) < 0.01F && Math.abs(highestOakStoneY - 90.0F) < 0.01F,
+			"Oak trunk/stone split must occur at spanTopSurf-10=90 (logBot=" + lowestOakLogY + " stoneTop=" + highestOakStoneY + ")");
+
+		pass("test8_tall_tree_trunk_depth", "jungle split=24 blocks (0 stone on 20-block tree), oak split=10 blocks");
+	}
+
+	public static void main(final String[] args) throws Exception {
+		System.out.println("=== Part B1: Live JDK 25 WebLodEngine / Storage / ChunkData / Mesher Tests ===");
+		test1DefaultVisitedOnlyAndLegacyMigration();
+		test2RealPriorityAndPurgeOnDisable();
+		test3BlockEditDirtyRecaptureAndBorders();
+		test4StorageV7RoundtripAndEvictionSafeMerge();
+		test5WorldAndDimensionKeyIsolation();
+		test6ZeroFakeTreesInAllBilinearPaths();
+		test7MultiSpanWaferSuppressionAndRealArchPreservation();
+		test8TallTreeTrunkDepthInMesher();
+		System.out.println("LOD_ENGINE_SELFCHECK_PASS (" + passed + "/8)");
+	}
+}
+"""
+
+SAMPLER_TEST_JAVA = r"""
+package net.minecraft.client.web;
+
+import java.util.Arrays;
+
+public final class LodSamplerSelfCheckRunner {
+	private static int passed = 0;
+
+	private static void check(final boolean cond, final String msg) {
+		if (!cond) {
+			throw new AssertionError("FAIL: " + msg);
+		}
+	}
+
+	private static void pass(final String name, final String detail) {
+		passed++;
+		System.out.println("  [PASS] " + name + " (" + detail + ")");
+	}
+
+	private static void test9LowerMedian4SpireAndPitRejection() {
+		// 1-corner sky spire rejected
+		check(WebWorkerLodSampler.lowerMedian4(64, 65, 66, 180) == 65, "1-corner spire must be rejected");
+		// 2-corner sky spire rejected
+		check(WebWorkerLodSampler.lowerMedian4(64, 65, 170, 180) == 65, "2-corner spire must be rejected");
+		// 1-corner deep cave pit rejected
+		check(WebWorkerLodSampler.lowerMedian4(10, 64, 65, 66) == 64, "1-corner pit must be rejected");
+		// 3-of-4 real plateau preserved
+		check(WebWorkerLodSampler.lowerMedian4(120, 122, 124, 64) == 120, "3-of-4 real plateau must be preserved");
+		// All 24 permutations of [64, 65, 66, 180] must return exact same 65
+		int[] vals = new int[]{64, 65, 66, 180};
+		int perms = 0;
+		for (int i = 0; i < 4; i++) {
+			for (int j = 0; j < 4; j++) {
+				if (j == i) continue;
+				for (int k = 0; k < 4; k++) {
+					if (k == i || k == j) continue;
+					int l = 6 - i - j - k;
+					int r = WebWorkerLodSampler.lowerMedian4(vals[i], vals[j], vals[k], vals[l]);
+					check(r == 65, "Permutation failed: got " + r);
+					perms++;
+				}
+			}
+		}
+		check(perms == 24, "Expected 24 permutations");
+		pass("test9_sampler_lower_median4", "rejects 1/2-point spires & 1-point pits across all 24 permutations");
+	}
+
+	private static void test10InteriorCornerClampSeamInvariance() {
+		// 5x5 grid with a sharp 80-block interior needle at (2,2) + tall cliff on border edges
+		short[] g5 = new short[25];
+		Arrays.fill(g5, (short) 70);
+		g5[2 * 5 + 2] = 150; // interior needle: 80 blocks above all 4 neighbors
+		g5[0 * 5 + 2] = 140; // north border cliff (MUST NOT BE MODIFIED!)
+		g5[4 * 5 + 2] = 135; // south border cliff (MUST NOT BE MODIFIED!)
+		g5[2 * 5 + 0] = 145; // west border cliff (MUST NOT BE MODIFIED!)
+		g5[2 * 5 + 4] = 142; // east border cliff (MUST NOT BE MODIFIED!)
+		short[] before5 = Arrays.copyOf(g5, 25);
+
+		WebWorkerLodSampler.clampInteriorCornerSpikes(g5, 5, 24);
+		check(g5[2 * 5 + 2] == 94, "Interior 5x5 spike must clamp to maxNeighbor(70)+24=94, got " + g5[2 * 5 + 2]);
+		// Assert ALL 16 boundary corners are 100% unchanged for zero chunk-border seams
+		for (int gz = 0; gz < 5; gz++) {
+			for (int gx = 0; gx < 5; gx++) {
+				if (gx == 0 || gx == 4 || gz == 0 || gz == 4) {
+					check(g5[gz * 5 + gx] == before5[gz * 5 + gx],
+						"Boundary corner (" + gx + "," + gz + ") was mutated!");
+				}
+			}
+		}
+
+		// Real smooth mountain peak: neighbors [100, 110, 112, 120], peak 130 (excess=10 <= 24) -> untouched!
+		short[] peak = new short[25];
+		Arrays.fill(peak, (short) 100);
+		peak[1 * 5 + 2] = 110;
+		peak[3 * 5 + 2] = 112;
+		peak[2 * 5 + 1] = 100;
+		peak[2 * 5 + 3] = 120;
+		peak[2 * 5 + 2] = 130;
+		WebWorkerLodSampler.clampInteriorCornerSpikes(peak, 5, 24);
+		check(peak[2 * 5 + 2] == 130, "Real mountain peak must not be clamped, got " + peak[2 * 5 + 2]);
+
+		// 3x3 grid with interior needle at (1,1)
+		short[] g3 = new short[]{
+			70, 70, 70,
+			70, 160, 70,
+			70, 70, 155
+		};
+		short[] before3 = Arrays.copyOf(g3, 9);
+		WebWorkerLodSampler.clampInteriorCornerSpikes(g3, 3, 28);
+		check(g3[4] == 98, "Interior 3x3 spike must clamp to 70+28=98, got " + g3[4]);
+		for (int i = 0; i < 9; i++) {
+			if (i != 4) {
+				check(g3[i] == before3[i], "3x3 boundary corner " + i + " was mutated!");
+			}
+		}
+
+		pass("test10_sampler_interior_corner_clamp_seam_invariance",
+			"5x5 & 3x3 needles clamped, real peaks preserved, 100% boundary corners invariant");
+	}
+
+	public static void main(final String[] args) {
+		System.out.println("=== Part B2: Live JDK 25 WebWorkerLodSampler Tests ===");
+		test9LowerMedian4SpireAndPitRejection();
+		test10InteriorCornerClampSeamInvariance();
+		System.out.println("LOD_SAMPLER_SELFCHECK_PASS (" + passed + "/2)");
+	}
+}
+"""
+
+
+def run_live_jdk_tests() -> None:
+    javac = find_tool(JAVAC_CANDIDATES, "javac")
+    java = find_tool(JAVA_CANDIDATES, "java")
+    cp = os.pathsep.join(discover_classpath())
+
+    with tempfile.TemporaryDirectory(prefix="lod_selfcheck_") as tmp:
+        tmp_path = Path(tmp)
+        src1 = tmp_path / "net" / "minecraft" / "client" / "web" / "lod" / "LodSelfCheckRunner.java"
+        src2 = tmp_path / "net" / "minecraft" / "client" / "web" / "LodSamplerSelfCheckRunner.java"
+        src1.parent.mkdir(parents=True, exist_ok=True)
+        src1.write_text(LOD_TEST_JAVA, encoding="utf-8", newline="\n")
+        src2.write_text(SAMPLER_TEST_JAVA, encoding="utf-8", newline="\n")
+
+        out_dir = tmp_path / "classes"
+        out_dir.mkdir()
+
+        comp = subprocess.run(
+            [javac, "-encoding", "UTF-8", "-cp", cp, "-d", str(out_dir), str(src1), str(src2)],
+            capture_output=True,
+            text=True,
+        )
+        if comp.returncode != 0:
+            print("JAVAC STDOUT:\n" + comp.stdout)
+            print("JAVAC STDERR:\n" + comp.stderr)
+            raise SystemExit(f"Failed to compile LOD selfcheck runners (exit {comp.returncode})")
+
+        run_cp = str(out_dir) + os.pathsep + cp
+        for main_cls in (
+            "net.minecraft.client.web.lod.LodSelfCheckRunner",
+            "net.minecraft.client.web.LodSamplerSelfCheckRunner",
+        ):
+            res = subprocess.run(
+                [java, "-cp", run_cp, main_cls],
+                capture_output=True,
+                text=True,
+            )
+            if res.stdout:
+                print(res.stdout, end="")
+            if res.stderr:
+                print(res.stderr, file=sys.stderr, end="")
+            if res.returncode != 0:
+                raise SystemExit(f"{main_cls} FAILED with exit code {res.returncode}")
+
+
+def main() -> int:
+    run_static_checks()
+    run_live_jdk_tests()
+    print("\nLOD_SELFCHECK_PASS (6 static checks + 10 live JDK 25 runtime tests)")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -8,9 +8,10 @@
 
 	var G = typeof globalThis !== "undefined" ? globalThis : self;
 	var USER_AGENT = "chiikabu/minecraft-web/26.3 (modrinth-relay-client)";
-	var MAX_API_BYTES = 4 * 1024 * 1024;
+	var MAX_API_BYTES = 12 * 1024 * 1024;
 	var MAX_THUMB_BYTES = 4 * 1024 * 1024;
-	var MAX_DOWNLOAD_BYTES = 64 * 1024 * 1024;
+	var MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024;
+	var MAX_MRPACK_DOWNLOAD_BYTES = 512 * 1024 * 1024;
 	var IDLE_CONN_MS = 28000;
 	var IDLE_CARRIER_MS = 35000;
 	var HANDSHAKE_TIMEOUT_MS = 16000;
@@ -34,6 +35,26 @@
 		"api.modrinth.com": 1,
 		"cdn.modrinth.com": 1,
 		"cdn-raw.modrinth.com": 1
+	};
+	var ALLOWED_MRPACK_HOSTS = {
+		"cdn.modrinth.com": 1,
+		"cdn-raw.modrinth.com": 1,
+		"github.com": 1,
+		"raw.githubusercontent.com": 1,
+		"objects.githubusercontent.com": 1,
+		"release-assets.githubusercontent.com": 1,
+		"gitlab.com": 1,
+		"edge.forgecdn.net": 1,
+		"mediafilez.forgecdn.net": 1
+	};
+	var NO_CORS_HOSTS = {
+		"github.com": 1,
+		"objects.githubusercontent.com": 1,
+		"release-assets.githubusercontent.com": 1,
+		"codeload.github.com": 1,
+		"gitlab.com": 1,
+		"edge.forgecdn.net": 1,
+		"mediafilez.forgecdn.net": 1
 	};
 
 	var textEncoder = typeof TextEncoder === "function" ? new TextEncoder() : null;
@@ -2189,15 +2210,149 @@
 		return -1;
 	}
 
-	function isAllowedUrl(urlStr) {
+	function isAllowedUrl(urlStr, allowExternalMrpack) {
 		try {
 			var u = new URL(urlStr);
 			if (u.protocol !== "https:") { return false; }
+			var h = u.hostname.toLowerCase();
+			if (ALLOWED_HOSTS[h] || h.endsWith(".modrinth.com")) { return true; }
+			if (allowExternalMrpack) {
+				if (ALLOWED_MRPACK_HOSTS[h] || h.endsWith(".githubusercontent.com") || h.endsWith(".github.com")) {
+					return true;
+				}
+			}
+			return false;
+		} catch (e) {
+			return false;
+		}
+	}
+
+	function isModrinthHost(urlStr) {
+		try {
+			var u = new URL(urlStr);
 			var h = u.hostname.toLowerCase();
 			return !!(ALLOWED_HOSTS[h] || h.endsWith(".modrinth.com"));
 		} catch (e) {
 			return false;
 		}
+	}
+
+	function isNoCorsHost(urlStr) {
+		try {
+			var u = new URL(urlStr);
+			var h = u.hostname.toLowerCase();
+			return !!(NO_CORS_HOSTS[h] || h.endsWith(".github.com"));
+		} catch (e) {
+			return false;
+		}
+	}
+
+	function isBrowserRuntime() {
+		return typeof window !== "undefined" && typeof document !== "undefined";
+	}
+
+	function isLocalhostOrigin() {
+		try {
+			if (typeof location === "undefined" || !location) { return false; }
+			var proto = String(location.protocol || "").toLowerCase();
+			if (proto !== "http:" && proto !== "https:") { return false; }
+			var host = String(location.hostname || "").toLowerCase();
+			return host === "localhost" || host === "127.0.0.1" || host === "[::1]";
+		} catch (e) {
+			return false;
+		}
+	}
+
+	function hasIwaTcpSocket() {
+		return typeof G.TCPSocket === "function";
+	}
+
+	function createIwaTcpCarrier() {
+		return {
+			relayUrl: "iwa-tcp://direct",
+			relayLabel: "Direct IWA TCP",
+			kind: "iwa-tcp",
+			readyState: 1,
+			closed: false,
+			openTcpStream: function (host, port) {
+				if (!hasIwaTcpSocket()) {
+					return Promise.reject(new Error("IWA TCPSocket unavailable"));
+				}
+				var sock;
+				try {
+					sock = new G.TCPSocket(host, port, { noDelay: true });
+				} catch (e) {
+					return Promise.reject(e);
+				}
+				return sock.opened.then(function (info) {
+					var reader = info.readable.getReader();
+					var writer = info.writable.getWriter();
+					var writeChain = Promise.resolve();
+					var stream = {
+						closed: false,
+						onData: function () {},
+						onClose: function () {},
+						send: function (bytes) {
+							if (stream.closed) { throw new Error("IWA TCP stream closed"); }
+							var copy = new Uint8Array(bytes);
+							writeChain = writeChain.then(function () {
+								if (stream.closed) { return; }
+								return writer.write(copy);
+							}).catch(function () {});
+						},
+						close: function () {
+							if (stream.closed) { return; }
+							stream.closed = true;
+							try { reader.cancel().catch(function () {}); } catch (e) {}
+							try { writer.close().catch(function () {}); } catch (e2) {}
+							try { sock.close().catch(function () {}); } catch (e3) {}
+						}
+					};
+					function readLoop() {
+						reader.read().then(function (step) {
+							if (stream.closed) { return; }
+							if (step.done) {
+								stream.closed = true;
+								try { stream.onClose("eof"); } catch (e) {}
+								return;
+							}
+							if (step.value && step.value.length) {
+								try { stream.onData(step.value); } catch (e) {}
+							}
+							readLoop();
+						}, function (err) {
+							if (stream.closed) { return; }
+							stream.closed = true;
+							try { stream.onClose(String(err && err.message ? err.message : err)); } catch (e) {}
+						});
+					}
+					Promise.resolve().then(readLoop);
+					return stream;
+				});
+			}
+		};
+	}
+
+	function isAllowedModpackFileUrl(urlStr) {
+		return isAllowedUrl(urlStr, true);
+	}
+
+	function shallowCloneOpts(opts, extraKey, extraVal) {
+		var out = {};
+		if (opts && typeof opts === "object") {
+			var ks = Object.keys(opts);
+			for (var i = 0; i < ks.length; i++) {
+				out[ks[i]] = opts[ks[i]];
+			}
+		}
+		if (extraKey) { out[extraKey] = extraVal; }
+		return out;
+	}
+
+	function delayMs(ms) {
+		return new Promise(function (resolve) {
+			setTimeout(resolve, ms);
+		});
 	}
 
 	function relayHttpGetOnce(urlStr, opts) {
@@ -2210,7 +2365,12 @@
 		var wantGzip = !!(opts && opts.gzip && typeof DecompressionStream === "function");
 		var onProgress = opts && opts.onProgress;
 
-		return acquireTls(host, port).then(function (conn) {
+		var useIwaDirect = !!(opts && opts._iwaDirect);
+		var tlsPromise = useIwaDirect
+			? openTls13Connection(createIwaTcpCarrier(), host, port, false)
+			: acquireTls(host, port);
+
+		return tlsPromise.then(function (conn) {
 			return new Promise(function (resolve, reject) {
 				var settled = false;
 				var buf = new Uint8Array(0);
@@ -2243,7 +2403,11 @@
 					clearTimeout(timer);
 					bodyParts.length = 0;
 					fixedBody = null;
-					releaseTls(host, conn, reusable && !err && !connClose && buf.length === 0);
+					if (useIwaDirect) {
+						try { conn.close(); } catch (eClose) {}
+					} else {
+						releaseTls(host, conn, reusable && !err && !connClose && buf.length === 0);
+					}
 					if (err) { reject(err); return; }
 					var ce = headers["content-encoding"] || "";
 					var resMeta = {
@@ -2267,7 +2431,9 @@
 					if (!slice.length) { return; }
 					var nextBytes = bodyBytes + slice.length;
 					if (nextBytes > maxBytes) {
-						finish(new Error("Response exceeded max size (" + maxBytes + " bytes)"), null, false);
+						var szErr = new Error("File too large (exceeds " + Math.floor(maxBytes / 1048576) + " MB limit)");
+						szErr._noRetry = true;
+						finish(szErr, null, false);
 						return;
 					}
 					if (fixedBody !== null) {
@@ -2315,9 +2481,16 @@
 							finish(null, new Uint8Array(0), !connClose && buf.length === 0);
 							return;
 						}
+						if (opts && opts.range && status !== 206 && !(status >= 301 && status <= 308)) {
+							finish(null, new Uint8Array(0), false);
+							return;
+						}
 						if (!chunked && contentLength >= 0) {
 							if (contentLength > maxBytes) {
-								finish(new Error("Response exceeded max size (" + maxBytes + " bytes)"), null, false);
+								var szHdrErr = new Error("File too large (" + Math.ceil(contentLength / 1048576)
+									+ " MB > " + Math.floor(maxBytes / 1048576) + " MB limit)");
+								szHdrErr._noRetry = true;
+								finish(szHdrErr, null, false);
 								return;
 							}
 							fixedBody = new Uint8Array(contentLength);
@@ -2415,10 +2588,12 @@
 					"Host: " + host,
 					"User-Agent: " + USER_AGENT,
 					"Accept: " + ((opts && opts.accept) || "*/*"),
-					"Accept-Encoding: " + (wantGzip ? "gzip" : "identity"),
-					"Connection: keep-alive",
-					"", ""
+					"Accept-Encoding: " + (wantGzip ? "gzip" : "identity")
 				];
+				if (opts && opts.range) {
+					reqLines.push("Range: " + String(opts.range));
+				}
+				reqLines.push("Connection: keep-alive", "", "");
 				conn.write(strToUtf8(reqLines.join("\r\n"))).catch(function (err) {
 					finish(err, null, false);
 				});
@@ -2426,90 +2601,243 @@
 		});
 	}
 
+	function makeSizeLimitError(actualBytes, maxBytes) {
+		var limitMb = Math.max(1, Math.floor(maxBytes / 1048576));
+		var msg = actualBytes > 0
+			? ("File too large (" + Math.ceil(actualBytes / 1048576) + " MB > " + limitMb + " MB limit)")
+			: ("File too large (exceeds " + limitMb + " MB limit)");
+		var err = new Error(msg);
+		err._noRetry = true;
+		return err;
+	}
+
+	function readFetchBodyStreamed(resp, hdrs, maxBytes, onProgress, resetTimer, clearTimer, setOnStall, relayLabel, transport) {
+		var total = parseInt(hdrs["content-length"] || "0", 10) || 0;
+		if (total > maxBytes) {
+			clearTimer();
+			try { if (resp.body && typeof resp.body.cancel === "function") { resp.body.cancel(); } } catch (e) {}
+			return Promise.reject(makeSizeLimitError(total, maxBytes));
+		}
+		return new Promise(function (resolve, reject) {
+			var settled = false;
+			var reader = null;
+			var fixedBuf = null;
+			var chunks = [];
+			function doneOk(val) {
+				if (settled) { return; }
+				settled = true;
+				clearTimer();
+				fixedBuf = null;
+				chunks.length = 0;
+				resolve(val);
+			}
+			function doneErr(err) {
+				if (settled) { return; }
+				settled = true;
+				clearTimer();
+				fixedBuf = null;
+				chunks.length = 0;
+				reject(err);
+			}
+			if (typeof setOnStall === "function") {
+				setOnStall(function () {
+					if (settled) { return; }
+					try {
+						if (reader) {
+							reader.cancel().catch(function () {});
+						} else if (resp.body && typeof resp.body.cancel === "function") {
+							resp.body.cancel().catch(function () {});
+						}
+					} catch (e) {}
+					var stallErr = new Error("Download timed out (stalled)");
+					stallErr._timedOut = true;
+					doneErr(stallErr);
+				});
+			}
+			if (resp.body && typeof resp.body.getReader === "function") {
+				reader = resp.body.getReader();
+				if (total > 0 && total <= maxBytes) {
+					try { fixedBuf = new Uint8Array(total); } catch (eAlloc) { fixedBuf = null; }
+				}
+				var loaded = 0;
+				function pump() {
+					if (settled) { return; }
+					reader.read().then(function (step) {
+						if (settled) { return; }
+						if (step.done) {
+							var outBody;
+							if (fixedBuf !== null) {
+								outBody = (loaded === fixedBuf.length) ? fixedBuf : fixedBuf.subarray(0, loaded);
+							} else {
+								outBody = concatBytes(chunks);
+							}
+							doneOk({
+								status: resp.status,
+								headers: hdrs,
+								body: outBody,
+								relayLabel: relayLabel,
+								transport: transport
+							});
+							return;
+						}
+						var val = step.value;
+						if (val && val.length) {
+							resetTimer();
+							var nextLoaded = loaded + val.length;
+							if (nextLoaded > maxBytes) {
+								try { reader.cancel().catch(function () {}); } catch (e) {}
+								doneErr(makeSizeLimitError(nextLoaded, maxBytes));
+								return;
+							}
+							if (fixedBuf !== null) {
+								if (nextLoaded <= fixedBuf.length) {
+									fixedBuf.set(val, loaded);
+								} else {
+									if (loaded > 0) { chunks.push(fixedBuf.subarray(0, loaded)); }
+									chunks.push(val);
+									fixedBuf = null;
+								}
+							} else {
+								chunks.push(val);
+							}
+							loaded = nextLoaded;
+							if (onProgress) { try { onProgress(loaded, total); } catch (e) {} }
+						}
+						pump();
+					}, function (readErr) {
+						doneErr(readErr);
+					});
+				}
+				pump();
+				return;
+			}
+			resp.arrayBuffer().then(function (ab) {
+				if (settled) { return; }
+				var u8 = new Uint8Array(ab);
+				if (u8.length > maxBytes) {
+					doneErr(makeSizeLimitError(u8.length, maxBytes));
+					return;
+				}
+				if (onProgress) { try { onProgress(u8.length, total || u8.length); } catch (e) {} }
+				doneOk({
+					status: resp.status,
+					headers: hdrs,
+					body: u8,
+					relayLabel: relayLabel,
+					transport: transport
+				});
+			}, function (abErr) {
+				doneErr(abErr);
+			});
+		});
+	}
+
 	function directHttpGet(urlStr, opts) {
-		if (!isAllowedUrl(urlStr)) {
+		var allowExt = !!(opts && opts.allowExternalMrpack);
+		if (!isAllowedUrl(urlStr, allowExt)) {
 			return Promise.reject(new Error("Blocked non-Modrinth host: " + urlStr));
 		}
 		if (typeof fetch !== "function") {
 			return Promise.reject(new Error("Direct fetch unavailable"));
 		}
-		var timeoutMs = (opts && opts.timeoutMs) || REQUEST_TIMEOUT_MS;
+		var defaultTimeout = (opts && opts.maxBytes && opts.maxBytes > MAX_API_BYTES) ? DOWNLOAD_TIMEOUT_MS : REQUEST_TIMEOUT_MS;
+		var timeoutMs = (opts && opts.timeoutMs) || defaultTimeout;
 		var maxBytes = (opts && opts.maxBytes) || MAX_API_BYTES;
 		var onProgress = opts && opts.onProgress;
 
 		function attempt(retriesLeft) {
 			var ctrl = typeof AbortController === "function" ? new AbortController() : null;
-			var timer = ctrl ? setTimeout(function () { try { ctrl.abort(); } catch (e) {} }, timeoutMs) : 0;
+			var timer = 0;
+			var timedOut = false;
+			var onStall = null;
+			function setOnStall(fn) {
+				onStall = fn;
+				if (timedOut && typeof fn === "function") {
+					onStall = null;
+					try { fn(); } catch (e) {}
+				}
+			}
 			function clearTimer() {
+				onStall = null;
 				if (timer) { clearTimeout(timer); timer = 0; }
+			}
+			function resetTimer() {
+				if (timer) { clearTimeout(timer); timer = 0; }
+				timer = setTimeout(function () {
+					timedOut = true;
+					try { if (ctrl) { ctrl.abort(); } } catch (e) {}
+					var cb = onStall;
+					onStall = null;
+					if (typeof cb === "function") {
+						try { cb(); } catch (e2) {}
+					}
+				}, timeoutMs);
+			}
+			resetTimer();
+			var reqHdrs = null;
+			if (opts && opts.accept) {
+				reqHdrs = reqHdrs || {};
+				reqHdrs["Accept"] = opts.accept;
+			}
+			if (opts && opts.range) {
+				reqHdrs = reqHdrs || {};
+				reqHdrs["Range"] = String(opts.range);
 			}
 			var fetchOpts = {
 				method: "GET",
 				mode: "cors",
 				credentials: "omit",
-				headers: (opts && opts.accept) ? { "Accept": opts.accept } : undefined
+				redirect: "follow",
+				headers: reqHdrs || undefined
 			};
 			if (ctrl) { fetchOpts.signal = ctrl.signal; }
 			return fetch(urlStr, fetchOpts).then(function (resp) {
+				resetTimer();
+				if (resp && resp.url && !isAllowedUrl(resp.url, allowExt)) {
+					clearTimer();
+					try { if (resp.body && typeof resp.body.cancel === "function") { resp.body.cancel(); } } catch (e) {}
+					var redirErr = new Error("Blocked redirect to non-Modrinth host: " + resp.url);
+					redirErr._noRetry = true;
+					throw redirErr;
+				}
+				if (resp.status === 429 && retriesLeft > 0) {
+					clearTimer();
+					var resetSec = parseInt(resp.headers.get("retry-after") || resp.headers.get("x-ratelimit-reset") || "1", 10);
+					var waitMs = Math.max(250, Math.min(2500, (isNaN(resetSec) ? 1 : resetSec) * 1000));
+					return delayMs(waitMs).then(function () { return attempt(retriesLeft - 1); });
+				}
 				if (resp.status >= 500 && retriesLeft > 0) {
 					clearTimer();
-					return attempt(retriesLeft - 1);
+					return delayMs(300).then(function () { return attempt(retriesLeft - 1); });
 				}
 				var hdrs = Object.create(null);
 				try {
 					resp.headers.forEach(function (v, k) { hdrs[String(k).toLowerCase()] = v; });
 				} catch (e) {}
-				var total = parseInt(hdrs["content-length"] || "0", 10) || 0;
-				if (resp.body && typeof resp.body.getReader === "function") {
-					var reader = resp.body.getReader();
-					var chunks = [];
-					var loaded = 0;
-					function pump() {
-						return reader.read().then(function (step) {
-							if (step.done) {
-								clearTimer();
-								var outBody = concatBytes(chunks);
-								chunks.length = 0;
-								return {
-									status: resp.status,
-									headers: hdrs,
-									body: outBody,
-									relayLabel: "Direct",
-									transport: "direct"
-								};
-							}
-							var val = step.value;
-							loaded += val.length;
-							if (loaded > maxBytes) {
-								clearTimer();
-								chunks.length = 0;
-								try { reader.cancel(); } catch (e) {}
-								throw new Error("Modrinth direct response too large");
-							}
-							chunks.push(val);
-							if (onProgress) { try { onProgress(loaded, total); } catch (e) {} }
-							return pump();
-						});
-					}
-					return pump();
-				}
-				return resp.arrayBuffer().then(function (ab) {
+				if (opts && opts.range && resp.status !== 206) {
 					clearTimer();
-					var u8 = new Uint8Array(ab);
-					if (u8.length > maxBytes) { throw new Error("Modrinth direct response too large"); }
-					if (onProgress) { try { onProgress(u8.length, total || u8.length); } catch (e) {} }
+					try { if (resp.body && typeof resp.body.cancel === "function") { resp.body.cancel(); } } catch (e) {}
 					return {
 						status: resp.status,
 						headers: hdrs,
-						body: u8,
+						body: new Uint8Array(0),
 						relayLabel: "Direct",
 						transport: "direct"
 					};
-				});
+				}
+				return readFetchBodyStreamed(resp, hdrs, maxBytes, onProgress, resetTimer, clearTimer, setOnStall, "Direct", "direct");
 			}).catch(function (err) {
 				clearTimer();
+				if (timedOut) {
+					var toErr = new Error("Download timed out (stalled)");
+					toErr._timedOut = true;
+					throw toErr;
+				}
+				if (err && err._noRetry) {
+					throw err;
+				}
 				if (retriesLeft > 0 && !(ctrl && ctrl.signal && ctrl.signal.aborted)) {
-					return attempt(retriesLeft - 1);
+					return delayMs(200).then(function () { return attempt(retriesLeft - 1); });
 				}
 				throw err;
 			});
@@ -2517,17 +2845,210 @@
 		return attempt(1);
 	}
 
+	var localProxyProbePromise = null;
+	var localProxyAvailable = null;
+
+	function probeLocalModProxy() {
+		if (localProxyAvailable !== null) {
+			return Promise.resolve(localProxyAvailable);
+		}
+		if (!isBrowserRuntime() || !isLocalhostOrigin() || typeof fetch !== "function") {
+			localProxyAvailable = false;
+			return Promise.resolve(false);
+		}
+		if (localProxyProbePromise) {
+			return localProxyProbePromise;
+		}
+		var ctrl = typeof AbortController === "function" ? new AbortController() : null;
+		var timer = ctrl ? setTimeout(function () { try { ctrl.abort(); } catch (e) {} }, 2500) : 0;
+		var pOpts = { method: "GET", credentials: "omit", cache: "no-store" };
+		if (ctrl) { pOpts.signal = ctrl.signal; }
+		localProxyProbePromise = fetch("/__mod_proxy?ping=1", pOpts).then(function (r) {
+			if (timer) { clearTimeout(timer); }
+			if (!r) {
+				localProxyAvailable = false;
+				localProxyProbePromise = null;
+				return false;
+			}
+			if (r.status === 204) {
+				localProxyAvailable = true;
+				localProxyProbePromise = null;
+				return true;
+			}
+			if (r.status === 200) {
+				var ct = "";
+				try { ct = String((r.headers && r.headers.get && r.headers.get("content-type")) || ""); } catch (eCt) {}
+				if (ct.toLowerCase().indexOf("json") >= 0 && typeof r.json === "function") {
+					return r.json().then(function (j) {
+						var ok = !!(j && j.ok === true);
+						localProxyAvailable = ok;
+						localProxyProbePromise = null;
+						return ok;
+					}, function () {
+						localProxyAvailable = false;
+						localProxyProbePromise = null;
+						return false;
+					});
+				}
+			}
+			localProxyAvailable = false;
+			localProxyProbePromise = null;
+			return false;
+		}, function () {
+			if (timer) { clearTimeout(timer); }
+			localProxyAvailable = false;
+			localProxyProbePromise = null;
+			return false;
+		});
+		return localProxyProbePromise;
+	}
+
+	function localProxyHttpGet(urlStr, opts) {
+		var allowExt = !!(opts && opts.allowExternalMrpack);
+		if (!isAllowedUrl(urlStr, allowExt)) {
+			return Promise.reject(new Error("Blocked non-Modrinth host: " + urlStr));
+		}
+		if (typeof fetch !== "function") {
+			return Promise.reject(new Error("Local proxy fetch unavailable"));
+		}
+		var defaultTimeout = (opts && opts.maxBytes && opts.maxBytes > MAX_API_BYTES) ? DOWNLOAD_TIMEOUT_MS : REQUEST_TIMEOUT_MS;
+		var timeoutMs = (opts && opts.timeoutMs) || defaultTimeout;
+		var maxBytes = (opts && opts.maxBytes) || MAX_API_BYTES;
+		var onProgress = opts && opts.onProgress;
+		var proxyUrl = "/__mod_proxy?url=" + encodeURIComponent(urlStr);
+
+		function attempt(retriesLeft) {
+			var ctrl = typeof AbortController === "function" ? new AbortController() : null;
+			var timer = 0;
+			var timedOut = false;
+			var onStall = null;
+			function setOnStall(fn) {
+				onStall = fn;
+				if (timedOut && typeof fn === "function") {
+					onStall = null;
+					try { fn(); } catch (e) {}
+				}
+			}
+			function clearTimer() {
+				onStall = null;
+				if (timer) { clearTimeout(timer); timer = 0; }
+			}
+			function resetTimer() {
+				if (timer) { clearTimeout(timer); timer = 0; }
+				timer = setTimeout(function () {
+					timedOut = true;
+					try { if (ctrl) { ctrl.abort(); } } catch (e) {}
+					var cb = onStall;
+					onStall = null;
+					if (typeof cb === "function") {
+						try { cb(); } catch (e2) {}
+					}
+				}, timeoutMs);
+			}
+			resetTimer();
+			var reqHdrs = null;
+			if (opts && opts.range) {
+				reqHdrs = { "Range": String(opts.range) };
+			}
+			var fetchOpts = {
+				method: "GET",
+				credentials: "omit",
+				cache: "no-store",
+				headers: reqHdrs || undefined
+			};
+			if (ctrl) { fetchOpts.signal = ctrl.signal; }
+			return fetch(proxyUrl, fetchOpts).then(function (resp) {
+				resetTimer();
+				if (resp.status === 404 || resp.status === 405) {
+					clearTimer();
+					localProxyAvailable = false;
+					var unavailErr = new Error("Local mod proxy unavailable (HTTP " + resp.status + ")");
+					unavailErr._proxyUnavailable = true;
+					throw unavailErr;
+				}
+				if (resp.status >= 500 && retriesLeft > 0) {
+					clearTimer();
+					return delayMs(300).then(function () { return attempt(retriesLeft - 1); });
+				}
+				var hdrs = Object.create(null);
+				try {
+					resp.headers.forEach(function (v, k) { hdrs[String(k).toLowerCase()] = v; });
+				} catch (e) {}
+				if (opts && opts.range && resp.status !== 206) {
+					clearTimer();
+					try { if (resp.body && typeof resp.body.cancel === "function") { resp.body.cancel(); } } catch (e) {}
+					return {
+						status: resp.status,
+						headers: hdrs,
+						body: new Uint8Array(0),
+						relayLabel: "Local Proxy",
+						transport: "local-proxy"
+					};
+				}
+				return readFetchBodyStreamed(resp, hdrs, maxBytes, onProgress, resetTimer, clearTimer, setOnStall, "Local Proxy", "local-proxy");
+			}).catch(function (err) {
+				clearTimer();
+				if (timedOut) {
+					var toErr = new Error("Download timed out (stalled)");
+					toErr._timedOut = true;
+					throw toErr;
+				}
+				if (err && (err._noRetry || err._proxyUnavailable)) {
+					throw err;
+				}
+				if (retriesLeft > 0 && !(ctrl && ctrl.signal && ctrl.signal.aborted)) {
+					return delayMs(200).then(function () { return attempt(retriesLeft - 1); });
+				}
+				throw err;
+			});
+		}
+		return attempt(1);
+	}
+
+	function iwaTlsHttpGet(urlStr, opts, redirectsLeft) {
+		var left = redirectsLeft === undefined ? 5 : redirectsLeft;
+		var allowExt = !!(opts && opts.allowExternalMrpack);
+		if (!isAllowedUrl(urlStr, allowExt)) {
+			return Promise.reject(new Error("Blocked non-Modrinth host: " + urlStr));
+		}
+		if (typeof G.__webcraftDirectTlsGet === "function") {
+			return Promise.resolve(G.__webcraftDirectTlsGet(urlStr, opts)).then(function (res) {
+				if (!res || !res.body) { throw new Error("Direct TLS hook returned empty body"); }
+				return {
+					status: res.status || 200,
+					headers: res.headers || Object.create(null),
+					body: toUint8Array(res.body),
+					relayLabel: "Direct IWA TLS",
+					transport: "iwa-tls"
+				};
+			});
+		}
+		if (!hasIwaTcpSocket()) {
+			return Promise.reject(new Error("IWA TCPSocket unavailable"));
+		}
+		var iwaOpts = shallowCloneOpts(opts, "_iwaDirect", true);
+		return relayHttpGetOnce(urlStr, iwaOpts).then(function (res) {
+			if ((res.status === 301 || res.status === 302 || res.status === 303 || res.status === 307 || res.status === 308)
+					&& res.headers.location && left > 0) {
+				var nextUrl = new URL(res.headers.location, urlStr).toString();
+				return iwaTlsHttpGet(nextUrl, opts, left - 1);
+			}
+			return res;
+		});
+	}
+
 	function relayOnlyHttpGet(urlStr, opts, redirectsLeft) {
-		var left = redirectsLeft === undefined ? 4 : redirectsLeft;
-		if (!isAllowedUrl(urlStr)) {
+		var left = redirectsLeft === undefined ? 5 : redirectsLeft;
+		var allowExt = !!(opts && opts.allowExternalMrpack);
+		if (!isAllowedUrl(urlStr, allowExt)) {
 			return Promise.reject(new Error("Blocked non-Modrinth host: " + urlStr));
 		}
 		// Retry once on stale keep-alive socket reset
 		return relayHttpGetOnce(urlStr, opts).catch(function (err) {
-			if (opts && opts._retried) { throw err; }
+			if ((opts && opts._retried) || (err && err._noRetry)) { throw err; }
 			var msg = String(err || "");
 			if (msg.indexOf("NO_RELAY") >= 0) { throw err; }
-			var nextOpts = Object.assign({}, opts, { _retried: true });
+			var nextOpts = shallowCloneOpts(opts, "_retried", true);
 			return relayHttpGetOnce(urlStr, nextOpts);
 		}).then(function (res) {
 			if ((res.status === 301 || res.status === 302 || res.status === 303 || res.status === 307 || res.status === 308)
@@ -2537,6 +3058,69 @@
 			}
 			return res;
 		});
+	}
+
+	function makeNoCorsUnavailableError(urlStr) {
+		var hostLabel = "External host";
+		try {
+			var h = new URL(urlStr).hostname.toLowerCase();
+			if (h === "github.com" || h.endsWith(".github.com") || h.endsWith(".githubusercontent.com")) {
+				hostLabel = "GitHub";
+			} else if (h === "gitlab.com") {
+				hostLabel = "GitLab";
+			} else if (h.indexOf("forgecdn") >= 0) {
+				hostLabel = "CurseForge CDN";
+			} else {
+				hostLabel = h;
+			}
+		} catch (e) {}
+		var err = new Error(hostLabel + " CORS (add Relay or local server)");
+		err._noRetry = true;
+		return err;
+	}
+
+	function fetchNonCorsHost(urlStr, opts, redirectsLeft) {
+		var lastErr = null;
+		function tryIwa() {
+			if (typeof G.__webcraftDirectTlsGet === "function" || hasIwaTcpSocket()) {
+				return iwaTlsHttpGet(urlStr, opts, redirectsLeft).catch(function (iwaErr) {
+					if (iwaErr && iwaErr._noRetry) { throw iwaErr; }
+					throw (lastErr || iwaErr || makeNoCorsUnavailableError(urlStr));
+				});
+			}
+			return Promise.reject(lastErr || makeNoCorsUnavailableError(urlStr));
+		}
+		function tryRelay() {
+			if (orderedRelays().length > 0) {
+				return relayOnlyHttpGet(urlStr, opts, redirectsLeft).catch(function (relayErr) {
+					if (relayErr && relayErr._noRetry) { throw relayErr; }
+					lastErr = relayErr;
+					return tryIwa();
+				});
+			}
+			return tryIwa();
+		}
+		if (isLocalhostOrigin()) {
+			return probeLocalModProxy().then(function (hasProxy) {
+				if (hasProxy) {
+					return localProxyHttpGet(urlStr, opts).then(function (res) {
+						if (res && res.status >= 200 && res.status < 400) {
+							return res;
+						}
+						if (res && res.status >= 400 && res.status < 500 && orderedRelays().length === 0 && !hasIwaTcpSocket()) {
+							return res;
+						}
+						return tryRelay().catch(function () { return res; });
+					}, function (proxyErr) {
+						if (proxyErr && proxyErr._noRetry) { throw proxyErr; }
+						if (!proxyErr || !proxyErr._proxyUnavailable) { lastErr = proxyErr; }
+						return tryRelay();
+					});
+				}
+				return tryRelay();
+			});
+		}
+		return tryRelay();
 	}
 
 	function hasReachableRelay() {
@@ -2560,20 +3144,27 @@
 	}
 
 	function relayHttpGet(urlStr, opts, redirectsLeft) {
-		if (!isAllowedUrl(urlStr)) {
+		var allowExt = !!(opts && opts.allowExternalMrpack);
+		if (!isAllowedUrl(urlStr, allowExt)) {
 			return Promise.reject(new Error("Blocked non-Modrinth host: " + urlStr));
 		}
 		if (overrideTestRelayUrl) {
 			return relayOnlyHttpGet(urlStr, opts, redirectsLeft);
 		}
+		// Known non-CORS external hosts (e.g. GitHub Releases) cannot succeed via browser CORS fetch;
+		// route via localhost proxy / WISP relay / Chrome IWA TCPSocket WITHOUT poisoning global directCooldownUntil!
+		if (isBrowserRuntime() && isNoCorsHost(urlStr)) {
+			return fetchNonCorsHost(urlStr, opts, redirectsLeft);
+		}
 		var mode = getRouteMode();
 		if (mode === "direct") {
 			return directHttpGet(urlStr, opts);
 		}
+		var isModrinth = isModrinthHost(urlStr);
 		// Auto mode: ALWAYS prefer Direct HTTPS first; automatically fall back to a working relay only if Direct fails.
 		var now = Date.now();
 		var hasRelays = hasReachableRelay();
-		if (hasRelays && directCooldownUntil > now && relayCooldownUntil <= now) {
+		if (isModrinth && hasRelays && directCooldownUntil > now && relayCooldownUntil <= now) {
 			return relayOnlyHttpGet(urlStr, opts, redirectsLeft).catch(function (relayErr) {
 				relayCooldownUntil = Date.now() + 45000;
 				directCooldownUntil = 0;
@@ -2582,11 +3173,16 @@
 				});
 			});
 		}
-		return directHttpGet(urlStr, opts).then(function (res) {
+		// When relays are available, cap direct API timeout at 12s so blocked networks fail over promptly
+		var directOpts = opts;
+		if (hasRelays && (!opts || !opts.timeoutMs) && (!opts || !opts.maxBytes || opts.maxBytes <= MAX_API_BYTES)) {
+			directOpts = shallowCloneOpts(opts, "timeoutMs", 12000);
+		}
+		return directHttpGet(urlStr, directOpts).then(function (res) {
 			if (shouldFallbackFromDirect(res) && orderedRelays().length > 0 && relayCooldownUntil <= Date.now()) {
 				return relayOnlyHttpGet(urlStr, opts, redirectsLeft).then(function (relayRes) {
 					if (relayRes && relayRes.status >= 200 && relayRes.status < 400) {
-						directCooldownUntil = Date.now() + 60000;
+						if (isModrinth) { directCooldownUntil = Date.now() + 60000; }
 						return relayRes;
 					}
 					return res;
@@ -2595,12 +3191,15 @@
 					return res;
 				});
 			}
-			directCooldownUntil = 0;
+			if (isModrinth) { directCooldownUntil = 0; }
 			return res;
 		}, function (directErr) {
+			if (directErr && directErr._noRetry) {
+				throw directErr;
+			}
 			if (orderedRelays().length > 0 && relayCooldownUntil <= Date.now()) {
 				return relayOnlyHttpGet(urlStr, opts, redirectsLeft).then(function (relayRes) {
-					directCooldownUntil = Date.now() + 60000;
+					if (isModrinth) { directCooldownUntil = Date.now() + 60000; }
 					return relayRes;
 				}, function () {
 					relayCooldownUntil = Date.now() + 45000;
@@ -2654,6 +3253,11 @@
 		};
 	}
 
+	function clearSearchCache() {
+		searchCache = Object.create(null);
+		searchCacheOrder = [];
+	}
+
 	function isExact263Version(v) {
 		return String(v || "") === "26.3";
 	}
@@ -2668,26 +3272,151 @@
 		return s.indexOf("26.") === 0;
 	}
 
-	function buildFacets(projectType, mcVersion) {
+	function parseMcVersionKey(raw) {
+		var s = String(raw || "").trim();
+		if (!s) { return [0, 0, 0, 0, 0, 0]; }
+		// Modern year-based versions: 26.3, 26.3.1, 26.3-rc-2, 26.3-pre-1, 26.3-snapshot-1
+		var mModern = /^(\d{2,})\.(\d+)(?:\.(\d+))?(?:-(rc|pre|snapshot)[-.]?(\d+))?$/i.exec(s);
+		if (mModern) {
+			var maj = parseInt(mModern[1], 10) || 0;
+			var min = parseInt(mModern[2], 10) || 0;
+			var pat = mModern[3] ? (parseInt(mModern[3], 10) || 0) : 0;
+			var tag = mModern[4] ? mModern[4].toLowerCase() : "";
+			var sub = tag === "" ? 3 : (tag === "rc" ? 2 : (tag === "pre" ? 1 : 0));
+			var subN = mModern[5] ? (parseInt(mModern[5], 10) || 0) : 0;
+			return [4, maj, min, pat, sub, subN];
+		}
+		// Classic 1.x versions: 1.21.11, 1.20.1, 1.21.4-rc1
+		var mClassic = /^1\.(\d+)(?:\.(\d+))?(?:-(rc|pre|exp)[-.]?(\d+))?$/i.exec(s);
+		if (mClassic) {
+			var cMin = parseInt(mClassic[1], 10) || 0;
+			var cPat = mClassic[2] ? (parseInt(mClassic[2], 10) || 0) : 0;
+			var cTag = mClassic[3] ? mClassic[3].toLowerCase() : "";
+			var cSub = cTag === "" ? 3 : (cTag === "rc" ? 2 : (cTag === "pre" ? 1 : 0));
+			var cSubN = mClassic[4] ? (parseInt(mClassic[4], 10) || 0) : 0;
+			return [3, 1, cMin, cPat, cSub, cSubN];
+		}
+		// Weekly snapshots: 26w14a, 24w46a
+		var mSnap = /^(\d{2})w(\d{2})([a-z])$/i.exec(s);
+		if (mSnap) {
+			return [2, parseInt(mSnap[1], 10) || 0, parseInt(mSnap[2], 10) || 0, mSnap[3].toLowerCase().charCodeAt(0), 0, 0];
+		}
+		// Legacy alpha/beta: b1.7.3, a1.2.6
+		var mLeg = /^([ab])1\.(\d+)(?:\.(\d+))?/i.exec(s);
+		if (mLeg) {
+			return [1, mLeg[1].toLowerCase() === "b" ? 2 : 1, parseInt(mLeg[2], 10) || 0, mLeg[3] ? (parseInt(mLeg[3], 10) || 0) : 0, 0, 0];
+		}
+		return [0, 0, 0, 0, 0, 0];
+	}
+
+	function compareMcVersions(a, b) {
+		var ka = parseMcVersionKey(a);
+		var kb = parseMcVersionKey(b);
+		for (var i = 0; i < 6; i++) {
+			if (ka[i] !== kb[i]) { return ka[i] - kb[i]; }
+		}
+		return String(a || "").localeCompare(String(b || ""));
+	}
+
+	function pickLatestMcVersion(versions) {
+		if (!Array.isArray(versions) || !versions.length) { return ""; }
+		var best = "";
+		for (var i = 0; i < versions.length; i++) {
+			var v = String(versions[i] || "").trim();
+			if (!v) { continue; }
+			if (!best || compareMcVersions(v, best) > 0) {
+				best = v;
+			}
+		}
+		return best;
+	}
+
+	var KNOWN_LOADER_CATS = {
+		"fabric": 1, "quilt": 1, "forge": 1, "neoforge": 1, "datapack": 1,
+		"iris": 1, "optifine": 1, "liteloader": 1, "rift": 1, "minecraft": 1,
+		"bukkit": 1, "spigot": 1, "paper": 1, "purpur": 1, "sponge": 1,
+		"bungeecord": 1, "velocity": 1, "waterfall": 1, "mrpack": 1
+	};
+
+	function extractKnownLoaders(categories) {
+		var out = [];
+		if (!Array.isArray(categories)) { return out; }
+		for (var i = 0; i < categories.length; i++) {
+			var c = String(categories[i] || "").trim().toLowerCase();
+			if (KNOWN_LOADER_CATS[c] && out.indexOf(c) < 0) {
+				out.push(c);
+			}
+		}
+		return out;
+	}
+
+	function normalizeSearchQuery(raw) {
+		var q = String(raw || "").trim();
+		if (!q) { return ""; }
+		// Allow pasting a Modrinth project URL directly (e.g. https://modrinth.com/mod/sodium)
+		var urlMatch = /^(?:https?:\/\/)?(?:www\.)?modrinth\.com\/(?:mod|modpack|plugin|datapack|shader|resourcepack|project)\/([^\/?#]+)/i.exec(q);
+		if (urlMatch && urlMatch[1]) {
+			try { q = decodeURIComponent(urlMatch[1]); } catch (e) { q = urlMatch[1]; }
+		}
+		return q.replace(/\s+/g, " ").trim();
+	}
+
+	function normalizeLoaderFilter(projectType, rawLoader) {
+		var l = String(rawLoader || "").trim().toLowerCase();
+		if (!l || l === "default") {
+			if (projectType === "mod" || projectType === "modpack") { return "compatible"; }
+			return "all";
+		}
+		if (l === "any" || l === "all" || l === "*") { return "all"; }
+		if (l === "fabric-quilt" || l === "compat" || l === "compatible") { return "compatible"; }
+		return l;
+	}
+
+	function normalizeCategoryFilter(rawCat) {
+		var c = String(rawCat || "").trim().toLowerCase();
+		if (!c || c === "all" || c === "any" || c === "*") { return ""; }
+		if (!/^[a-z0-9_-]{2,32}$/.test(c)) { return ""; }
+		return c;
+	}
+
+	function buildFacets(projectType, mcVersion, loader, category) {
 		var facets = [];
+		var normLoader = normalizeLoaderFilter(projectType, loader);
+		var normCat = normalizeCategoryFilter(category);
 		if (projectType === "mod") {
 			facets.push(["project_type:mod"]);
-			facets.push(["categories:fabric"]);
+			if (normLoader === "compatible") {
+				facets.push(["categories:fabric", "categories:quilt", "categories:datapack"]);
+			} else if (normLoader !== "all") {
+				facets.push(["categories:" + normLoader]);
+			}
+		} else if (projectType === "modpack") {
+			facets.push(["project_type:modpack"]);
+			if (normLoader === "compatible") {
+				facets.push(["categories:fabric", "categories:quilt"]);
+			} else if (normLoader !== "all") {
+				facets.push(["categories:" + normLoader]);
+			}
 		} else if (projectType === "datapack") {
 			facets.push(["project_type:datapack"]);
 		} else if (projectType === "resourcepack") {
 			facets.push(["project_type:resourcepack"]);
 		} else if (projectType === "shader") {
 			facets.push(["project_type:shader"]);
-			facets.push(["categories:iris", "categories:optifine"]);
+			if (normLoader !== "all") {
+				facets.push(["categories:iris", "categories:optifine"]);
+			}
 		} else {
-			facets.push(["project_type:mod", "project_type:resourcepack", "project_type:shader", "project_type:datapack"]);
+			facets.push(["project_type:mod", "project_type:modpack", "project_type:resourcepack", "project_type:shader", "project_type:datapack"]);
+		}
+		if (normCat) {
+			facets.push(["categories:" + normCat]);
 		}
 		if (mcVersion && mcVersion !== "any") {
 			if (mcVersion === "26.3") {
-				facets.push(["versions:26.3", "versions:26.3.0", "versions:26.3.1", "versions:26.3.2"]);
+				facets.push(["versions:26.3", "versions:26.3.0", "versions:26.3.1", "versions:26.3.2", "versions:26.3-rc-1", "versions:26.3-rc-2", "versions:26.3-rc-3"]);
 			} else if (mcVersion === "26.x") {
-				facets.push(["versions:26.3", "versions:26.3.0", "versions:26.3.1", "versions:26.2", "versions:26.1.2", "versions:26.1.1", "versions:26.1"]);
+				facets.push(["versions:26.3", "versions:26.3.0", "versions:26.3.1", "versions:26.3.2", "versions:26.2", "versions:26.1.2", "versions:26.1.1", "versions:26.1"]);
 			} else {
 				facets.push(["versions:" + mcVersion]);
 			}
@@ -2695,25 +3424,60 @@
 		return JSON.stringify(facets);
 	}
 
-	function search(opts) {
-		var q = String((opts && opts.query) || "").trim();
-		var projectType = String((opts && opts.projectType) || "mod");
-		var mcVersion = String((opts && opts.mcVersion) || "any");
-		var sort = String((opts && opts.sort) || "relevance");
-		var offset = Math.max(0, (opts && opts.offset) | 0);
-		var limit = Math.max(1, Math.min(30, ((opts && opts.limit) | 0) || 15));
+	function mapSearchHit(h) {
+		var allVers = Array.isArray(h.versions) ? h.versions : [];
+		var has263 = false;
+		for (var vi = 0; vi < allVers.length; vi++) {
+			if (is263FamilyVersion(allVers[vi])) { has263 = true; break; }
+		}
+		var sortedVers = allVers.length ? allVers.slice().sort(compareMcVersions) : [];
+		var latestGv = pickLatestMcVersion(allVers);
+		var rawCats = Array.isArray(h.categories) ? h.categories : [];
+		var loaders = extractKnownLoaders(rawCats);
+		if (!loaders.length && Array.isArray(h.loaders)) {
+			loaders = extractKnownLoaders(h.loaders);
+		}
+		var dispCats = Array.isArray(h.display_categories) && h.display_categories.length
+			? h.display_categories.slice(0, 8)
+			: rawCats.filter(function (c) { return !KNOWN_LOADER_CATS[String(c || "").toLowerCase()]; }).slice(0, 8);
+		return {
+			id: String(h.project_id || h.id || ""),
+			slug: String(h.slug || ""),
+			title: String(h.title || h.slug || "Untitled"),
+			description: String(h.description || ""),
+			author: String(h.author || ""),
+			projectType: String(h.project_type || "mod"),
+			iconUrl: String(h.icon_url || ""),
+			downloads: Number(h.downloads || 0),
+			follows: Number(h.follows || h.followers || 0),
+			latestVersion: String(h.latest_version || ""),
+			latestGameVersion: latestGv,
+			supports263: has263,
+			clientSide: String(h.client_side || ""),
+			serverSide: String(h.server_side || ""),
+			loaders: loaders,
+			categories: rawCats.slice(0, 12),
+			displayCategories: dispCats,
+			versions: sortedVers.slice(-6)
+		};
+	}
 
+	function executeSearchOnce(q, projectType, mcVersion, loader, category, sort, offset, limit, forceRefresh) {
+		var normLoader = normalizeLoaderFilter(projectType, loader);
+		var normCat = normalizeCategoryFilter(category);
 		var params = [];
 		if (q) { params.push("query=" + encodeURIComponent(q)); }
-		params.push("facets=" + encodeURIComponent(buildFacets(projectType, mcVersion)));
+		params.push("facets=" + encodeURIComponent(buildFacets(projectType, mcVersion, normLoader, normCat)));
 		params.push("index=" + encodeURIComponent(sort));
 		params.push("offset=" + offset);
 		params.push("limit=" + limit);
 		var url = "https://api.modrinth.com/v2/search?" + params.join("&");
 
-		var cached = searchCache[url];
-		if (cached && (Date.now() - cached.at) < SEARCH_CACHE_TTL_MS) {
-			return Promise.resolve(cached.data);
+		if (!forceRefresh) {
+			var cached = searchCache[url];
+			if (cached && (Date.now() - cached.at) < SEARCH_CACHE_TTL_MS) {
+				return Promise.resolve(cached.data);
+			}
 		}
 		return relayHttpGet(url, { accept: "application/json", gzip: true, maxBytes: MAX_API_BYTES }).then(function (res) {
 			recordRelay(res);
@@ -2721,43 +3485,127 @@
 				throw new Error("Modrinth search HTTP " + res.status);
 			}
 			var parsed = JSON.parse(utf8ToStr(res.body));
-			var hits = Array.isArray(parsed.hits) ? parsed.hits.map(function (h) {
-				var allVers = Array.isArray(h.versions) ? h.versions : [];
-				var has263 = false;
-				for (var vi = 0; vi < allVers.length; vi++) {
-					if (is263FamilyVersion(allVers[vi])) { has263 = true; break; }
-				}
-				var latestGv = allVers.length ? String(allVers[allVers.length - 1] || "") : "";
-				return {
-					id: String(h.project_id || ""),
-					slug: String(h.slug || ""),
-					title: String(h.title || h.slug || "Untitled"),
-					description: String(h.description || ""),
-					author: String(h.author || ""),
-					projectType: String(h.project_type || "mod"),
-					iconUrl: String(h.icon_url || ""),
-					downloads: Number(h.downloads || 0),
-					follows: Number(h.follows || 0),
-					latestVersion: String(h.latest_version || ""),
-					latestGameVersion: latestGv,
-					supports263: has263,
-					clientSide: String(h.client_side || ""),
-					serverSide: String(h.server_side || ""),
-					categories: Array.isArray(h.categories) ? h.categories.slice(0, 6) : [],
-					displayCategories: Array.isArray(h.display_categories) ? h.display_categories.slice(0, 6) : [],
-					versions: allVers.slice(-4)
-				};
-			}) : [];
+			var rawHits = Array.isArray(parsed.hits) ? parsed.hits : [];
+			var hits = rawHits.map(mapSearchHit);
+			var actualOffset = Number(parsed.offset || offset || 0);
+			var totalHits = Number(parsed.total_hits !== undefined ? parsed.total_hits : hits.length);
+			var nextOffset = actualOffset + rawHits.length;
 			var out = {
 				hits: hits,
-				offset: Number(parsed.offset || 0),
+				offset: actualOffset,
 				limit: Number(parsed.limit || limit),
-				totalHits: Number(parsed.total_hits || hits.length),
+				rawHitCount: rawHits.length,
+				nextOffset: nextOffset,
+				totalHits: totalHits,
+				hasMore: rawHits.length > 0 && nextOffset < totalHits,
+				appliedLoader: normLoader,
+				appliedCategory: normCat,
+				appliedMcVersion: mcVersion || "any",
+				fallbackNote: "",
 				relayLabel: res.relayLabel,
 				transport: res.transport
 			};
 			putSearchCache(url, out);
 			return out;
+		});
+	}
+
+	function search(opts) {
+		var q = normalizeSearchQuery((opts && opts.query) || "");
+		var projectType = String((opts && opts.projectType) || "mod");
+		var mcVersion = String((opts && opts.mcVersion) || "any");
+		var loader = normalizeLoaderFilter(projectType, opts && opts.loader);
+		var category = normalizeCategoryFilter(opts && opts.category);
+		var sort = String((opts && opts.sort) || (q ? "relevance" : "downloads"));
+		var offset = Math.max(0, (opts && opts.offset) | 0);
+		var limit = Math.max(1, Math.min(100, ((opts && opts.limit) | 0) || 20));
+		var forceRefresh = !!(opts && (opts.forceRefresh || opts.noCache));
+		var autoFallback = !(opts && opts.autoFallback === false);
+
+		return executeSearchOnce(q, projectType, mcVersion, loader, category, sort, offset, limit, forceRefresh).then(function (res) {
+			if (!autoFallback || offset > 0 || !q || (res.hits && res.hits.length > 0)) {
+				return res;
+			}
+			var chain = Promise.resolve(res);
+			// Auto-fallback 0: if category filter yielded 0 hits, broaden to all categories
+			if (category) {
+				chain = chain.then(function (cur) {
+					if (cur.hits && cur.hits.length > 0) { return cur; }
+					return executeSearchOnce(q, projectType, mcVersion, loader, "", sort, 0, limit, forceRefresh).then(function (broader) {
+						if (broader.hits && broader.hits.length > 0) {
+							return shallowCloneOpts(broader, "fallbackNote", "No matches in " + category + " - showing all categories");
+						}
+						return cur;
+					}, function () { return cur; });
+				});
+			}
+			// Auto-fallback 1: if MC version filter yielded 0 hits, broaden to all MC versions
+			if (mcVersion !== "any") {
+				chain = chain.then(function (cur) {
+					if (cur.hits && cur.hits.length > 0) { return cur; }
+					return executeSearchOnce(q, projectType, "any", loader, "", sort, 0, limit, forceRefresh).then(function (broader) {
+						if (broader.hits && broader.hits.length > 0) {
+							return shallowCloneOpts(broader, "fallbackNote", "No MC " + mcVersion + " matches - showing all versions");
+						}
+						return cur;
+					}, function () { return cur; });
+				});
+			}
+			// Auto-fallback 2: if loader filter yielded 0 hits, broaden to all loaders so users never miss Forge/Quilt mods
+			if (loader !== "all" && (projectType === "mod" || projectType === "modpack")) {
+				chain = chain.then(function (cur) {
+					if (cur.hits && cur.hits.length > 0) { return cur; }
+					return executeSearchOnce(q, projectType, "any", "all", "", sort, 0, limit, forceRefresh).then(function (allRes) {
+						if (allRes.hits && allRes.hits.length > 0) {
+							return shallowCloneOpts(allRes, "fallbackNote", "No Fabric/Quilt matches - showing all loaders");
+						}
+						return cur;
+					}, function () { return cur; });
+				});
+			}
+			// Auto-fallback 3: exact project ID or slug lookup (e.g. AANobbMI or pasted slug)
+			if (/^[a-zA-Z0-9_-]{3,64}$/.test(q)) {
+				chain = chain.then(function (cur) {
+					if (cur.hits && cur.hits.length > 0) { return cur; }
+					return getProject(q).then(function (proj) {
+						if (!proj || !proj.id) { return cur; }
+						if (projectType !== "all" && proj.projectType !== projectType) { return cur; }
+						var singleHit = mapSearchHit({
+							project_id: proj.id,
+							slug: proj.slug,
+							title: proj.title,
+							description: proj.description,
+							author: "",
+							project_type: proj.projectType,
+							icon_url: proj.iconUrl,
+							downloads: proj.downloads,
+							follows: proj.followers,
+							latest_version: "",
+							client_side: proj.clientSide,
+							server_side: proj.serverSide,
+							categories: proj.categories.concat(proj.loaders || []),
+							display_categories: proj.categories,
+							loaders: proj.loaders,
+							versions: proj.gameVersions
+						});
+						return {
+							hits: [singleHit],
+							offset: 0,
+							limit: limit,
+							rawHitCount: 1,
+							nextOffset: 1,
+							totalHits: 1,
+							hasMore: false,
+							appliedLoader: "all",
+							appliedMcVersion: "any",
+							fallbackNote: "Matched exact project ID / slug",
+							relayLabel: proj.relayLabel || cur.relayLabel,
+							transport: proj.transport || cur.transport
+						};
+					}, function () { return cur; });
+				});
+			}
+			return chain;
 		});
 	}
 
@@ -2865,12 +3713,18 @@
 		if (opts && Array.isArray(opts.loaders) && opts.loaders.length) {
 			params.push("loaders=" + encodeURIComponent(JSON.stringify(opts.loaders)));
 		} else if (opts && opts.loader) {
-			params.push("loaders=" + encodeURIComponent(JSON.stringify([opts.loader])));
+			var l = String(opts.loader).toLowerCase();
+			if (l === "compatible" || l === "fabric-quilt") {
+				params.push("loaders=" + encodeURIComponent(JSON.stringify(["fabric", "quilt"])));
+			} else if (l !== "all" && l !== "any") {
+				params.push("loaders=" + encodeURIComponent(JSON.stringify([opts.loader])));
+			}
 		}
 		if (opts && Array.isArray(opts.gameVersions) && opts.gameVersions.length) {
 			params.push("game_versions=" + encodeURIComponent(JSON.stringify(opts.gameVersions)));
 		}
-		var maxResults = (opts && (opts.maxResults | 0) > 0) ? Math.min(250, opts.maxResults | 0) : 60;
+		var maxResults = (opts && (opts.maxResults | 0) > 0) ? Math.min(250, opts.maxResults | 0) : 100;
+		params.push("include_changelog=false");
 		var url = "https://api.modrinth.com/v2/project/" + clean + "/version" + (params.length ? "?" + params.join("&") : "");
 		return relayHttpGet(url, { accept: "application/json", gzip: true, maxBytes: MAX_API_BYTES }).then(function (res) {
 			recordRelay(res);
@@ -3209,7 +4063,7 @@
 
 		var entries = Object.create(null);
 		var names = [];
-		var MAX_ENTRIES = 16384;
+		var MAX_ENTRIES = 131072;
 
 		if (eocd >= 0) {
 			var cdSize = readU32LE(u8, eocd + 12);
@@ -3816,6 +4670,7 @@
 			name: "",
 			version: "",
 			loader: isQuilt ? "quilt" : "fabric",
+			environment: "*",
 			rawDepends: Object.create(null),
 			depends: [],
 			recommends: [],
@@ -3837,6 +4692,10 @@
 			var qm = ql.metadata && typeof ql.metadata === "object" ? ql.metadata : {};
 			out.name = String(qm.name || out.modId || "");
 			out.version = String(ql.version || "");
+			var qMc = doc.minecraft && typeof doc.minecraft === "object" ? doc.minecraft : null;
+			var qEnv = qMc && typeof qMc.environment === "string" ? qMc.environment.trim().toLowerCase() : "";
+			if (qEnv === "client" || qEnv === "server" || qEnv === "*") { out.environment = qEnv; }
+			else if (qEnv === "dedicated_server") { out.environment = "server"; }
 			if (Array.isArray(ql.provides)) {
 				for (var qp = 0; qp < ql.provides.length; qp++) {
 					var pv = ql.provides[qp];
@@ -3879,6 +4738,9 @@
 		out.modId = cleanModId(doc.id || "");
 		out.name = String(doc.name || out.modId || "");
 		out.version = String(doc.version || "");
+		var fEnv = typeof doc.environment === "string" ? doc.environment.trim().toLowerCase() : "";
+		if (fEnv === "client" || fEnv === "server" || fEnv === "*") { out.environment = fEnv; }
+		else if (fEnv === "dedicated_server") { out.environment = "server"; }
 
 		if (Array.isArray(doc.provides)) {
 			for (var pi = 0; pi < doc.provides.length; pi++) {
@@ -3975,6 +4837,7 @@
 		var name = desc ? desc.name : "";
 		var version = desc ? desc.version : "";
 		var loader = desc ? desc.loader : "unknown";
+		var environment = desc ? desc.environment : "*";
 		var rawDepends = desc ? desc.rawDepends : Object.create(null);
 		var topDepends = desc ? desc.depends.slice() : [];
 		var recommends = desc ? desc.recommends.slice() : [];
@@ -4118,6 +4981,7 @@
 			name: name,
 			version: version,
 			loader: loader,
+			environment: environment,
 			depends: topDepends,
 			externalDepends: externalDepends,
 			rawDepends: rawDepends,
@@ -4683,6 +5547,8 @@
 				slug: String(p.slug || p.id),
 				title: String(p.title || p.slug || p.id),
 				projectType: String(p.projectType || p.project_type || "mod"),
+				clientSide: String(p.clientSide || p.client_side || ""),
+				serverSide: String(p.serverSide || p.server_side || ""),
 				loaders: Array.isArray(p.loaders) ? p.loaders : []
 			};
 			projectMetaCache[norm.id] = norm;
@@ -5063,6 +5929,8 @@
 							slug: meta.slug || pid,
 							title: meta.title || meta.slug || ver.filename,
 							projectType: meta.projectType || "mod",
+							clientSide: meta.clientSide || "",
+							serverSide: meta.serverSide || "",
 							version: ver,
 							isDependency: true,
 							source: "modrinth-api",
@@ -5184,6 +6052,8 @@
 						slug: meta.slug || pid,
 						title: meta.title || meta.slug || picked.filename,
 						projectType: meta.projectType || "mod",
+						clientSide: meta.clientSide || "",
+						serverSide: meta.serverSide || "",
 						version: picked,
 						isDependency: true,
 						source: "fabric-mod-json",
@@ -5217,6 +6087,8 @@
 				slug: node.slug,
 				title: node.title,
 				projectType: node.projectType,
+				clientSide: node.clientSide || "",
+				serverSide: node.serverSide || "",
 				versionId: node.version ? node.version.id : "",
 				versionNumber: node.version ? node.version.versionNumber : "",
 				filename: node.version ? node.version.filename : "",
@@ -5308,6 +6180,8 @@
 		var rootSlug = String((opts && opts.slug) || "");
 		var rootTitle = String((opts && opts.title) || rootSlug || "Mod");
 		var rootType = String((opts && opts.projectType) || "mod");
+		var rootClientSide = String((opts && opts.clientSide) || "");
+		var rootServerSide = String((opts && opts.serverSide) || "");
 		var rootVersionId = String((opts && opts.versionId) || "");
 		var preferredLoader = String((opts && opts.loader) || (rootType === "mod" ? "fabric" : ""));
 		var inspectJars = (opts && opts.inspectJars !== undefined) ? !!opts.inspectJars : (rootType === "mod");
@@ -5356,6 +6230,8 @@
 				slug: rootSlug || rPid,
 				title: rootTitle,
 				projectType: rootType,
+				clientSide: rootClientSide,
+				serverSide: rootServerSide,
 				version: rootVer,
 				isDependency: false,
 				source: "root",
@@ -5555,6 +6431,65 @@
 		thumbCache[key] = rgba;
 	}
 
+	var MAX_THUMB_CONCURRENCY = isLowEndHost ? 2 : 4;
+	var thumbActive = 0;
+	var thumbQueue = [];
+	var thumbGeneration = 0;
+
+	function pumpThumbQueue() {
+		while (thumbActive < MAX_THUMB_CONCURRENCY && thumbQueue.length > 0) {
+			var job = thumbQueue.shift();
+			if (!job) { continue; }
+			if (job.gen !== thumbGeneration) {
+				delete thumbInflight[job.cacheKey];
+				job.reject(new Error("Thumbnail cancelled"));
+				continue;
+			}
+			runThumbJob(job);
+		}
+	}
+
+	function runThumbJob(job) {
+		thumbActive++;
+		relayHttpGet(job.urlStr, {
+			accept: "image/webp,image/png,image/jpeg,image/*;q=0.8",
+			gzip: false,
+			maxBytes: MAX_THUMB_BYTES,
+			timeoutMs: 20000
+		}).then(function (res) {
+			recordRelay(res);
+			if (res.status !== 200 || !res.body || !res.body.length) {
+				throw new Error("Thumbnail HTTP " + res.status);
+			}
+			return decodeImageToRgba(res.body, res.headers["content-type"] || "image/png", job.dim);
+		}).then(function (rgba) {
+			putThumbCache(job.cacheKey, rgba);
+			delete thumbInflight[job.cacheKey];
+			thumbActive--;
+			job.resolve(rgba);
+			pumpThumbQueue();
+		}, function (err) {
+			delete thumbInflight[job.cacheKey];
+			thumbActive--;
+			job.reject(err);
+			pumpThumbQueue();
+		});
+	}
+
+	function cancelPendingThumbnails() {
+		thumbGeneration++;
+		if (!thumbQueue.length) { return 0; }
+		var dropped = thumbQueue.length;
+		var pending = thumbQueue;
+		thumbQueue = [];
+		for (var i = 0; i < pending.length; i++) {
+			var j = pending[i];
+			delete thumbInflight[j.cacheKey];
+			try { j.reject(new Error("Thumbnail cancelled")); } catch (e) {}
+		}
+		return dropped;
+	}
+
 	function fetchThumbnailRgba(urlStr, size) {
 		var dim = size || 64;
 		if (!urlStr || !isAllowedUrl(urlStr)) {
@@ -5567,32 +6502,80 @@
 		if (thumbInflight[cacheKey]) {
 			return thumbInflight[cacheKey];
 		}
-		var p = relayHttpGet(urlStr, {
-			accept: "image/webp,image/png,image/jpeg,image/*;q=0.8",
-			gzip: false,
-			maxBytes: MAX_THUMB_BYTES,
-			timeoutMs: 20000
-		}).then(function (res) {
-			recordRelay(res);
-			if (res.status !== 200 || !res.body || !res.body.length) {
-				throw new Error("Thumbnail HTTP " + res.status);
-			}
-			return decodeImageToRgba(res.body, res.headers["content-type"] || "image/png", dim);
-		}).then(function (rgba) {
-			putThumbCache(cacheKey, rgba);
-			delete thumbInflight[cacheKey];
-			return rgba;
-		}, function (err) {
-			delete thumbInflight[cacheKey];
-			throw err;
+		var gen = thumbGeneration;
+		var p = new Promise(function (resolve, reject) {
+			thumbQueue.push({
+				urlStr: urlStr,
+				dim: dim,
+				cacheKey: cacheKey,
+				gen: gen,
+				resolve: resolve,
+				reject: reject
+			});
+			pumpThumbQueue();
 		});
 		thumbInflight[cacheKey] = p;
 		return p;
 	}
 
-	function downloadFileInternal(urlStr, onProgress, wantSha1, wantSha512, shouldCache) {
-		if (!urlStr || !isAllowedUrl(urlStr)) {
-			return Promise.reject(new Error("Invalid Modrinth download URL"));
+	var downloadInflight = Object.create(null);
+	var hashMirrorCache = Object.create(null);
+
+	function lookupModrinthHashMirror(sha1Hex, sha512Hex) {
+		var s1 = String(sha1Hex || "").trim().toLowerCase();
+		var s512 = String(sha512Hex || "").trim().toLowerCase();
+		var alg = "";
+		var hash = "";
+		if (/^[0-9a-f]{40}$/.test(s1)) {
+			alg = "sha1";
+			hash = s1;
+		} else if (/^[0-9a-f]{128}$/.test(s512)) {
+			alg = "sha512";
+			hash = s512;
+		} else {
+			return Promise.resolve(null);
+		}
+		var cKey = alg + ":" + hash;
+		if (Object.prototype.hasOwnProperty.call(hashMirrorCache, cKey)) {
+			return Promise.resolve(hashMirrorCache[cKey] || null);
+		}
+		var apiUrl = "https://api.modrinth.com/v2/version_file/" + hash + "?algorithm=" + alg;
+		return relayHttpGet(apiUrl, {
+			accept: "application/json",
+			gzip: true,
+			maxBytes: 1024 * 1024,
+			timeoutMs: 8000
+		}).then(function (res) {
+			if (!res || res.status !== 200 || !res.body || !res.body.length) {
+				hashMirrorCache[cKey] = "";
+				return null;
+			}
+			var doc = null;
+			try { doc = JSON.parse(utf8ToStr(res.body)); } catch (e) { doc = null; }
+			var files = doc && Array.isArray(doc.files) ? doc.files : [];
+			var found = "";
+			for (var i = 0; i < files.length; i++) {
+				var f = files[i];
+				if (!f || !f.url || !isModrinthHost(f.url)) { continue; }
+				var fh = f.hashes && typeof f.hashes === "object" ? f.hashes : null;
+				if (fh && String(fh[alg] || "").toLowerCase() === hash) {
+					found = String(f.url);
+					break;
+				}
+				if (!found && f.primary) { found = String(f.url); }
+			}
+			hashMirrorCache[cKey] = found;
+			return found || null;
+		}, function () {
+			hashMirrorCache[cKey] = "";
+			return null;
+		});
+	}
+
+	function downloadFileInternal(urlStr, onProgress, wantSha1, wantSha512, shouldCache, allowExternalMrpack, maxBytesOverride) {
+		var allowExt = !!allowExternalMrpack;
+		if (!urlStr || !isAllowedUrl(urlStr, allowExt)) {
+			return Promise.reject(new Error("Invalid or disallowed download URL: " + String(urlStr || "")));
 		}
 		var cached = getCachedDownload(urlStr, wantSha1, wantSha512);
 		if (cached) {
@@ -5601,34 +6584,99 @@
 			}
 			return Promise.resolve(cached);
 		}
-		return relayHttpGet(urlStr, {
-			accept: "application/java-archive,application/zip,application/octet-stream,*/*",
-			gzip: false,
-			maxBytes: MAX_DOWNLOAD_BYTES,
-			timeoutMs: DOWNLOAD_TIMEOUT_MS,
-			onProgress: onProgress
-		}).then(function (res) {
-			recordRelay(res);
-			if (res.status !== 200 || !res.body || !res.body.length) {
-				throw new Error("Modrinth download HTTP " + res.status);
-			}
-			return verifyArtifactHash(res.body, wantSha1, wantSha512).then(function () {
-				if (shouldCache) {
-					putCachedDownload(urlStr, wantSha1, wantSha512, res.body);
+		var capBytes = (maxBytesOverride && maxBytesOverride > 0) ? maxBytesOverride : MAX_DOWNLOAD_BYTES;
+		var inflightKey = makeDownloadCacheKey(urlStr, wantSha1, wantSha512) + "|" + (allowExt ? "1" : "0") + "|" + capBytes;
+		if (downloadInflight[inflightKey]) {
+			var shared = downloadInflight[inflightKey];
+			if (typeof onProgress === "function") { shared.listeners.push(onProgress); }
+			return shared.promise;
+		}
+		var listeners = typeof onProgress === "function" ? [onProgress] : [];
+		function fetchUrl(targetUrl) {
+			return relayHttpGet(targetUrl, {
+				accept: "application/java-archive,application/zip,application/octet-stream,*/*",
+				gzip: false,
+				maxBytes: capBytes,
+				timeoutMs: DOWNLOAD_TIMEOUT_MS,
+				onProgress: function (loaded, total) {
+					for (var li = 0; li < listeners.length; li++) {
+						try { listeners[li](loaded, total); } catch (e) {}
+					}
+				},
+				allowExternalMrpack: allowExt
+			}).then(function (res) {
+				recordRelay(res);
+				if (res.status !== 200 || !res.body || !res.body.length) {
+					throw new Error("Download HTTP " + res.status);
 				}
-				return res.body;
+				return verifyArtifactHash(res.body, wantSha1, wantSha512).then(function () {
+					if (shouldCache) {
+						putCachedDownload(urlStr, wantSha1, wantSha512, res.body);
+					}
+					return res.body;
+				});
 			});
+		}
+		var p;
+		if (isBrowserRuntime() && isNoCorsHost(urlStr) && !overrideTestRelayUrl && (wantSha1 || wantSha512)) {
+			// Try Modrinth CDN hash mirror first (CORS-enabled!) before localhost proxy / WISP relay / IWA TCP
+			p = lookupModrinthHashMirror(wantSha1, wantSha512).then(function (mirrorUrl) {
+				if (mirrorUrl) {
+					return fetchUrl(mirrorUrl).catch(function () {
+						return fetchUrl(urlStr);
+					});
+				}
+				return fetchUrl(urlStr);
+			});
+		} else {
+			p = fetchUrl(urlStr);
+		}
+		p = p.then(function (bytes) {
+			delete downloadInflight[inflightKey];
+			return bytes;
+		}, function (err) {
+			delete downloadInflight[inflightKey];
+			throw err;
 		});
+		downloadInflight[inflightKey] = { promise: p, listeners: listeners };
+		return p;
+	}
+
+	function downloadFileWithMirrorsInternal(urls, onProgress, wantSha1, wantSha512, shouldCache, allowExternalMrpack) {
+		var list = [];
+		if (typeof urls === "string") {
+			if (urls.trim()) { list.push(urls.trim()); }
+		} else if (Array.isArray(urls)) {
+			for (var i = 0; i < urls.length; i++) {
+				var u = String(urls[i] || "").trim();
+				if (u && list.indexOf(u) < 0) { list.push(u); }
+			}
+		}
+		if (!list.length) {
+			return Promise.reject(new Error("No download URLs available"));
+		}
+		function tryAt(idx, lastErr) {
+			if (idx >= list.length) {
+				return Promise.reject(lastErr || new Error("All download mirrors failed"));
+			}
+			return downloadFileInternal(list[idx], onProgress, wantSha1, wantSha512, shouldCache, allowExternalMrpack)
+				.catch(function (err) {
+					return tryAt(idx + 1, err);
+				});
+		}
+		return tryAt(0, null);
 	}
 
 	function downloadFile(urlStr, onProgress, expectedSha1, expectedSha512) {
 		var wantSha1 = expectedSha1;
 		var wantSha512 = expectedSha512;
+		var allowExt = false;
 		if (expectedSha1 && typeof expectedSha1 === "object") {
 			wantSha1 = expectedSha1.sha1 || "";
 			wantSha512 = expectedSha1.sha512 || "";
+			allowExt = !!expectedSha1.allowExternalMrpack;
 		}
-		return downloadFileInternal(urlStr, onProgress, wantSha1 || "", wantSha512 || "", false).then(function (u8) {
+		return downloadFileInternal(urlStr, onProgress, wantSha1 || "", wantSha512 || "", false, allowExt).then(function (u8) {
 			return new Int8Array(u8.buffer, u8.byteOffset, u8.byteLength);
 		});
 	}
@@ -5643,6 +6691,8 @@
 	function downloadFiles(items, onProgress, opts) {
 		var list = Array.isArray(items) ? items : [];
 		if (!list.length) { return Promise.resolve([]); }
+		var allowExt = !!(opts && opts.allowExternalMrpack);
+		var requireHash = !!(opts && opts.requireHash);
 		var maxConc = (opts && opts.concurrency) ? (opts.concurrency | 0) : (isLikelyDirectRoute() ? 4 : 3);
 		if (maxConc < 1) { maxConc = 1; }
 		if (maxConc > 4) { maxConc = 4; }
@@ -5674,11 +6724,24 @@
 			if (i >= list.length) { return Promise.resolve(); }
 			var item = list[i] || {};
 			var label = String(item.title || item.filename || "file");
-			return downloadFile(item.fileUrl, function (loaded, total) {
+			var sha1Hex = String(item.sha1 || "").trim();
+			var sha512Hex = String(item.sha512 || "").trim();
+			if (requireHash && !sha1Hex && !sha512Hex) {
+				completed++;
+				results[i] = { ok: false, bytes: null, error: "Missing required SHA-1/SHA-512 hash for " + label };
+				emitProgress(true, label);
+				return runWorker();
+			}
+			var mirrors = Array.isArray(item.downloads) && item.downloads.length
+				? item.downloads
+				: (item.fileUrl ? [item.fileUrl] : (item.downloadUrl ? [item.downloadUrl] : []));
+			var itemAllowExt = allowExt || !!item.allowExternalMrpack;
+			return downloadFileWithMirrorsInternal(mirrors, function (loaded, total) {
 				loadedPerItem[i] = loaded;
 				if (total > 0) { totalPerItem[i] = total; }
 				emitProgress(false, label);
-			}, item.sha1 || "", item.sha512 || "").then(function (int8) {
+			}, sha1Hex, sha512Hex, false, itemAllowExt).then(function (u8) {
+				var int8 = new Int8Array(u8.buffer, u8.byteOffset, u8.byteLength);
 				completed++;
 				loadedPerItem[i] = int8.length;
 				if (totalPerItem[i] < int8.length) { totalPerItem[i] = int8.length; }
@@ -5695,6 +6758,691 @@
 			pool.push(runWorker());
 		}
 		return Promise.all(pool).then(function () { return results; });
+	}
+
+	// =========================================================================
+	// Full Modrinth .mrpack Modpack Parser, Inspector & Batch Installer
+	// =========================================================================
+
+	var MAX_MRPACK_OVERRIDE_FILE_BYTES = 256 * 1024 * 1024;
+	var MAX_MRPACK_OVERRIDES_TOTAL_BYTES = 512 * 1024 * 1024;
+	var MAX_MRPACK_FILES = 1500;
+	var mrpackSummaryCache = Object.create(null);
+	var mrpackSummaryOrder = [];
+	var MRPACK_SUMMARY_CACHE_MAX = 32;
+
+	function putMrpackSummaryCache(key, summary) {
+		if (!key || !summary) { return; }
+		if (!Object.prototype.hasOwnProperty.call(mrpackSummaryCache, key)) {
+			mrpackSummaryOrder.push(key);
+			while (mrpackSummaryOrder.length > MRPACK_SUMMARY_CACHE_MAX) {
+				delete mrpackSummaryCache[mrpackSummaryOrder.shift()];
+			}
+		}
+		mrpackSummaryCache[key] = summary;
+	}
+
+	function normalizeMrpackRelPath(raw) {
+		var s = String(raw || "").replace(/\\/g, "/").trim();
+		while (s.indexOf("/") === 0) { s = s.slice(1); }
+		if (!s || /^[a-zA-Z]:/.test(s)) { return ""; }
+		var parts = s.split("/");
+		var clean = [];
+		for (var i = 0; i < parts.length; i++) {
+			var seg = parts[i];
+			if (!seg || seg === ".") { continue; }
+			if (seg === "..") { return ""; }
+			if (/[\x00-\x1f]/.test(seg)) { return ""; }
+			clean.push(seg);
+		}
+		return clean.join("/");
+	}
+
+	function mrpackPathDir(relPath) {
+		var slash = relPath.indexOf("/");
+		return slash > 0 ? relPath.slice(0, slash).toLowerCase() : "";
+	}
+
+	function mrpackPathBasename(relPath) {
+		var slash = relPath.lastIndexOf("/");
+		return slash >= 0 ? relPath.slice(slash + 1) : relPath;
+	}
+
+	function detectMrpackLoader(deps) {
+		if (!deps || typeof deps !== "object") { return "unknown"; }
+		if (deps["fabric-loader"]) { return "fabric"; }
+		if (deps["quilt-loader"]) { return "quilt"; }
+		if (deps["neoforge"]) { return "neoforge"; }
+		if (deps["forge"]) { return "forge"; }
+		return "unknown";
+	}
+
+	function makeFailedMrpackResult(fname, msg) {
+		return {
+			ok: false,
+			error: msg,
+			filename: fname,
+			formatVersion: 0,
+			game: "",
+			name: "",
+			versionId: "",
+			summary: "",
+			mcVersion: "",
+			loader: "unknown",
+			dependencies: {},
+			files: [],
+			clientFiles: [],
+			skippedServerOnly: [],
+			overrides: [],
+			modCount: 0,
+			resourcePackCount: 0,
+			shaderPackCount: 0,
+			dataPackCount: 0,
+			overrideCount: 0,
+			totalDownloadBytes: 0,
+			modNames: []
+		};
+	}
+
+	function buildMrpackFromDocAndZip(doc, zip, rootPrefix, fname) {
+		if (!doc || typeof doc !== "object") {
+			return makeFailedMrpackResult(fname, "modrinth.index.json is not a JSON object");
+		}
+		var fmtVer = Number(doc.formatVersion || 0) | 0;
+		if (fmtVer !== 1) {
+			return makeFailedMrpackResult(fname, "Unsupported .mrpack formatVersion: " + fmtVer);
+		}
+		var game = String(doc.game || "minecraft").toLowerCase();
+		if (game && game !== "minecraft") {
+			return makeFailedMrpackResult(fname, "Unsupported .mrpack game: " + game);
+		}
+		var deps = (doc.dependencies && typeof doc.dependencies === "object") ? doc.dependencies : {};
+		var mcVersion = String(deps.minecraft || "");
+		var loader = detectMrpackLoader(deps);
+		var rawFiles = Array.isArray(doc.files) ? doc.files : [];
+		if (rawFiles.length > MAX_MRPACK_FILES) {
+			return makeFailedMrpackResult(fname, "Modpack exceeds maximum supported file count (" + MAX_MRPACK_FILES + ")");
+		}
+
+		var files = [];
+		var clientFiles = [];
+		var skippedServerOnly = [];
+		var modNames = [];
+		var modCount = 0;
+		var resourcePackCount = 0;
+		var shaderPackCount = 0;
+		var dataPackCount = 0;
+		var totalDownloadBytes = 0;
+
+		// Deduplicate case-insensitive normalized paths (last entry wins) so malformed manifests never double-download
+		var dedupOrder = [];
+		var dedupMap = Object.create(null);
+		for (var fi = 0; fi < rawFiles.length; fi++) {
+			var rf = rawFiles[fi];
+			if (!rf || typeof rf !== "object") { continue; }
+			var relPath = normalizeMrpackRelPath(rf.path);
+			if (!relPath) { continue; }
+			var pathKey = relPath.toLowerCase();
+			if (!Object.prototype.hasOwnProperty.call(dedupMap, pathKey)) {
+				dedupOrder.push(pathKey);
+			}
+			var dir = mrpackPathDir(relPath);
+			var base = mrpackPathBasename(relPath);
+			var env = (rf.env && typeof rf.env === "object") ? rf.env : null;
+			var envClient = (env && typeof env.client === "string") ? env.client.toLowerCase() : "required";
+			// When env.server is omitted in modrinth.index.json (e.g. Fabulously Optimized), leave empty so
+			// client-only mods are not falsely stamped as server-required.
+			var envServer = (env && typeof env.server === "string") ? env.server.toLowerCase() : "";
+			var clientSupported = envClient !== "unsupported";
+			var required = envClient !== "optional";
+			var hashes = (rf.hashes && typeof rf.hashes === "object") ? rf.hashes : {};
+			var sha1Hex = hashes.sha1 ? String(hashes.sha1).trim().toLowerCase() : "";
+			var sha512Hex = hashes.sha512 ? String(hashes.sha512).trim().toLowerCase() : "";
+			var rawDls = Array.isArray(rf.downloads) ? rf.downloads : [];
+			var dls = [];
+			for (var di = 0; di < rawDls.length; di++) {
+				var du = String(rawDls[di] || "").trim();
+				if (du && isAllowedModpackFileUrl(du) && dls.indexOf(du) < 0) {
+					dls.push(du);
+				}
+			}
+			var fsz = Number(rf.fileSize || 0) || 0;
+			dedupMap[pathKey] = {
+				path: relPath,
+				dir: dir,
+				filename: base,
+				envClient: envClient,
+				envServer: envServer,
+				clientSide: envClient,
+				serverSide: envServer,
+				clientSupported: clientSupported,
+				skipped: !clientSupported,
+				required: required,
+				downloads: dls,
+				fileUrl: dls.length ? dls[0] : "",
+				fileSize: fsz,
+				sha1: sha1Hex,
+				sha512: sha512Hex
+			};
+		}
+		for (var dfi = 0; dfi < dedupOrder.length; dfi++) {
+			var item = dedupMap[dedupOrder[dfi]];
+			files.push(item);
+			if (!item.clientSupported) {
+				skippedServerOnly.push(item.filename || item.path);
+				continue;
+			}
+			clientFiles.push(item);
+			if (item.fileSize > 0) { totalDownloadBytes += item.fileSize; }
+			if (item.dir === "mods") {
+				modCount++;
+				modNames.push(item.filename);
+			} else if (item.dir === "resourcepacks") {
+				resourcePackCount++;
+			} else if (item.dir === "shaderpacks") {
+				shaderPackCount++;
+			} else if (item.dir === "datapacks") {
+				dataPackCount++;
+			}
+		}
+
+		// Collect overrides/ then client-overrides/ (client-overrides takes precedence per Modrinth spec)
+		var overrideMap = Object.create(null);
+		var overrideOrder = [];
+		var prefixes = [
+			{ prefix: rootPrefix + "overrides/", source: "overrides" },
+			{ prefix: rootPrefix + "client-overrides/", source: "client-overrides" }
+		];
+		for (var pi = 0; pi < prefixes.length; pi++) {
+			var pref = prefixes[pi].prefix;
+			var srcKind = prefixes[pi].source;
+			for (var zi = 0; zi < zip.names.length; zi++) {
+				var zName = zip.names[zi];
+				if (zName.indexOf(pref) !== 0) { continue; }
+				var targetRel = normalizeMrpackRelPath(zName.slice(pref.length));
+				if (!targetRel) { continue; }
+				var ze = zip.entries[zName];
+				if (!ze) { continue; }
+				var oDir = mrpackPathDir(targetRel);
+				var oBase = mrpackPathBasename(targetRel);
+				if (!overrideMap[targetRel]) {
+					overrideOrder.push(targetRel);
+				}
+				overrideMap[targetRel] = {
+					path: targetRel,
+					dir: oDir,
+					filename: oBase,
+					zipEntryName: zName,
+					uncompSize: ze.uncompSize || 0,
+					source: srcKind
+				};
+			}
+		}
+		var overrides = [];
+		for (var oi = 0; oi < overrideOrder.length; oi++) {
+			var ov = overrideMap[overrideOrder[oi]];
+			overrides.push(ov);
+			if (ov.dir === "mods") {
+				modCount++;
+				if (modNames.indexOf(ov.filename) < 0) { modNames.push(ov.filename); }
+			} else if (ov.dir === "resourcepacks") {
+				resourcePackCount++;
+			} else if (ov.dir === "shaderpacks") {
+				shaderPackCount++;
+			} else if (ov.dir === "datapacks") {
+				dataPackCount++;
+			}
+		}
+
+		return {
+			ok: true,
+			error: "",
+			filename: fname,
+			formatVersion: fmtVer,
+			game: game || "minecraft",
+			name: String(doc.name || fname.replace(/\.mrpack$/i, "")),
+			versionId: String(doc.versionId || ""),
+			summary: String(doc.summary || ""),
+			mcVersion: mcVersion,
+			loader: loader,
+			dependencies: deps,
+			files: files,
+			clientFiles: clientFiles,
+			skippedServerOnly: skippedServerOnly,
+			overrides: overrides,
+			modCount: modCount,
+			resourcePackCount: resourcePackCount,
+			shaderPackCount: shaderPackCount,
+			dataPackCount: dataPackCount,
+			overrideCount: overrides.length,
+			totalDownloadBytes: totalDownloadBytes,
+			modNames: modNames
+		};
+	}
+
+	function parseMrpack(rawBytes, filename) {
+		var fname = String(filename || "modpack.mrpack");
+		var u8 = toUint8Array(rawBytes);
+		if (!u8 || u8.length < 22) {
+			return makeFailedMrpackResult(fname, "Empty or invalid .mrpack archive");
+		}
+		var zip;
+		try {
+			zip = indexZipEntries(u8);
+		} catch (e) {
+			return makeFailedMrpackResult(fname, "Invalid .mrpack ZIP structure: " + String(e && e.message ? e.message : e));
+		}
+		if (!zip || !zip.names.length) {
+			return makeFailedMrpackResult(fname, "Unreadable or empty .mrpack ZIP archive");
+		}
+		var rootPrefix = "";
+		var idxEntry = zip.entries["modrinth.index.json"] || null;
+		if (!idxEntry) {
+			for (var ni = 0; ni < zip.names.length; ni++) {
+				var nm = zip.names[ni];
+				if (nm.endsWith("/modrinth.index.json")) {
+					rootPrefix = nm.slice(0, nm.length - "modrinth.index.json".length);
+					idxEntry = zip.entries[nm];
+					break;
+				}
+			}
+		}
+		if (!idxEntry) {
+			return makeFailedMrpackResult(fname, "Missing modrinth.index.json inside .mrpack");
+		}
+		var idxBytes = readZipEntryBytes(u8, idxEntry, 4 * 1024 * 1024);
+		if (!idxBytes || !idxBytes.length) {
+			return makeFailedMrpackResult(fname, "Could not extract modrinth.index.json");
+		}
+		var doc;
+		try {
+			doc = parseLenientJson(utf8ToStr(idxBytes));
+		} catch (eJson) {
+			return makeFailedMrpackResult(fname, "Invalid modrinth.index.json: " + String(eJson && eJson.message ? eJson.message : eJson));
+		}
+		return buildMrpackFromDocAndZip(doc, zip, rootPrefix, fname);
+	}
+
+	function parseCentralDirectorySlice(cdBuf, maxEntries) {
+		var entries = Object.create(null);
+		var names = [];
+		var pos = 0;
+		var cap = maxEntries || 131072;
+		var len = cdBuf.length;
+		for (var c = 0; c < cap && pos + 46 <= len; c++) {
+			if (readU32LE(cdBuf, pos) !== 0x02014b50) { break; }
+			var flags = readU16LE(cdBuf, pos + 8);
+			var method = readU16LE(cdBuf, pos + 10);
+			var compSize = readU32LE(cdBuf, pos + 20);
+			var uncompSize = readU32LE(cdBuf, pos + 24);
+			var nameLen = readU16LE(cdBuf, pos + 28);
+			var extraLen = readU16LE(cdBuf, pos + 30);
+			var commentLen = readU16LE(cdBuf, pos + 32);
+			var localOff = readU32LE(cdBuf, pos + 42);
+			if (pos + 46 + nameLen > len) { break; }
+			var rawName = utf8ToStr(cdBuf.subarray(pos + 46, pos + 46 + nameLen));
+			pos += 46 + nameLen + extraLen + commentLen;
+			if ((flags & 1) !== 0) { continue; }
+			if (method !== 0 && method !== 8) { continue; }
+			if (!rawName || rawName.charAt(rawName.length - 1) === "/") { continue; }
+			var clean = normalizeZipPath(rawName);
+			if (!clean) { continue; }
+			if (!entries[clean]) { names.push(clean); }
+			entries[clean] = {
+				name: clean,
+				method: method,
+				compSize: compSize,
+				uncompSize: uncompSize,
+				localOff: localOff
+			};
+		}
+		return { entries: entries, names: names };
+	}
+
+	function parseContentRangeTotal(hdrVal) {
+		var m = /\/(\d+)\s*$/.exec(String(hdrVal || ""));
+		return m ? (parseInt(m[1], 10) || 0) : 0;
+	}
+
+	function inspectModpackViaRange(fileUrl, filename, fileSizeHint) {
+		var fname = String(filename || "modpack.mrpack");
+		var hintSize = Number(fileSizeHint || 0) || 0;
+		function fetchRange(start, end, maxB) {
+			return relayHttpGet(fileUrl, {
+				accept: "application/octet-stream,*/*",
+				gzip: false,
+				range: "bytes=" + start + "-" + end,
+				maxBytes: maxB || (4 * 1024 * 1024),
+				timeoutMs: 20000,
+				allowExternalMrpack: true
+			}).then(function (res) {
+				if (!res || res.status !== 206 || !res.body || !res.body.length) {
+					throw new Error("RANGE_UNSUPPORTED");
+				}
+				return res;
+			});
+		}
+		var sizePromise = hintSize > 22
+			? Promise.resolve(hintSize)
+			: fetchRange(0, 0, 1024).then(function (r0) {
+				var tot = parseContentRangeTotal(r0.headers && r0.headers["content-range"]);
+				if (tot < 22) { throw new Error("RANGE_UNSUPPORTED"); }
+				return tot;
+			});
+
+		return sizePromise.then(function (totalSize) {
+			var tailLen = Math.min(totalSize, 65536);
+			var tailStart = totalSize - tailLen;
+			return fetchRange(tailStart, totalSize - 1, 128 * 1024).then(function (tailRes) {
+				var tail = tailRes.body;
+				var eocdPos = -1;
+				for (var i = tail.length - 22; i >= 0; i--) {
+					if (readU32LE(tail, i) === 0x06054b50) { eocdPos = i; break; }
+				}
+				if (eocdPos < 0) { throw new Error("RANGE_NO_EOCD"); }
+				var cdSize = readU32LE(tail, eocdPos + 12);
+				var cdOff = readU32LE(tail, eocdPos + 16);
+				if (cdOff === 0xffffffff || cdSize === 0xffffffff || cdSize <= 0 || cdSize > 4 * 1024 * 1024 || cdOff + cdSize > totalSize) {
+					throw new Error("RANGE_ZIP64_OR_BIG_CD");
+				}
+				var cdBufPromise;
+				if (cdOff >= tailStart && (cdOff - tailStart + cdSize) <= tail.length) {
+					cdBufPromise = Promise.resolve(tail.subarray(cdOff - tailStart, cdOff - tailStart + cdSize));
+				} else {
+					cdBufPromise = fetchRange(cdOff, cdOff + cdSize - 1, 4 * 1024 * 1024).then(function (cdRes) { return cdRes.body; });
+				}
+				return cdBufPromise.then(function (cdBuf) {
+					var zip = parseCentralDirectorySlice(cdBuf, 20000);
+					if (!zip.names.length) { throw new Error("RANGE_EMPTY_CD"); }
+					var rootPrefix = "";
+					var idxEntry = zip.entries["modrinth.index.json"] || null;
+					if (!idxEntry) {
+						for (var ni = 0; ni < zip.names.length; ni++) {
+							var nm = zip.names[ni];
+							if (nm.endsWith("/modrinth.index.json")) {
+								rootPrefix = nm.slice(0, nm.length - "modrinth.index.json".length);
+								idxEntry = zip.entries[nm];
+								break;
+							}
+						}
+					}
+					if (!idxEntry || idxEntry.compSize > 4 * 1024 * 1024 || idxEntry.uncompSize > 8 * 1024 * 1024) {
+						throw new Error("RANGE_MISSING_INDEX");
+					}
+					var fetchEnd = Math.min(totalSize - 1, idxEntry.localOff + 30 + idxEntry.name.length + 1024 + idxEntry.compSize);
+					return fetchRange(idxEntry.localOff, fetchEnd, 4 * 1024 * 1024 + 2048).then(function (idxRes) {
+						var slice = idxRes.body;
+						if (slice.length < 30 || readU32LE(slice, 0) !== 0x04034b50) {
+							throw new Error("RANGE_BAD_LOCAL_HDR");
+						}
+						var nLen = readU16LE(slice, 26);
+						var eLen = readU16LE(slice, 28);
+						var dOff = 30 + nLen + eLen;
+						if (dOff + idxEntry.compSize > slice.length) {
+							throw new Error("RANGE_SHORT_INDEX");
+						}
+						var compSlice = slice.subarray(dOff, dOff + idxEntry.compSize);
+						var rawIdx = idxEntry.method === 0
+							? compSlice
+							: inflateRaw(compSlice, idxEntry.uncompSize, 8 * 1024 * 1024);
+						if (!rawIdx || !rawIdx.length) { throw new Error("RANGE_INFLATE_FAIL"); }
+						var doc = parseLenientJson(utf8ToStr(rawIdx));
+						var parsed = buildMrpackFromDocAndZip(doc, zip, rootPrefix, fname);
+						if (!parsed.ok) { throw new Error(parsed.error || "Invalid .mrpack manifest"); }
+						return summarizeMrpackManifest(parsed);
+					});
+				});
+			});
+		});
+	}
+
+	function summarizeMrpackManifest(m) {
+		if (!m) { return null; }
+		return {
+			ok: !!m.ok,
+			error: m.error || "",
+			filename: m.filename || "",
+			formatVersion: m.formatVersion | 0,
+			name: m.name || "",
+			versionId: m.versionId || "",
+			summary: m.summary || "",
+			mcVersion: m.mcVersion || "",
+			loader: m.loader || "unknown",
+			modCount: m.modCount | 0,
+			resourcePackCount: m.resourcePackCount | 0,
+			shaderPackCount: m.shaderPackCount | 0,
+			dataPackCount: m.dataPackCount | 0,
+			overrideCount: m.overrideCount | 0,
+			clientFileCount: Array.isArray(m.clientFiles) ? m.clientFiles.length : 0,
+			skippedServerOnlyCount: Array.isArray(m.skippedServerOnly) ? m.skippedServerOnly.length : 0,
+			totalDownloadBytes: Number(m.totalDownloadBytes || 0),
+			modNames: Array.isArray(m.modNames) ? m.modNames.slice(0, 120) : []
+		};
+	}
+
+	function parseMrpackJson(rawBytes, filename) {
+		return JSON.stringify(summarizeMrpackManifest(parseMrpack(rawBytes, filename)));
+	}
+
+	function inspectModpackVersion(fileUrl, sha1, sha512, filename, fileSizeHint) {
+		if (!fileUrl || !isAllowedUrl(fileUrl, true)) {
+			return Promise.reject(new Error("Invalid modpack URL"));
+		}
+		var cacheKey = makeDownloadCacheKey(fileUrl, sha1 || "", sha512 || "");
+		if (mrpackSummaryCache[cacheKey]) {
+			return Promise.resolve(mrpackSummaryCache[cacheKey]);
+		}
+		var cachedFull = getCachedDownload(fileUrl, sha1 || "", sha512 || "");
+		if (cachedFull) {
+			var parsedCached = parseMrpack(cachedFull, filename || "modpack.mrpack");
+			if (parsedCached.ok) {
+				var sumCached = summarizeMrpackManifest(parsedCached);
+				putMrpackSummaryCache(cacheKey, sumCached);
+				return Promise.resolve(sumCached);
+			}
+		}
+		// Fast path: HTTP Range peek reads only ZIP CD + modrinth.index.json (~80 KB instead of 100-445 MB!)
+		return inspectModpackViaRange(fileUrl, filename || "modpack.mrpack", fileSizeHint || 0).then(function (sum) {
+			putMrpackSummaryCache(cacheKey, sum);
+			return sum;
+		}, function (rangeErr) {
+			var rMsg = String(rangeErr && rangeErr.message ? rangeErr.message : rangeErr);
+			if (rMsg.indexOf("RANGE_") !== 0) {
+				throw rangeErr;
+			}
+			return downloadFileInternal(fileUrl, null, sha1 || "", sha512 || "", true, true, MAX_MRPACK_DOWNLOAD_BYTES).then(function (u8) {
+				var parsed = parseMrpack(u8, filename || "modpack.mrpack");
+				if (!parsed.ok) {
+					throw new Error(parsed.error || "Invalid .mrpack archive");
+				}
+				var sum = summarizeMrpackManifest(parsed);
+				putMrpackSummaryCache(cacheKey, sum);
+				return sum;
+			});
+		});
+	}
+
+	function summarizeFailureReason(rawErr) {
+		var s = String(rawErr || "download failed").replace(/\s+/g, " ").trim();
+		if (!s) { return "download failed"; }
+		if (/cors\s*\(/i.test(s)) {
+			return s.length > 44 ? (s.slice(0, 41) + "...") : s;
+		}
+		var szMatch = /file too large\s*\(([^)]+)\)/i.exec(s);
+		if (szMatch) {
+			return "too large (" + szMatch[1] + ")";
+		}
+		if (/too large|exceeded max size/i.test(s)) {
+			return "file too large";
+		}
+		if (/timed out|stalled|abort/i.test(s)) {
+			return "timed out";
+		}
+		var httpMatch = /http\s+(\d{3})/i.exec(s);
+		if (httpMatch) {
+			return "HTTP " + httpMatch[1];
+		}
+		if (/(?:sha-?(?:1|512)|hash)\s+mismatch|missing required sha/i.test(s)) {
+			return "hash mismatch";
+		}
+		if (/blocked.*host|disallowed.*url|non-modrinth host/i.test(s)) {
+			return "blocked host";
+		}
+		if (/failed to fetch|networkerror|load failed/i.test(s)) {
+			return "network/CORS error";
+		}
+		return s.length > 40 ? (s.slice(0, 37) + "...") : s;
+	}
+
+	function prepareModpackInstall(rawBytes, filename, opts, onProgress) {
+		var u8 = toUint8Array(rawBytes);
+		var parsed = parseMrpack(u8, filename);
+		if (!parsed.ok) {
+			return Promise.reject(new Error(parsed.error || "Invalid .mrpack archive"));
+		}
+		var zip = indexZipEntries(u8);
+		var clientFiles = parsed.clientFiles;
+		var packTitle = parsed.name || filename || "Modpack";
+		var warnings = [];
+		var failedFiles = [];
+
+		function emitProg(msg, done, total, loaded, totalBytes) {
+			if (typeof onProgress !== "function") { return; }
+			var lNum = Number(loaded || 0) || 0;
+			var tNum = Number(totalBytes || 0) || 0;
+			if (lNum > 2000000000 || tNum > 2000000000) {
+				lNum = Math.floor(lNum / 1024);
+				tNum = Math.floor(tNum / 1024);
+			}
+			try { onProgress(msg, done | 0, total | 0, lNum | 0, tNum | 0); } catch (e) {}
+		}
+
+		emitProg("Downloading " + packTitle + " (" + clientFiles.length + " files)...", 0, Math.max(1, clientFiles.length), 0, parsed.totalDownloadBytes || 0);
+
+		var dlPromise = clientFiles.length
+			? downloadFiles(clientFiles, function (doneCount, totalCount, loaded, total, activeLabel) {
+				emitProg(packTitle + " (" + doneCount + "/" + totalCount + (activeLabel ? (": " + activeLabel) : "") + ")", doneCount, totalCount, loaded, total);
+			}, {
+				allowExternalMrpack: true,
+				requireHash: !(opts && opts.requireHash === false),
+				concurrency: (opts && opts.concurrency) || undefined
+			})
+			: Promise.resolve([]);
+
+		return dlPromise.then(function (dlResults) {
+			var entries = [];
+			var hashFailures = [];
+			for (var i = 0; i < clientFiles.length; i++) {
+				var cf = clientFiles[i];
+				var res = dlResults[i] || { ok: false, bytes: null, error: "Download missing" };
+				if (res.ok && res.bytes && res.bytes.length > 0) {
+					entries.push({
+						kind: "download",
+						path: cf.path,
+						dir: cf.dir,
+						filename: cf.filename,
+						fileUrl: cf.fileUrl,
+						sha1: cf.sha1,
+						sha512: cf.sha512,
+						envClient: cf.envClient,
+						envServer: cf.envServer,
+						required: cf.required,
+						bytes: res.bytes
+					});
+				} else {
+					var errMsg = res.error || "Download failed";
+					if (/(?:sha-?(?:1|512)|hash)\s+mismatch|missing required sha/i.test(errMsg)) {
+						hashFailures.push(cf.filename + ": " + errMsg);
+					}
+					if (cf.required) {
+						failedFiles.push({ path: cf.path, filename: cf.filename, error: errMsg });
+					} else {
+						warnings.push("Optional file skipped (" + cf.filename + "): " + errMsg);
+					}
+				}
+			}
+			if (hashFailures.length > 0) {
+				throw new Error("Modpack integrity check failed (" + hashFailures[0] + ")");
+			}
+			if (failedFiles.length > 0 && !(opts && opts.allowPartialFailure)) {
+				var f0 = failedFiles[0];
+				var shortWhy = summarizeFailureReason(f0.error);
+				var shortFn = String(f0.filename || f0.path || "file");
+				if (shortFn.length > 36) { shortFn = shortFn.slice(0, 33) + "..."; }
+				throw new Error("Modpack incomplete (" + failedFiles.length
+					+ " required failed: " + shortWhy + " - " + shortFn + ")");
+			}
+
+			// Extract overrides & client-overrides from the .mrpack zip
+			var overrideBytesTotal = 0;
+			if (zip && parsed.overrides.length) {
+				emitProg("Extracting " + parsed.overrides.length + " override(s) for " + packTitle + "...", clientFiles.length, Math.max(1, clientFiles.length), parsed.totalDownloadBytes, parsed.totalDownloadBytes);
+				for (var oi = 0; oi < parsed.overrides.length; oi++) {
+					var ov = parsed.overrides[oi];
+					var ze = zip.entries[ov.zipEntryName];
+					if (!ze) { continue; }
+					if (ze.uncompSize > MAX_MRPACK_OVERRIDE_FILE_BYTES) {
+						warnings.push("Skipped oversized override: " + ov.path);
+						continue;
+					}
+					if (overrideBytesTotal + ze.uncompSize > MAX_MRPACK_OVERRIDES_TOTAL_BYTES) {
+						warnings.push("Override total size limit reached at: " + ov.path);
+						break;
+					}
+					try {
+						var ovData = readZipEntryBytes(u8, ze, MAX_MRPACK_OVERRIDE_FILE_BYTES);
+						if (ovData && ovData.length > 0) {
+							overrideBytesTotal += ovData.length;
+							entries.push({
+								kind: "override",
+								path: ov.path,
+								dir: ov.dir,
+								filename: ov.filename,
+								fileUrl: "",
+								sha1: "",
+								sha512: "",
+								required: false,
+								bytes: new Int8Array(ovData.buffer, ovData.byteOffset, ovData.byteLength)
+							});
+						}
+					} catch (eOv) {
+						warnings.push("Could not extract override " + ov.path + ": " + String(eOv && eOv.message ? eOv.message : eOv));
+					}
+				}
+			}
+
+			if (!entries.length && failedFiles.length > 0) {
+				var ef0 = failedFiles[0];
+				var efWhy = summarizeFailureReason(ef0.error);
+				var efName = String(ef0.filename || ef0.path || "file");
+				if (efName.length > 36) { efName = efName.slice(0, 33) + "..."; }
+				throw new Error("Modpack incomplete (" + failedFiles.length
+					+ " required failed: " + efWhy + " - " + efName + ")");
+			}
+
+			return {
+				ok: true,
+				manifest: summarizeMrpackManifest(parsed),
+				entries: entries,
+				failedFiles: failedFiles,
+				skippedServerOnly: parsed.skippedServerOnly,
+				warnings: warnings
+			};
+		});
+	}
+
+	function downloadAndPrepareModpack(fileUrl, filename, sha1, sha512, opts, onProgress) {
+		var label = String((opts && opts.title) || filename || "Modpack");
+		if (typeof onProgress === "function") {
+			try { onProgress("Downloading " + label + " manifest...", 0, 1, 0, 0); } catch (e) {}
+		}
+		return downloadFileInternal(fileUrl, function (loaded, total) {
+			if (typeof onProgress === "function") {
+				try { onProgress("Downloading " + label + " (.mrpack)...", 0, 1, loaded, total); } catch (e) {}
+			}
+		}, sha1 || "", sha512 || "", true, true, MAX_MRPACK_DOWNLOAD_BYTES).then(function (mrBytes) {
+			return prepareModpackInstall(mrBytes, filename || (label + ".mrpack"), opts, onProgress);
+		});
 	}
 
 	function getProjectNames(ids) {
@@ -5724,6 +7472,10 @@
 		setRouteMode: setRouteMode,
 		cycleRouteMode: cycleRouteMode,
 		search: search,
+		clearSearchCache: clearSearchCache,
+		compareMcVersions: compareMcVersions,
+		pickLatestMcVersion: pickLatestMcVersion,
+		normalizeSearchQuery: normalizeSearchQuery,
 		getProject: getProject,
 		getProjectNames: getProjectNames,
 		getVersion: getVersion,
@@ -5733,6 +7485,13 @@
 		resolveMissingJarDependencies: resolveMissingJarDependencies,
 		inspectJarMetadata: inspectJarMetadata,
 		inspectJarMetadataJson: inspectJarMetadataJson,
+		parseMrpack: parseMrpack,
+		parseMrpackJson: parseMrpackJson,
+		inspectModpackVersion: inspectModpackVersion,
+		inspectModpackViaRange: inspectModpackViaRange,
+		prepareModpackInstall: prepareModpackInstall,
+		downloadAndPrepareModpack: downloadAndPrepareModpack,
+		isAllowedModpackFileUrl: isAllowedModpackFileUrl,
 		sortModsTopologically: sortModsTopologically,
 		sortModsTopologicallyJson: sortModsTopologicallyJson,
 		isBuiltinDependency: isBuiltinDependency,
@@ -5741,6 +7500,7 @@
 		getCandidateModrinthSlugs: getCandidateModrinthSlugs,
 		formatInstallSummary: formatInstallSummary,
 		clearDownloadCache: clearDownloadCache,
+		cancelPendingThumbnails: cancelPendingThumbnails,
 		fetchThumbnailRgba: fetchThumbnailRgba,
 		downloadFile: downloadFile,
 		downloadFiles: downloadFiles,

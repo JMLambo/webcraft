@@ -35,6 +35,10 @@ public class ProfileScreen extends Screen {
 	private static final int GOLD = 0xFFFFFF55;
 	private static final int SKY = 0xFF7AD7F0;
 	private static final int RED = 0xFFFF5555;
+	private static final int GREEN = 0xFF55FF55;
+	private static final int MUTED_GREEN = 0xFF9EE89E;
+	private static final int SHIELD_BG = 0xCC16301A;
+	private static final int SHIELD_BORDER = 0xFF3E8E4E;
 
 	private static final int TAB_Y = 24;
 	private static final int BODY_Y = 50;
@@ -88,6 +92,7 @@ public class ProfileScreen extends Screen {
 		);
 
 		WebRelayAuth.setListener(this::rebuild);
+		WebAccountVault.setListener(this::rebuild);
 		WebProfile.setCustomSkinListener(() -> {
 			this.custom = true;
 			this.rebuild();
@@ -155,33 +160,64 @@ public class ProfileScreen extends Screen {
 		this.removeUploadButton.active = this.custom || WebProfile.hasCustomSkin();
 	}
 
+	private boolean isMicrosoftLinked() {
+		return WebAccountVault.hasSession() || WebRelayAuth.state() == WebRelayAuth.LINKED;
+	}
+
+	private boolean isMicrosoftPending() {
+		return WebAccountVault.directLinkState() == WebAccountVault.DIRECT_PENDING
+			|| WebRelayAuth.state() == WebRelayAuth.PENDING;
+	}
+
+	private String activeLinkedName() {
+		String vaultName = WebAccountVault.linkedName();
+		return !vaultName.isEmpty() ? vaultName : WebRelayAuth.linkedName();
+	}
+
+	private void startMicrosoftLink() {
+		boolean hasRelay = !WebRelayAuth.relayUrl().isEmpty();
+		// Try direct relayless Microsoft auth first; fall back to Relay automatically if browser CORS blocks it and a Relay is set.
+		WebAccountVault.startDirectLink(hasRelay ? () -> {
+			WebAccountVault.cancelDirectLink();
+			WebRelayAuth.startLink();
+			this.rebuild();
+		} : null);
+	}
+
 	private void addAccountButtons() {
 		int y = BODY_Y + 12;
-		switch (WebRelayAuth.state()) {
-			case WebRelayAuth.PENDING -> {
-				this.addRenderableWidget(
-					Button.builder(Component.literal("Open Microsoft Login"), button -> this.openVerificationUri())
-						.bounds(this.width / 2 - 100, y, 98, 20).build()
-				);
-				this.addRenderableWidget(
-					Button.builder(CommonComponents.GUI_CANCEL, button -> WebRelayAuth.cancel())
-						.bounds(this.width / 2 + 2, y, 98, 20).build()
-				);
-			}
-			case WebRelayAuth.LINKED -> this.addRenderableWidget(
+		if (this.isMicrosoftPending()) {
+			this.addRenderableWidget(
+				Button.builder(Component.literal("Open Microsoft Login"), button -> this.openVerificationUri())
+					.bounds(this.width / 2 - 100, y, 98, 20).build()
+			);
+			this.addRenderableWidget(
+				Button.builder(CommonComponents.GUI_CANCEL, button -> {
+					WebAccountVault.cancelDirectLink();
+					WebRelayAuth.cancel();
+					this.rebuild();
+				}).bounds(this.width / 2 + 2, y, 98, 20).build()
+			);
+		} else if (this.isMicrosoftLinked()) {
+			this.addRenderableWidget(
 				Button.builder(Component.literal("Unlink Account"), button -> {
+					WebAccountVault.signOut();
 					WebRelayAuth.unlink();
+					WebProfile.applySession(WebProfile.username());
 					this.rebuild();
 				}).bounds(this.width / 2 - 100, y, 200, 20).build()
 			);
-			default -> this.addRenderableWidget(
-				Button.builder(LINK, button -> WebRelayAuth.startLink()).bounds(this.width / 2 - 100, y, 200, 20).build()
+		} else {
+			this.addRenderableWidget(
+				Button.builder(LINK, button -> this.startMicrosoftLink()).bounds(this.width / 2 - 100, y, 200, 20).build()
 			);
 		}
 	}
 
 	private void openVerificationUri() {
-		String uri = WebRelayAuth.verificationUriComplete();
+		String uri = WebAccountVault.directLinkState() == WebAccountVault.DIRECT_PENDING
+			? WebAccountVault.directVerificationUriComplete()
+			: WebRelayAuth.verificationUriComplete();
 		if (!uri.isEmpty()) {
 			com.mojang.blaze3d.Blaze3D.openUri(java.net.URI.create(uri));
 		}
@@ -190,6 +226,7 @@ public class ProfileScreen extends Screen {
 	@Override
 	public void tick() {
 		super.tick();
+		WebAccountVault.tickDirectLink();
 		WebRelayAuth.tick();
 	}
 
@@ -284,22 +321,37 @@ public class ProfileScreen extends Screen {
 	public void removed() {
 		WebProfile.setCustomSkinListener(null);
 		WebRelayAuth.setListener(null);
+		WebAccountVault.setListener(null);
+	}
+
+	private String activeAccountError() {
+		String relayErr = WebAccountVault.scrub(WebRelayAuth.error());
+		if (!relayErr.isEmpty()) {
+			return relayErr;
+		}
+		return WebAccountVault.directError();
 	}
 
 	private Component accountStatus() {
-		String error = WebRelayAuth.error();
+		String error = this.activeAccountError();
 		if (!error.isEmpty()) {
 			return Component.literal(error);
 		}
-		return switch (WebRelayAuth.state()) {
-			case WebRelayAuth.PENDING -> Component.literal("Enter code " + WebRelayAuth.userCode() + " at " + WebRelayAuth.verificationUri());
-			case WebRelayAuth.LINKED -> Component.literal("Linked as " + WebRelayAuth.linkedName());
-			default -> Component.literal("Not linked");
-		};
+		if (WebAccountVault.directLinkState() == WebAccountVault.DIRECT_PENDING) {
+			return Component.literal("Enter code " + WebAccountVault.directUserCode() + " at " + WebAccountVault.directVerificationUri());
+		}
+		if (WebRelayAuth.state() == WebRelayAuth.PENDING) {
+			return Component.literal("Enter code " + WebRelayAuth.userCode() + " at " + WebRelayAuth.verificationUri());
+		}
+		if (this.isMicrosoftLinked()) {
+			String name = this.activeLinkedName();
+			return Component.literal(name.isEmpty() ? "Linked" : ("Linked as " + name));
+		}
+		return Component.literal("Not linked");
 	}
 
 	private int statusColor() {
-		return WebRelayAuth.error().isEmpty() ? GREY : RED;
+		return this.activeAccountError().isEmpty() ? GREY : RED;
 	}
 
 	@Override
@@ -310,6 +362,24 @@ public class ProfileScreen extends Screen {
 		graphics.centeredText(this.font, this.title, this.width / 2, 10, WHITE);
 		if (this.microsoftTab) {
 			graphics.text(this.font, Component.literal("Account"), this.width / 2 - 100 + 1, BODY_Y, GREY);
+			if (this.isMicrosoftLinked() && WebAccountVault.isProtected()) {
+				String badge = "Session Protected";
+				int bw = this.font.width(badge) + 14;
+				int bx = this.width / 2 - bw / 2;
+				int by = BODY_Y + 38;
+				graphics.fill(bx, by, bx + bw, by + 14, SHIELD_BG);
+				graphics.outline(bx, by, bw, 14, SHIELD_BORDER);
+				graphics.centeredText(this.font, Component.literal(badge), this.width / 2, by + 3, GREEN);
+				if (this.height >= 185) {
+					graphics.centeredText(
+						this.font,
+						Component.literal(WebAccountVault.protectionSummary()),
+						this.width / 2,
+						by + 18,
+						MUTED_GREEN
+					);
+				}
+			}
 			graphics.centeredText(this.font, this.accountStatus(), this.width / 2, this.height - 44, this.statusColor());
 		} else {
 			int rowW = Math.min(260, Math.max(180, this.width - 24));

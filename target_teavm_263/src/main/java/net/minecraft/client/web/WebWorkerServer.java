@@ -66,13 +66,18 @@ public final class WebWorkerServer extends MinecraftServer {
 	private boolean published;
 	private boolean pauseRequested;
 	private boolean paused;
+	private boolean worldInitialAllowCommands;
 	private GameType gameTypeForOtherPlayers;
 	private Boolean commandsAllowedForOtherPlayers;
+	private boolean lanForceGameMode = true;
 
 	void applyOtherPlayerSettings(final int gameType, final int commands) {
 		GameType type = gameType < 0 ? null : GameType.byId(gameType);
 		if (type != null) {
 			this.gameTypeForOtherPlayers = type;
+			if (!this.isHardcore()) {
+				this.setDefaultGameType(type);
+			}
 			for (net.minecraft.server.level.ServerPlayer player : this.getPlayerList().getPlayers()) {
 				if (!this.isSingleplayerOwner(player.nameAndId())) {
 					player.setGameMode(type);
@@ -80,16 +85,44 @@ public final class WebWorkerServer extends MinecraftServer {
 			}
 		}
 		if (commands >= 0) {
-			this.commandsAllowedForOtherPlayers = commands != 0;
+			boolean allow = commands != 0;
+			this.commandsAllowedForOtherPlayers = allow;
+			if (allow) {
+				this.getWorldData().setAllowCommands(true);
+			} else {
+				this.getWorldData().setAllowCommands(this.worldInitialAllowCommands);
+			}
 			for (net.minecraft.server.level.ServerPlayer player : this.getPlayerList().getPlayers()) {
 				this.getPlayerList().sendPlayerPermissionLevel(player);
 			}
 		}
 	}
 
+	void applyHostSelfGameMode(final int gameType) {
+		if (gameType < 0 || gameType > 3 || this.isHardcore()) {
+			return;
+		}
+		GameType type = GameType.byId(gameType);
+		if (type == null) {
+			return;
+		}
+		for (net.minecraft.server.level.ServerPlayer player : this.getPlayerList().getPlayers()) {
+			if (this.isSingleplayerOwner(player.nameAndId())) {
+				player.setGameMode(type);
+				break;
+			}
+		}
+	}
+
 	@Override
 	public GameType getForcedGameType() {
-		return this.published && !this.isHardcore() && this.gameTypeForOtherPlayers != null ? this.gameTypeForOtherPlayers : null;
+		return this.published && this.lanForceGameMode && !this.isHardcore() && this.gameTypeForOtherPlayers != null
+			? this.gameTypeForOtherPlayers : null;
+	}
+
+	@Override
+	public boolean forceGameMode() {
+		return this.published && this.lanForceGameMode && !this.isHardcore() && this.gameTypeForOtherPlayers != null;
 	}
 	private static JsWispHost lanHost;
 
@@ -316,6 +349,17 @@ public final class WebWorkerServer extends MinecraftServer {
 			access.safeClose();
 			throw e;
 		}
+		try {
+			java.nio.file.Path worldModsPath = access.getLevelPath(net.minecraft.world.level.storage.LevelResource.ROOT)
+				.toAbsolutePath().normalize().resolve("webcraft-world-mods.json");
+			if (spec.worldModsJson != null && !spec.worldModsJson.isEmpty()) {
+				WebSaves.writeFile(worldModsPath.toString(),
+					spec.worldModsJson.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+			} else {
+				java.nio.file.Files.deleteIfExists(worldModsPath);
+			}
+		} catch (Throwable ignored) {
+		}
 		if (spec.create) {
 			try {
 				access.saveDataTag(stem.worldDataAndGenSettings().data());
@@ -409,6 +453,9 @@ public final class WebWorkerServer extends MinecraftServer {
 			closePendingOpen(pending);
 		}
 		MinecraftServer server = current;
+		pendingServerMods = null;
+		pendingHostModBlobs = java.util.Collections.emptyMap();
+		unloadServerMods();
 		closeLan();
 		current = null;
 		WebWorkerLodSampler.reset();
@@ -486,20 +533,45 @@ public final class WebWorkerServer extends MinecraftServer {
 		server.lanMaxPlayers = spec.maxPlayers;
 		server.lanIcon = spec.icon.length > 0 ? new net.minecraft.network.protocol.status.ServerStatus.Favicon(spec.icon) : null;
 		String motd = spec.motd.isEmpty() ? server.getMotd() : spec.motd;
+		boolean isModded = spec.modManifestJson != null && spec.modManifestJson.contains("\"modded\":true");
+		if (isModded && !motd.contains(LanServers.MODDED_SUFFIX)) {
+			motd = motd + LanServers.MODDED_SUFFIX;
+		}
 		if (!spec.passwordHash.isEmpty()) {
 			motd = motd + LanServers.LOCKED_SUFFIX;
 		}
-		lanHost = new JsWispHost(spec.socketUrl,
-			channel -> channel.pipeline().addLast(server.getConnection().newRemoteChildHandler()),
-			spec.port, motd, spec.announce, spec.passwordHash,
-			(state, address, port, message) -> {
-				if (current != server) {
-					return;
+		JsWispHost.Listener stateCb = (state, address, port, message) -> {
+			if (current != server) {
+				return;
+			}
+			server.published = state == WebLifecycleMsg.HOST_BOUND;
+			server.setPort(server.published ? port : -1);
+			replyHostState(state, address, port, message);
+		};
+		if (spec.p2pMode) {
+			WispHostSession.Socket p2pSocket = new WispHostSession.Socket() {
+				@Override
+				public void send(final byte[] frame) {
+					reply(WebLifecycleMsg.encodeP2pFrame(frame));
 				}
-				server.published = state == WebLifecycleMsg.HOST_BOUND;
-				server.setPort(server.published ? port : -1);
-				replyHostState(state, address, port, message);
-			});
+
+				@Override
+				public void close() {
+				}
+			};
+			lanHost = JsWispHost.createP2p(
+				channel -> channel.pipeline().addLast(server.getConnection().newRemoteChildHandler()),
+				motd, spec.passwordHash, p2pSocket, stateCb);
+		} else {
+			lanHost = new JsWispHost(spec.socketUrl,
+				channel -> channel.pipeline().addLast(server.getConnection().newRemoteChildHandler()),
+				spec.port, motd, spec.announce, spec.passwordHash, stateCb);
+		}
+		lanHost.setMaxPlayersHint(spec.maxPlayers);
+		lanHost.setModManifest(spec.modManifestJson, spec.requiredModHash, spec.requiredModsSummary);
+		if (!pendingHostModBlobs.isEmpty()) {
+			lanHost.setHostModBlobs(pendingHostModBlobs);
+		}
 	}
 
 	private static void closeLan() {
@@ -652,6 +724,8 @@ public final class WebWorkerServer extends MinecraftServer {
 					reply(WebLifecycleMsg.encodeFatal("malformed world open request"));
 					return;
 				}
+				pendingServerMods = null;
+				pendingHostModBlobs = java.util.Collections.emptyMap();
 				if (WebPackResources.structuresPending()) {
 					final int gen = openGeneration;
 					awaitingOpenStructures = true;
@@ -678,7 +752,8 @@ public final class WebWorkerServer extends MinecraftServer {
 				WebServerMain.pushWorldList();
 				reply(WebLifecycleMsg.encodeSimple(WebLifecycleMsg.STOPPED));
 				break;
-			case WebLifecycleMsg.HOST_OPEN: {
+			case WebLifecycleMsg.HOST_OPEN:
+			case WebLifecycleMsg.P2P_HOST_OPEN: {
 				WebLifecycleMsg.HostSpec spec = WebLifecycleMsg.decodeHostOpen(message);
 				if (spec == null) {
 					replyHostState(WebLifecycleMsg.HOST_ERROR, "", -1, "malformed relay host request");
@@ -703,7 +778,46 @@ public final class WebWorkerServer extends MinecraftServer {
 					current.lanMaxPlayers = settings.maxPlayers;
 					if (lanHost != null) {
 						lanHost.setPasswordHash(settings.passwordHash);
+						lanHost.setMaxPlayersHint(settings.maxPlayers);
 					}
+				}
+				break;
+			}
+			case WebLifecycleMsg.HOST_SELF_GAMEMODE: {
+				int selfMode = WebLifecycleMsg.decodeHostSelfGameMode(message);
+				if (selfMode >= 0 && current != null) {
+					current.applyHostSelfGameMode(selfMode);
+				}
+				break;
+			}
+			case WebLifecycleMsg.HOST_MOD_MANIFEST: {
+				String[] manifest = WebLifecycleMsg.decodeHostModManifest(message);
+				if (manifest != null && lanHost != null) {
+					lanHost.setModManifest(manifest[0], manifest[1], manifest[2]);
+				}
+				break;
+			}
+			case WebLifecycleMsg.P2P_FRAME: {
+				byte[] p2pFrame = WebLifecycleMsg.decodeP2pFrame(message);
+				if (p2pFrame != null && lanHost != null && lanHost.isP2p()) {
+					lanHost.enqueueRawFrame(p2pFrame);
+				}
+				break;
+			}
+			case WebLifecycleMsg.HOST_MOD_BLOBS: {
+				java.util.Map<String, byte[]> blobs = WebLifecycleMsg.decodeHostModBlobs(message);
+				if (blobs != null) {
+					pendingHostModBlobs = blobs;
+					if (lanHost != null) {
+						lanHost.setHostModBlobs(blobs);
+					}
+				}
+				break;
+			}
+			case WebLifecycleMsg.SERVER_MODS: {
+				WebLifecycleMsg.ServerModsSpec modsSpec = WebLifecycleMsg.decodeServerMods(message);
+				if (modsSpec != null) {
+					applyServerMods(modsSpec);
 				}
 				break;
 			}
@@ -1247,10 +1361,12 @@ public final class WebWorkerServer extends MinecraftServer {
 	protected boolean initServer() {
 		this.setUsesAuthentication(false);
 		this.loadLevel();
+		this.worldInitialAllowCommands = this.getWorldData().isAllowCommands();
 		GameProfile host = this.getSingleplayerProfile();
 		String levelName = this.getWorldData().getLevelName();
 		this.setMotd(host != null ? host.name() + " - " + levelName : levelName);
 		this.saveEverything(false, true, true);
+		activatePendingServerMods(this);
 		return true;
 	}
 
@@ -1271,6 +1387,9 @@ public final class WebWorkerServer extends MinecraftServer {
 				this.forceGameTimeSynchronization();
 			}
 			super.tickServer(haveTime);
+			if (serverModsActive) {
+				dispatchServerModTick(this.getTickCount(), this.serverMetaJson());
+			}
 			this.tickLan();
 			this.savePlayersInTurn();
 			if (this.viewDistance != this.getPlayerList().getViewDistance()) {
@@ -1453,7 +1572,17 @@ public final class WebWorkerServer extends MinecraftServer {
 
 	@Override
 	public LevelBasedPermissionSet getProfilePermissions(final net.minecraft.server.players.NameAndId nameAndId) {
-		if (!this.isSingleplayerOwner(nameAndId) && this.commandsAllowedForOtherPlayers != null) {
+		if (this.isSingleplayerOwner(nameAndId)) {
+			boolean hostCheats = this.getWorldData().isAllowCommands()
+				|| Boolean.TRUE.equals(this.commandsAllowedForOtherPlayers)
+				|| this.getPlayerList().getOps().get(nameAndId) != null;
+			return hostCheats ? LevelBasedPermissionSet.OWNER : LevelBasedPermissionSet.ALL;
+		}
+		net.minecraft.server.players.ServerOpListEntry opEntry = this.getPlayerList().getOps().get(nameAndId);
+		if (opEntry != null) {
+			return opEntry.permissions();
+		}
+		if (this.commandsAllowedForOtherPlayers != null) {
 			return this.commandsAllowedForOtherPlayers ? LevelBasedPermissionSet.GAMEMASTER : LevelBasedPermissionSet.ALL;
 		}
 		return super.getProfilePermissions(nameAndId);
@@ -1486,17 +1615,17 @@ public final class WebWorkerServer extends MinecraftServer {
 
 	@Override
 	public int getRateLimitPacketsPerSecond() {
-		return 0;
+		return 300;
 	}
 
 	@Override
 	public int getCommandSpamThresholdSeconds() {
-		return 0;
+		return this.published ? 10 : 0;
 	}
 
 	@Override
 	public int getChatSpamThresholdSeconds() {
-		return 0;
+		return this.published ? 10 : 0;
 	}
 
 	@Override
@@ -1546,8 +1675,434 @@ public final class WebWorkerServer extends MinecraftServer {
 	@Override
 	public boolean isSingleplayerOwner(final NameAndId nameAndId) {
 		GameProfile host = this.getSingleplayerProfile();
-		return host != null && nameAndId.name().equalsIgnoreCase(host.name());
+		return host != null && (host.id().equals(nameAndId.id()) || nameAndId.name().equalsIgnoreCase(host.name()));
 	}
+
+	// ---- Server-Side Fabric/Common Mods in Integrated Server Worker ----
+	private static WebLifecycleMsg.ServerModsSpec pendingServerMods;
+	private static java.util.Map<String, byte[]> pendingHostModBlobs = java.util.Collections.emptyMap();
+	private static final java.util.List<String> loadedServerModKeys = new java.util.ArrayList<>();
+	private static final java.util.Set<String> registeredServerCmds = new java.util.HashSet<>();
+	private static final java.util.Map<java.util.UUID, double[]> serverCmdRateTokens = new java.util.HashMap<>();
+	private static final double SERVER_MOD_CMD_RATE_PER_SEC = 8.0;
+	private static final double SERVER_MOD_CMD_BURST = 16.0;
+	private static final int SERVER_MOD_CMD_MAX_ARGS = 512;
+	private static boolean serverModsActive;
+	private static String loadedServerModsFingerprint = "";
+	private static boolean serverHostHooksInstalled;
+
+	private static String computeServerModsFingerprint(final WebLifecycleMsg.ServerModsSpec spec) {
+		if (spec == null || spec.mods.isEmpty()) {
+			return "";
+		}
+		StringBuilder sb = new StringBuilder(spec.mods.size() * 48);
+		for (WebLifecycleMsg.ServerModBlob mod : spec.mods) {
+			if (mod == null || mod.bytes == null || mod.bytes.length == 0) {
+				continue;
+			}
+			sb.append(mod.filename).append(':').append(mod.bytes.length).append(':')
+				.append(java.util.Arrays.hashCode(mod.bytes)).append('\n');
+		}
+		return sb.toString();
+	}
+
+	private static void applyServerMods(final WebLifecycleMsg.ServerModsSpec spec) {
+		pendingServerMods = spec;
+		WebWorkerServer srv = current;
+		if (srv != null) {
+			activatePendingServerMods(srv);
+		}
+	}
+
+	private static void activatePendingServerMods(final WebWorkerServer server) {
+		WebLifecycleMsg.ServerModsSpec spec = pendingServerMods;
+		if (spec == null) {
+			return;
+		}
+		pendingServerMods = null;
+		String nextFingerprint = computeServerModsFingerprint(spec);
+		if (nextFingerprint.isEmpty()) {
+			unloadServerMods();
+			return;
+		}
+		if (serverModsActive && nextFingerprint.equals(loadedServerModsFingerprint)) {
+			// Preserve running server-side mod runtime state (e.g. clicking "Start LAN" on an already-open world).
+			bindServerModCommands(server);
+			return;
+		}
+		unloadServerMods();
+		if (!ensureServerModRuntimeJs(spec.translatorSource, spec.bridgeSource)) {
+			System.out.println("[26.3-server] server-side mod runtime unavailable in worker; skipping " + spec.mods.size() + " mod(s)");
+			return;
+		}
+		ensureServerHostCallbacks();
+		if (!installServerBridgeJs()) {
+			System.out.println("[26.3-server] failed to initialize server-side mod bridge");
+			return;
+		}
+		int loaded = 0;
+		for (WebLifecycleMsg.ServerModBlob mod : spec.mods) {
+			if (mod.bytes == null || mod.bytes.length == 0) {
+				continue;
+			}
+			boolean ok = loadServerModJarJs(mod.filename, org.teavm.jso.typedarrays.Int8Array.copyFromJavaArray(mod.bytes));
+			if (ok) {
+				loadedServerModKeys.add(mod.filename);
+				if (!mod.modId.isEmpty()) {
+					loadedServerModKeys.add(mod.modId);
+				}
+				loaded++;
+			}
+		}
+		if (loaded > 0) {
+			serverModsActive = true;
+			loadedServerModsFingerprint = nextFingerprint;
+			bindServerModCommands(server);
+			dispatchServerModStartJs(server.serverMetaJson());
+			// Re-bind in case any mod registered commands during SERVER_STARTING/SERVER_STARTED hooks.
+			bindServerModCommands(server);
+			for (net.minecraft.server.level.ServerPlayer p : server.getPlayerList().getPlayers()) {
+				server.getPlayerList().sendPlayerPermissionLevel(p);
+			}
+			System.out.println("[26.3-server] loaded " + loaded + " server-side mod(s) in worker");
+		}
+	}
+
+	private static void unloadServerMods() {
+		serverCmdRateTokens.clear();
+		loadedServerModsFingerprint = "";
+		if (!serverModsActive && loadedServerModKeys.isEmpty()) {
+			return;
+		}
+		serverModsActive = false;
+		registeredServerCmds.clear();
+		try {
+			dispatchServerModStopJs();
+		} catch (Throwable ignored) {
+		}
+		if (!loadedServerModKeys.isEmpty()) {
+			String joined = String.join("\n", loadedServerModKeys);
+			loadedServerModKeys.clear();
+			try {
+				unloadServerModsJs(joined);
+			} catch (Throwable ignored) {
+			}
+		}
+	}
+
+	private static void bindServerModCommands(final WebWorkerServer server) {
+		String raw = listRegisteredServerCommandsJs();
+		if (raw == null || raw.isEmpty()) {
+			return;
+		}
+		com.mojang.brigadier.CommandDispatcher<net.minecraft.commands.CommandSourceStack> dispatcher =
+			server.getCommands().getDispatcher();
+		for (String line : raw.split("\n")) {
+			final String cmd = line.trim();
+			if (cmd.isEmpty() || cmd.indexOf(' ') >= 0 || !registeredServerCmds.add(cmd)) {
+				continue;
+			}
+			if (dispatcher.getRoot().getChild(cmd) != null) {
+				continue;
+			}
+			dispatcher.register(
+				net.minecraft.commands.Commands.literal(cmd)
+					.executes(ctx -> invokeServerModCommand(cmd, "", ctx.getSource()))
+					.then(net.minecraft.commands.Commands.argument("args",
+							com.mojang.brigadier.arguments.StringArgumentType.greedyString())
+						.executes(ctx -> invokeServerModCommand(cmd,
+							com.mojang.brigadier.arguments.StringArgumentType.getString(ctx, "args"),
+							ctx.getSource())))
+			);
+		}
+	}
+
+	private static boolean allowServerModCommand(final net.minecraft.server.level.ServerPlayer player) {
+		WebWorkerServer srv = current;
+		if (player == null || (srv != null && srv.isSingleplayerOwner(player.nameAndId()))) {
+			return true;
+		}
+		if (serverCmdRateTokens.size() > 256) {
+			serverCmdRateTokens.clear();
+		}
+		long nowMs = System.currentTimeMillis();
+		double[] state = serverCmdRateTokens.get(player.getUUID());
+		if (state == null) {
+			state = new double[] { SERVER_MOD_CMD_BURST, nowMs };
+			serverCmdRateTokens.put(player.getUUID(), state);
+		} else if (nowMs > state[1]) {
+			state[0] = Math.min(SERVER_MOD_CMD_BURST, state[0] + ((nowMs - state[1]) / 1000.0) * SERVER_MOD_CMD_RATE_PER_SEC);
+			state[1] = nowMs;
+		}
+		if (state[0] < 1.0) {
+			player.sendSystemMessage(Component.literal("Rate limited: please wait before running more mod commands."));
+			return false;
+		}
+		state[0] -= 1.0;
+		return true;
+	}
+
+	private static int invokeServerModCommand(final String cmd, final String args,
+			final net.minecraft.commands.CommandSourceStack source) {
+		net.minecraft.server.level.ServerPlayer player = source.getPlayer();
+		if (!allowServerModCommand(player)) {
+			return 0;
+		}
+		String safeArgs = args == null ? "" : (args.length() > SERVER_MOD_CMD_MAX_ARGS ? args.substring(0, SERVER_MOD_CMD_MAX_ARGS) : args);
+		String full = safeArgs.isEmpty() ? cmd : (cmd + " " + safeArgs);
+		String senderJson = player != null ? playerInfoJson(player)
+			: "{\"name\":\"Server\",\"uuid\":\"\",\"isOp\":true,\"console\":true}";
+		return dispatchServerModCommandJs(full, senderJson);
+	}
+
+	private static void onServerModPlayerJoin(final net.minecraft.server.level.ServerPlayer player) {
+		if (serverModsActive && player != null) {
+			try {
+				dispatchServerModPlayerJoinJs(playerInfoJson(player));
+			} catch (Throwable ignored) {
+			}
+		}
+	}
+
+	private static void onServerModPlayerLeave(final net.minecraft.server.level.ServerPlayer player) {
+		if (player != null) {
+			serverCmdRateTokens.remove(player.getUUID());
+		}
+		if (serverModsActive && player != null) {
+			try {
+				dispatchServerModPlayerLeaveJs(playerInfoJson(player));
+			} catch (Throwable ignored) {
+			}
+		}
+	}
+
+	private String serverMetaJson() {
+		StringBuilder sb = new StringBuilder(160);
+		sb.append("{\"levelName\":\"").append(escapeJsonStr(this.getWorldData().getLevelName()))
+			.append("\",\"published\":").append(this.published)
+			.append(",\"tickCount\":").append(this.getTickCount())
+			.append(",\"maxPlayers\":").append(this.getMaxPlayers())
+			.append(",\"defaultGameMode\":\"").append(this.getDefaultGameType().getName())
+			.append("\",\"allowCommands\":").append(this.getWorldData().isAllowCommands())
+			.append(",\"playerCount\":").append(this.getPlayerList().getPlayerCount())
+			.append('}');
+		return sb.toString();
+	}
+
+	private static String playerInfoJson(final net.minecraft.server.level.ServerPlayer p) {
+		String dim = p.level() != null ? p.level().dimension().identifier().toString() : "minecraft:overworld";
+		boolean isOp = p.permissions().hasPermission(net.minecraft.server.permissions.Permissions.COMMANDS_GAMEMASTER);
+		return "{\"name\":\"" + escapeJsonStr(p.getGameProfile().name())
+			+ "\",\"uuid\":\"" + p.getUUID()
+			+ "\",\"x\":" + p.getX() + ",\"y\":" + p.getY() + ",\"z\":" + p.getZ()
+			+ ",\"dim\":\"" + escapeJsonStr(dim)
+			+ "\",\"gamemode\":\"" + p.gameMode().getName()
+			+ "\",\"isOp\":" + isOp + "}";
+	}
+
+	private static String escapeJsonStr(final String s) {
+		if (s == null || s.isEmpty()) {
+			return "";
+		}
+		StringBuilder sb = new StringBuilder(s.length() + 4);
+		for (int i = 0; i < s.length(); i++) {
+			char c = s.charAt(i);
+			if (c == '\\' || c == '"') {
+				sb.append('\\').append(c);
+			} else if (c >= 0x20) {
+				sb.append(c);
+			}
+		}
+		return sb.toString();
+	}
+
+	private static void ensureServerHostCallbacks() {
+		if (serverHostHooksInstalled) {
+			return;
+		}
+		serverHostHooksInstalled = true;
+		installServerHostJs(
+			text -> {
+				WebWorkerServer s = current;
+				if (s != null && text != null) {
+					s.getPlayerList().broadcastSystemMessage(Component.literal(text), false);
+				}
+			},
+			(playerName, text) -> {
+				WebWorkerServer s = current;
+				if (s != null && playerName != null && text != null) {
+					net.minecraft.server.level.ServerPlayer p = s.getPlayerList().getPlayerByName(playerName);
+					if (p != null) {
+						p.sendSystemMessage(Component.literal(text));
+					}
+				}
+			},
+			cmd -> {
+				WebWorkerServer s = current;
+				if (s != null && cmd != null && !cmd.isEmpty()) {
+					s.getCommands().performPrefixedCommand(s.createCommandSourceStack(), cmd);
+				}
+			},
+			() -> {
+				WebWorkerServer s = current;
+				if (s == null) {
+					return "[]";
+				}
+				StringBuilder sb = new StringBuilder("[");
+				java.util.List<net.minecraft.server.level.ServerPlayer> list = s.getPlayerList().getPlayers();
+				for (int i = 0; i < list.size(); i++) {
+					if (i > 0) {
+						sb.append(',');
+					}
+					sb.append(playerInfoJson(list.get(i)));
+				}
+				return sb.append(']').toString();
+			},
+			() -> current == null ? "{}" : current.serverMetaJson(),
+			(playerName, modeName) -> {
+				WebWorkerServer s = current;
+				if (s == null || playerName == null || modeName == null) {
+					return;
+				}
+				net.minecraft.server.level.ServerPlayer p = s.getPlayerList().getPlayerByName(playerName);
+				GameType mode = GameType.byName(modeName, null);
+				if (p != null && mode != null) {
+					p.setGameMode(mode);
+				}
+			}
+		);
+	}
+
+	@org.teavm.jso.JSFunctor
+	private interface StrConsumerFn extends org.teavm.jso.JSObject {
+		void call(String a);
+	}
+
+	@org.teavm.jso.JSFunctor
+	private interface BiStrConsumerFn extends org.teavm.jso.JSObject {
+		void call(String a, String b);
+	}
+
+	@org.teavm.jso.JSFunctor
+	private interface StrSupplierFn extends org.teavm.jso.JSObject {
+		String get();
+	}
+
+	@org.teavm.jso.JSBody(params = { "broadcast", "sendTo", "runCmd", "getPlayers", "getMeta", "setMode" }, script = ""
+		+ "self.__webcraftServerHost = {"
+		+ "  broadcastChat: function(t) { try { broadcast(String(t == null ? '' : t)); } catch (e) {} },"
+		+ "  sendPlayerMessage: function(n, t) { try { sendTo(String(n || ''), String(t == null ? '' : t)); } catch (e) {} },"
+		+ "  runVanillaCommand: function(c) { try { runCmd(String(c || '')); } catch (e) {} },"
+		+ "  getPlayersJson: function() { try { return String(getPlayers() || '[]'); } catch (e) { return '[]'; } },"
+		+ "  getServerMetaJson: function() { try { return String(getMeta() || '{}'); } catch (e) { return '{}'; } },"
+		+ "  setPlayerGameMode: function(n, m) { try { setMode(String(n || ''), String(m || '')); } catch (e) {} }"
+		+ "};")
+	private static native void installServerHostJs(StrConsumerFn broadcast, BiStrConsumerFn sendTo,
+			StrConsumerFn runCmd, StrSupplierFn getPlayers, StrSupplierFn getMeta, BiStrConsumerFn setMode);
+
+	@org.teavm.jso.JSBody(params = { "translatorSrc", "bridgeSrc" }, script = ""
+		+ "try {"
+		+ "  if (self.EaglerJvmTranslator && self.EaglerJvmBridge) { return true; }"
+		+ "  if (translatorSrc && translatorSrc.length > 0 && !self.EaglerJvmTranslator) { (0, eval)(translatorSrc); }"
+		+ "  if (bridgeSrc && bridgeSrc.length > 0 && !self.EaglerJvmBridge) { (0, eval)(bridgeSrc); }"
+		+ "  if (self.EaglerJvmTranslator && self.EaglerJvmBridge) { return true; }"
+		+ "  if (self.__minecraftBase && !self.__minecraftEmbeddedWorker) {"
+		+ "    var tUrl = new URL('minecraft-web-jvm-translator.js', self.__minecraftBase).href;"
+		+ "    var bUrl = new URL('minecraft-web-jvm-bridge.js', self.__minecraftBase).href;"
+		+ "    importScripts(tUrl, bUrl);"
+		+ "  }"
+		+ "  return !!(self.EaglerJvmTranslator && self.EaglerJvmBridge);"
+		+ "} catch (e) { return false; }")
+	private static native boolean ensureServerModRuntimeJs(String translatorSrc, String bridgeSrc);
+
+	@org.teavm.jso.JSBody(script = ""
+		+ "try {"
+		+ "  if (!self.EaglerJvmTranslator || !self.EaglerJvmBridge) { return false; }"
+		+ "  var host = self.__webcraftServerHost || null;"
+		+ "  var rt = (typeof self.EaglerJvmTranslator.getServerRuntime === 'function')"
+		+ "    ? self.EaglerJvmTranslator.getServerRuntime({ host: host })"
+		+ "    : (typeof self.EaglerJvmTranslator.getSharedRuntime === 'function'"
+		+ "      ? self.EaglerJvmTranslator.getSharedRuntime() : null);"
+		+ "  if (typeof self.EaglerJvmBridge.setServerHost === 'function') {"
+		+ "    self.EaglerJvmBridge.setServerHost(host, rt);"
+		+ "  }"
+		+ "  if (rt && typeof self.EaglerJvmBridge.install === 'function') {"
+		+ "    self.EaglerJvmBridge.install(rt, { side: 'SERVER', host: host });"
+		+ "  }"
+		+ "  return !!rt;"
+		+ "} catch (e) { return false; }")
+	private static native boolean installServerBridgeJs();
+
+	@org.teavm.jso.JSBody(params = { "filename", "bytes" }, script = ""
+		+ "try {"
+		+ "  if (!self.EaglerJvmTranslator) { return false; }"
+		+ "  var u8 = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);"
+		+ "  var opts = { side: 'server', host: self.__webcraftServerHost || null };"
+		+ "  var res;"
+		+ "  if (typeof self.EaglerJvmTranslator.loadServerJar === 'function') {"
+		+ "    res = self.EaglerJvmTranslator.loadServerJar(filename, u8, opts);"
+		+ "  } else if (typeof self.EaglerJvmTranslator.loadJar === 'function') {"
+		+ "    res = self.EaglerJvmTranslator.loadJar(filename, u8, opts);"
+		+ "  }"
+		+ "  return !(res && res.error);"
+		+ "} catch (e) { return false; }")
+	private static native boolean loadServerModJarJs(String filename, org.teavm.jso.typedarrays.Int8Array bytes);
+
+	@org.teavm.jso.JSBody(script = ""
+		+ "try {"
+		+ "  var b = self.EaglerJvmBridge;"
+		+ "  if (b && typeof b.getRegisteredServerCommands === 'function') {"
+		+ "    var arr = b.getRegisteredServerCommands();"
+		+ "    if (Array.isArray(arr) && arr.length) { return arr.join('\\n'); }"
+		+ "  }"
+		+ "} catch (e) {}"
+		+ "return '';")
+	private static native String listRegisteredServerCommandsJs();
+
+	@org.teavm.jso.JSBody(params = { "metaJson" }, script = ""
+		+ "try { var b = self.EaglerJvmBridge; if (b && typeof b.dispatchServerStart === 'function') { b.dispatchServerStart(JSON.parse(metaJson)); } } catch (e) {}")
+	private static native void dispatchServerModStartJs(String metaJson);
+
+	@org.teavm.jso.JSBody(params = { "tick", "metaJson" }, script = ""
+		+ "try { var b = self.EaglerJvmBridge; if (b && typeof b.dispatchServerTick === 'function') { b.dispatchServerTick(tick | 0, JSON.parse(metaJson)); } } catch (e) {}")
+	private static native void dispatchServerModTick(int tick, String metaJson);
+
+	@org.teavm.jso.JSBody(params = { "rawCmd", "senderJson" }, script = ""
+		+ "try {"
+		+ "  var b = self.EaglerJvmBridge;"
+		+ "  if (b && typeof b.dispatchServerCommand === 'function') {"
+		+ "    var r = b.dispatchServerCommand(rawCmd, JSON.parse(senderJson));"
+		+ "    return typeof r === 'number' ? (r | 0) : (r ? 1 : 0);"
+		+ "  }"
+		+ "} catch (e) {}"
+		+ "return 0;")
+	private static native int dispatchServerModCommandJs(String rawCmd, String senderJson);
+
+	@org.teavm.jso.JSBody(params = { "infoJson" }, script = ""
+		+ "try { var b = self.EaglerJvmBridge; if (b && typeof b.dispatchServerPlayerJoin === 'function') { b.dispatchServerPlayerJoin(JSON.parse(infoJson)); } } catch (e) {}")
+	private static native void dispatchServerModPlayerJoinJs(String infoJson);
+
+	@org.teavm.jso.JSBody(params = { "infoJson" }, script = ""
+		+ "try { var b = self.EaglerJvmBridge; if (b && typeof b.dispatchServerPlayerLeave === 'function') { b.dispatchServerPlayerLeave(JSON.parse(infoJson)); } } catch (e) {}")
+	private static native void dispatchServerModPlayerLeaveJs(String infoJson);
+
+	@org.teavm.jso.JSBody(script = ""
+		+ "try { var b = self.EaglerJvmBridge; if (b && typeof b.dispatchServerStop === 'function') { b.dispatchServerStop(); } } catch (e) {}")
+	private static native void dispatchServerModStopJs();
+
+	@org.teavm.jso.JSBody(params = { "keysCsv" }, script = ""
+		+ "try {"
+		+ "  var keys = keysCsv ? keysCsv.split('\\n') : [];"
+		+ "  if (self.EaglerJvmTranslator && typeof self.EaglerJvmTranslator.unloadMods === 'function') {"
+		+ "    self.EaglerJvmTranslator.unloadMods(keys);"
+		+ "  } else if (self.EaglerJvmTranslator && typeof self.EaglerJvmTranslator.unloadMod === 'function') {"
+		+ "    for (var i = 0; i < keys.length; i++) { self.EaglerJvmTranslator.unloadMod(keys[i]); }"
+		+ "  }"
+		+ "  if (self.EaglerJvmBridge && typeof self.EaglerJvmBridge.onModsUnloaded === 'function') {"
+		+ "    self.EaglerJvmBridge.onModsUnloaded(keys);"
+		+ "  }"
+		+ "} catch (e) {}")
+	private static native void unloadServerModsJs(String keysCsv);
 
 	@Override
 	public void reportChunkLoadFailure(final Throwable throwable, final RegionStorageInfo storageInfo, final ChunkPos pos) {
@@ -1578,6 +2133,27 @@ public final class WebWorkerServer extends MinecraftServer {
 			return this.getServer().isSingleplayerOwner(nameAndId) && this.getPlayerByName(nameAndId.name()) != null
 				? Component.translatable("multiplayer.disconnect.name_taken")
 				: super.canPlayerLogin(address, nameAndId);
+		}
+
+		@Override
+		public void placeNewPlayer(final net.minecraft.network.Connection connection,
+				final net.minecraft.server.level.ServerPlayer player,
+				final net.minecraft.server.network.CommonListenerCookie cookie) {
+			super.placeNewPlayer(connection, player, cookie);
+			WebWorkerServer srv = (WebWorkerServer)this.getServer();
+			boolean isOwner = srv.isSingleplayerOwner(player.nameAndId());
+			if (!isOwner && srv.isPublished() && srv.lanForceGameMode && !srv.isHardcore()
+					&& srv.gameTypeForOtherPlayers != null && player.gameMode() != srv.gameTypeForOtherPlayers) {
+				player.setGameMode(srv.gameTypeForOtherPlayers);
+			}
+			this.sendPlayerPermissionLevel(player);
+			onServerModPlayerJoin(player);
+		}
+
+		@Override
+		public void remove(final net.minecraft.server.level.ServerPlayer player) {
+			onServerModPlayerLeave(player);
+			super.remove(player);
 		}
 	}
 }

@@ -56,10 +56,12 @@ import mmap
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 import zipfile
+import zlib
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -67,14 +69,21 @@ REPO = HERE.parent
 STAGE_CACHE = REPO / "build" / "stage-cache"
 UGLIFY_BIN = REPO / "build" / "teavm" / "source" / "core" / "node_modules" / "uglify-js" / "bin" / "uglifyjs"
 sys.path.insert(0, str(HERE))
+import asset_pack as ap
 from bake_shaders_263 import library_classpath
 import encode_relays
 from gen_asset_index import LAZY_UNIFONT_ASSETS, extract_lazy_assets, object_overlay, wanted
 from gen_lang_index import langs_of
 from gen_sound_index import download, stage
+from minecraft_xz import (
+    format_experiments_help, parse_experiments, ppmd7_decode, ppmd7_encode, unpack_container
+)
+import build_xz_decoder
+import wsc05
 
 TEMPLATES = REPO / "target_teavm_263" / "wasm-gc"
-PAGE_FILES = ("index.html", "minecraft-web.css", "minecraft-web-net.js", "minecraft-web-shell.js",
+PAGE_FILES = ("index.html", "minecraft-web.css", "minecraft-web-auth-vault.js",
+              "minecraft-web-net.js", "minecraft-web-shell.js",
               "minecraft-web-touch.js", "minecraft-web-mesh.js", "minecraft-web-mesh-worker.js",
               "minecraft-web-simd-kernels.js",
               "minecraft-web-jvm-translator.js", "minecraft-web-jvm-bridge.js",
@@ -193,7 +202,8 @@ def minify_json_assets(files):
     saved = 0
     count = 0
     for name in list(files):
-        if not name.lower().endswith(".json"):
+        low = name.lower()
+        if not (low.endswith(".json") or low.endswith(".mcmeta")):
             continue
         raw = files[name]
         out = minify_json_bytes(raw)
@@ -203,12 +213,304 @@ def minify_json_assets(files):
             files[name] = out
     return count, saved
 
+def minify_wgsl_bytes(data):
+    try:
+        s = data.decode("utf-8")
+        s = re.sub(r"/\*.*?\*/", "", s, flags=re.S)
+        s = re.sub(r"//[^\n]*", "", s)
+        lines = [re.sub(r"[ \t]+", " ", l.strip()) for l in s.splitlines()]
+        out = ("\n".join(l for l in lines if l)).encode("utf-8")
+        return out if out and len(out) < len(data) else data
+    except Exception:
+        return data
+
+def strip_png_ancillary(data):
+    if len(data) < 33 or data[:8] != b"\x89PNG\r\n\x1a\n":
+        return data
+    pos = 8
+    n = len(data)
+    parts = [b"\x89PNG\r\n\x1a\n"]
+    dropped = False
+    while pos + 12 <= n:
+        clen = struct.unpack_from(">I", data, pos)[0]
+        ctype = data[pos + 4:pos + 8]
+        end = pos + 12 + clen
+        if end > n:
+            return data
+        if ctype in (b"IHDR", b"PLTE", b"tRNS", b"IDAT", b"IEND"):
+            parts.append(data[pos:end])
+        else:
+            dropped = True
+        pos = end
+    return b"".join(parts) if dropped and pos == n else data
+
+def optimize_lossless_assets(files):
+    wgsl_saved = 0
+    png_saved = 0
+    for name in list(files):
+        low = name.lower()
+        raw = files[name]
+        if low.endswith(".wgsl"):
+            out = minify_wgsl_bytes(raw)
+            if len(out) < len(raw):
+                wgsl_saved += len(raw) - len(out)
+                files[name] = out
+        elif low.endswith(".png"):
+            out = strip_png_ancillary(raw)
+            if len(out) < len(raw):
+                png_saved += len(raw) - len(out)
+                files[name] = out
+    return wgsl_saved, png_saved
+
+def apply_compact_textures(files):
+    """Opt-in --experiment compact-textures: 512x512 quantized PNG panoramas + 64-color large UI/painting PNGs."""
+    from io import BytesIO
+    from PIL import Image
+    saved = 0
+    count = 0
+    for name in list(files):
+        low = name.lower()
+        if not low.endswith(".png"):
+            continue
+        if "/font/" in low or "/colormap/" in low:
+            continue
+        raw = files[name]
+        is_pano = "textures/gui/title/background/panorama_" in low
+        if not is_pano and len(raw) < 16384:
+            continue
+        try:
+            im = Image.open(BytesIO(raw))
+            if is_pano:
+                im = im.convert("RGB")
+                if im.width > 512 or im.height > 512:
+                    im = im.resize((min(512, im.width), min(512, im.height)), Image.LANCZOS)
+                q = im.quantize(colors=128, method=Image.Quantize.FASTOCTREE)
+            else:
+                if im.mode == "P":
+                    im = im.convert("RGBA")
+                if im.mode in ("RGBA", "LA"):
+                    q = im.convert("RGBA").quantize(colors=64, method=Image.Quantize.FASTOCTREE)
+                else:
+                    q = im.convert("RGB").quantize(colors=64, method=Image.Quantize.FASTOCTREE)
+            buf = BytesIO()
+            q.save(buf, format="PNG", optimize=True)
+            cand = strip_png_ancillary(buf.getvalue())
+            if len(cand) < len(raw):
+                saved += len(raw) - len(cand)
+                count += 1
+                files[name] = cand
+        except Exception:
+            continue
+    return count, saved
+
+def find_ffmpeg():
+    exe = "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
+    cands = [
+        os.environ.get("FFMPEG"),
+        shutil.which("ffmpeg"),
+        str(Path.home() / ".local" / "bin" / exe),
+    ]
+    for c in cands:
+        if not c:
+            continue
+        resolved = shutil.which(c) or c
+        if os.path.isfile(resolved):
+            return str(Path(resolved).resolve())
+    return None
+
+def find_zig():
+    exe = "zig.exe" if os.name == "nt" else "zig"
+    for cand in (
+        os.environ.get("ZIG"),
+        shutil.which("zig"),
+        str(Path.home() / "Tools" / "zig-0.16.0" / exe),
+    ):
+        if not cand:
+            continue
+        resolved = shutil.which(cand) or cand
+        if os.path.isfile(resolved):
+            return str(Path(resolved).resolve())
+    return "zig"
+
+def _asset_pack_tag():
+    h = hashlib.sha256(b"av2-limg06-v1:")
+    for name in ("asset_pack.py", "limg06_codec.c", "limg04_codec.c", "uhex03_codec.c"):
+        p = HERE / name
+        if p.is_file():
+            h.update(name.encode("ascii"))
+            h.update(p.read_bytes())
+    return h.hexdigest()[:16]
+
+def _build_xz_loader_wasm_cached(zig_bin, use_cache=True):
+    h = hashlib.sha256()
+    for name in ("build_xz_decoder.py", "xz_decoder.c", "uutf4.c", "ppmd7.c"):
+        p = HERE / name
+        if p.is_file():
+            h.update(name.encode("ascii"))
+            h.update(p.read_bytes())
+    key = h.hexdigest()[:20]
+    cpath = STAGE_CACHE / ("site-xz-loader-%s.wasm" % key)
+    if use_cache and cpath.is_file():
+        data = cpath.read_bytes()
+        if data[:4] == b"\x00asm":
+            return data
+    data = build_xz_decoder.build(zig_bin)
+    if data[:4] != b"\x00asm":
+        raise StageError("built xz_loader.wasm has invalid magic")
+    if use_cache:
+        cache_write_bytes(cpath, data)
+    return data
+
+def _build_engine_wsc05_cached(wasm_bytes, zig_bin, use_cache=True):
+    wasm_sha = sha256(wasm_bytes)
+    h = hashlib.sha256(wasm_sha.encode("ascii"))
+    for name in ("wsc05.py", "wsc04.py", "ppmd7.c"):
+        p = HERE / name
+        if p.is_file():
+            h.update(p.read_bytes())
+    cpath = STAGE_CACHE / ("site-wsc05-%s-%s.wsc05" % (wasm_sha[:16], h.hexdigest()[:12]))
+    if use_cache and cpath.is_file():
+        data = cpath.read_bytes()
+        if len(data) >= 16 and data[:8] == b"MCXC001\x00":
+            return data, wasm_sha
+    enc_cb = lambda d, o, m: ppmd7_encode(d, order=o, mem_mb=m, zig=zig_bin)
+    dec_cb = lambda c, n, o, m: ppmd7_decode(c, n, order=o, mem_mb=m, zig=zig_bin)
+    flat, parts, pnames = wsc05.pack_wsc05_parts(wasm_bytes, ppmd_encode=enc_cb, ppmd_decode=dec_cb)
+    if flat is None:
+        return b"", wasm_sha
+    mcxz_hdr = b"MCXZ001\x00" + struct.pack("<IHHII", 1, 5, 0, 29, len(flat)) + b"wsc05"
+    specs = wsc05.wsc05_multiblock_specs(parts, ppmd_names=pnames, prefix=mcxz_hdr)
+    xz_bytes = wsc05.build_multiblock_xz(specs, preset=9, extreme=True, dict_mib=64, max_workers=6)
+    raw_len = len(mcxz_hdr) + len(flat)
+    packed = b"MCXC001\x00" + struct.pack("<II", raw_len, len(xz_bytes)) + xz_bytes
+    if wsc05.unpack_wsc05(unpack_container(packed)["wsc05"], ppmd_decode=dec_cb) != wasm_bytes:
+        raise StageError("site WSC05 engine round-trip verification failed")
+    if use_cache:
+        cache_write_bytes(cpath, packed)
+    print("engine_wsc05: %.2f MB raw -> %.2f MB WSC05+PPMd7" % (len(wasm_bytes) / 1e6, len(packed) / 1e6), flush=True)
+    return packed, wasm_sha
+
+def _build_wsc05_loader_js(node_bin, work, do_minify=True, use_cache=True):
+    src = (HERE / "minecraft_xz_loader.js").read_text(encoding="utf-8")
+    src = re.sub(r"/\*\s*LEGACY_DECODERS_START\s*\*/.*?/\*\s*LEGACY_DECODERS_END\s*\*/", "", src, flags=re.S)
+    src = re.sub(r"/\*\s*LEGACY_WSC01_START\s*\*/.*?/\*\s*LEGACY_WSC01_END\s*\*/", "", src, flags=re.S)
+    combined = (src + "\n" + wsc05.get_wsc05_js_unpacker(minified=True)).encode("utf-8")
+    if do_minify:
+        wdir = work / "wscmin"
+        wdir.mkdir(exist_ok=True)
+        _, minified, _ = _minify_js_one(node_bin, UGLIFY_BIN, "wsc05_loader.js", combined, wdir, use_cache)
+        return minified
+    return combined
+
+def reencode_sfx_for_experiment(sounds, store, out, audio_mode, use_cache=True):
+    """Opt-in --experiment super-compressed-audio / ultra-audio / aac-audio: transcode SFX with disk cache."""
+    ffmpeg = find_ffmpeg()
+    if not ffmpeg:
+        raise StageError("ffmpeg not found (required for --experiment %s; install ffmpeg or set FFMPEG)" % audio_mode)
+    if audio_mode == "ultra-audio":
+        profile = "opus8k-voip-webm"
+        ext = ".webm"
+        ff_args = ["-c:a", "libopus", "-ac", "1", "-b:a", "8k", "-vbr", "on",
+                   "-compression_level", "10", "-application", "voip", "-f", "webm"]
+        valid_fn = lambda d: d[:4] == b"\x1a\x45\xdf\xa3"
+    elif audio_mode == "aac-audio":
+        profile = "aac24k-m4a"
+        ext = ".m4a"
+        ff_args = ["-c:a", "aac", "-ac", "1", "-b:a", "24k", "-movflags", "+faststart", "-f", "ipod"]
+        valid_fn = lambda d: len(d) >= 8 and d[4:8] == b"ftyp"
+    else:
+        profile = "opus16k-audio-webm"
+        ext = ".webm"
+        ff_args = ["-c:a", "libopus", "-ac", "1", "-b:a", "16k", "-vbr", "on",
+                   "-compression_level", "10", "-application", "audio", "-f", "webm"]
+        valid_fn = lambda d: d[:4] == b"\x1a\x45\xdf\xa3"
+    cache_dir = STAGE_CACHE / ("exp-audio-" + profile)
+    if use_cache:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+    sfx_shas = sorted({sha for name, sha in sounds.items() if "/music/" not in name and "/records/" not in name})
+    orig_total = 0
+    new_total = 0
+    sha_remap = {}
+
+    def transcode_one(sha):
+        src = store / "objects" / sha[:2] / sha
+        if not src.is_file():
+            return sha, None, 0, 0
+        osz = src.stat().st_size
+        cfile = cache_dir / (sha + ext)
+        if use_cache and cfile.is_file():
+            data = cfile.read_bytes()
+            if valid_fn(data):
+                return sha, data, osz, len(data)
+        with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as tf:
+            tmp_p = tf.name
+        try:
+            proc = subprocess.run(
+                [ffmpeg, "-y", "-v", "error", "-i", str(src), "-vn", "-sn", "-map_metadata", "-1", *ff_args, tmp_p],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60,
+            )
+            if proc.returncode != 0 or not os.path.isfile(tmp_p):
+                return sha, None, osz, osz
+            data = Path(tmp_p).read_bytes()
+            if not valid_fn(data):
+                return sha, None, osz, osz
+            if use_cache:
+                cache_write_bytes(cfile, data)
+            return sha, data, osz, len(data)
+        finally:
+            try:
+                os.unlink(tmp_p)
+            except OSError:
+                pass
+
+    workers = max(2, min(os.cpu_count() or 4, 8))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        for old_sha, data, osz, nsz in pool.map(transcode_one, sfx_shas):
+            orig_total += osz
+            if data is not None:
+                new_sha = hashlib.sha1(data).hexdigest()
+                dst = out / "objects" / new_sha[:2] / new_sha
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                if not dst.is_file():
+                    dst.write_bytes(data)
+                sha_remap[old_sha] = new_sha
+                new_total += nsz
+            else:
+                new_total += osz
+    new_sounds = {name: sha_remap.get(sha, sha) for name, sha in sounds.items()}
+    print("exp audio: %s (%d SFX, %.1f MB -> %.1f MB, -%.1f%%)" % (
+        audio_mode, len(sha_remap), orig_total / 1e6, new_total / 1e6,
+        100.0 * (1.0 - new_total / max(1, orig_total))), flush=True)
+    return new_sounds, set(sha_remap.values()), new_total
+
 def compact_json(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8")
 
-def gz(data):
-
+def gz(data, use_cache=True):
+    if len(data) >= 1000000:
+        from serve_minecraft_web import gzip_best, _find_7z
+        if _find_7z():
+            cpath = (STAGE_CACHE / ("gz7z15-%s.gz" % sha256(data)[:24])) if use_cache else None
+            if cpath and cpath.is_file():
+                return cpath.read_bytes()
+            out = gzip_best(data)
+            if cpath:
+                cache_write_bytes(cpath, out)
+            return out
     return gzip.compress(data, 9, mtime=0)
+
+def br_cached(data, quality=11, use_cache=True):
+    try:
+        import brotli
+    except ImportError:
+        return None
+    cpath = (STAGE_CACHE / ("br%d-%s.br" % (quality, sha256(data)[:24]))) if use_cache else None
+    if cpath and cpath.is_file():
+        return cpath.read_bytes()
+    out = brotli.compress(data, quality=quality, lgwin=24)
+    if cpath:
+        cache_write_bytes(cpath, out)
+    return out
 
 def megabytes(count):
     return "%.1f MB" % (count / 1e6)
@@ -439,6 +741,63 @@ def launcher_content(args, objects, notes):
                      if args.download else "--download fetches what the launcher store lacks")
     return languages, listing, sounds, sound_manifest
 
+def _save_lossless_png(im, dest):
+    """Save RGBA/RGB Pillow image as smallest exact lossless PNG (PLTE+tRNS when <=256 unique RGBA colors)."""
+    from io import BytesIO
+    buf = BytesIO()
+    im.save(buf, format="PNG", optimize=True)
+    best = strip_png_ancillary(buf.getvalue())
+    try:
+        rgba = im.convert("RGBA")
+        w, h = rgba.size
+        raw = rgba.tobytes()
+        colors = {}
+        idxs = bytearray(w * h)
+        ok = True
+        for i in range(w * h):
+            px = raw[i * 4:i * 4 + 4]
+            idx = colors.get(px)
+            if idx is None:
+                idx = len(colors)
+                if idx >= 256:
+                    ok = False
+                    break
+                colors[px] = idx
+            idxs[i] = idx
+        if ok and colors:
+            # Sort palette by alpha ascending so opaque entries omit trailing 0xFF in tRNS.
+            ordered = sorted(colors.keys(), key=lambda px: (px[3], px[0], px[1], px[2]))
+            remap = [0] * len(ordered)
+            for new_i, px in enumerate(ordered):
+                remap[colors[px]] = new_i
+            scan = bytearray(h * (w + 1))
+            src_i = 0
+            dst_i = 0
+            for _ in range(h):
+                scan[dst_i] = 0
+                dst_i += 1
+                for _ in range(w):
+                    scan[dst_i] = remap[idxs[src_i]]
+                    src_i += 1
+                    dst_i += 1
+            plte = b"".join(px[:3] for px in ordered)
+            alphas = bytes(px[3] for px in ordered)
+            trns_end = len(alphas)
+            while trns_end > 0 and alphas[trns_end - 1] == 255:
+                trns_end -= 1
+            trns = alphas[:trns_end]
+            def _ch(t, d):
+                return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
+            ihdr = struct.pack(">IIBBBBB", w, h, 8, 3, 0, 0, 0)
+            idat = zlib.compress(bytes(scan), level=9)
+            cand = (b"\x89PNG\r\n\x1a\n" + _ch(b"IHDR", ihdr) + _ch(b"PLTE", plte)
+                    + (_ch(b"tRNS", trns) if trns else b"") + _ch(b"IDAT", idat) + _ch(b"IEND", b""))
+            if len(cand) < len(best):
+                best = cand
+    except Exception:
+        pass
+    dest.write_bytes(best)
+
 def page_images(jar, out):
     from io import BytesIO
     from PIL import Image
@@ -447,22 +806,29 @@ def page_images(jar, out):
     logo = Image.new("RGBA", (studio.width * 2, half), (0, 0, 0, 0))
     logo.paste(studio.crop((0, 0, studio.width, half)), (0, 0))
     logo.paste(studio.crop((0, half, studio.width, studio.height)), (studio.width, 0))
-    logo.save(out / "boot-logo.png", optimize=True)
+    _save_lossless_png(logo, out / "boot-logo.png")
     grass = Image.open(BytesIO(jar.read("assets/minecraft/textures/block/grass_block_side.png"))).convert("RGBA")
-    grass.resize((192, 192), Image.NEAREST).save(out / "favicon.png", optimize=True)
+    _save_lossless_png(grass.resize((192, 192), Image.NEAREST), out / "favicon.png")
 
-def _minify_js_one(node_bin, uglify_bin, name, raw_bytes, work_dir, use_cache=True):
-    cache_path = STAGE_CACHE / ("js-%s.min.js" % sha256(raw_bytes)[:24]) if use_cache else None
+def _minify_js_one(node_bin, uglify_bin, name, raw_bytes, work_dir, use_cache=True, reserved=None):
+    try:
+        from asset_pack import js_minify_args_for
+        opt_args = js_minify_args_for(name, reserved=reserved)
+    except Exception:
+        opt_args = ["-c", "directives=false,reduce_vars=false,collapse_vars=false,unused=false"] if reserved else ["-c", "directives=false", "-m"]
+    cache_tag = ("|" + " ".join(opt_args) + ("-" + ",".join(reserved) if reserved else "")).encode("utf-8")
+    cache_path = STAGE_CACHE / ("js-v2-%s.min.js" % sha256(raw_bytes + cache_tag)[:24]) if use_cache else None
+    had_strict = (b'"use strict"' in raw_bytes) or (b"'use strict'" in raw_bytes)
     if cache_path and cache_path.is_file():
         cached = cache_path.read_bytes()
-        if cached and len(cached) < len(raw_bytes):
+        if cached and len(cached) < len(raw_bytes) and (not had_strict or b'"use strict"' in cached or b"'use strict'" in cached):
             return name, cached, True
     src_path = work_dir / ("in_" + name)
     out_path = work_dir / ("out_" + name)
     try:
         src_path.write_bytes(raw_bytes)
         proc = subprocess.run(
-            [node_bin, str(uglify_bin), str(src_path), "-c", "-m",
+            [node_bin, str(uglify_bin), str(src_path), *opt_args,
              "-b", "beautify=false,inline_script=true", "-o", str(out_path)],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60,
         )
@@ -470,6 +836,8 @@ def _minify_js_one(node_bin, uglify_bin, name, raw_bytes, work_dir, use_cache=Tr
             return name, raw_bytes, False
         minified = out_path.read_bytes()
         if not minified or len(minified) >= len(raw_bytes):
+            return name, raw_bytes, False
+        if had_strict and b'"use strict"' not in minified and b"'use strict'" not in minified:
             return name, raw_bytes, False
         if re.search(rb"</script|<!--|\]\]>", minified, re.I):
             return name, raw_bytes, False
@@ -570,13 +938,26 @@ def stage_page(args, jar, out, work):
     except ImportError as error:
         raise StageError("the boot logo and favicon need Pillow (pip install pillow): %s" % error)
     engine = out / "wasm-gc"
-    engine.mkdir()
+    engine.mkdir(exist_ok=True)
     for name in ENGINE_FILES + ENGINE_DEBUG_FILES:
         if (args.engine / name).is_file():
-            shutil.copyfile(args.engine / name, engine / name)
+            if do_minify and name == ENGINE_FILES[1]:
+                rt_work = work / "rtmin"
+                rt_work.mkdir(exist_ok=True)
+                _, rt_min, _ = _minify_js_one(node_bin, UGLIFY_BIN, name, (args.engine / name).read_bytes(), rt_work, use_cache)
+                (engine / name).write_bytes(rt_min)
+            else:
+                shutil.copyfile(args.engine / name, engine / name)
     wgsl_wasm = find_wgsl_translator_wasm(getattr(args, "wgsl_translator_wasm", None), args.engine)
     if wgsl_wasm:
         shutil.copyfile(wgsl_wasm, engine / WGSL_TRANSLATOR_WASM)
+    zig_bin = find_zig()
+    (out / "asset_pack.js").write_bytes(ap.get_js_decoder_source(minify=minify_enabled).encode("utf-8"))
+    (engine / "limg04_decoder.wasm").write_bytes(ap.get_limg04_decoder_wasm(zig=zig_bin))
+    (engine / "limg06_decoder.wasm").write_bytes(ap.get_limg06_decoder_wasm(zig=zig_bin))
+    (engine / "uhex03_decoder.wasm").write_bytes(ap.get_uhex03_decoder_wasm(zig=zig_bin))
+    (engine / "xz_loader.wasm").write_bytes(_build_xz_loader_wasm_cached(zig_bin, use_cache=use_cache))
+    (out / "wsc05_loader.js").write_bytes(_build_wsc05_loader_js(node_bin, work, do_minify=do_minify, use_cache=use_cache))
     app_ver_src = REPO / "webcraft-version.json"
     app_ver_meta = {}
     if app_ver_src.is_file():
@@ -587,6 +968,20 @@ def stage_page(args, jar, out, work):
         except Exception as err:
             raise StageError("webcraft-version.json is invalid JSON: %s" % err)
     html = (out / "index.html").read_text(encoding="utf-8")
+    experiments = getattr(args, "experiments", ()) or ()
+    exp_content = ",".join(experiments)
+    if 'name="webcraft-experiments"' in html:
+        html = re.sub(
+            r'(<meta\s+name="webcraft-experiments"\s+content=")[^"]*(")',
+            lambda m, v=exp_content: m.group(1) + v + m.group(2),
+            html,
+        )
+    elif exp_content:
+        html = html.replace(
+            '<meta name="webcraft-version"',
+            '<meta name="webcraft-experiments" content="%s" />\n\t<meta name="webcraft-version"' % exp_content,
+            1,
+        )
     if app_ver_meta:
         meta_pairs = (
             ("webcraft-version", app_ver_meta.get("version", "")),
@@ -602,7 +997,27 @@ def stage_page(args, jar, out, work):
                     lambda m, v=safe_val: m.group(1) + v + m.group(2),
                     html,
                 )
-        (out / "index.html").write_text(html, encoding="utf-8")
+    if do_minify:
+        # Minify inline <script> blocks in index.html while keeping all script/HTML needles intact.
+        idx_work = work / "idxmin"
+        idx_work.mkdir(exist_ok=True)
+        sc_idx = [0]
+        def _min_inline(m):
+            body = m.group(1)
+            if not body.strip():
+                return m.group(0)
+            sc_idx[0] += 1
+            _, mb, ok = _minify_js_one(node_bin, UGLIFY_BIN, "inline_%d.js" % sc_idx[0], body.encode("utf-8"), idx_work, use_cache,
+                                       reserved=("WEAK_GPU_PIXEL_BUDGET",))
+            if ok:
+                txt = mb.decode("utf-8")
+                if not re.search(r"</script|<!--|\]\]>", txt, re.I):
+                    return "<script>" + txt + "</script>"
+            return m.group(0)
+        cand_html = re.sub(r"<script>(.*?)</script>", _min_inline, html, flags=re.S)
+        if all(n in cand_html for n in ("floatfloat(", "_frag_output_00", "WEAK_GPU_PIXEL_BUDGET", "__minecraftInstallWebStore")):
+            html = cand_html
+    (out / "index.html").write_text(html, encoding="utf-8")
     for needle in ("id=\"boot\"", "__minecraftInstallWebStore"):
         if needle not in html:
             raise StageError("index.html is not the shard launcher (%s missing)" % needle)
@@ -729,8 +1144,24 @@ def build(args, out, work):
                     extra_count += 1
         if extra_count:
             print("extra:     %d bundled web resource asset(s)" % extra_count)
-        lazy_assets, lazy_blobs = ({}, {}) if args.inline_unifont else extract_lazy_assets(files, LAZY_UNIFONT_ASSETS)
+        experiments = getattr(args, "experiments", ()) or ()
+        if "english-only" in experiments:
+            args.languages = "english"
+        if "english-only" in experiments:
+            for lazy_name in LAZY_UNIFONT_ASSETS:
+                files.pop(lazy_name, None)
+            if "assets/minecraft/font/include/unifont.json" in files:
+                files["assets/minecraft/font/include/unifont.json"] = b'{"providers":[{"type":"space","advances":{" ":4}}]}'
+            lazy_assets, lazy_blobs = {}, {}
+        else:
+            lazy_assets, lazy_blobs = ({}, {}) if args.inline_unifont else extract_lazy_assets(files, LAZY_UNIFONT_ASSETS)
         json_min_count, json_min_saved = minify_json_assets(files)
+        wgsl_saved, png_anc_saved = optimize_lossless_assets(files)
+        if wgsl_saved or png_anc_saved:
+            print("lossless:  wgsl -%.1f KB, png ancillary -%.1f KB" % (wgsl_saved / 1000.0, png_anc_saved / 1000.0))
+        if "compact-textures" in experiments:
+            ct_cnt, ct_saved = apply_compact_textures(files)
+            print("exp tex:   compact-textures quantized %d PNGs (-%.2f MB)" % (ct_cnt, ct_saved / 1e6))
         struct_files = {name: files.pop(name) for name in sorted(files) if name.startswith("data/minecraft/structure/")}
         assets, assets_index = bundle_compact(files.items())
         index_json = compact_json(assets_index)
@@ -738,6 +1169,16 @@ def build(args, out, work):
         structures_index_json = compact_json(structures_index) if struct_files else b""
 
         languages, listing, sounds, sound_manifest = launcher_content(args, objects, notes)
+        exp_audio_shas = set()
+        exp_audio_bytes = 0
+        audio_exp = "ultra-audio" if "ultra-audio" in experiments else (
+            "super-compressed-audio" if "super-compressed-audio" in experiments else (
+                "aac-audio" if "aac-audio" in experiments else None
+            )
+        )
+        if audio_exp and sounds:
+            sounds, exp_audio_shas, exp_audio_bytes = reencode_sfx_for_experiment(
+                sounds, store, out, audio_exp, use_cache=use_cache)
 
         merged = ["assets/" + SOUND_MANIFEST] + ["assets/" + name for name in sounds] \
             + ["assets/minecraft/lang/%s.json" % code for code in languages] \
@@ -773,13 +1214,107 @@ def build(args, out, work):
                 {"key": "objectsMap", "url": "objects_sha.json", "gzip": False},
             ],
         }
+        if experiments:
+            shard_meta["experiments"] = list(experiments)
+
+        zig_bin = find_zig()
+        ap_tag = _asset_pack_tag()
+        engine_wsc05_bytes, engine_wasm_sha = _build_engine_wsc05_cached(
+            (args.engine / ENGINE_FILES[0]).read_bytes(), zig_bin, use_cache=use_cache
+        )
+        if engine_wsc05_bytes:
+            shard_meta["engineWsc"] = {
+                "url": "wasm-gc/classes263.wsc05",
+                "loaderWasm": "wasm-gc/xz_loader.wasm",
+                "loaderJs": "wsc05_loader.js",
+                "wasmSha256": engine_wasm_sha,
+                "wscSha256": sha256(engine_wsc05_bytes),
+                "format": "wsc05",
+            }
+        snbt03_bytes = b""
         if struct_files:
             shard_meta["structuresIndexSha256"] = sha256(structures_index_json)
             shard_meta["structuresSha256"] = sha256(structures_bin)
+            snbt_key = sha256(structures_bin + structures_index_json + ap_tag.encode())[:24]
+            snbt_cache = STAGE_CACHE / ("site-snbt03-%s.bin" % snbt_key)
+            if use_cache and snbt_cache.is_file() and snbt_cache.read_bytes()[:6] == b"SNBT03":
+                snbt03_bytes = snbt_cache.read_bytes()
+            else:
+                snbt03_bytes, s_ok, s_fb = ap.pack_structures_snbt03(structures_bin, structures_index_json)
+                if use_cache:
+                    cache_write_bytes(snbt_cache, snbt03_bytes)
+                print("snbt03:    %d ok / %d fb -> %.2f MB raw" % (s_ok, s_fb, len(snbt03_bytes) / 1e6), flush=True)
+            shard_meta["structuresSnbt03Sha256"] = sha256(snbt03_bytes)
+
+        av2_pack_bytes = b""
+        av2_limg_bytes = b""
+        if "compact-textures" not in experiments:
+            av2_key = sha256(assets + index_json + ap_tag.encode())[:24]
+            av2_p_cache = STAGE_CACHE / ("site-av2p-%s.pack" % av2_key)
+            av2_l_cache = STAGE_CACHE / ("site-av2l-%s.limg" % av2_key)
+            if (use_cache and av2_p_cache.is_file() and av2_l_cache.is_file()
+                    and av2_p_cache.read_bytes()[:8] == b"AV2P01\x00\x00"
+                    and av2_l_cache.read_bytes()[:8] == b"AV2L01\x00\x00"):
+                av2_pack_bytes = av2_p_cache.read_bytes()
+                av2_limg_bytes = av2_l_cache.read_bytes()
+            else:
+                pano_blobs = {p: files[p] for p in ap.PANO_PATHS if p in files}
+                pano_limg = ap.pack_panorama_limg06(pano_blobs, zig=zig_bin) if len(pano_blobs) == 6 else b""
+                excl_p = set(ap.PANO_PATHS) if pano_limg else set()
+                av2 = ap.pack_assets_v2(
+                    assets, index_json, exclude_paths=excl_p,
+                    limg_min_gain=256, use_limg06=True, strip_glsl=True, zig=zig_bin,
+                )
+                ib, pp2, l01, npb = av2["index_bin"], av2["assets_pngp02"], av2["assets_lang01"], av2["assets_nonpng"]
+                av2_pack_bytes = (
+                    b"AV2P01\x00\x00"
+                    + struct.pack("<4I", len(ib), len(pp2), len(l01), len(npb))
+                    + ib + pp2 + l01 + npb
+                )
+                png_limg = av2["assets_png_limg"]
+                av2_limg_bytes = (
+                    b"AV2L01\x00\x00"
+                    + struct.pack("<2I", len(pano_limg), len(png_limg))
+                    + pano_limg + png_limg
+                )
+                if use_cache:
+                    cache_write_bytes(av2_p_cache, av2_pack_bytes)
+                    cache_write_bytes(av2_l_cache, av2_limg_bytes)
+                print("assets_v2: pack %.2f MB raw + limg %.2f MB (pano_l6 %.2f + png_limg %.2f)" % (
+                    len(av2_pack_bytes) / 1e6, len(av2_limg_bytes) / 1e6,
+                    len(pano_limg) / 1e6, len(png_limg) / 1e6), flush=True)
+            shard_meta["assetsV2"] = {
+                "packSha256": sha256(av2_pack_bytes),
+                "limgSha256": sha256(av2_limg_bytes),
+            }
+
+        uhex03_bytes = b""
+        uhex_paths = {}
+        unifont_map = {k: v[1] for k, v in sorted(lazy_blobs.items()) if k in LAZY_UNIFONT_ASSETS}
+        if unifont_map:
+            uh_hasher = hashlib.sha256(ap_tag.encode())
+            for up, udata in sorted(unifont_map.items()):
+                uh_hasher.update(up.encode("utf-8"))
+                uh_hasher.update(udata)
+                uhex_paths[up] = lazy_blobs[up][0]
+            uh_cache = STAGE_CACHE / ("site-uhex03-%s.bin" % uh_hasher.hexdigest()[:24])
+            if use_cache and uh_cache.is_file() and uh_cache.read_bytes()[:6] == b"UHEX03":
+                uhex03_bytes = uh_cache.read_bytes()
+            else:
+                uhex03_bytes = ap.pack_unifont_uhex03(unifont_map, meta_comp="raw", zig=zig_bin)
+                if use_cache:
+                    cache_write_bytes(uh_cache, uhex03_bytes)
+                print("uhex03:    %d zips -> %.2f KB raw (for Brotli-11 lazy font)" % (
+                    len(unifont_map), len(uhex03_bytes) / 1e3), flush=True)
+            shard_meta["unifontUhex03"] = {
+                "sha256": sha256(uhex03_bytes),
+                "paths": uhex_paths,
+            }
+
         outputs = {
-            "assets.bin.gz": gz(assets),
-            "assets_index.json.gz": gz(index_json),
-            "objects.bin.gz": gz(objects_bin),
+            "assets.bin.gz": gz(assets, use_cache),
+            "assets_index.json.gz": gz(index_json, use_cache),
+            "objects.bin.gz": gz(objects_bin, use_cache),
             "objects_sha.json": objects_map_json,
             "shard_meta.json": json.dumps(shard_meta, separators=(",", ":")).encode() + b"\n",
             "lang_index.json": compact_json({"files": languages, "languages": listing, "lazy": lazy_assets}),
@@ -791,8 +1326,39 @@ def build(args, out, work):
             "sounds.json": sound_manifest,
         }
         if struct_files:
-            outputs["structures.bin.gz"] = gz(structures_bin)
-            outputs["structures_index.json.gz"] = gz(structures_index_json)
+            outputs["structures.bin.gz"] = gz(structures_bin, use_cache)
+            outputs["structures_index.json.gz"] = gz(structures_index_json, use_cache)
+            if snbt03_bytes:
+                outputs["structures.snbt03"] = snbt03_bytes
+        if av2_pack_bytes and av2_limg_bytes:
+            outputs["assets_v2.pack"] = av2_pack_bytes
+            outputs["assets_v2.limg"] = av2_limg_bytes
+        if uhex03_bytes:
+            outputs["unifont.uhex03"] = uhex03_bytes
+        if engine_wsc05_bytes:
+            outputs["wasm-gc/classes263.wsc05"] = engine_wsc05_bytes
+        if not args.no_precompress:
+            br_targets = []
+            if not av2_pack_bytes:
+                br_targets.extend((("assets.bin.br", assets), ("assets_index.json.br", index_json)))
+            if struct_files and not snbt03_bytes:
+                br_targets.extend((("structures.bin.br", structures_bin), ("structures_index.json.br", structures_index_json)))
+            for br_name, br_raw in br_targets:
+                br_data = br_cached(br_raw, args.brotli_quality, use_cache)
+                if br_data is not None:
+                    outputs[br_name] = br_data
+            # Also seed cached .br/.gz siblings for large Pass 2 shards so precompress() stays fast!
+            for p2_name, p2_raw in (
+                ("assets_v2.pack", av2_pack_bytes),
+                ("structures.snbt03", snbt03_bytes),
+                ("unifont.uhex03", uhex03_bytes),
+            ):
+                if not p2_raw:
+                    continue
+                br_d = br_cached(p2_raw, args.brotli_quality, use_cache)
+                if br_d is not None:
+                    outputs[p2_name + ".br"] = br_d
+                outputs[p2_name + ".gz"] = gz(p2_raw, use_cache)
         if pipelines:
             outputs["pipelines.json"] = pipelines
         if args.raw_assets:
@@ -806,7 +1372,7 @@ def build(args, out, work):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
 
-        loose = dict(sounds)
+        loose = {name: digest for name, digest in sounds.items() if digest not in exp_audio_shas}
         loose.update((code, digest) for code, digest in languages.items() if digest not in objects_map)
         lazy_inline_bytes = 0
         for lazy_name, (digest, data) in lazy_blobs.items():
@@ -819,7 +1385,7 @@ def build(args, out, work):
                 dst.write_bytes(data)
                 lazy_inline_bytes += len(data)
         loose_bytes, _, _, gone = stage(loose, str(store), str(out))
-        loose_bytes += lazy_inline_bytes
+        loose_bytes += lazy_inline_bytes + exp_audio_bytes
         if gone:
             raise StageError("objects disappeared from the launcher store while staging: %s" % some(gone))
         relay_count, relay_source = stage_page(args, jar, out, work)
@@ -836,9 +1402,11 @@ def build(args, out, work):
                 wasm_sha = file_hash(wasm_out, "sha256") if use_cache else None
                 if not wasm_sha:
                     continue
+                from serve_minecraft_web import _find_7z
+                gz_tag = "-7z15.gz" if _find_7z() else ".gz"
                 cmap = {
                     ".br": STAGE_CACHE / ("%s-%s-br%d.br" % (prefix, wasm_sha[:24], args.brotli_quality)),
-                    ".gz": STAGE_CACHE / ("%s-%s.gz" % (prefix, wasm_sha[:24])),
+                    ".gz": STAGE_CACHE / ("%s-%s%s" % (prefix, wasm_sha[:24], gz_tag)),
                     ".zst": STAGE_CACHE / ("%s-%s-zst19.zst" % (prefix, wasm_sha[:24])),
                 }
                 for suffix, cpath in cmap.items():
@@ -927,10 +1495,20 @@ def main():
     parser.add_argument("--no-precompress", action="store_true",
                         help="skip the .br/.gz siblings of the engine and page files (serve_minecraft_web.py"
                              " sends them with Content-Encoding; without them the engine is not HTTP-cached)")
-    parser.add_argument("--brotli-quality", type=int, default=9, choices=range(12), metavar="0-11",
-                        help="Brotli quality of the .br siblings (default 9; 11, for release builds, makes the"
-                             " engine about 14%% smaller and takes about 4 minutes)")
+    parser.add_argument("--brotli-quality", type=int, default=11, choices=range(12), metavar="0-11",
+                        help="Brotli quality of the .br siblings (default 11; SHA-256 cached in build/stage-cache/)")
+    parser.add_argument("--experiment", action="append", default=[], metavar="TAG[,TAG...]",
+                        help="opt-in experimental lossy/altering optimizations (use --list-experiments to see tags)")
+    parser.add_argument("--list-experiments", action="store_true",
+                        help="print available --experiment tags and exit")
+    if "--list-experiments" in sys.argv[1:]:
+        print(format_experiments_help())
+        return 0
     args = parser.parse_args()
+    try:
+        args.experiments = parse_experiments(args.experiment)
+    except ValueError as err:
+        parser.error(str(err))
     args.naga = find_naga(args.naga)
     for name in ("jar", "assets", "engine", "out", "version_json", "libraries", "shader_bake",
                  "wgsl_translator_wasm", "relays"):

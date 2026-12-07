@@ -21,26 +21,316 @@ import concurrent.futures
 import email.utils
 import gzip
 import html
+import http.client
 import http.server
+import ipaddress
 import json
 import os
 import re
 import shutil
+import socket
+import ssl
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import urllib.parse
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WEB = os.path.join(ROOT, "site")
-COMPRESSIBLE = re.compile(r"\.(wasm|js|json|css|html|txt|teadbg|wgsl)$")
+STAGE_CACHE = os.path.join(ROOT, "build", "stage-cache")
+MC_OBJECTS = os.path.join(os.path.expanduser("~"), "AppData", "Roaming", ".minecraft", "assets", "objects")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from minecraft_xz import format_experiments_help, parse_experiments
+COMPRESSIBLE = re.compile(r"\.(wasm|js|json|css|html|txt|teadbg|wgsl|pack|snbt03|uhex03)$")
 LINK = re.compile(r"^(?P<prefix>/(?:.*/)?)(?P<kind>play|r)/(?P<id>[^/?#]+)/?$")
+OBJECT_RE = re.compile(r"^/objects/([0-9a-f]{2})/([0-9a-f]{40})$")
 TYPES = {".wasm": "application/wasm", ".js": "text/javascript", ".json": "application/json",
          ".css": "text/css", ".html": "text/html; charset=utf-8", ".png": "image/png",
          ".gz": "application/gzip", ".zst": "application/zstd", ".bin": "application/octet-stream",
-         ".jar": "application/java-archive", ".zip": "application/zip", ".wgsl": "text/plain; charset=utf-8"}
+         ".pack": "application/octet-stream", ".limg": "application/octet-stream",
+         ".snbt03": "application/octet-stream", ".uhex03": "application/octet-stream",
+         ".wsc04": "application/octet-stream", ".wsc05": "application/octet-stream",
+         ".jar": "application/java-archive", ".zip": "application/zip", ".wgsl": "text/plain; charset=utf-8",
+         ".webm": "audio/webm", ".m4a": "audio/mp4"}
 LOCAL_CORS_ORIGIN_RE = re.compile(r"^http://(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?$", re.IGNORECASE)
+MOD_PROXY_ALLOWED_HOSTS = frozenset({
+    "github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+    "raw.githubusercontent.com",
+    "cdn.modrinth.com",
+    "cdn-raw.modrinth.com",
+    "gitlab.com",
+    "edge.forgecdn.net",
+    "mediafilez.forgecdn.net",
+})
+MOD_PROXY_MAX_BYTES = 512 * 1024 * 1024
+MOD_PROXY_MAX_REDIRECTS = 5
+MOD_PROXY_TIMEOUT_S = 30
+MOD_PROXY_MAX_URL_LEN = 4096
+MOD_PROXY_RANGE_RE = re.compile(r"^bytes=\d+-\d*$")
+_MOD_PROXY_SSL_CTX = ssl.create_default_context()
+
+
+def _validate_proxy_url(raw_url):
+    if not isinstance(raw_url, str) or not raw_url:
+        raise ValueError("missing_url")
+    if len(raw_url) > MOD_PROXY_MAX_URL_LEN:
+        raise ValueError("url_too_long")
+    if any(ord(ch) <= 0x20 or ord(ch) == 0x7F for ch in raw_url):
+        raise ValueError("invalid_url_chars")
+    parsed = urllib.parse.urlsplit(raw_url)
+    if parsed.scheme.lower() != "https":
+        raise ValueError("https_only")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("credentials_disallowed")
+    try:
+        port = parsed.port
+    except ValueError:
+        raise ValueError("invalid_port")
+    if port not in (None, 443):
+        raise ValueError("port_disallowed")
+    host = (parsed.hostname or "").lower()
+    raw_host = parsed.netloc.split(":", 1)[0].lower()
+    if not host or raw_host != host or host not in MOD_PROXY_ALLOWED_HOSTS:
+        raise ValueError("host_not_allowed")
+    target = (parsed.path or "/") + (("?" + parsed.query) if parsed.query else "")
+    return host, target
+
+
+def _is_public_ip(ip_str):
+    try:
+        ip = ipaddress.ip_address(ip_str)
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return bool(
+        ip.is_global
+        and not ip.is_private
+        and not ip.is_loopback
+        and not ip.is_link_local
+        and not ip.is_multicast
+        and not ip.is_reserved
+        and not ip.is_unspecified
+    )
+
+
+def _resolve_public_ips(host):
+    try:
+        infos = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+    except OSError as err:
+        raise ValueError("dns_failed: %s" % err)
+    if not infos:
+        raise ValueError("dns_empty")
+    seen = set()
+    addrs = []
+    for family, _, _, _, sockaddr in infos:
+        ip_str = sockaddr[0]
+        if not _is_public_ip(ip_str):
+            raise ValueError("non_public_ip_blocked")
+        key = (family, ip_str)
+        if key not in seen:
+            seen.add(key)
+            addrs.append(key)
+    # Prefer IPv4 first for consistent Windows/NAT behavior while retaining IPv6 fallback.
+    addrs.sort(key=lambda item: 0 if item[0] == socket.AF_INET else 1)
+    return addrs
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    """HTTPSConnection that connects strictly to an already-validated public IP (anti DNS-rebinding)."""
+
+    def __init__(self, host, pinned_ip, pinned_family, timeout=MOD_PROXY_TIMEOUT_S, context=None):
+        super().__init__(host, 443, timeout=timeout, context=context or _MOD_PROXY_SSL_CTX)
+        self._pinned_ip = pinned_ip
+        self._pinned_family = pinned_family
+
+    def connect(self):
+        sock = socket.socket(self._pinned_family, socket.SOCK_STREAM)
+        sock.settimeout(self.timeout)
+        try:
+            sock.connect((self._pinned_ip, 443))
+            self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+        except Exception:
+            try:
+                sock.close()
+            except OSError:
+                pass
+            raise
+
+
+def _proxy_open_upstream(raw_url, method="GET", range_header=None):
+    current_url = raw_url
+    for hop in range(MOD_PROXY_MAX_REDIRECTS + 1):
+        host, target = _validate_proxy_url(current_url)
+        addrs = _resolve_public_ips(host)
+        req_headers = {
+            "Host": host,
+            "User-Agent": "webcraft-mod-proxy/1.0",
+            "Accept": "*/*",
+            "Accept-Encoding": "identity",
+            "Connection": "close",
+        }
+        if range_header and MOD_PROXY_RANGE_RE.match(range_header):
+            req_headers["Range"] = range_header
+        conn = None
+        last_err = None
+        for family, ip_str in addrs:
+            cand = _PinnedHTTPSConnection(host, ip_str, family, timeout=MOD_PROXY_TIMEOUT_S)
+            try:
+                cand.request(method, target, headers=req_headers)
+                resp = cand.getresponse()
+                conn = cand
+                break
+            except Exception as err:
+                last_err = err
+                try:
+                    cand.close()
+                except Exception:
+                    pass
+        if conn is None:
+            raise last_err if last_err is not None else OSError("upstream_connect_failed")
+        if resp.status in (301, 302, 303, 307, 308):
+            loc = resp.getheader("Location")
+            try:
+                resp.close()
+            finally:
+                conn.close()
+            if not loc:
+                raise ValueError("redirect_missing_location")
+            if hop >= MOD_PROXY_MAX_REDIRECTS:
+                raise ValueError("too_many_redirects")
+            current_url = urllib.parse.urljoin(current_url, loc.strip())
+            continue
+        return conn, resp
+    raise ValueError("too_many_redirects")
+
+def _find_ffmpeg():
+    exe = "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
+    for cand in (
+        os.environ.get("FFMPEG"),
+        shutil.which("ffmpeg"),
+        os.path.join(os.path.expanduser("~"), ".local", "bin", exe),
+    ):
+        if not cand:
+            continue
+        resolved = shutil.which(cand) or cand
+        if os.path.isfile(resolved):
+            return os.path.abspath(resolved)
+    return None
+
+def _exp_audio_spec(experiments):
+    exp_set = set(experiments or ())
+    if "ultra-audio" in exp_set:
+        return {
+            "tag": "ultra-audio",
+            "profile": "opus8k-voip-webm",
+            "ext": ".webm",
+            "mime": "audio/webm",
+            "ff_args": ["-c:a", "libopus", "-ac", "1", "-b:a", "8k", "-vbr", "on",
+                        "-compression_level", "10", "-application", "voip", "-f", "webm"],
+            "valid": lambda d: d[:4] == b"\x1a\x45\xdf\xa3",
+        }
+    if "super-compressed-audio" in exp_set:
+        return {
+            "tag": "super-compressed-audio",
+            "profile": "opus16k-audio-webm",
+            "ext": ".webm",
+            "mime": "audio/webm",
+            "ff_args": ["-c:a", "libopus", "-ac", "1", "-b:a", "16k", "-vbr", "on",
+                        "-compression_level", "10", "-application", "audio", "-f", "webm"],
+            "valid": lambda d: d[:4] == b"\x1a\x45\xdf\xa3",
+        }
+    if "aac-audio" in exp_set:
+        return {
+            "tag": "aac-audio",
+            "profile": "aac24k-m4a",
+            "ext": ".m4a",
+            "mime": "audio/mp4",
+            "ff_args": ["-c:a", "aac", "-ac", "1", "-b:a", "24k", "-movflags", "+faststart", "-f", "ipod"],
+            "valid": lambda d: len(d) >= 8 and d[4:8] == b"ftyp",
+        }
+    return None
+
+def _load_sfx_shas(web_dir):
+    idx_path = os.path.join(web_dir, "sounds_index.json")
+    if not os.path.isfile(idx_path):
+        return set()
+    try:
+        with open(idx_path, "r", encoding="utf-8") as handle:
+            sounds = json.load(handle)
+        return {sha for name, sha in sounds.items() if "/music/" not in name and "/records/" not in name}
+    except Exception:
+        return set()
+
+_AUDIO_LOCKS_GUARD = threading.Lock()
+_AUDIO_LOCKS = {}
+
+def _transcode_cached_sfx(sha, web_dir, spec, ffmpeg, staged_audio_tag=None):
+    cache_dir = os.path.join(STAGE_CACHE, "exp-audio-" + spec["profile"])
+    cfile = os.path.join(cache_dir, sha + spec["ext"])
+    if os.path.isfile(cfile):
+        try:
+            with open(cfile, "rb") as handle:
+                head = handle.read(16)
+            if spec["valid"](head):
+                return cfile
+        except OSError:
+            pass
+    src = os.path.join(web_dir, "objects", sha[:2], sha)
+    if not os.path.isfile(src):
+        src = os.path.join(MC_OBJECTS, sha[:2], sha)
+    if not os.path.isfile(src):
+        return None
+    if staged_audio_tag is None or staged_audio_tag == spec["tag"]:
+        try:
+            with open(src, "rb") as handle:
+                shead = handle.read(16)
+            if spec["valid"](shead):
+                # Already in target experimental audio format (e.g., site staged with matching --experiment);
+                # serve directly even when ffmpeg is not installed.
+                return src
+        except OSError:
+            pass
+    if not ffmpeg:
+        return None
+    with _AUDIO_LOCKS_GUARD:
+        lock = _AUDIO_LOCKS.get(sha)
+        if lock is None:
+            lock = threading.Lock()
+            _AUDIO_LOCKS[sha] = lock
+    with lock:
+        if os.path.isfile(cfile):
+            return cfile
+        os.makedirs(cache_dir, exist_ok=True)
+        with tempfile.NamedTemporaryFile(suffix=spec["ext"], delete=False) as tf:
+            tmp_p = tf.name
+        try:
+            proc = subprocess.run(
+                [ffmpeg, "-y", "-v", "error", "-i", src, "-vn", "-sn", "-map_metadata", "-1", *spec["ff_args"], tmp_p],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60,
+            )
+            if proc.returncode != 0 or not os.path.isfile(tmp_p):
+                return None
+            with open(tmp_p, "rb") as handle:
+                data = handle.read()
+            if not spec["valid"](data):
+                return None
+            part = "%s.%d.part" % (cfile, os.getpid())
+            with open(part, "wb") as handle:
+                handle.write(data)
+            os.replace(part, cfile)
+            return cfile
+        except (OSError, subprocess.SubprocessError):
+            return None
+        finally:
+            try:
+                os.unlink(tmp_p)
+            except OSError:
+                pass
 
 def _zstd_packer():
     try:
@@ -68,14 +358,46 @@ def _zstd_packer():
         return pack_cli
     return None
 
-def precompress(web, brotli_quality=9, max_workers=None):
+def _find_7z():
+    found = shutil.which("7z")
+    if found:
+        return found
+    for cand in (r"C:\Program Files\7-Zip\7z.exe", r"C:\Program Files (x86)\7-Zip\7z.exe"):
+        if os.path.isfile(cand):
+            return cand
+    return None
+
+def gzip_best(data, min_7z_bytes=1000000):
+    if len(data) >= min_7z_bytes:
+        sevenz = _find_7z()
+        if sevenz:
+            try:
+                with tempfile.TemporaryDirectory(prefix="mcw-gz-") as td:
+                    inp = os.path.join(td, "in.bin")
+                    out = os.path.join(td, "out.gz")
+                    with open(inp, "wb") as f:
+                        f.write(data)
+                    proc = subprocess.run(
+                        [sevenz, "a", "-tgzip", "-mx=9", "-mfb=258", "-mpass=15", out, inp],
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=300,
+                    )
+                    if proc.returncode == 0 and os.path.isfile(out):
+                        with open(out, "rb") as f:
+                            gz_bytes = f.read()
+                        if len(gz_bytes) < len(data):
+                            return gz_bytes
+            except Exception:
+                pass
+    return gzip.compress(data, 9, mtime=0)
+
+def precompress(web, brotli_quality=11, max_workers=None):
     try:
         import brotli
     except ImportError:
         brotli = None
     zstd_pack = _zstd_packer()
     packers = (
-        (".gz", lambda d: gzip.compress(d, 9)),
+        (".gz", gzip_best),
         (".br", (lambda d: brotli.compress(d, quality=brotli_quality, lgwin=24)) if brotli else None),
         (".zst", zstd_pack),
     )
@@ -155,6 +477,11 @@ def link_meta(page, kind, ident, origin, prefix):
 class Handler(http.server.SimpleHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     origin = None
+    experiments = ()
+    audio_spec = None
+    staged_audio_tag = None
+    sfx_shas = set()
+    ffmpeg_path = None
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=WEB, **kwargs)
@@ -171,7 +498,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
     def end_headers(self):
         req_path = urllib.parse.urlsplit(getattr(self, "path", "") or "").path
-        if req_path.startswith("/objects/") and getattr(self, "_status_code", 200) in (200, 304):
+        if req_path == "/__mod_proxy":
+            self.send_header("Cache-Control", "no-store")
+        elif req_path.startswith("/objects/") and not self.audio_spec and getattr(self, "_status_code", 200) in (200, 304):
             self.send_header("Cache-Control", "public, max-age=31536000, immutable")
         else:
             self.send_header("Cache-Control", "no-cache")
@@ -186,13 +515,14 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if origin and LOCAL_CORS_ORIGIN_RE.match(origin):
             self.send_header("Access-Control-Allow-Origin", origin)
             self.send_header("Vary", "Origin")
-            self.send_header("Access-Control-Allow-Methods", "GET, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Mod-Filename")
+            self.send_header("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Mod-Filename, Range")
+            self.send_header("Access-Control-Expose-Headers", "Content-Length, Content-Range, Content-Type, Accept-Ranges")
             self.send_header("Access-Control-Max-Age", "600")
 
     def do_OPTIONS(self):
         path = urllib.parse.urlsplit(self.path).path
-        if path == "/api/mods" or path.startswith("/api/mods/"):
+        if path == "/__mod_proxy" or path == "/api/mods" or path.startswith("/api/mods/"):
             self.send_response(204)
             self._send_mod_cors()
             self.send_header("Content-Length", "0")
@@ -201,13 +531,134 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self.send_error(405)
         return None
 
+    def handle_mod_proxy(self, head_only=False):
+        origin = self.headers.get("Origin", "")
+        if origin and not LOCAL_CORS_ORIGIN_RE.match(origin) and origin.lower() != self.public_origin().lower():
+            return self.json(403, {"error": "forbidden_origin"}, cors=False, head_only=head_only)
+        parts = urllib.parse.urlsplit(self.path)
+        qs = urllib.parse.parse_qs(parts.query, keep_blank_values=True)
+        ping_vals = qs.get("ping")
+        if ping_vals and ping_vals[0] not in ("", "0", "false"):
+            return self.json(200, {"ok": True, "maxBytes": MOD_PROXY_MAX_BYTES}, cors=True, head_only=head_only)
+        url_vals = qs.get("url")
+        raw_url = url_vals[0] if url_vals else ""
+        if not raw_url:
+            return self.json(400, {"error": "missing_url"}, cors=True, head_only=head_only)
+        raw_range = (self.headers.get("Range") or "").strip()
+        safe_range = raw_range if MOD_PROXY_RANGE_RE.match(raw_range) else None
+        try:
+            conn, resp = _proxy_open_upstream(raw_url, method=("HEAD" if head_only else "GET"), range_header=safe_range)
+        except ValueError as err:
+            return self.json(403, {"error": str(err)}, cors=True, head_only=head_only)
+        except (OSError, http.client.HTTPException, ssl.SSLError):
+            return self.json(502, {"error": "upstream_error"}, cors=True, head_only=head_only)
+        try:
+            cl_raw = resp.getheader("Content-Length")
+            cl_val = None
+            if cl_raw is not None:
+                try:
+                    cl_parsed = int(cl_raw.strip())
+                    if cl_parsed >= 0:
+                        cl_val = cl_parsed
+                except ValueError:
+                    cl_val = None
+            if cl_val is not None and cl_val > MOD_PROXY_MAX_BYTES:
+                return self.json(413, {"error": "payload_too_large", "maxBytes": MOD_PROXY_MAX_BYTES}, cors=True, head_only=head_only)
+            self.send_response(resp.status)
+            self._send_mod_cors()
+            # Never echo upstream Content-Type (prevents same-origin reflected HTML/SVG XSS on github/gitlab URLs).
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Disposition", "attachment")
+            self.send_header("Content-Security-Policy", "default-src 'none'; sandbox")
+            if cl_val is not None:
+                self.send_header("Content-Length", str(cl_val))
+            elif not head_only:
+                self.send_header("Connection", "close")
+                self.close_connection = True
+            if resp.status == 206:
+                cr = re.sub(r"[\r\n]", "", resp.getheader("Content-Range") or "").strip()
+                if cr:
+                    self.send_header("Content-Range", cr)
+            ar = re.sub(r"[\r\n]", "", resp.getheader("Accept-Ranges") or "").strip()
+            if ar.lower() == "bytes":
+                self.send_header("Accept-Ranges", "bytes")
+            self.end_headers()
+            if not head_only:
+                written = 0
+                while True:
+                    chunk = resp.read(65536)
+                    if not chunk:
+                        break
+                    if written + len(chunk) > MOD_PROXY_MAX_BYTES:
+                        self.close_connection = True
+                        break
+                    try:
+                        self.wfile.write(chunk)
+                    except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                        self.close_connection = True
+                        break
+                    written += len(chunk)
+        finally:
+            try:
+                resp.close()
+            except Exception:
+                pass
+            try:
+                conn.close()
+            except Exception:
+                pass
+        return None
+
+    def send_experiment_audio(self, path, head_only=False):
+        spec = self.audio_spec
+        if not spec or not self.sfx_shas:
+            return False
+        m = OBJECT_RE.match(path)
+        if not m or m.group(1) != m.group(2)[:2]:
+            return False
+        sha = m.group(2)
+        if sha not in self.sfx_shas:
+            return False
+        cfile = _transcode_cached_sfx(sha, WEB, spec, self.ffmpeg_path, staged_audio_tag=self.staged_audio_tag)
+        if not cfile:
+            return False
+        try:
+            st = os.stat(cfile)
+        except OSError:
+            return False
+        etag = self._etag(st, spec["profile"])
+        stamp = email.utils.formatdate(st.st_mtime, usegmt=True)
+        inm = self.headers.get("If-None-Match")
+        if self._if_none_match(etag) or (not inm and self.headers.get("If-Modified-Since") == stamp):
+            self.send_response(304)
+            self.send_header("ETag", etag)
+            self.send_header("Last-Modified", stamp)
+            self.end_headers()
+            return True
+        self.send_response(200)
+        self.send_header("Content-Type", spec["mime"])
+        self.send_header("Content-Length", str(st.st_size))
+        self.send_header("Last-Modified", stamp)
+        self.send_header("ETag", etag)
+        self.send_header("X-Webcraft-Audio-Experiment", spec["profile"])
+        self.end_headers()
+        if not head_only:
+            self._stream_file(cfile)
+        return True
+
     def do_HEAD(self):
         path = urllib.parse.urlsplit(self.path).path
+        if path == "/__mod_proxy":
+            return self.handle_mod_proxy(head_only=True)
         link = LINK.match(path)
         if link:
             return self.share_page(link, head_only=True)
         if path in ("/", "/index.html"):
             return self.share_page(None, head_only=True)
+        if path == "/shard_meta.json" and self.send_shard_meta(head_only=True):
+            return None
+        if self.send_experiment_audio(path, head_only=True):
+            return None
         if self.send_encoded(path, head_only=True):
             return None
         if self.send_static_etag(path, head_only=True):
@@ -216,8 +667,15 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
     def do_GET(self):
         path = urllib.parse.urlsplit(self.path).path
+        if path == "/__mod_proxy":
+            return self.handle_mod_proxy(head_only=False)
         if path == "/api/mods/status":
             return self.json(200, {"available": False, "offlineTranslator": True, "mode": "offline"}, cors=True)
+        if path == "/api/experiments":
+            return self.json(200, {
+                "experiments": list(self.experiments or ()),
+                "audioProfile": self.audio_spec["profile"] if self.audio_spec else None,
+            }, cors=True)
         if path == "/wasm-profiles.json" and not os.path.isfile(self.translate_path(path)):
             return self.json(200, {"profiles": [{"id": "vanilla", "name": "vanilla", "clientWasm": "wasm-gc/classes263.wasm"}]})
         if path.startswith("/api/"):
@@ -227,6 +685,10 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self.share_page(link)
         if path in ("/", "/index.html"):
             return self.share_page(None)
+        if path == "/shard_meta.json" and self.send_shard_meta(head_only=False):
+            return None
+        if self.send_experiment_audio(path):
+            return None
         if self.send_encoded(path):
             return None
         if self.send_static_etag(path):
@@ -307,7 +769,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             self._stream_file(local)
         return True
 
-    def json(self, status, data, cors=False):
+    def json(self, status, data, cors=False, head_only=False):
         body = json.dumps(data).encode()
         self.send_response(status)
         if cors:
@@ -315,7 +777,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(body)
+        if not head_only:
+            self.wfile.write(body)
 
     def share_page(self, link, head_only=False):
         index_path = os.path.join(WEB, "index.html")
@@ -329,13 +792,26 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             origin = self.public_origin()
             page = link_meta(page, link.group("kind"), link.group("id"), origin, link.group("prefix"))
         else:
-            if b'content="minecraft-web-card.png"' not in page:
+            if b'content="minecraft-web-card.png"' not in page and not self.experiments:
                 if self.send_encoded("/index.html", head_only=head_only):
                     return None
                 if self.send_static_etag("/index.html", head_only=head_only):
                     return None
             origin = self.public_origin()
             page = page.replace(b'content="minecraft-web-card.png"', b'content="%s/minecraft-web-card.png"' % origin.encode())
+        if self.experiments:
+            def _merge_exp(m):
+                existing = [t.strip() for t in m.group(2).decode("utf-8", "replace").split(",") if t.strip()]
+                merged = list(existing)
+                for tag in self.experiments:
+                    if tag not in merged:
+                        merged.append(tag)
+                return m.group(1) + ",".join(merged).encode("ascii") + m.group(3)
+            if b'name="webcraft-experiments"' in page:
+                page = re.sub(rb'(<meta\s+name="webcraft-experiments"\s+content=")([^"]*)(")', _merge_exp, page, count=1)
+            else:
+                tag_el = ('<meta name="webcraft-experiments" content="%s" />\n' % ",".join(self.experiments)).encode("ascii")
+                page = page.replace(b"</head>", tag_el + b"</head>", 1)
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(page)))
@@ -343,8 +819,59 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if not head_only:
             self.wfile.write(page)
 
+    def send_shard_meta(self, head_only=False):
+        local = self.translate_path("/shard_meta.json")
+        if not os.path.isfile(local):
+            return False
+        accepted = self._accepted_encodings()
+        has_br = ("br" in accepted) and os.path.isfile(os.path.join(WEB, "assets.bin.br"))
+        if not has_br:
+            return False
+        try:
+            with open(local, "r", encoding="utf-8") as f:
+                meta = json.load(f)
+            meta["brShards"] = True
+            body = (json.dumps(meta, separators=(",", ":")) + "\n").encode("utf-8")
+        except Exception:
+            return False
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Vary", "Accept-Encoding")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if not head_only:
+            self.wfile.write(body)
+        return True
+
     def send_encoded(self, path, head_only=False):
         local = self.translate_path(path)
+        if path in ("/assets.bin", "/assets_index.json", "/structures.bin", "/structures_index.json"):
+            accepted = self._accepted_encodings()
+            packed = local + ".br"
+            if "br" in accepted and os.path.isfile(packed):
+                st = os.stat(packed)
+                etag = self._etag(st, "br")
+                stamp = email.utils.formatdate(st.st_mtime, usegmt=True)
+                inm = self.headers.get("If-None-Match")
+                if self._if_none_match(etag) or (not inm and self.headers.get("If-Modified-Since") == stamp):
+                    self.send_response(304)
+                    self.send_header("ETag", etag)
+                    self.send_header("Last-Modified", stamp)
+                    self.send_header("Vary", "Accept-Encoding")
+                    self.end_headers()
+                    return True
+                self.send_response(200)
+                self.send_header("Content-Type", self.guess_type(local))
+                self.send_header("Content-Encoding", "br")
+                self.send_header("Vary", "Accept-Encoding")
+                self.send_header("Content-Length", str(st.st_size))
+                self.send_header("Last-Modified", stamp)
+                self.send_header("ETag", etag)
+                self.end_headers()
+                if not head_only:
+                    self._stream_file(packed)
+                return True
         if not COMPRESSIBLE.search(local):
             return False
         try:
@@ -417,17 +944,50 @@ def main():
     parser.add_argument("--bind", default="127.0.0.1")
     parser.add_argument("--origin", help="public origin for preview tags, e.g. https://minecraft-web.example")
     parser.add_argument("--precompress", action="store_true", help="write .gz/.br files, then exit")
-    parser.add_argument("--brotli-quality", type=int, default=9, choices=range(12), metavar="0-11",
-                        help="with --precompress: Brotli quality (default 9; 11 makes the engine about 14%% "
-                             "smaller and takes about 4 minutes)")
+    parser.add_argument("--brotli-quality", type=int, default=11, choices=range(12), metavar="0-11",
+                        help="with --precompress: Brotli quality (default 11; lgwin=24)")
     parser.add_argument("--quiet", action="store_true")
+    parser.add_argument("--experiment", action="append", default=[], metavar="TAG[,TAG...]",
+                        help="opt-in experiment tags to stamp into served index.html (use --list-experiments)")
+    parser.add_argument("--list-experiments", action="store_true",
+                        help="print available --experiment tags and exit")
     args = parser.parse_args()
+    if args.list_experiments:
+        print(format_experiments_help())
+        return 0
     WEB = os.path.abspath(args.web)
     if args.precompress:
         precompress(WEB, args.brotli_quality)
         return 0
+    try:
+        cli_exps = parse_experiments(args.experiment)
+    except ValueError as err:
+        parser.error(str(err))
+    staged_exps = ()
+    shard_meta_path = os.path.join(WEB, "shard_meta.json")
+    if os.path.isfile(shard_meta_path):
+        try:
+            with open(shard_meta_path, "r", encoding="utf-8") as smf:
+                sm_obj = json.load(smf)
+            if isinstance(sm_obj.get("experiments"), list):
+                staged_exps = parse_experiments([str(x) for x in sm_obj["experiments"] if x])
+        except Exception:
+            staged_exps = ()
+    audio_tags = {"super-compressed-audio", "ultra-audio", "aac-audio"}
+    cli_has_audio = bool(set(cli_exps) & audio_tags)
+    merged_in = [t for t in staged_exps if not (cli_has_audio and t in audio_tags)] + list(cli_exps)
+    Handler.experiments = parse_experiments(merged_in) if merged_in else ()
+    staged_audio_spec = _exp_audio_spec(staged_exps)
+    Handler.staged_audio_tag = staged_audio_spec["tag"] if staged_audio_spec else None
     Handler.origin = args.origin.rstrip("/") if args.origin else None
-    print("Minecraft Web on http://%s:%d/  (share links: /play/<server>)" % (args.bind, args.port))
+    Handler.audio_spec = _exp_audio_spec(Handler.experiments)
+    if Handler.audio_spec:
+        Handler.sfx_shas = _load_sfx_shas(WEB)
+        Handler.ffmpeg_path = _find_ffmpeg()
+    exp_note = ("  [EXPERIMENTS: %s]" % ", ".join(Handler.experiments)) if Handler.experiments else ""
+    if Handler.audio_spec:
+        exp_note += "  [LIVE-AUDIO: %s, %d SFX]" % (Handler.audio_spec["profile"], len(Handler.sfx_shas))
+    print("Minecraft Web on http://%s:%d/  (share links: /play/<server>)%s" % (args.bind, args.port, exp_note))
     QuietThreadingHTTPServer((args.bind, args.port), Handler).serve_forever()
     return 0
 

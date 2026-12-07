@@ -16,6 +16,8 @@ public final class WebRelayRpc {
 	private static final int IDLE_TIMEOUT_MS = 8000;
 	private static final int MAX_PENDING = 64;
 	private static final int MAX_QUEUE = 32;
+	private static final int MAX_BINARY_FRAME_BYTES = 2 * 1024 * 1024;
+	private static final int MAX_LAN_PEER_PENDING_FLUSHES = 64;
 	public static final int BINARY_OPENED = 0;
 	public static final int BINARY_FRAME = 1;
 	public static final int BINARY_CLOSED = 2;
@@ -117,6 +119,7 @@ public final class WebRelayRpc {
 		+ "var fail=function(s,message){if(!s||s.failed)return;s.failed=true;if(s.connectTimer){clearTimeout(s.connectTimer);s.connectTimer=0;}if(s.idleTimer){clearTimeout(s.idleTimer);s.idleTimer=0;}"
 		+ "var pending=s.pending;s.pending=Object.create(null);s.queue=[];Object.keys(pending).forEach(function(id){clearTimeout(pending[id].timer);try{pending[id].cb(0,pending[id].binary?null:(message||'relay socket closed'));}catch(e){}});"
 		+ "var list=s.streamList||[];s.streams=Object.create(null);s.streamList=[];for(var i=0;i<list.length;i++){try{list[i](2,null,message||'relay socket closed');}catch(e){}}"
+		+ "if(root.__minecraftLan){root.__minecraftLan.tails=Object.create(null);root.__minecraftLan.depth=Object.create(null);}"
 		+ "if(root.__minecraftRelayState===s)root.__minecraftRelayState=null;};"
 		+ "var sharedEnc=typeof TextEncoder==='function'?new TextEncoder():null,sharedDec=typeof TextDecoder==='function'?new TextDecoder('utf-8',{fatal:true}):null;"
 		+ "var makeCarrier=function(url){var net=null;try{net=root[Symbol.for('net.minecraft.client.n')]||null;}catch(e){}var f={readyState:0,binaryType:'arraybuffer',kind:'connecting',fallback:false,onopen:null,onmessage:null,onerror:null,onclose:null};var link=null,pc=null,closed=false,opened=false,fallbackTimer=0,sendTimer=0,iceTimer=0,outgoing=[],outBytes=0,parts=[],partBytes=0,partText=-1,selected='auto';Object.defineProperty(f,'bufferedAmount',{get:function(){try{return outBytes+(link&&link.bufferedAmount||0);}catch(e){return outBytes;}}});try{selected=new URL(url,String(root.location&&root.location.href||url)).searchParams.get('transport')||'auto';}catch(e){}if(selected!=='webrtc'&&selected!=='websocket')selected='auto';"
@@ -138,7 +141,7 @@ public final class WebRelayRpc {
 		+ "s.idleTimer=setTimeout(function(){s.idleTimer=0;if(Object.keys(s.pending).length||s.streamList.length)return;if(root.__minecraftRelayState===s)root.__minecraftRelayState=null;s.failed=true;try{ws.close(1000,'idle');}catch(e){}}," + IDLE_TIMEOUT_MS + ");};"
 		+ "s.connectTimer=setTimeout(function(){fail(s,'relay socket connect timed out');try{ws.close();}catch(e){}}," + CONNECT_TIMEOUT_MS + ");"
 		+ "ws.onopen=function(){if(s.connectTimer){clearTimeout(s.connectTimer);s.connectTimer=0;}var q=s.queue;s.queue=[];q.forEach(function(item){if(s.pending[item.id])sendText(item.message);});var list=s.streamList;for(var i=0;i<list.length;i++){try{list[i](0,null,'');}catch(e){}}s.closeIfIdle();};"
-		+ "ws.onmessage=function(event){if(typeof event.data!=='string'){var d=event.data,isView=ArrayBuffer.isView(d);var bytes=isView?new Uint8Array(d.buffer,d.byteOffset,d.byteLength):new Uint8Array(d);if(bytes.length>=5&&(bytes[0]===32||bytes[0]===33)){var id=(bytes[1]|bytes[2]<<8|bytes[3]<<16|bytes[4]<<24)>>>0;var p=s.pending[id];if(!p||!p.binary)return;if(bytes[0]===32){p.bytes+=bytes.length-5;if(p.bytes>" + MAX_BINARY_RESPONSE + "){delete s.pending[id];clearTimeout(p.timer);try{p.cb(413,null);}catch(e){}s.closeIfIdle();return;}p.parts.push(bytes.subarray(5));if(bytes.length>5)p.refresh();return;}var expected=bytes.length===9?(bytes[5]|bytes[6]<<8|bytes[7]<<16|bytes[8]<<24)>>>0:-1;delete s.pending[id];clearTimeout(p.timer);if(expected!==p.bytes){try{p.cb(0,null);}catch(e){}s.closeIfIdle();return;}var all=new Int8Array(p.bytes),at=0;for(var i=0;i<p.parts.length;i++){all.set(p.parts[i],at);at+=p.parts[i].length;}try{p.cb(200,all);}catch(e){}s.closeIfIdle();return;}var frame=isView?new Int8Array(d.buffer,d.byteOffset,d.byteLength):new Int8Array(d);var list=s.streamList;for(var si=0;si<list.length;si++){try{list[si](1,frame,'');}catch(e){}}return;}"
+		+ "ws.onmessage=function(event){if(typeof event.data!=='string'){var d=event.data,isView=ArrayBuffer.isView(d);var bytes=isView?new Uint8Array(d.buffer,d.byteOffset,d.byteLength):new Uint8Array(d);if(bytes.length>=5&&(bytes[0]===32||bytes[0]===33)){var id=(bytes[1]|bytes[2]<<8|bytes[3]<<16|bytes[4]<<24)>>>0;var p=s.pending[id];if(!p||!p.binary)return;if(bytes[0]===32){p.bytes+=bytes.length-5;if(p.bytes>" + MAX_BINARY_RESPONSE + "){delete s.pending[id];clearTimeout(p.timer);try{p.cb(413,null);}catch(e){}s.closeIfIdle();return;}p.parts.push(bytes.subarray(5));if(bytes.length>5)p.refresh();return;}var expected=bytes.length===9?(bytes[5]|bytes[6]<<8|bytes[7]<<16|bytes[8]<<24)>>>0:-1;delete s.pending[id];clearTimeout(p.timer);if(expected!==p.bytes){try{p.cb(0,null);}catch(e){}s.closeIfIdle();return;}var all=new Int8Array(p.bytes),at=0;for(var i=0;i<p.parts.length;i++){all.set(p.parts[i],at);at+=p.parts[i].length;}try{p.cb(200,all);}catch(e){}s.closeIfIdle();return;}if(bytes.length>" + MAX_BINARY_FRAME_BYTES + "){return;}var frame=isView?new Int8Array(d.buffer,d.byteOffset,d.byteLength):new Int8Array(d);var list=s.streamList;for(var si=0;si<list.length;si++){try{list[si](1,frame,'');}catch(e){}}return;}"
 		+ "var raw=event.data;if(raw.length>2097152){fail(s,'relay response is too large');try{ws.close();}catch(e){}return;}var reply;try{reply=JSON.parse(raw);}catch(e){fail(s,String(e));try{ws.close();}catch(x){}return;}"
 		+ "if(!reply||typeof reply.id!=='number'||!Number.isSafeInteger(reply.id)||!Object.prototype.hasOwnProperty.call(s.pending,reply.id))return;var p=s.pending[reply.id];delete s.pending[reply.id];clearTimeout(p.timer);"
 		+ "var status=Number(reply.status);if(!Number.isInteger(status)||status<0||status>599)status=0;if(p.binary){try{p.cb(status,null);}catch(e){}}else{var body;try{body=JSON.stringify(reply.body==null?{}:reply.body);}catch(e){body='{}';status=0;}try{p.cb(status,body);}catch(e){}}s.closeIfIdle();};"
@@ -177,7 +180,7 @@ public final class WebRelayRpc {
 	private static final String LAN_STATE = """
 		var lan = root.__minecraftLan;
 		if (!lan) {
-			lan = root.__minecraftLan = { tails: Object.create(null), wire: 0, raw: 0, frames: 0, packed: 0, packedIn: 0, packedOut: 0,
+			lan = root.__minecraftLan = { tails: Object.create(null), depth: Object.create(null), wire: 0, raw: 0, frames: 0, packed: 0, packedIn: 0, packedOut: 0,
 				canDeflate: typeof CompressionStream === 'function' };
 			lan.header = function (u8, id) { u8[0] = 2; u8[1] = id & 255; u8[2] = id >>> 8 & 255; u8[3] = id >>> 16 & 255; u8[4] = id >>> 24 & 255; };
 			lan.varint = function (out, at, v) { while (v > 127) { out[at++] = v & 127 | 128; v >>>= 7; } out[at++] = v; return at; };
@@ -211,12 +214,20 @@ public final class WebRelayRpc {
 					try { state.ws.send(frames[i]); lan.wire += frames[i].length; lan.frames++; } catch (e) { return; }
 				}
 			};
-			lan.send = function (state, id, frames, promise) {
+			lan.send = function (state, id, frames, promise, force) {
 				var tail = lan.tails[id];
+				var d = lan.depth[id] | 0;
+				if (!force && d >= """ + MAX_LAN_PEER_PENDING_FLUSHES + """
+) { return; }
 				if (!tail && !promise) { lan.put(state, frames); return; }
+				lan.depth[id] = d + 1;
 				var mine = (tail || Promise.resolve()).then(function () { return promise || frames; })
 					.then(function (ready) { lan.put(state, ready); }, function () {})
-					.then(function () { if (lan.tails[id] === mine) { delete lan.tails[id]; } });
+					.then(function () {
+						var cur = (lan.depth[id] | 0) - 1;
+						if (cur <= 0) { delete lan.depth[id]; } else { lan.depth[id] = cur; }
+						if (lan.tails[id] === mine) { delete lan.tails[id]; }
+					});
 				lan.tails[id] = mine;
 			};
 		}
@@ -263,7 +274,7 @@ public final class WebRelayRpc {
 		+ "var root = globalThis, s = root.__minecraftRelayState;"
 		+ "if (!s || !s.streams[reg] || s.ws.readyState !== 1) { return; }"
 		+ LAN_STATE
-		+ "lan.send(s, peer, [new Uint8Array(frame.buffer, frame.byteOffset, frame.byteLength)], null);")
+		+ "lan.send(s, peer, [new Uint8Array(frame.buffer, frame.byteOffset, frame.byteLength)], null, true);")
 	private static native void sendLanOrderedJs(int reg, int peer, Int8Array frame);
 
 	@JSBody(script = "var lan = globalThis.__minecraftLan, s = globalThis.__minecraftRelayState; if (!lan) { return ''; }"

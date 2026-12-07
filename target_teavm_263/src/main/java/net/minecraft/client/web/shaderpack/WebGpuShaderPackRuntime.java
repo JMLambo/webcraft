@@ -2167,20 +2167,16 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 		}
 		this.anyPassMipmapMask = mipMask;
 
-		// Finalize target directives (mipmap, nearest, clear, clearColor, blendedWrite, sharedAlt)
+		// Finalize target directives (mipmap, nearest, clear, clearColor, blendedWrite, sharedAlt).
+		// Keep t.format invariant with the formats already baked into compiled render pipelines above
+		// (re-resolving 16-bit targets from rgba16float -> rgba32float after narrowing anyPassMipmapMask
+		// would mismatch compiled pipeline color-target formats and cause WebGPU to drop passes).
 		for (int i = 0; i < ShaderPack.MAX_COLOR_TARGETS; i++) {
 			Target t = this.targets[i];
 			if (t == null) {
 				continue;
 			}
 			boolean targetWantsMip = this.directives.mipmap[i] && (this.anyPassMipmapMask & (1 << i)) != 0;
-			if (t.mainTex == 0) {
-				WgpuFormat wantFmt = this.resolveFormat(this.directives.formats[i], targetWantsMip);
-				if (!wantFmt.wgpu.equals(t.format.wgpu)) {
-					t = new Target(i, wantFmt);
-					this.targets[i] = t;
-				}
-			}
 			t.mipmap = targetWantsMip && t.format.filterable;
 			t.nearest = this.directives.nearest[i] || !t.format.filterable;
 			Boolean clear = this.directives.clear[i];
@@ -2386,7 +2382,9 @@ public final class WebGpuShaderPackRuntime implements ShaderPackBackend, WebGpuP
 		Target t = this.targets[index];
 		if (t == null) {
 			boolean targetWantsMip = this.directives.mipmap[index] && (this.anyPassMipmapMask & (1 << index)) != 0;
-			WgpuFormat fmt = this.resolveFormat(this.directives.formats[index], targetWantsMip);
+			// Always resolve format using the declared directives.mipmap[index] so pipeline color-target
+			// formats match wrapFixedPointClamping() and never drift after anyPassMipmapMask narrows.
+			WgpuFormat fmt = this.resolveFormat(this.directives.formats[index], this.directives.mipmap[index]);
 			t = new Target(index, fmt);
 			t.mipmap = targetWantsMip && fmt.filterable;
 			t.nearest = this.directives.nearest[index] || !fmt.filterable;

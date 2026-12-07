@@ -3,7 +3,9 @@
 package net.minecraft.client.web.mods;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
@@ -44,6 +46,7 @@ public class ModrinthProjectScreen extends Screen {
 
 	private enum ViewMode {
 		VERSIONS("Versions"),
+		CONTENTS("Contents"),
 		DESCRIPTION("Description");
 
 		final String label;
@@ -59,9 +62,11 @@ public class ModrinthProjectScreen extends Screen {
 
 	private ModrinthClient.@Nullable ProjectDetail detail;
 	private List<ModrinthClient.ProjectVersion> versions = new ArrayList<>();
+	private final Map<String, ModrinthClient.ModpackSummary> modpackSummaries = new HashMap<>();
 	private ViewMode viewMode = ViewMode.VERSIONS;
 
 	private boolean loadingVersions;
+	private boolean loadingPackSummary;
 	private boolean fabricOnly;
 	private boolean installing;
 	private int progressLoaded;
@@ -70,10 +75,15 @@ public class ModrinthProjectScreen extends Screen {
 	private int statusColor = COLOR_MUTED;
 	private String depPreviewText = "";
 	private String depPreviewVersionId = "";
+	private String selectedVersionId = "";
+	private String packSummaryError = "";
 	private boolean loadedInitial;
 	private int versionsGeneration;
+	private boolean cachedInstalled;
+	private int cachedInstallRev = Integer.MIN_VALUE;
 
 	private @Nullable VersionList versionList;
+	private @Nullable ModpackContentsList contentsList;
 	private @Nullable DescriptionList descriptionList;
 	private @Nullable Button installButton;
 	private @Nullable CycleButton<Boolean> loaderFilterButton;
@@ -84,28 +94,52 @@ public class ModrinthProjectScreen extends Screen {
 		super(Component.literal(hit.title.isEmpty() ? hit.slug : hit.title));
 		this.lastScreen = lastScreen;
 		this.hit = hit;
-		this.fabricOnly = "mod".equals(hit.projectType);
+		this.fabricOnly = "mod".equals(hit.projectType) || "modpack".equals(hit.projectType);
+	}
+
+	private boolean isModpack() {
+		return "modpack".equals(this.hit.projectType);
+	}
+
+	private boolean isInstalledCached() {
+		int rev = ModrinthClient.installRevision();
+		if (this.cachedInstallRev != rev) {
+			this.cachedInstallRev = rev;
+			this.cachedInstalled = ModrinthClient.isInstalled(this.hit);
+		}
+		return this.cachedInstalled;
 	}
 
 	@Override
 	protected void init() {
 		this.layout = new HeaderAndFooterLayout(this, HEADER_H, FOOTER_H);
 		this.versionList = null;
+		this.contentsList = null;
 		this.descriptionList = null;
 		this.installButton = null;
 		this.loaderFilterButton = null;
 		this.viewModeButton = null;
 		this.backButton = null;
 
+		if (!this.isModpack() && this.viewMode == ViewMode.CONTENTS) {
+			this.viewMode = ViewMode.VERSIONS;
+		}
+
 		if (this.viewMode == ViewMode.VERSIONS) {
 			this.versionList = this.layout.addToContents(
 				new VersionList(this.minecraft, this.width, this.layout.getContentHeight(), this.layout.getHeaderHeight()));
+		} else if (this.viewMode == ViewMode.CONTENTS) {
+			this.contentsList = this.layout.addToContents(
+				new ModpackContentsList(this.minecraft, this.width, this.layout.getContentHeight(), this.layout.getHeaderHeight()));
 		} else {
 			this.descriptionList = this.layout.addToContents(
 				new DescriptionList(this.minecraft, this.width, this.layout.getContentHeight(), this.layout.getHeaderHeight()));
 		}
 
-		boolean showLoaderBtn = "mod".equals(this.hit.projectType);
+		boolean showLoaderBtn = "mod".equals(this.hit.projectType) || this.isModpack();
+		ViewMode[] allowedViews = this.isModpack()
+			? new ViewMode[] { ViewMode.VERSIONS, ViewMode.CONTENTS, ViewMode.DESCRIPTION }
+			: new ViewMode[] { ViewMode.VERSIONS, ViewMode.DESCRIPTION };
 		int btnGap = 8;
 		LinearLayout footer = this.layout.addToFooter(
 			LinearLayout.horizontal().spacing(btnGap),
@@ -117,7 +151,7 @@ public class ModrinthProjectScreen extends Screen {
 				Button.builder(Component.literal("Install"), b -> this.onInstallButtonClicked())
 					.width(bw).build());
 			this.loaderFilterButton = footer.addChild(
-				CycleButton.<Boolean>builder(v -> Component.literal(v ? "Fabric" : "All"), this.fabricOnly)
+				CycleButton.<Boolean>builder(v -> Component.literal(v ? "Compat" : "All"), this.fabricOnly)
 					.withValues(Boolean.TRUE, Boolean.FALSE)
 					.create(0, 0, bw, 20, Component.literal("Loader"), (b, val) -> {
 						if (this.installing) {
@@ -129,7 +163,7 @@ public class ModrinthProjectScreen extends Screen {
 					}));
 			this.viewModeButton = footer.addChild(
 				CycleButton.<ViewMode>builder(v -> Component.literal(v.label), this.viewMode)
-					.withValues(ViewMode.values())
+					.withValues(allowedViews)
 					.displayOnlyValue()
 					.create(0, 0, bw, 20, Component.literal("View"), (b, val) -> {
 						this.viewMode = val;
@@ -145,7 +179,7 @@ public class ModrinthProjectScreen extends Screen {
 					.width(bw).build());
 			this.viewModeButton = footer.addChild(
 				CycleButton.<ViewMode>builder(v -> Component.literal(v.label), this.viewMode)
-					.withValues(ViewMode.values())
+					.withValues(allowedViews)
 					.displayOnlyValue()
 					.create(0, 0, bw, 20, Component.literal("View"), (b, val) -> {
 						this.viewMode = val;
@@ -167,8 +201,10 @@ public class ModrinthProjectScreen extends Screen {
 			if (this.loadingVersions) {
 				this.versionList.showMessage("Loading versions from Modrinth...");
 			} else {
-				this.versionList.populate(this.versions, null);
+				this.versionList.populate(this.versions, this.selectedVersionId.isEmpty() ? null : this.selectedVersionId);
 			}
+		} else if (this.contentsList != null) {
+			this.contentsList.rebuild();
 		}
 		this.updateButtons();
 	}
@@ -188,6 +224,10 @@ public class ModrinthProjectScreen extends Screen {
 		if (this.versionList != null) {
 			this.versionList.updateSize(this.width, this.layout);
 		}
+		if (this.contentsList != null) {
+			this.contentsList.updateSize(this.width, this.layout);
+			this.contentsList.rebuild();
+		}
 		if (this.descriptionList != null) {
 			this.descriptionList.updateSize(this.width, this.layout);
 			this.descriptionList.rebuild();
@@ -205,6 +245,20 @@ public class ModrinthProjectScreen extends Screen {
 	@Override
 	public boolean mouseClicked(final MouseButtonEvent event, final boolean doubleClick) {
 		ViewMode prev = this.viewMode;
+		if (event.button() == 1) {
+			for (GuiEventListener child : this.children()) {
+				if (child instanceof CycleButton<?> cb && cb.visible && cb.active && cb.isMouseOver(event.x(), event.y())) {
+					if (this.minecraft != null) {
+						cb.playDownSound(this.minecraft.getSoundManager());
+					}
+					cb.mouseScrolled(event.x(), event.y(), 0.0, 1.0);
+					if (this.viewMode != prev) {
+						this.setDragging(false);
+					}
+					return true;
+				}
+			}
+		}
 		boolean handled = super.mouseClicked(event, doubleClick);
 		if (this.viewMode != prev) {
 			this.setDragging(false);
@@ -238,7 +292,7 @@ public class ModrinthProjectScreen extends Screen {
 		}
 		this.updateButtons();
 
-		String loader = this.fabricOnly ? "fabric" : "";
+		String loader = this.fabricOnly ? "compatible" : "";
 		ModrinthClient.fetchVersions(
 			this.hit.id,
 			loader,
@@ -257,7 +311,12 @@ public class ModrinthProjectScreen extends Screen {
 				}
 				this.versions = list;
 				if (this.versionList != null) {
-					this.versionList.populate(list, null);
+					this.versionList.populate(list, this.selectedVersionId.isEmpty() ? null : this.selectedVersionId);
+				} else if (!list.isEmpty() && this.selectedVersionId.isEmpty()) {
+					ModrinthClient.ProjectVersion def = pickPreferredVersion(list);
+					if (def != null) {
+						this.selectedVersionId = def.id;
+					}
 				}
 				if (list.isEmpty()) {
 					this.statusMessage = "No downloadable files found";
@@ -266,6 +325,9 @@ public class ModrinthProjectScreen extends Screen {
 					this.updateSelectedVersionStatus();
 				}
 				this.updateDepPreview();
+				if (this.contentsList != null) {
+					this.contentsList.rebuild();
+				}
 				this.updateButtons();
 			},
 			err -> {
@@ -282,17 +344,76 @@ public class ModrinthProjectScreen extends Screen {
 			});
 	}
 
+	private static ModrinthClient.@Nullable ProjectVersion pickPreferredVersion(final List<ModrinthClient.ProjectVersion> list) {
+		if (list == null || list.isEmpty()) {
+			return null;
+		}
+		for (ModrinthClient.ProjectVersion v : list) {
+			if (v != null && v.supports263()) {
+				return v;
+			}
+		}
+		return list.get(0);
+	}
+
 	private void updateDepPreview() {
 		ModrinthClient.ProjectVersion sel = this.selectedVersion();
 		if (sel == null) {
 			this.depPreviewText = "";
 			this.depPreviewVersionId = "";
+			this.loadingPackSummary = false;
+			this.packSummaryError = "";
 			return;
 		}
+		this.selectedVersionId = sel.id;
 		if (sel.id.equals(this.depPreviewVersionId)) {
 			return;
 		}
 		this.depPreviewVersionId = sel.id;
+		if (this.isModpack()) {
+			this.packSummaryError = "";
+			ModrinthClient.ModpackSummary cached = this.modpackSummaries.get(sel.id);
+			if (cached != null) {
+				this.loadingPackSummary = false;
+				this.depPreviewText = cached.shortStats();
+				if (this.contentsList != null) {
+					this.contentsList.rebuild();
+				}
+				return;
+			}
+			this.loadingPackSummary = true;
+			this.depPreviewText = "Inspecting .mrpack...";
+			if (this.contentsList != null) {
+				this.contentsList.rebuild();
+			}
+			final String expectedId = sel.id;
+			ModrinthClient.inspectModpack(sel.fileUrl, sel.sha1, sel.sha512, sel.filename, sel.fileSize,
+				summary -> {
+					this.modpackSummaries.put(expectedId, summary);
+					if (!expectedId.equals(this.depPreviewVersionId)) {
+						return;
+					}
+					this.loadingPackSummary = false;
+					this.packSummaryError = "";
+					this.depPreviewText = summary.shortStats();
+					if (this.contentsList != null) {
+						this.contentsList.rebuild();
+					}
+				},
+				err -> {
+					if (!expectedId.equals(this.depPreviewVersionId)) {
+						return;
+					}
+					this.loadingPackSummary = false;
+					this.depPreviewVersionId = "";
+					this.packSummaryError = err;
+					this.depPreviewText = "";
+					if (this.contentsList != null) {
+						this.contentsList.rebuild();
+					}
+				});
+			return;
+		}
 		if (sel.requiredDepIds.isEmpty()) {
 			this.depPreviewText = sel.requiredDepCount > 0
 				? (sel.requiredDepCount + " required dep(s)")
@@ -327,7 +448,14 @@ public class ModrinthProjectScreen extends Screen {
 		if (this.versionList != null && this.versionList.getSelected() != null) {
 			return this.versionList.getSelected().version;
 		}
-		return this.versions.isEmpty() ? null : this.versions.get(0);
+		if (!this.selectedVersionId.isEmpty()) {
+			for (ModrinthClient.ProjectVersion v : this.versions) {
+				if (this.selectedVersionId.equals(v.id)) {
+					return v;
+				}
+			}
+		}
+		return pickPreferredVersion(this.versions);
 	}
 
 	private void updateSelectedVersionStatus() {
@@ -346,7 +474,7 @@ public class ModrinthProjectScreen extends Screen {
 	}
 
 	private void installSelected() {
-		if (this.installing) {
+		if (this.installing || ModrinthClient.isInstallInProgress()) {
 			return;
 		}
 		ModrinthClient.ProjectVersion v = this.selectedVersion();
@@ -361,11 +489,15 @@ public class ModrinthProjectScreen extends Screen {
 		this.statusColor = COLOR_AQUA;
 		this.updateButtons();
 
+		String clientSide = (this.detail != null && !this.detail.clientSide.isEmpty()) ? this.detail.clientSide : this.hit.clientSide;
+		String serverSide = (this.detail != null && !this.detail.serverSide.isEmpty()) ? this.detail.serverSide : this.hit.serverSide;
 		ModrinthClient.downloadAndInstall(
 			this.hit.id,
 			this.hit.slug,
 			title,
 			this.hit.projectType,
+			clientSide,
+			serverSide,
 			v,
 			(label, step, totalSteps, loaded, total) -> {
 				this.progressLoaded = loaded;
@@ -398,17 +530,18 @@ public class ModrinthProjectScreen extends Screen {
 
 	private void updateButtons() {
 		ModrinthClient.ProjectVersion sel = this.selectedVersion();
+		boolean busyInstall = this.installing || ModrinthClient.isInstallInProgress();
 		if (this.installButton != null) {
-			if (this.installing) {
+			if (busyInstall) {
 				this.installButton.setMessage(Component.literal("Installing..."));
 				this.installButton.active = false;
 			} else {
-				this.installButton.setMessage(Component.literal("Install"));
+				this.installButton.setMessage(Component.literal(this.isInstalledCached() ? "Reinstall" : "Install"));
 				this.installButton.active = sel != null;
 			}
 		}
 		if (this.loaderFilterButton != null) {
-			this.loaderFilterButton.active = !this.installing && !this.loadingVersions && this.viewMode == ViewMode.VERSIONS;
+			this.loaderFilterButton.active = !busyInstall && !this.loadingVersions && this.viewMode == ViewMode.VERSIONS;
 		}
 	}
 
@@ -420,7 +553,9 @@ public class ModrinthProjectScreen extends Screen {
 
 	@Override
 	public boolean keyPressed(final KeyEvent event) {
-		if (event.isConfirmation() && !this.installing && this.viewMode == ViewMode.VERSIONS && this.selectedVersion() != null) {
+		if (event.isConfirmation() && !this.installing && !ModrinthClient.isInstallInProgress()
+				&& this.viewMode == ViewMode.VERSIONS && this.versionList != null
+				&& this.getFocused() == this.versionList && this.selectedVersion() != null) {
 			this.playClickSound();
 			this.onInstallButtonClicked();
 			return true;
@@ -465,7 +600,7 @@ public class ModrinthProjectScreen extends Screen {
 		int tw = Math.max(40, panelR - tx - 2);
 
 		int rightX = panelR - 2;
-		if (ModrinthClient.isInstalled(this.hit)) {
+		if (this.isInstalledCached()) {
 			String inst = "Installed";
 			int iw = this.font.width(inst);
 			if (rightX - iw > tx + 32) {
@@ -506,18 +641,19 @@ public class ModrinthProjectScreen extends Screen {
 			graphics.text(this.font, lines.get(i), tx, thumbY + 24 + i * 10, COLOR_TEXT_GRAY);
 		}
 
-		String sectionLabel = this.viewMode == ViewMode.VERSIONS ? "Versions" : "Description";
+		String sectionLabel = this.viewMode == ViewMode.VERSIONS ? "Versions"
+			: (this.viewMode == ViewMode.CONTENTS ? "Pack Contents" : "Description");
 		graphics.text(this.font, sectionLabel, panelL + 2, HEADER_H - 12, COLOR_LIGHT_GRAY);
-		if (this.viewMode == ViewMode.VERSIONS) {
+		if (this.viewMode == ViewMode.VERSIONS || this.viewMode == ViewMode.CONTENTS) {
 			if (!this.depPreviewText.isEmpty()) {
 				int leftEnd = panelL + 2 + this.font.width(sectionLabel) + 8;
 				int availW = Math.max(40, panelR - leftEnd - 2);
 				String depStr = fitText(this.depPreviewText, availW);
 				graphics.text(this.font, depStr, panelR - this.font.width(depStr) - 2, HEADER_H - 12, COLOR_AQUA);
-			} else {
+			} else if (this.viewMode == ViewMode.VERSIONS) {
 				String vCount = this.loadingVersions
 					? "Loading..."
-					: (this.versions.size() + (this.fabricOnly ? " Fabric" : " files"));
+					: (this.versions.size() + (this.fabricOnly ? " compatible" : " files"));
 				int vcw = this.font.width(vCount);
 				graphics.text(this.font, vCount, panelR - vcw - 2, HEADER_H - 12, COLOR_MUTED);
 			}
@@ -543,11 +679,22 @@ public class ModrinthProjectScreen extends Screen {
 			}
 			graphics.centeredText(this.font, fitText(this.statusMessage, maxStatusW), this.width / 2, this.height - 45, this.statusColor);
 		} else if (!this.statusMessage.isEmpty()) {
-			graphics.centeredText(this.font, fitText(this.statusMessage, maxStatusW), this.width / 2, this.height - 41, this.statusColor);
+			int footerY = this.height - 41;
+			String fitted = fitText(this.statusMessage, maxStatusW);
+			graphics.centeredText(this.font, fitted, this.width / 2, footerY, this.statusColor);
+			if (!fitted.equals(this.statusMessage) && mouseY >= footerY - 2 && mouseY <= footerY + 11) {
+				int halfW = Math.min(maxStatusW, this.font.width(fitted)) / 2 + 4;
+				if (mouseX >= this.width / 2 - halfW && mouseX <= this.width / 2 + halfW) {
+					graphics.setTooltipForNextFrame(this.font, Component.literal(this.statusMessage).withColor(this.statusColor), mouseX, mouseY);
+				}
+			}
 		}
 	}
 
 	private static String cleanProjectType(final String projectType) {
+		if ("modpack".equals(projectType)) {
+			return "Modpack";
+		}
 		if ("shader".equals(projectType)) {
 			return "Shader";
 		}
@@ -557,7 +704,7 @@ public class ModrinthProjectScreen extends Screen {
 		if ("datapack".equals(projectType)) {
 			return "Data Pack";
 		}
-		return "Fabric Mod";
+		return "Mod";
 	}
 
 	private static String cleanChannelName(final String versionType) {
@@ -692,12 +839,105 @@ public class ModrinthProjectScreen extends Screen {
 		return t.trim();
 	}
 
-	private static String formatBytes(final int bytes) {
-		if (bytes >= 1024 * 1024) {
-			int tenths = (int) ((bytes * 10L) / (1024L * 1024L));
-			return (tenths / 10) + "." + (tenths % 10) + " MB";
+	private static String formatBytes(final long bytes) {
+		if (bytes >= 1024L * 1024L) {
+			long tenths = (bytes * 10L) / (1024L * 1024L);
+			return (tenths / 10L) + "." + (tenths % 10L) + " MB";
 		}
-		return Math.max(1, bytes / 1024) + " KB";
+		return Math.max(1L, bytes / 1024L) + " KB";
+	}
+
+	private final class ModpackContentsList extends ObjectSelectionList<ModpackContentsList.RowEntry> {
+		ModpackContentsList(final Minecraft minecraft, final int width, final int height, final int y) {
+			super(minecraft, width, height, y, 15);
+			this.centerListVertically = false;
+		}
+
+		void rebuild() {
+			this.clearEntries();
+			ModrinthClient.ProjectVersion sel = ModrinthProjectScreen.this.selectedVersion();
+			if (sel == null) {
+				this.addEntry(new RowEntry(ModrinthProjectScreen.this.loadingVersions
+					? "Loading modpack versions..." : "Select a modpack version first.", COLOR_MUTED));
+				this.setSelected(null);
+				return;
+			}
+			ModrinthClient.ModpackSummary sum = ModrinthProjectScreen.this.modpackSummaries.get(sel.id);
+			if (sum == null) {
+				if (ModrinthProjectScreen.this.loadingPackSummary) {
+					this.addEntry(new RowEntry("Inspecting " + sel.filename + "...", COLOR_AQUA));
+				} else if (!ModrinthProjectScreen.this.packSummaryError.isEmpty()) {
+					this.addEntry(new RowEntry("Could not inspect .mrpack: " + ModrinthProjectScreen.this.packSummaryError, COLOR_ERROR));
+				} else {
+					this.addEntry(new RowEntry("No manifest preview available.", COLOR_MUTED));
+				}
+				this.setSelected(null);
+				return;
+			}
+			StringBuilder meta = new StringBuilder();
+			if (!sum.mcVersion.isEmpty()) {
+				meta.append("MC ").append(sum.mcVersion);
+			}
+			if (!sum.loader.isEmpty() && !"unknown".equalsIgnoreCase(sum.loader)) {
+				if (meta.length() > 0) meta.append(" · ");
+				meta.append(sum.loader);
+			}
+			if (sum.totalDownloadBytes > 0L) {
+				if (meta.length() > 0) meta.append(" · ");
+				meta.append(formatBytes(sum.totalDownloadBytes)).append(" download");
+			}
+			if (meta.length() > 0) {
+				this.addEntry(new RowEntry(meta.toString(), COLOR_AQUA));
+			}
+			String counts = sum.shortStats();
+			if (!counts.isEmpty()) {
+				this.addEntry(new RowEntry(counts, COLOR_LIGHT_GRAY));
+			}
+			if (sum.skippedServerOnlyCount > 0) {
+				this.addEntry(new RowEntry(sum.skippedServerOnlyCount + " server-only file(s) skipped automatically", COLOR_MUTED));
+			}
+			if (!sum.modNames.isEmpty()) {
+				this.addEntry(new RowEntry("Included Mods (" + sum.modCount + "):", COLOR_WHITE));
+				for (int i = 0; i < sum.modNames.size(); i++) {
+					this.addEntry(new RowEntry("  " + (i + 1) + ". " + sum.modNames.get(i), COLOR_TEXT_GRAY));
+				}
+				if (sum.modCount > sum.modNames.size()) {
+					this.addEntry(new RowEntry("  ... +" + (sum.modCount - sum.modNames.size()) + " more", COLOR_MUTED));
+				}
+			} else {
+				this.addEntry(new RowEntry("No JAR mods listed (overrides/packs only).", COLOR_MUTED));
+			}
+			this.setSelected(null);
+		}
+
+		@Override
+		public int getRowWidth() {
+			return Math.min(Math.max(200, ModrinthProjectScreen.this.width - 36), 380);
+		}
+
+		final class RowEntry extends ObjectSelectionList.Entry<RowEntry> {
+			final String text;
+			final int color;
+
+			RowEntry(final String text, final int color) {
+				this.text = text;
+				this.color = color;
+			}
+
+			@Override
+			public void extractContent(final GuiGraphicsExtractor graphics, final int mouseX, final int mouseY, final boolean hovered, final float a) {
+				if (!this.text.isEmpty()) {
+					graphics.text(ModrinthProjectScreen.this.font,
+						ModrinthProjectScreen.this.fitText(this.text, this.getContentWidth() - 8),
+						this.getContentX() + 4, this.getContentY() + 2, this.color);
+				}
+			}
+
+			@Override
+			public Component getNarration() {
+				return Component.literal(this.text);
+			}
+		}
 	}
 
 	private final class DescriptionList extends ObjectSelectionList<DescriptionList.LineEntry> {
@@ -783,7 +1023,7 @@ public class ModrinthProjectScreen extends Screen {
 				if (keepId != null && keepId.equals(v.id)) {
 					pick = e;
 				}
-				if (best263 == null && has263(v.gameVersions)) {
+				if (best263 == null && v.supports263()) {
 					best263 = e;
 				}
 			}
@@ -930,7 +1170,7 @@ public class ModrinthProjectScreen extends Screen {
 
 		private boolean has263(final List<String> gameVersions) {
 			for (String gv : gameVersions) {
-				if ("26.3".equals(gv)) {
+				if (gv != null && ("26.3".equals(gv) || gv.startsWith("26.3.") || gv.startsWith("26.3-"))) {
 					return true;
 				}
 			}

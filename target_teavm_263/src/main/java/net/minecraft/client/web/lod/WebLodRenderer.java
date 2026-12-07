@@ -63,7 +63,7 @@ final class WebLodRenderer implements AutoCloseable {
 	static final int MAX_VISIBLE_REGIONS_DESKTOP = 2048;
 	static final int MAX_VISIBLE_REGIONS_DESKTOP_FAR = 4096;
 	static final int MAX_VISIBLE_REGIONS_LOW_END = 512;
-	static final int MAX_VISIBLE_REGIONS_LOW_END_FAR = 1536;
+	static final int MAX_VISIBLE_REGIONS_LOW_END_FAR = 2048;
 	private static final float FADE_IN_MILLIS = 280.0F;
 	private static final float FRUSTUM_BOB_MARGIN = 2.0F;
 	private static final float FRUSTUM_NEAR_W = 0.05F;
@@ -316,12 +316,13 @@ final class WebLodRenderer implements AutoCloseable {
 	}
 
 	private void ensureSectionRingCapacity(final int neededSlots, final int initialSlots, final int maxVisible) {
-		int clamped = Math.min(maxVisible, Math.max(initialSlots, neededSlots));
+		int capLimit = Math.max(maxVisible, neededSlots);
+		int clamped = Math.min(capLimit, Math.max(initialSlots, neededSlots));
 		if (this.sectionRing != null && this.sectionCapacity >= clamped) {
 			return;
 		}
 		int newCap = Math.max(clamped, this.sectionCapacity == 0 ? initialSlots : this.sectionCapacity * 2);
-		newCap = Math.min(maxVisible, newCap);
+		newCap = Math.min(capLimit, newCap);
 		if (this.sectionRing != null) {
 			this.sectionRing.close();
 		}
@@ -333,12 +334,13 @@ final class WebLodRenderer implements AutoCloseable {
 	}
 
 	private void ensureInstanceRingCapacity(final int neededSlots, final int initialSlots, final int maxVisible) {
-		int clamped = Math.min(maxVisible, Math.max(initialSlots, neededSlots));
+		int capLimit = Math.max(maxVisible, neededSlots);
+		int clamped = Math.min(capLimit, Math.max(initialSlots, neededSlots));
 		if (this.instanceRing != null && this.instanceCapacity >= clamped) {
 			return;
 		}
 		int newCap = Math.max(clamped, this.instanceCapacity == 0 ? initialSlots : this.instanceCapacity * 2);
-		newCap = Math.min(maxVisible, newCap);
+		newCap = Math.min(capLimit, newCap);
 		if (this.instanceRing != null) {
 			this.instanceRing.close();
 		}
@@ -454,7 +456,7 @@ final class WebLodRenderer implements AutoCloseable {
 			if (lodDistanceChunks <= WebLodEngine.LOW_END_DEFAULT_LOD_DISTANCE_CHUNKS) {
 				return MAX_VISIBLE_REGIONS_LOW_END;
 			}
-			int extra = (lodDistanceChunks - WebLodEngine.LOW_END_DEFAULT_LOD_DISTANCE_CHUNKS) * 5;
+			int extra = (lodDistanceChunks - WebLodEngine.LOW_END_DEFAULT_LOD_DISTANCE_CHUNKS) * 8;
 			return Math.min(MAX_VISIBLE_REGIONS_LOW_END_FAR, MAX_VISIBLE_REGIONS_LOW_END + extra);
 		}
 		if (lodDistanceChunks <= WebLodEngine.DEFAULT_LOD_DISTANCE_CHUNKS) {
@@ -537,11 +539,12 @@ final class WebLodRenderer implements AutoCloseable {
 		if (reg == null || !reg.hasGeometry()) {
 			return 0;
 		}
-		final float halfReg = WebLodMesher.REGION_BLOCKS * 0.5F;
+		final float regBlocks = (float) reg.regionBlocks;
+		final float halfReg = regBlocks * 0.5F;
 		float minX = (float) (reg.originX - camX);
 		float minZ = (float) (reg.originZ - camZ);
-		float maxX = minX + WebLodMesher.REGION_BLOCKS;
-		float maxZ = minZ + WebLodMesher.REGION_BLOCKS;
+		float maxX = minX + regBlocks;
+		float maxZ = minZ + regBlocks;
 		float cx = minX + halfReg;
 		float cz = minZ + halfReg;
 		float distSq = cx * cx + cz * cz;
@@ -556,20 +559,21 @@ final class WebLodRenderer implements AutoCloseable {
 		reg.camDistSq = distSq;
 		reg.frameUboSlot = -1;
 
+		// Collect ALL frustum-visible regions first without premature truncation; sortAndCapVisibleBuckets()
+		// enforces maxVisible strictly nearest-first so foreground/mid-range regions are never silently dropped.
 		int maxIndices = 0;
 		final boolean isAtlas = reg.builtTexturedAtlas;
-		if (reg.opaqueIndexCount > 0 && (!requireSlices || reg.opaqueSlice != null)
-			&& (this.visibleAtlasOpaqueCount + this.visibleGrainOpaqueCount) < maxVisible) {
+		if (reg.opaqueIndexCount > 0 && (!requireSlices || reg.opaqueSlice != null)) {
 			if (isAtlas) {
 				if (this.visibleAtlasOpaqueCount >= this.visibleAtlasOpaque.length) {
-					int next = Math.min(maxVisible, this.visibleAtlasOpaque.length * 2);
+					int next = Math.max(64, this.visibleAtlasOpaque.length << 1);
 					this.visibleAtlasOpaque = Arrays.copyOf(this.visibleAtlasOpaque, next);
 					this.visibleAtlasOpaqueSlots = Arrays.copyOf(this.visibleAtlasOpaqueSlots, next);
 				}
 				this.visibleAtlasOpaque[this.visibleAtlasOpaqueCount++] = reg;
 			} else {
 				if (this.visibleGrainOpaqueCount >= this.visibleGrainOpaque.length) {
-					int next = Math.min(maxVisible, this.visibleGrainOpaque.length * 2);
+					int next = Math.max(64, this.visibleGrainOpaque.length << 1);
 					this.visibleGrainOpaque = Arrays.copyOf(this.visibleGrainOpaque, next);
 					this.visibleGrainOpaqueSlots = Arrays.copyOf(this.visibleGrainOpaqueSlots, next);
 				}
@@ -581,18 +585,17 @@ final class WebLodRenderer implements AutoCloseable {
 			}
 		}
 
-		if (reg.waterIndexCount > 0 && (!requireSlices || reg.waterSlice != null)
-			&& (this.visibleAtlasWaterCount + this.visibleGrainWaterCount) < maxVisible) {
+		if (reg.waterIndexCount > 0 && (!requireSlices || reg.waterSlice != null)) {
 			if (isAtlas) {
 				if (this.visibleAtlasWaterCount >= this.visibleAtlasWater.length) {
-					int next = Math.min(maxVisible, this.visibleAtlasWater.length * 2);
+					int next = Math.max(64, this.visibleAtlasWater.length << 1);
 					this.visibleAtlasWater = Arrays.copyOf(this.visibleAtlasWater, next);
 					this.visibleAtlasWaterSlots = Arrays.copyOf(this.visibleAtlasWaterSlots, next);
 				}
 				this.visibleAtlasWater[this.visibleAtlasWaterCount++] = reg;
 			} else {
 				if (this.visibleGrainWaterCount >= this.visibleGrainWater.length) {
-					int next = Math.min(maxVisible, this.visibleGrainWater.length * 2);
+					int next = Math.max(64, this.visibleGrainWater.length << 1);
 					this.visibleGrainWater = Arrays.copyOf(this.visibleGrainWater, next);
 					this.visibleGrainWaterSlots = Arrays.copyOf(this.visibleGrainWaterSlots, next);
 				}
@@ -621,6 +624,100 @@ final class WebLodRenderer implements AutoCloseable {
 		}
 	}
 
+	/**
+	 * Sorts visible buckets by distance and, when total visible references exceed {@code maxVisible},
+	 * caps strictly to the {@code maxVisible} nearest unique regions across all 4 buckets (preserving
+	 * water-only regions and matching opaque+water pairs with zero allocations), keeping opaque
+	 * front-to-back and water back-to-front.
+	 */
+	void sortAndCapVisibleBuckets(final int maxVisible) {
+		final int aoN = this.visibleAtlasOpaqueCount;
+		final int goN = this.visibleGrainOpaqueCount;
+		final int awN = this.visibleAtlasWaterCount;
+		final int gwN = this.visibleGrainWaterCount;
+		if (maxVisible <= 0) {
+			resetVisibleBuckets();
+			return;
+		}
+		if (aoN + goN + awN + gwN <= maxVisible) {
+			sortVisibleBuckets();
+			return;
+		}
+		if (aoN > 1) sortByDistance(this.visibleAtlasOpaque, aoN, true);
+		if (goN > 1) sortByDistance(this.visibleGrainOpaque, goN, true);
+		if (awN > 1) sortByDistance(this.visibleAtlasWater, awN, true);
+		if (gwN > 1) sortByDistance(this.visibleGrainWater, gwN, true);
+
+		for (int i = 0; i < aoN; i++) this.visibleAtlasOpaque[i].frameUboSlot = -1;
+		for (int i = 0; i < goN; i++) this.visibleGrainOpaque[i].frameUboSlot = -1;
+		for (int i = 0; i < awN; i++) this.visibleAtlasWater[i].frameUboSlot = -1;
+		for (int i = 0; i < gwN; i++) this.visibleGrainWater[i].frameUboSlot = -1;
+
+		int ia = 0, ig = 0, iwA = 0, iwG = 0;
+		int wa = 0, wg = 0, wwA = 0, wwG = 0;
+		int uniqueKept = 0;
+		while (ia < aoN || ig < goN || iwA < awN || iwG < gwN) {
+			int bestBucket = -1;
+			float bestDist = Float.POSITIVE_INFINITY;
+			if (ia < aoN) {
+				float d = this.visibleAtlasOpaque[ia].camDistSq;
+				if (d < bestDist) { bestDist = d; bestBucket = 0; }
+			}
+			if (ig < goN) {
+				float d = this.visibleGrainOpaque[ig].camDistSq;
+				if (d < bestDist) { bestDist = d; bestBucket = 1; }
+			}
+			if (iwA < awN) {
+				float d = this.visibleAtlasWater[iwA].camDistSq;
+				if (d < bestDist) { bestDist = d; bestBucket = 2; }
+			}
+			if (iwG < gwN) {
+				float d = this.visibleGrainWater[iwG].camDistSq;
+				if (d < bestDist) { bestDist = d; bestBucket = 3; }
+			}
+			final WebLodMesher.LodRegionMesh reg;
+			if (bestBucket == 0) reg = this.visibleAtlasOpaque[ia++];
+			else if (bestBucket == 1) reg = this.visibleGrainOpaque[ig++];
+			else if (bestBucket == 2) reg = this.visibleAtlasWater[iwA++];
+			else reg = this.visibleGrainWater[iwG++];
+
+			boolean keep = (reg.frameUboSlot == -2);
+			if (!keep && uniqueKept < maxVisible) {
+				reg.frameUboSlot = -2;
+				uniqueKept++;
+				keep = true;
+			}
+			if (keep) {
+				if (bestBucket == 0) this.visibleAtlasOpaque[wa++] = reg;
+				else if (bestBucket == 1) this.visibleGrainOpaque[wg++] = reg;
+				else if (bestBucket == 2) this.visibleAtlasWater[wwA++] = reg;
+				else this.visibleGrainWater[wwG++] = reg;
+			}
+		}
+		this.visibleAtlasOpaqueCount = wa;
+		this.visibleGrainOpaqueCount = wg;
+		this.visibleAtlasWaterCount = wwA;
+		this.visibleGrainWaterCount = wwG;
+
+		// Reverse retained water buckets to back-to-front translucency order
+		reverseRegions(this.visibleAtlasWater, wwA);
+		reverseRegions(this.visibleGrainWater, wwG);
+
+		// Restore exact UBO dedup flags: -2 for regions present in opaque buckets, -1 for water-only
+		for (int i = 0; i < wwA; i++) this.visibleAtlasWater[i].frameUboSlot = -1;
+		for (int i = 0; i < wwG; i++) this.visibleGrainWater[i].frameUboSlot = -1;
+		for (int i = 0; i < wa; i++) this.visibleAtlasOpaque[i].frameUboSlot = -2;
+		for (int i = 0; i < wg; i++) this.visibleGrainOpaque[i].frameUboSlot = -2;
+	}
+
+	private static void reverseRegions(final WebLodMesher.LodRegionMesh[] arr, final int count) {
+		for (int lo = 0, hi = count - 1; lo < hi; lo++, hi--) {
+			WebLodMesher.LodRegionMesh tmp = arr[lo];
+			arr[lo] = arr[hi];
+			arr[hi] = tmp;
+		}
+	}
+
 	/** Package-private headless test helper to verify 4-bucket dense culling & sorting without a live GpuDevice. */
 	void cullAndSortDenseForTest(
 		final Matrix4fc viewProj,
@@ -638,7 +735,7 @@ final class WebLodRenderer implements AutoCloseable {
 		for (int i = 0; i < denseCount; i++) {
 			cullRegionIntoBuckets(denseRegions[i], camX, camY, camZ, maxDistSq, maxVisible, false);
 		}
-		sortVisibleBuckets();
+		sortAndCapVisibleBuckets(maxVisible);
 	}
 
 	private void prepareDrawListInternal(
@@ -697,8 +794,8 @@ final class WebLodRenderer implements AutoCloseable {
 		final int initialSlots = lowEnd ? INITIAL_SECTION_SLOTS_LOW_END : INITIAL_SECTION_SLOTS_DESKTOP;
 
 		final float lodDistBlocks = lodDistanceChunks * 16.0F;
-		final float maxDistSq = (lodDistBlocks + WebLodMesher.REGION_BLOCKS * 1.5F)
-			* (lodDistBlocks + WebLodMesher.REGION_BLOCKS * 1.5F);
+		final float maxDist = lodDistBlocks + WebLodMesher.MACRO_REGION_BLOCKS;
+		final float maxDistSq = maxDist * maxDist;
 
 		// Check if shared camera depthFar already covers full LOD horizon; never override Projection
 		// under active shaderpacks (Camera.webDepthFarHook + ShaderUniforms already extend depthFar/far).
@@ -726,23 +823,18 @@ final class WebLodRenderer implements AutoCloseable {
 		final double camY = camPos.y;
 		final double camZ = camPos.z;
 
-		int maxIndices = 0;
 		if (denseRegions != null) {
 			for (int i = 0; i < denseCount; i++) {
-				int idx = cullRegionIntoBuckets(denseRegions[i], camX, camY, camZ, maxDistSq, maxVisible, true);
-				if (idx > maxIndices) {
-					maxIndices = idx;
-				}
+				cullRegionIntoBuckets(denseRegions[i], camX, camY, camZ, maxDistSq, maxVisible, true);
 			}
 		} else {
 			ObjectIterator<WebLodMesher.LodRegionMesh> it = regionMap.values().iterator();
 			while (it.hasNext()) {
-				int idx = cullRegionIntoBuckets(it.next(), camX, camY, camZ, maxDistSq, maxVisible, true);
-				if (idx > maxIndices) {
-					maxIndices = idx;
-				}
+				cullRegionIntoBuckets(it.next(), camX, camY, camZ, maxDistSq, maxVisible, true);
 			}
 		}
+
+		sortAndCapVisibleBuckets(maxVisible);
 
 		final int totalOpaque = this.visibleAtlasOpaqueCount + this.visibleGrainOpaqueCount;
 		final int totalWater = this.visibleAtlasWaterCount + this.visibleGrainWaterCount;
@@ -750,7 +842,23 @@ final class WebLodRenderer implements AutoCloseable {
 			return;
 		}
 
-		sortVisibleBuckets();
+		int maxIndices = 0;
+		for (int i = 0; i < this.visibleAtlasOpaqueCount; i++) {
+			int c = this.visibleAtlasOpaque[i].opaqueIndexCount;
+			if (c > maxIndices) maxIndices = c;
+		}
+		for (int i = 0; i < this.visibleGrainOpaqueCount; i++) {
+			int c = this.visibleGrainOpaque[i].opaqueIndexCount;
+			if (c > maxIndices) maxIndices = c;
+		}
+		for (int i = 0; i < this.visibleAtlasWaterCount; i++) {
+			int c = this.visibleAtlasWater[i].waterIndexCount;
+			if (c > maxIndices) maxIndices = c;
+		}
+		for (int i = 0; i < this.visibleGrainWaterCount; i++) {
+			int c = this.visibleGrainWater[i].waterIndexCount;
+			if (c > maxIndices) maxIndices = c;
+		}
 
 		// Request & ensure quad index buffer capacity before RenderPass opens
 		AutoStorageIndexBuffer autoIndices = RenderSystem.getSequentialBuffer(PrimitiveTopology.QUADS);
@@ -1267,7 +1375,7 @@ final class WebLodRenderer implements AutoCloseable {
 			out[1] = Float.MAX_VALUE;
 			out[2] = Float.MAX_VALUE;
 			out[3] = Float.MAX_VALUE;
-			out[4] = lodDistBlocks;
+			out[4] = vanillaFog != null ? Math.min(512.0F, vanillaFog.skyEnd) : Math.min(512.0F, lodDistBlocks);
 			out[5] = lodDistBlocks;
 			return;
 		}
@@ -1276,11 +1384,13 @@ final class WebLodRenderer implements AutoCloseable {
 		float envEnd = lodDistBlocks * 1.15F;
 		float rdStart = lodDistBlocks * 0.65F;
 		float rdEnd = lodDistBlocks;
-		float skyEnd = lodDistBlocks;
+		float skyEnd = Math.min(512.0F, lodDistBlocks);
 		float cloudEnd = lodDistBlocks;
 
 		if (vanillaFog != null) {
-			skyEnd = Math.max(vanillaFog.skyEnd, lodDistBlocks);
+			// Preserve vanilla skyEnd (clamped <= 512, matching SkyRenderer's 512-block sky disc radius)
+			// so the sky disc fades smoothly into horizon fog with zero sharp white band seam.
+			skyEnd = Math.min(512.0F, vanillaFog.skyEnd);
 			cloudEnd = Math.max(vanillaFog.cloudEnd, lodDistBlocks);
 
 			if (fogType == FogType.WATER || fogType == FogType.LAVA || fogType == FogType.POWDER_SNOW) {

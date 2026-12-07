@@ -22,7 +22,7 @@
   {
     "start": 3460,
     "delete": 0,
-    "insert": "   public static @Nullable Runnable webOptionsSaveHook;\n   public static @Nullable Runnable webOptionsLoadHook;\n   public static final int WEB263_LOD_MAX_RENDER_DISTANCE = 256;\n   public static volatile boolean web263LodRenderDistanceEnabled = false;\n   public static volatile boolean web263ModsInitialized = false;\n   public static volatile int web263LodRealChunkCap = 12;\n   public static volatile java.util.function.@Nullable IntConsumer web263RenderDistanceChangedHook;\n   @SuppressWarnings(\"unused\")\n   private static final Object WEB263_ANONYMOUS_SLOT_1 = new Object() {};\n"
+    "insert": "   public static @Nullable Runnable webOptionsSaveHook;\n   public static @Nullable Runnable webOptionsLoadHook;\n   public static final int WEB263_LOD_MAX_RENDER_DISTANCE = 256;\n   public static volatile boolean web263LodRenderDistanceEnabled = false;\n   public static volatile boolean web263ModsInitialized = false;\n   public static volatile int web263LodRealChunkCap = 12;\n   public static volatile java.util.function.@Nullable IntConsumer web263RenderDistanceChangedHook;\n   public static volatile @Nullable Consumer<Boolean> web263LodApproxChangedHook;\n   @SuppressWarnings(\"unused\")\n   private static final Object WEB263_ANONYMOUS_SLOT_1 = new Object() {};\n"
   },
   {
     "start": 3570,
@@ -88,6 +88,30 @@
         "copy": 10004,
         "length": 54
       },
+      {
+        "copy": 4297,
+        "length": 42
+      },
+      "lodDistantApprox",
+      {
+        "copy": 5987,
+        "length": 32
+      },
+      "LOD Sour",
+      {
+        "copy": 30370,
+        "length": 35
+      },
+      "\n         Component.literal(\n            Boolean.TRUE.equals(value)\n               ? \"Renders saved visited chunks plus approximate terrain for unexplored distant chunks (singleplayer only; less accurate than visited chunks).\"\n               : \"Only renders exact saved LODs from chunks you have actually visited. Zero invented terrain or trees.\"\n         )\n      ),\n      (caption, value) -> Component.literal(Boolean.TRUE.equals(value) ? \"Visited + Distant\" : \"Visited Chunks",
+      {
+        "copy": 32265,
+        "length": 47
+      },
+      "false,\n      value -> {\n         Consumer<Boolean> hook = web263LodApproxChangedHook;\n         if (hook != null) {\n            hook.accept",
+      {
+        "copy": 25701,
+        "length": 33
+      },
       "\n"
     ]
   },
@@ -119,7 +143,18 @@
   {
     "start": 68485,
     "delete": 0,
-    "insert": "   public OptionInstance<Integer> particleDistance() {\n      return this.particleDistance;\n   }\n\n"
+    "insert": [
+      {
+        "copy": 56379,
+        "length": 34
+      },
+      "particleDistance() {\n      return this.particleDistance",
+      {
+        "copy": 56089,
+        "length": 42
+      },
+      "lodDistantApprox() {\n      return this.lodDistantApprox;\n   }\n\n"
+    ]
   },
   {
     "start": 69234,
@@ -154,7 +189,14 @@
   {
     "start": 72663,
     "delete": 0,
-    "insert": "      access.process(\"particleDistance\", this.particleDistance);\n"
+    "insert": [
+      "      access.process(\"particleDistance\", this.particle",
+      {
+        "copy": 72887,
+        "length": 33
+      },
+      "lodDistantApprox\", this.lodDistantApprox);\n"
+    ]
   },
   {
     "start": 75088,
