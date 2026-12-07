@@ -1365,8 +1365,11 @@ public final class ModJarInspector {
 		Set<String> definedPlacedFeatures = new HashSet<>();
 		Set<String> definedCarvers = new HashSet<>();
 		Set<String> definedBiomes = new HashSet<>();
+		Set<String> definedRecipes = new HashSet<>();
+		Set<String> definedLootTables = new HashSet<>();
+		Set<String> definedAdvancements = new HashSet<>();
 
-		// Pass 1: sanitize all tag JSONs and index datapack-defined dynamic worldgen IDs.
+		// Pass 1: sanitize all tag JSONs and index datapack-defined dynamic worldgen/content IDs.
 		List<String> allPaths = new ArrayList<>(entries.keySet());
 		for (String path : allPaths) {
 			if (!path.endsWith(".json")) {
@@ -1392,10 +1395,20 @@ public final class ModJarInspector {
 					definedConfiguredFeatures.add(id);
 				} else if ("placed_feature".equals(sub)) {
 					definedPlacedFeatures.add(id);
-				} else if ("configured_carver".equals(sub)) {
+				} else if ("configured_carver".equals(sub) || "carver".equals(sub)) {
 					definedCarvers.add(id);
 				} else if ("biome".equals(sub)) {
 					definedBiomes.add(id);
+				}
+			} else if ("recipe".equals(cat) || "loot_table".equals(cat) || "advancement".equals(cat)) {
+				String id = ns + ":" + joinRange(parts, 3, parts.length);
+				id = id.substring(0, id.length() - 5); // strip ".json"
+				if ("recipe".equals(cat)) {
+					definedRecipes.add(id);
+				} else if ("loot_table".equals(cat)) {
+					definedLootTables.add(id);
+				} else {
+					definedAdvancements.add(id);
 				}
 			}
 		}
@@ -1404,9 +1417,12 @@ public final class ModJarInspector {
 		Set<String> droppedConfigured = new HashSet<>();
 		Set<String> droppedPlaced = new HashSet<>();
 		Set<String> droppedBiomes = new HashSet<>();
+		Set<String> droppedRecipes = new HashSet<>();
+		Set<String> droppedLootTables = new HashSet<>();
+		Set<String> droppedAdvancements = new HashSet<>();
 		Map<String, Object> parsedCache = new LinkedHashMap<>();
 
-		for (int round = 0; round < 4; round++) {
+		for (int round = 0; round < 6; round++) {
 			boolean changed = false;
 			Iterator<Map.Entry<String, byte[]>> it = entries.entrySet().iterator();
 			while (it.hasNext()) {
@@ -1456,25 +1472,47 @@ public final class ModJarInspector {
 							droppedPlaced.add(fullId);
 						}
 					} else if ("biome".equals(sub)) {
-						if (hasUnregisteredBiomeCoreRef(root, definedCarvers)) {
+						Map<String, Object> biomeRoot = (Map<String, Object>) root;
+						boolean modifiedBiome = sanitizeBiomeOptionalRefs(biomeRoot, definedCarvers);
+						if (hasUnregisteredBiomeCoreRef(biomeRoot, definedCarvers)) {
 							drop = true;
 							droppedBiomes.add(fullId);
-						} else if (pruneBiomeDroppedFeatures((Map<String, Object>) root, droppedPlaced, definedPlacedFeatures)) {
-							entries.put(path, writeJson(root).getBytes(StandardCharsets.UTF_8));
+						} else {
+							if (pruneBiomeDroppedFeatures(biomeRoot, droppedPlaced, definedPlacedFeatures)) {
+								modifiedBiome = true;
+							}
+							if (modifiedBiome) {
+								entries.put(path, writeJson(biomeRoot).getBytes(StandardCharsets.UTF_8));
+							}
 						}
-					} else if ("configured_carver".equals(sub) || "density_function".equals(sub)
+					} else if ("configured_carver".equals(sub) || "carver".equals(sub) || "density_function".equals(sub)
 							|| "noise_settings".equals(sub) || "structure".equals(sub)
 							|| "structure_set".equals(sub) || "processor_list".equals(sub)
 							|| "multi_noise_biome_source_parameter_list".equals(sub)) {
 						if (hasUnregisteredWorldgenStaticRef(root, sub, droppedBiomes)) {
 							drop = true;
+							if ("configured_carver".equals(sub) || "carver".equals(sub)) {
+								definedCarvers.remove(fullId);
+							}
 						}
 					}
 				} else if ("villager_trade".equals(cat) || "jukebox_song".equals(cat) || "trim_material".equals(cat)
 						|| "enchantment".equals(cat) || "recipe".equals(cat) || "loot_table".equals(cat)
 						|| "advancement".equals(cat) || "trial_spawner".equals(cat) || "instrument".equals(cat)) {
-					if (hasUnregisteredContentStaticRef(root, cat, droppedBiomes)) {
+					if (hasUnregisteredContentStaticRef(root, cat, droppedBiomes,
+							droppedRecipes, definedRecipes, droppedLootTables, definedLootTables,
+							droppedAdvancements, definedAdvancements)) {
 						drop = true;
+						if ("recipe".equals(cat)) {
+							droppedRecipes.add(fullId);
+							definedRecipes.remove(fullId);
+						} else if ("loot_table".equals(cat)) {
+							droppedLootTables.add(fullId);
+							definedLootTables.remove(fullId);
+						} else if ("advancement".equals(cat)) {
+							droppedAdvancements.add(fullId);
+							definedAdvancements.remove(fullId);
+						}
 					}
 				} else if (cat.endsWith("_variant")) {
 					if (referencesAnyId(root, droppedBiomes)) {
@@ -1685,6 +1723,110 @@ public final class ModJarInspector {
 		return placement != null && hasUnregisteredFeatureRef(placement, droppedConfigured, droppedPlaced, definedConfigured, definedPlaced);
 	}
 
+	/**
+	 * Strip unregistered optional biome attributes (custom music/ambient sounds, custom ambient
+	 * particles, custom carvers, custom spawner entity types) in place so unbaked biome mods like
+	 * Biomes O' Plenty keep 100% of their biomes instead of dropping biomes over custom audio/particles.
+	 */
+	@SuppressWarnings("unchecked")
+	private static boolean sanitizeBiomeOptionalRefs(final Map<String, Object> root, final Set<String> definedCarvers) {
+		boolean modified = false;
+		// 1. MC 26.3 environment attributes map (background_music, ambient_sounds, ambient_particles, etc.)
+		Object attrsObj = root.get("attributes");
+		if (attrsObj instanceof Map<?, ?> rawAttrs) {
+			Map<String, Object> attrs = (Map<String, Object>) rawAttrs;
+			Iterator<Map.Entry<String, Object>> ait = attrs.entrySet().iterator();
+			while (ait.hasNext()) {
+				Map.Entry<String, Object> ae = ait.next();
+				String attrKey = asString(ae.getKey());
+				Object attrVal = ae.getValue();
+				if (isNonVanillaDirectId(attrKey)) {
+					ait.remove();
+					modified = true;
+					continue;
+				}
+				if ("minecraft:visual/ambient_particles".equals(attrKey) && attrVal instanceof List<?> rawList) {
+					List<Object> plist = (List<Object>) rawList;
+					int before = plist.size();
+					plist.removeIf(item -> hasUnregisteredBiomeCoreRef(item, definedCarvers));
+					if (plist.size() != before) {
+						modified = true;
+						if (plist.isEmpty()) {
+							ait.remove();
+						}
+					}
+				} else if (hasUnregisteredBiomeCoreRef(attrVal, definedCarvers)) {
+					ait.remove();
+					modified = true;
+				}
+			}
+		}
+		// 2. Legacy effects map (music, ambient_sound, mood_sound, additions_sound, particle)
+		Object effectsObj = root.get("effects");
+		if (effectsObj instanceof Map<?, ?> rawEffects) {
+			Map<String, Object> effects = (Map<String, Object>) rawEffects;
+			String[] optKeys = { "music", "ambient_sound", "mood_sound", "additions_sound", "particle" };
+			for (String ok : optKeys) {
+				if (effects.containsKey(ok) && hasUnregisteredBiomeCoreRef(effects.get(ok), definedCarvers)) {
+					effects.remove(ok);
+					modified = true;
+				}
+			}
+		}
+		// 3. Carvers (strip unregistered non-vanilla carvers instead of dropping the whole biome)
+		Object carversObj = root.get("carvers");
+		if (carversObj instanceof String cs) {
+			if (isNonVanillaDirectId(cs) && !definedCarvers.contains(cs)) {
+				root.put("carvers", new ArrayList<>());
+				modified = true;
+			}
+		} else if (carversObj instanceof List<?> rawCarvers) {
+			List<Object> clist = (List<Object>) rawCarvers;
+			int before = clist.size();
+			clist.removeIf(item -> item instanceof String s && isNonVanillaDirectId(s) && !definedCarvers.contains(s));
+			if (clist.size() != before) {
+				modified = true;
+			}
+		} else if (carversObj instanceof Map<?, ?> rawCarverMap) {
+			for (Object stepVal : rawCarverMap.values()) {
+				if (stepVal instanceof List<?> rawStep) {
+					List<Object> step = (List<Object>) rawStep;
+					int before = step.size();
+					step.removeIf(item -> item instanceof String s && isNonVanillaDirectId(s) && !definedCarvers.contains(s));
+					if (step.size() != before) {
+						modified = true;
+					}
+				}
+			}
+		}
+		// 4. Spawners (strip custom unregistered entity types so vanilla mobs in the biome still spawn)
+		Object spawnersObj = root.get("spawners");
+		if (spawnersObj instanceof Map<?, ?> rawSpawners) {
+			for (Object catVal : rawSpawners.values()) {
+				if (catVal instanceof List<?> rawSpawns) {
+					List<Object> spawns = (List<Object>) rawSpawns;
+					int before = spawns.size();
+					spawns.removeIf(item -> item instanceof Map<?, ?> sm
+						&& sm.get("type") instanceof String t && isNonVanillaDirectId(t));
+					if (spawns.size() != before) {
+						modified = true;
+					}
+				}
+			}
+		}
+		// 5. Spawn costs (strip custom entity keys)
+		Object costsObj = root.get("spawn_costs");
+		if (costsObj instanceof Map<?, ?> rawCosts) {
+			Map<String, Object> costs = (Map<String, Object>) rawCosts;
+			int before = costs.size();
+			costs.keySet().removeIf(ModJarInspector::isNonVanillaDirectId);
+			if (costs.size() != before) {
+				modified = true;
+			}
+		}
+		return modified;
+	}
+
 	private static boolean hasUnregisteredBiomeCoreRef(final Object node, final Set<String> definedCarvers) {
 		if (node instanceof Map<?, ?> map) {
 			for (Map.Entry<?, ?> e : map.entrySet()) {
@@ -1806,8 +1948,16 @@ public final class ModJarInspector {
 		return false;
 	}
 
+	private static boolean isDroppedOrMissingDynamicId(
+			final String id, final Set<String> dropped, final Set<String> defined) {
+		return dropped.contains(id) || (isNonVanillaDirectId(id) && !defined.contains(id));
+	}
+
 	private static boolean hasUnregisteredContentStaticRef(
-			final Object node, final String cat, final Set<String> droppedBiomes) {
+			final Object node, final String cat, final Set<String> droppedBiomes,
+			final Set<String> droppedRecipes, final Set<String> definedRecipes,
+			final Set<String> droppedLootTables, final Set<String> definedLootTables,
+			final Set<String> droppedAdvancements, final Set<String> definedAdvancements) {
 		if (node instanceof Map<?, ?> map) {
 			String parentType = asString(map.get("type"));
 			for (Map.Entry<?, ?> e : map.entrySet()) {
@@ -1815,11 +1965,42 @@ public final class ModJarInspector {
 				if (isLoaderConditionKey(k) || "translate".equals(k) || "fallback".equals(k)
 						|| "palette_id".equals(k) || "asset_id".equals(k) || "baby_asset_id".equals(k)
 						|| "texture".equals(k) || "background".equals(k)
-						|| "parent".equals(k) || "group".equals(k) || "random_sequence".equals(k)) {
+						|| "group".equals(k) || "random_sequence".equals(k)) {
 					continue;
 				}
 				Object v = e.getValue();
-				if ("sound_event".equals(k) || "sound".equals(k) || "item".equals(k) || "block".equals(k)
+				if ("parent".equals(k)) {
+					if ("advancement".equals(cat) && v instanceof String s
+							&& isDroppedOrMissingDynamicId(s, droppedAdvancements, definedAdvancements)) {
+						return true;
+					}
+					continue;
+				}
+				if ("recipe".equals(k) || "recipes".equals(k)) {
+					if (v instanceof String s && isDroppedOrMissingDynamicId(s, droppedRecipes, definedRecipes)) {
+						return true;
+					}
+					if (v instanceof List<?> list) {
+						for (Object item : list) {
+							if (item instanceof String s && isDroppedOrMissingDynamicId(s, droppedRecipes, definedRecipes)) {
+								return true;
+							}
+						}
+					}
+				} else if ("loot".equals(k) || "loot_table".equals(k)
+						|| ("value".equals(k) && "loot_table".equals(cat)
+								&& ("minecraft:loot_table".equals(parentType) || "loot_table".equals(parentType)))) {
+					if (v instanceof String s && isDroppedOrMissingDynamicId(s, droppedLootTables, definedLootTables)) {
+						return true;
+					}
+					if (v instanceof List<?> list) {
+						for (Object item : list) {
+							if (item instanceof String s && isDroppedOrMissingDynamicId(s, droppedLootTables, definedLootTables)) {
+								return true;
+							}
+						}
+					}
+				} else if ("sound_event".equals(k) || "sound".equals(k) || "item".equals(k) || "block".equals(k)
 						|| "Name".equals(k) || "state".equals(k) || "entity".equals(k) || "entity_type".equals(k)
 						|| "minecraft:entity_type".equals(k) || "trigger".equals(k) || "fabric:type".equals(k)
 						|| "effect".equals(k) || "potion".equals(k) || "fluid".equals(k)
@@ -1858,10 +2039,15 @@ public final class ModJarInspector {
 					if (v instanceof String s && isNonVanillaDirectId(s)) {
 						return true;
 					}
-				} else if ("name".equals(k) && "loot_table".equals(cat)
-						&& (parentType.isEmpty() || "minecraft:item".equals(parentType) || "item".equals(parentType))) {
-					if (v instanceof String s && isNonVanillaDirectId(s)) {
-						return true;
+				} else if ("name".equals(k) && "loot_table".equals(cat)) {
+					if (parentType.isEmpty() || "minecraft:item".equals(parentType) || "item".equals(parentType)) {
+						if (v instanceof String s && isNonVanillaDirectId(s)) {
+							return true;
+						}
+					} else if ("minecraft:loot_table".equals(parentType) || "loot_table".equals(parentType)) {
+						if (v instanceof String s && isDroppedOrMissingDynamicId(s, droppedLootTables, definedLootTables)) {
+							return true;
+						}
 					}
 				} else if ("type".equals(k) && ("recipe".equals(cat) || "enchantment".equals(cat)
 						|| "loot_table".equals(cat) || "villager_trade".equals(cat))) {
@@ -1869,13 +2055,17 @@ public final class ModJarInspector {
 						return true;
 					}
 				}
-				if (hasUnregisteredContentStaticRef(v, cat, droppedBiomes)) {
+				if (hasUnregisteredContentStaticRef(v, cat, droppedBiomes,
+						droppedRecipes, definedRecipes, droppedLootTables, definedLootTables,
+						droppedAdvancements, definedAdvancements)) {
 					return true;
 				}
 			}
 		} else if (node instanceof List<?> list) {
 			for (Object item : list) {
-				if (hasUnregisteredContentStaticRef(item, cat, droppedBiomes)) {
+				if (hasUnregisteredContentStaticRef(item, cat, droppedBiomes,
+						droppedRecipes, definedRecipes, droppedLootTables, definedLootTables,
+						droppedAdvancements, definedAdvancements)) {
 					return true;
 				}
 			}

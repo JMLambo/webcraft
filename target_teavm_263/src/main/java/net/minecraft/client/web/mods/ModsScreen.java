@@ -4,6 +4,7 @@ import com.mojang.blaze3d.platform.InputConstants;
 import com.mojang.blaze3d.platform.NativeImage;
 import java.io.ByteArrayInputStream;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -12,8 +13,10 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
+import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Options;
+import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.components.Button;
@@ -33,18 +36,28 @@ import net.minecraft.client.gui.navigation.ScreenRectangle;
 import net.minecraft.client.gui.screens.ConfirmScreen;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.worldselection.CreateWorldScreen;
+import net.minecraft.client.input.CharacterEvent;
 import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.client.renderer.texture.DynamicTexture;
 import net.minecraft.client.resources.sounds.SimpleSoundInstance;
 import net.minecraft.client.web.WebSaves;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.locale.Language;
 import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.FormattedText;
+import net.minecraft.network.chat.MutableComponent;
+import net.minecraft.network.chat.Style;
 import net.minecraft.resources.Identifier;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.util.CommonColors;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 import org.jspecify.annotations.Nullable;
+import org.teavm.jso.typedarrays.Float64Array;
 
 /**
  * Authentic Minecraft 26.3 Mods Manager &amp; Modrinth Browser screen built on vanilla
@@ -1416,14 +1429,14 @@ public class ModsScreen extends Screen {
 			return;
 		}
 		this.commitPendingChanges();
-		if (this.minecraft != null && this.minecraft.gui != null) {
-			this.minecraft.gui.setScreen(null);
-		}
 		if (!WebMods.openModConfigScreen(mod)) {
-			if (this.minecraft != null && this.minecraft.gui != null) {
-				this.minecraft.gui.setScreen(this);
-			}
 			this.transientStatus = "Could not open config screen for " + mod.info.name;
+			return;
+		}
+		// Ensure the opened mod config screen is hosted inside a real MC 26.3 Screen (never unhosted over TitleScreen)
+		if (this.minecraft != null && this.minecraft.gui != null
+				&& !(this.minecraft.gui.screen() instanceof ModConfigHostScreen)) {
+			WebMods.openModHostScreen(mod.info.name);
 		}
 	}
 
@@ -2461,6 +2474,490 @@ public class ModsScreen extends Screen {
 				return "by " + info.author;
 			}
 			return "";
+		}
+	}
+
+	/** Parse legacy section-sign ({@code §}) formatted strings into a real MC {@link Component}. */
+	static Component parseLegacyText(final String raw) {
+		if (raw == null || raw.isEmpty()) {
+			return Component.empty();
+		}
+		if (raw.indexOf('\u00A7') < 0) {
+			return Component.literal(raw);
+		}
+		MutableComponent root = Component.empty();
+		Style curStyle = Style.EMPTY;
+		int len = raw.length();
+		int segStart = 0;
+		for (int i = 0; i < len; i++) {
+			if (raw.charAt(i) == '\u00A7' && i + 1 < len) {
+				if (i > segStart) {
+					root.append(Component.literal(raw.substring(segStart, i)).withStyle(curStyle));
+				}
+				char code = Character.toLowerCase(raw.charAt(++i));
+				ChatFormatting fmt = ChatFormatting.getByCode(code);
+				if (fmt != null) {
+					curStyle = curStyle.applyLegacyFormat(fmt);
+				}
+				segStart = i + 1;
+			}
+		}
+		if (segStart < len) {
+			root.append(Component.literal(raw.substring(segStart)).withStyle(curStyle));
+		}
+		return root;
+	}
+
+	/** Exact Minecraft 26.3 bitmap font width for plain or legacy {@code §}-formatted strings. */
+	static int measureLegacyTextWidth(final Font font, final String raw) {
+		if (font == null || raw == null || raw.isEmpty()) {
+			return 0;
+		}
+		if (raw.indexOf('\u00A7') < 0) {
+			return font.width(raw);
+		}
+		return font.width(parseLegacyText(raw));
+	}
+
+	/**
+	 * Real Minecraft 26.3 {@link Screen} hosting active translated Java mod config/settings screens
+	 * (ModMenu, Cloth Config, YACL, AutoConfig, MidnightLib, Xaero, OptionsSubScreen, etc.).
+	 *
+	 * <p>Renders authentic MC 26.3 blurred panorama/world backgrounds and replays the JS bridge's
+	 * flat typed-array draw buffer directly through native {@link GuiGraphicsExtractor} (real 9-slice
+	 * widget sprites, real bitmap font, real GPU scissors, real tooltips, and real vanilla input).
+	 */
+	public static final class ModConfigHostScreen extends Screen {
+		private static final int CMD_STRIDE = 12;
+		private static final int OP_FILL = 1;
+		private static final int OP_FILL_GRAD = 2;
+		private static final int OP_OUTLINE = 3;
+		private static final int OP_TEXT = 4;
+		private static final int OP_SPRITE = 5;
+		private static final int OP_TEXTURE = 6;
+		private static final int OP_SCISSOR_PUSH = 7;
+		private static final int OP_SCISSOR_POP = 8;
+		private static final int OP_POSE_PUSH = 9;
+		private static final int OP_POSE_POP = 10;
+		private static final int OP_POSE_TRANSLATE = 11;
+		private static final int OP_POSE_SCALE = 12;
+		private static final int OP_TOOLTIP = 13;
+		private static final int OP_MENU_LIST_BG = 14;
+		private static final int OP_ITEM = 15;
+
+		private static final Identifier MENU_LIST_BG =
+			Identifier.withDefaultNamespace("textures/gui/menu_list_background.png");
+		private static final Identifier INWORLD_MENU_LIST_BG =
+			Identifier.withDefaultNamespace("textures/gui/inworld_menu_list_background.png");
+		private static final int MAX_ID_CACHE = 256;
+		private static final Map<String, Identifier> ID_CACHE = new HashMap<>();
+
+		final @Nullable Screen parentScreen;
+		private Component hostTitle;
+		private boolean closingFromJs;
+		private int lastSentW = -1;
+		private int lastSentH = -1;
+
+		public ModConfigHostScreen(final @Nullable Screen parentScreen, final @Nullable String title) {
+			super(Component.literal((title == null || title.isEmpty()) ? "Mod Settings" : title));
+			this.parentScreen = parentScreen;
+			this.hostTitle = this.title;
+		}
+
+		void updateHostTitle(final @Nullable String title) {
+			if (title != null && !title.isEmpty()) {
+				this.hostTitle = Component.literal(title);
+			}
+		}
+
+		void closeFromJs() {
+			this.closingFromJs = true;
+			WebMods.clearHudOverlayFromHost();
+			if (this.minecraft != null && this.minecraft.gui != null && this.minecraft.gui.screen() == this) {
+				this.minecraft.gui.setScreen(this.parentScreen);
+			}
+		}
+
+		@Override
+		public Component getTitle() {
+			return this.hostTitle;
+		}
+
+		@Override
+		protected void init() {
+			super.init();
+			this.syncResizeIfNeeded();
+		}
+
+		@Override
+		public void resize(final int width, final int height) {
+			super.resize(width, height);
+			this.syncResizeIfNeeded();
+		}
+
+		private void syncResizeIfNeeded() {
+			if (this.width > 0 && this.height > 0 && (this.width != this.lastSentW || this.height != this.lastSentH)) {
+				this.lastSentW = this.width;
+				this.lastSentH = this.height;
+				WebMods.resizeModScreen(this.width, this.height);
+			}
+		}
+
+		@Override
+		public void removed() {
+			if (!this.closingFromJs) {
+				this.closingFromJs = true;
+				WebMods.closeModScreenFromHost();
+			}
+			WebMods.clearHudOverlayFromHost();
+			super.removed();
+		}
+
+		@Override
+		public void onClose() {
+			if (!this.closingFromJs) {
+				this.closingFromJs = true;
+				WebMods.closeModScreenFromHost();
+			}
+			WebMods.clearHudOverlayFromHost();
+			if (this.minecraft != null && this.minecraft.gui != null && this.minecraft.gui.screen() == this) {
+				this.minecraft.gui.setScreen(this.parentScreen);
+			}
+		}
+
+		@Override
+		public void mouseMoved(final double mx, final double my) {
+			WebMods.dispatchModScreenMouse("move", mx, my, -1, 0.0, 0.0);
+		}
+
+		@Override
+		public boolean mouseClicked(final MouseButtonEvent event, final boolean doubleClick) {
+			return WebMods.dispatchModScreenMouse("down", event.x(), event.y(), event.button(), 0.0, 0.0);
+		}
+
+		@Override
+		public boolean mouseReleased(final MouseButtonEvent event) {
+			return WebMods.dispatchModScreenMouse("up", event.x(), event.y(), event.button(), 0.0, 0.0);
+		}
+
+		@Override
+		public boolean mouseDragged(final MouseButtonEvent event, final double dx, final double dy) {
+			return WebMods.dispatchModScreenMouse("drag", event.x(), event.y(), event.button(), dx, dy);
+		}
+
+		@Override
+		public boolean mouseScrolled(final double mx, final double my, final double dx, final double dy) {
+			return WebMods.dispatchModScreenMouse("wheel", mx, my, 0, dx, dy);
+		}
+
+		@Override
+		public boolean keyPressed(final KeyEvent event) {
+			boolean consumed = WebMods.dispatchModScreenKey(
+				"down", event.key(), event.keycode(), event.modifiers(), "", true);
+			if (consumed) {
+				return true;
+			}
+			if (event.isEscape()) {
+				this.onClose();
+				return true;
+			}
+			return false;
+		}
+
+		@Override
+		public boolean keyReleased(final KeyEvent event) {
+			return WebMods.dispatchModScreenKey(
+				"up", event.key(), event.keycode(), event.modifiers(), "", true);
+		}
+
+		@Override
+		public boolean charTyped(final CharacterEvent event) {
+			String s = event.codepointAsString();
+			if (s == null || s.isEmpty()) {
+				return false;
+			}
+			return WebMods.dispatchModScreenKey("char", 0, 0, 0, s, true);
+		}
+
+		@Override
+		public void extractRenderState(final GuiGraphicsExtractor graphics, final int mouseX, final int mouseY, final float a) {
+			if (!WebMods.isBridgeModScreenActive()) {
+				this.closeFromJs();
+				return;
+			}
+			// Render authentic MC 26.3 blurred panorama / in-world menu background
+			super.extractRenderState(graphics, mouseX, mouseY, a);
+
+			this.syncResizeIfNeeded();
+			int cmdCount = WebMods.renderModScreenNative(this.width, this.height, mouseX, mouseY, a);
+			if (cmdCount <= 0) {
+				return;
+			}
+			Float64Array num = WebMods.getModScreenCmdNum();
+			if (num == null) {
+				return;
+			}
+			int avail = num.getLength() / CMD_STRIDE;
+			int count = Math.min(cmdCount, avail);
+			int scissorDepth = 0;
+			int poseDepth = 0;
+			try {
+				for (int i = 0; i < count; i++) {
+					int base = i * CMD_STRIDE;
+					int op = (int) num.get(base);
+					switch (op) {
+						case OP_FILL -> {
+							int x = floorInt(num.get(base + 1));
+							int y = floorInt(num.get(base + 2));
+							int w = roundInt(num.get(base + 3));
+							int h = roundInt(num.get(base + 4));
+							if (w > 0 && h > 0) {
+								graphics.fill(x, y, x + w, y + h, toArgbInt(num.get(base + 5)));
+							}
+						}
+						case OP_FILL_GRAD -> {
+							int x = floorInt(num.get(base + 1));
+							int y = floorInt(num.get(base + 2));
+							int w = roundInt(num.get(base + 3));
+							int h = roundInt(num.get(base + 4));
+							if (w > 0 && h > 0) {
+								graphics.fillGradient(
+									x, y, x + w, y + h,
+									toArgbInt(num.get(base + 5)),
+									toArgbInt(num.get(base + 6)));
+							}
+						}
+						case OP_OUTLINE -> {
+							int x = floorInt(num.get(base + 1));
+							int y = floorInt(num.get(base + 2));
+							int w = roundInt(num.get(base + 3));
+							int h = roundInt(num.get(base + 4));
+							if (w > 0 && h > 0) {
+								graphics.outline(x, y, w, h, toArgbInt(num.get(base + 5)));
+							}
+						}
+						case OP_TEXT -> {
+							String text = WebMods.getModScreenCmdStr(i);
+							if (!text.isEmpty()) {
+								int x = floorInt(num.get(base + 1));
+								int y = floorInt(num.get(base + 2));
+								int col = toTextArgb(num.get(base + 3));
+								boolean shadow = num.get(base + 4) != 0.0;
+								boolean centered = num.get(base + 5) != 0.0;
+								int maxW = roundInt(num.get(base + 6));
+								drawFormattedText(graphics, this.font, text, x, y, col, shadow, centered, maxW);
+							}
+						}
+						case OP_SPRITE -> {
+							int x = floorInt(num.get(base + 1));
+							int y = floorInt(num.get(base + 2));
+							int w = roundInt(num.get(base + 3));
+							int h = roundInt(num.get(base + 4));
+							if (w > 0 && h > 0) {
+								Identifier id = resolveCachedId(WebMods.getModScreenCmdStr(i));
+								if (id != null) {
+									double rawTint = num.get(base + 5);
+									int tint = rawTint == 0.0 ? -1 : toArgbInt(rawTint);
+									int texW = roundInt(num.get(base + 6));
+									int texH = roundInt(num.get(base + 7));
+									int u = roundInt(num.get(base + 8));
+									int v = roundInt(num.get(base + 9));
+									if (texW > 0 && texH > 0) {
+										graphics.blitSprite(RenderPipelines.GUI_TEXTURED, id, texW, texH, u, v, x, y, w, h, tint);
+									} else {
+										graphics.blitSprite(RenderPipelines.GUI_TEXTURED, id, x, y, w, h, tint);
+									}
+								}
+							}
+						}
+						case OP_TEXTURE -> {
+							int x = floorInt(num.get(base + 1));
+							int y = floorInt(num.get(base + 2));
+							int w = roundInt(num.get(base + 3));
+							int h = roundInt(num.get(base + 4));
+							if (w > 0 && h > 0) {
+								Identifier id = resolveCachedId(WebMods.getModScreenCmdStr(i));
+								if (id != null) {
+									float u = (float) num.get(base + 5);
+									float v = (float) num.get(base + 6);
+									int regW = roundInt(num.get(base + 7));
+									int regH = roundInt(num.get(base + 8));
+									int texW = roundInt(num.get(base + 9));
+									int texH = roundInt(num.get(base + 10));
+									double rawTint = num.get(base + 11);
+									if (regW <= 0) regW = w;
+									if (regH <= 0) regH = h;
+									if (texW <= 0) texW = 256;
+									if (texH <= 0) texH = 256;
+									int tint = rawTint == 0.0 ? -1 : toArgbInt(rawTint);
+									graphics.blit(RenderPipelines.GUI_TEXTURED, id, x, y, u, v, w, h, regW, regH, texW, texH, tint);
+								}
+							}
+						}
+						case OP_SCISSOR_PUSH -> {
+							int x = floorInt(num.get(base + 1));
+							int y = floorInt(num.get(base + 2));
+							int w = Math.max(0, roundInt(num.get(base + 3)));
+							int h = Math.max(0, roundInt(num.get(base + 4)));
+							graphics.enableScissor(x, y, x + w, y + h);
+							scissorDepth++;
+						}
+						case OP_SCISSOR_POP -> {
+							if (scissorDepth > 0) {
+								graphics.disableScissor();
+								scissorDepth--;
+							}
+						}
+						case OP_POSE_PUSH -> {
+							graphics.pose().pushMatrix();
+							poseDepth++;
+						}
+						case OP_POSE_POP -> {
+							if (poseDepth > 0) {
+								graphics.pose().popMatrix();
+								poseDepth--;
+							}
+						}
+						case OP_POSE_TRANSLATE -> {
+							double tx = num.get(base + 1);
+							double ty = num.get(base + 2);
+							if (Double.isFinite(tx) && Double.isFinite(ty)) {
+								graphics.pose().translate((float) tx, (float) ty);
+							}
+						}
+						case OP_POSE_SCALE -> {
+							double sx = num.get(base + 1);
+							double sy = num.get(base + 2);
+							if (Double.isFinite(sx) && Double.isFinite(sy)) {
+								graphics.pose().scale((float) sx, (float) sy);
+							}
+						}
+						case OP_TOOLTIP -> {
+							String rawTip = WebMods.getModScreenCmdStr(i);
+							if (!rawTip.isEmpty()) {
+								int tx = floorInt(num.get(base + 1));
+								int ty = floorInt(num.get(base + 2));
+								String[] parts = rawTip.split("\n", -1);
+								List<Component> lines = new ArrayList<>(parts.length);
+								for (String line : parts) {
+									lines.add(parseLegacyText(line));
+								}
+								graphics.setComponentTooltipForNextFrame(this.font, lines, tx, ty);
+							}
+						}
+						case OP_MENU_LIST_BG -> {
+							int x = floorInt(num.get(base + 1));
+							int y = floorInt(num.get(base + 2));
+							int w = roundInt(num.get(base + 3));
+							int h = roundInt(num.get(base + 4));
+							if (w > 0 && h > 0) {
+								boolean inWorld = this.minecraft != null && this.minecraft.level != null;
+								Identifier listBg = inWorld ? INWORLD_MENU_LIST_BG : MENU_LIST_BG;
+								Identifier headSep = inWorld ? Screen.INWORLD_HEADER_SEPARATOR : Screen.HEADER_SEPARATOR;
+								Identifier footSep = inWorld ? Screen.INWORLD_FOOTER_SEPARATOR : Screen.FOOTER_SEPARATOR;
+								graphics.blit(RenderPipelines.GUI_TEXTURED, listBg, x, y, 0.0F, 0.0F, w, h, 32, 32);
+								graphics.blit(RenderPipelines.GUI_TEXTURED, headSep, x, y - 2, 0.0F, 0.0F, w, 2, 32, 2);
+								graphics.blit(RenderPipelines.GUI_TEXTURED, footSep, x, y + h, 0.0F, 0.0F, w, 2, 32, 2);
+							}
+						}
+						case OP_ITEM -> {
+							Identifier itemId = resolveCachedId(WebMods.getModScreenCmdStr(i));
+							if (itemId != null) {
+								Item item = BuiltInRegistries.ITEM.getValue(itemId);
+								if (item != null && item != Items.AIR) {
+									int ix = floorInt(num.get(base + 1));
+									int iy = floorInt(num.get(base + 2));
+									int cnt = Math.max(1, roundInt(num.get(base + 3)));
+									ItemStack stack = new ItemStack(item, cnt);
+									graphics.item(stack, ix, iy);
+									if (cnt > 1) {
+										graphics.itemDecorations(this.font, stack, ix, iy);
+									}
+								}
+							}
+						}
+						default -> {
+						}
+					}
+				}
+			} finally {
+				while (scissorDepth > 0) {
+					graphics.disableScissor();
+					scissorDepth--;
+				}
+				while (poseDepth > 0) {
+					graphics.pose().popMatrix();
+					poseDepth--;
+				}
+			}
+		}
+
+		private static int floorInt(final double v) {
+			return Double.isFinite(v) ? (int) Math.floor(v) : 0;
+		}
+
+		private static int roundInt(final double v) {
+			return Double.isFinite(v) ? (int) Math.round(v) : 0;
+		}
+
+		private static int toArgbInt(final double v) {
+			return Double.isFinite(v) ? (int) (long) v : 0;
+		}
+
+		private static int toTextArgb(final double v) {
+			int c = toArgbInt(v);
+			if ((c & 0xFF000000) == 0 && (c & 0x00FFFFFF) != 0) {
+				c |= 0xFF000000;
+			}
+			return c;
+		}
+
+		private static @Nullable Identifier resolveCachedId(final String raw) {
+			if (raw == null || raw.isEmpty()) {
+				return null;
+			}
+			Identifier cached = ID_CACHE.get(raw);
+			if (cached != null) {
+				return cached;
+			}
+			Identifier parsed = Identifier.tryParse(raw);
+			if (parsed != null) {
+				if (ID_CACHE.size() >= MAX_ID_CACHE) {
+					ID_CACHE.clear();
+				}
+				ID_CACHE.put(raw, parsed);
+			}
+			return parsed;
+		}
+
+		private static void drawFormattedText(
+				final GuiGraphicsExtractor graphics, final Font font, final String raw,
+				final int x, final int y, final int color, final boolean shadow,
+				final boolean centered, final int maxW) {
+			if (raw.indexOf('\u00A7') < 0) {
+				String s = raw;
+				if (maxW > 0 && font.width(s) > maxW) {
+					int ellW = font.width("...");
+					s = maxW <= ellW
+						? font.plainSubstrByWidth(s, maxW)
+						: (font.plainSubstrByWidth(s, maxW - ellW) + "...");
+				}
+				int drawX = centered ? (x - font.width(s) / 2) : x;
+				graphics.text(font, s, drawX, y, color, shadow);
+				return;
+			}
+			Component comp = parseLegacyText(raw);
+			if (maxW > 0 && font.width(comp) > maxW) {
+				int ellW = font.width("...");
+				FormattedText clipped = maxW <= ellW
+					? font.substrByWidth(comp, maxW)
+					: FormattedText.composite(font.substrByWidth(comp, maxW - ellW), Component.literal("..."));
+				int drawX = centered ? (x - font.width(clipped) / 2) : x;
+				graphics.text(font, Language.getInstance().getVisualOrder(clipped), drawX, y, color, shadow);
+				return;
+			}
+			int drawX = centered ? (x - font.width(comp) / 2) : x;
+			graphics.text(font, comp, drawX, y, color, shadow);
 		}
 	}
 }

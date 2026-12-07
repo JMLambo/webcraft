@@ -339,6 +339,118 @@ public final class WorldModProfile {
 		return EMPTY;
 	}
 
+	/**
+	 * Build the default {@link WorldModProfile} for a brand-new singleplayer world from the user's
+	 * currently enabled mods / modpacks:
+	 * <ul>
+	 *   <li>If an installed Modpack is currently enabled (all of its installed toggleable mods are
+	 *       enabled, or it has standalone datapacks with none disabled), selects that Modpack plus
+	 *       any extra enabled non-client-only world mods outside the pack.</li>
+	 *   <li>Otherwise selects all currently enabled non-client-only world-affecting mods.</li>
+	 *   <li>Standalone client-side-only mods (e.g. Xaero's Minimap, Zoomify, Sodium, Iris) are
+	 *       excluded unless part of an enabled Modpack; if no world-affecting mods or modpacks are
+	 *       enabled, returns {@link #EMPTY} ({@code Mods: Off}).</li>
+	 * </ul>
+	 */
+	public static WorldModProfile defaultForNewWorld() {
+		List<ClientModState> states = snapshotCurrentClientStates(WebMods.listMods());
+		List<WebMods.InstalledModpack> packs = WebMods.listModpacks();
+		return defaultForNewWorld(states, packs);
+	}
+
+	/** Pure-Java testable overload of {@link #defaultForNewWorld()}. */
+	public static WorldModProfile defaultForNewWorld(
+			final Collection<ClientModState> installedMods,
+			final Collection<WebMods.InstalledModpack> installedModpacks) {
+		Map<String, ClientModState> byFileLower = new LinkedHashMap<>();
+		if (installedMods != null) {
+			for (ClientModState st : installedMods) {
+				if (st != null && !st.filename.isEmpty()) {
+					byFileLower.put(st.filename.toLowerCase(Locale.ROOT), st);
+				}
+			}
+		}
+
+		WebMods.InstalledModpack chosenPack = null;
+		int bestWorldMods = -1;
+		int bestEnabledMods = -1;
+		if (installedModpacks != null && !installedModpacks.isEmpty()) {
+			for (WebMods.InstalledModpack pack : installedModpacks) {
+				if (pack == null) {
+					continue;
+				}
+				int installedToggleable = 0;
+				int enabledToggleable = 0;
+				int enabledWorldMods = 0;
+				if (pack.modFiles != null) {
+					for (String pf : pack.modFiles) {
+						if (pf == null || pf.isEmpty()) {
+							continue;
+						}
+						ClientModState st = byFileLower.get(pf.toLowerCase(Locale.ROOT));
+						if (st != null && st.toggleable) {
+							installedToggleable++;
+							if (st.enabled) {
+								enabledToggleable++;
+								if (!st.clientSideOnly) {
+									enabledWorldMods++;
+								}
+							}
+						}
+					}
+				}
+				boolean hasStandaloneDataPacks = pack.dataPacks != null && !pack.dataPacks.isEmpty();
+				boolean packEnabled = (installedToggleable > 0 && enabledToggleable == installedToggleable)
+					|| (installedToggleable == 0 && hasStandaloneDataPacks);
+				if (!packEnabled) {
+					continue;
+				}
+				if (chosenPack == null
+						|| enabledWorldMods > bestWorldMods
+						|| (enabledWorldMods == bestWorldMods && enabledToggleable >= bestEnabledMods)) {
+					chosenPack = pack;
+					bestWorldMods = enabledWorldMods;
+					bestEnabledMods = enabledToggleable;
+				}
+			}
+		}
+
+		Builder b = builder();
+		Set<String> packFilesLower = new HashSet<>();
+		if (chosenPack != null) {
+			b.modpack(chosenPack);
+			if (chosenPack.modFiles != null) {
+				for (String pf : chosenPack.modFiles) {
+					if (pf != null && !pf.isEmpty()) {
+						packFilesLower.add(pf.toLowerCase(Locale.ROOT));
+					}
+				}
+			}
+		}
+
+		boolean anyExtraWorldMod = false;
+		if (installedMods != null) {
+			for (ClientModState st : installedMods) {
+				if (st == null || !st.enabled || !st.toggleable || st.clientSideOnly || st.filename.isEmpty()) {
+					continue;
+				}
+				if (chosenPack != null && packFilesLower.contains(st.filename.toLowerCase(Locale.ROOT))) {
+					continue;
+				}
+				b.addEnabledModFile(st.filename);
+				if (!st.modId.isEmpty()) {
+					b.addEnabledModId(st.modId);
+				}
+				anyExtraWorldMod = true;
+			}
+		}
+
+		if (chosenPack == null && !anyExtraWorldMod) {
+			return EMPTY;
+		}
+		return b.build();
+	}
+
 	public Builder toBuilder() {
 		return new Builder(this);
 	}
@@ -1411,6 +1523,15 @@ public final class WorldModProfile {
 					allowed.add(pf);
 				}
 			}
+			WebMods.InstalledModpack livePack = resolveInstalledModpack(profile);
+			if (livePack != null && livePack.dataPacks != null) {
+				for (String dp : livePack.dataPacks) {
+					String clean = sanitizeFilenameEntry(dp);
+					if (!clean.isEmpty() && seenLower.add(clean.toLowerCase(Locale.ROOT))) {
+						allowed.add(clean);
+					}
+				}
+			}
 		}
 		for (String f : getActiveServerModFiles(worldFolder)) {
 			if (!f.isEmpty() && seenLower.add(f.toLowerCase(Locale.ROOT))) {
@@ -1600,7 +1721,9 @@ public final class WorldModProfile {
 
 	/**
 	 * Returns the list of installed non-client-only mod filenames that should run in the integrated
-	 * server worker when opening {@code worldFolder}.
+	 * server worker when opening {@code worldFolder}, with installed required transitive dependencies
+	 * expanded and topologically ordered so libraries load before dependents (e.g. GlitchCore -&gt;
+	 * TerraBlender -&gt; Biomes O' Plenty).
 	 */
 	public static List<String> getActiveServerModFiles(final String worldFolder) {
 		WorldModProfile profile = loadForWorld(worldFolder);
@@ -1636,7 +1759,59 @@ public final class WorldModProfile {
 				ordered.add(mod.file);
 			}
 		}
-		return new ArrayList<>(ordered);
+		if (ordered.isEmpty()) {
+			return Collections.emptyList();
+		}
+		Set<String> expandedFiles = new LinkedHashSet<>();
+		for (String selectedFile : ordered) {
+			Collection<String> deps = WebMods.getInstalledRequiredDepKeys(selectedFile);
+			if (deps != null) {
+				for (String depFile : deps) {
+					if (depFile == null || depFile.isEmpty()) {
+						continue;
+					}
+					WebMods.InstalledMod depMod = byFileLower.get(depFile.toLowerCase(Locale.ROOT));
+					if (depMod != null && !isClientSideOnly(depMod)) {
+						expandedFiles.add(depMod.file);
+					}
+				}
+			}
+			expandedFiles.add(selectedFile);
+		}
+		if (expandedFiles.size() <= 1) {
+			return new ArrayList<>(expandedFiles);
+		}
+		List<WebMods.InstalledMod> resolvedMods = new ArrayList<>(expandedFiles.size());
+		List<ModJarInspector.ModInfo> resolvedInfos = new ArrayList<>(expandedFiles.size());
+		for (String f : expandedFiles) {
+			WebMods.InstalledMod m = byFileLower.get(f.toLowerCase(Locale.ROOT));
+			if (m != null) {
+				resolvedMods.add(m);
+				resolvedInfos.add(m.info);
+			}
+		}
+		if (resolvedMods.size() <= 1) {
+			return new ArrayList<>(expandedFiles);
+		}
+		List<Integer> sortedIdx = ModJarInspector.topoSortIndices(resolvedInfos);
+		List<String> sortedFiles = new ArrayList<>(resolvedMods.size());
+		Set<String> emitted = new HashSet<>();
+		if (sortedIdx != null) {
+			for (int idx : sortedIdx) {
+				if (idx >= 0 && idx < resolvedMods.size()) {
+					String fn = resolvedMods.get(idx).file;
+					if (emitted.add(fn.toLowerCase(Locale.ROOT))) {
+						sortedFiles.add(fn);
+					}
+				}
+			}
+		}
+		for (WebMods.InstalledMod m : resolvedMods) {
+			if (emitted.add(m.file.toLowerCase(Locale.ROOT))) {
+				sortedFiles.add(m.file);
+			}
+		}
+		return sortedFiles;
 	}
 
 	public static List<String> getActiveServerModFiles() {

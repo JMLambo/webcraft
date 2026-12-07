@@ -228,7 +228,7 @@
 						window.__minecraftEarlyWasmPromise = WebAssembly.compileStreaming(
 							fetch("wasm-gc/classes263.wasm"), { builtins: ["js-string"] }
 						).then(function (m) {
-							if (!window.__minecraftWebSharedModule) { window.__minecraftWebSharedModule = m; }
+							window.__minecraftWebSharedModule = m;
 							return m;
 						}, function () { return null; });
 					}
@@ -715,7 +715,7 @@
 						"minecraft-web-jvm-translator.js",
 						"minecraft-web-jvm-bridge.js"
 					]).then(function (ok) {
-						var loaded = !!(ok && ok[0] && ok[1] && window.EaglerJvmTranslator);
+						var loaded = !!(ok && ok[0] && ok[1] && window.EaglerJvmTranslator && window.EaglerJvmBridge);
 						if (!loaded) { jvmModsPromise = null; }
 						return loaded;
 					});
@@ -1023,13 +1023,23 @@
 						startShaderWarm();
 					}
 					var wantDeobf = /[?&]deobf=1/.test(location.search);
+					function isTeaVmEngineModule(m) {
+						if (!(m instanceof WebAssembly.Module)) { return false; }
+						try {
+							var exps = WebAssembly.Module.exports(m);
+							for (var ei = 0; ei < exps.length; ei++) {
+								if (exps[ei].name === "main" || exps[ei].name === "teavm.memory") { return true; }
+							}
+						} catch (e) {}
+						return false;
+					}
 					if (typeof WebAssembly === "object" && !WebAssembly.__twitHooked) {
 						WebAssembly.__twitHooked = true;
 						if (typeof WebAssembly.compileStreaming === "function") {
 							var origCS = WebAssembly.compileStreaming;
 							WebAssembly.compileStreaming = function (resp, opts) {
 								return origCS.call(WebAssembly, resp, opts).then(function (m) {
-									if (!window.__minecraftWebSharedModule) { window.__minecraftWebSharedModule = m; }
+									if (isTeaVmEngineModule(m) && !window.__minecraftWebSharedModule) { window.__minecraftWebSharedModule = m; }
 									return m;
 								});
 							};
@@ -1037,11 +1047,11 @@
 						var origC = WebAssembly.compile;
 						WebAssembly.compile = function (bytes, opts) {
 							if (bytes instanceof WebAssembly.Module) {
-								if (!window.__minecraftWebSharedModule) { window.__minecraftWebSharedModule = bytes; }
+								if (isTeaVmEngineModule(bytes) && !window.__minecraftWebSharedModule) { window.__minecraftWebSharedModule = bytes; }
 								return Promise.resolve(bytes);
 							}
 							return origC.call(WebAssembly, bytes, opts).then(function (m) {
-								if (!window.__minecraftWebSharedModule) { window.__minecraftWebSharedModule = m; }
+								if (isTeaVmEngineModule(m) && !window.__minecraftWebSharedModule) { window.__minecraftWebSharedModule = m; }
 								return m;
 							});
 						};
@@ -1162,7 +1172,7 @@
 									var cachedWasm = await Promise.resolve(store.get(eKey)).catch(function () { return null; });
 									if (cachedWasm && cachedWasm.byteLength >= 8 && cachedWasm[0] === 0 && cachedWasm[1] === 97 && cachedWasm[2] === 115 && cachedWasm[3] === 109) {
 										var warmMod = await WebAssembly.compile(cachedWasm, { builtins: ["js-string"] });
-										if (!window.__minecraftWebSharedModule) { window.__minecraftWebSharedModule = warmMod; }
+										window.__minecraftWebSharedModule = warmMod;
 										return warmMod;
 									}
 									if (window.__minecraftRemoveCacheHint) { window.__minecraftRemoveCacheHint(store, eKey); }
@@ -1178,7 +1188,7 @@
 							}
 							var rawWasm = await window.__minecraftSiteWsc04Unpack(fetched[0], fetched[1]);
 							var mod = await WebAssembly.compile(rawWasm, { builtins: ["js-string"] });
-							if (!window.__minecraftWebSharedModule) { window.__minecraftWebSharedModule = mod; }
+							window.__minecraftWebSharedModule = mod;
 							if (store) { pendingEngineCache = { key: eKey, bytes: rawWasm }; }
 							return mod;
 						}).catch(function (wErr) {
@@ -1192,12 +1202,14 @@
 							var wscP = engineWsc04Promise;
 							engineWsc04Promise = null;
 							startLoad = wscP.then(function (mod) {
+								if (mod) { window.__minecraftWebSharedModule = mod; }
 								return TeaVM.wasmGC.load(mod || url, loadOpts);
 							});
 						} else if (url === VANILLA_WASM && !wantDeobf && window.__minecraftEarlyWasmPromise) {
 							var earlyWasmP = window.__minecraftEarlyWasmPromise;
 							window.__minecraftEarlyWasmPromise = null;
 							startLoad = earlyWasmP.then(function (mod) {
+								if (mod) { window.__minecraftWebSharedModule = mod; }
 								return TeaVM.wasmGC.load(mod || url, loadOpts);
 							});
 						} else {

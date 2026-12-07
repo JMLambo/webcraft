@@ -325,7 +325,7 @@ public final class WebWorkerServer extends MinecraftServer {
 		}
 		LevelStorageSource levelSource = LevelStorageSource.createDefault(Path.of(WebSaves.SAVES));
 		LevelStorageSource.LevelStorageAccess access = levelSource.createAccess(spec.levelId);
-		if (spec.create && !spec.packNames.isEmpty()) {
+		if (!spec.packNames.isEmpty()) {
 			try {
 				String dir = access.getLevelPath(net.minecraft.world.level.storage.LevelResource.DATAPACK_DIR)
 					.toAbsolutePath().normalize().toString();
@@ -341,10 +341,11 @@ public final class WebWorkerServer extends MinecraftServer {
 				throw e;
 			}
 		}
+		preparePendingServerMods();
 		PackRepository packRepository = ServerPacksSource.createPackRepository(access);
 		WorldStem stem;
 		try {
-			stem = spec.create ? createStem(access, spec, packRepository) : openStem(access, packRepository);
+			stem = spec.create ? createStem(access, spec, packRepository) : openStem(access, spec, packRepository);
 		} catch (Exception e) {
 			access.safeClose();
 			throw e;
@@ -432,6 +433,8 @@ public final class WebWorkerServer extends MinecraftServer {
 		try {
 			completeOpen(prepared, true);
 		} catch (Throwable e) {
+			pendingServerMods = null;
+			unloadServerMods();
 			org.slf4j.LoggerFactory.getLogger("26.3-server").error("world open failed", e);
 			reply(WebLifecycleMsg.encodeFatal(String.valueOf(e)));
 		} finally {
@@ -711,6 +714,8 @@ public final class WebWorkerServer extends MinecraftServer {
 				completeOpen(prepared, false);
 			}
 		} catch (Throwable e) {
+			pendingServerMods = null;
+			unloadServerMods();
 			org.slf4j.LoggerFactory.getLogger("26.3-server").error("world open failed", e);
 			reply(WebLifecycleMsg.encodeFatal(String.valueOf(e)));
 		}
@@ -724,7 +729,6 @@ public final class WebWorkerServer extends MinecraftServer {
 					reply(WebLifecycleMsg.encodeFatal("malformed world open request"));
 					return;
 				}
-				pendingServerMods = null;
 				pendingHostModBlobs = java.util.Collections.emptyMap();
 				if (WebPackResources.structuresPending()) {
 					final int gen = openGeneration;
@@ -864,13 +868,14 @@ public final class WebWorkerServer extends MinecraftServer {
 			access,
 			new WorldLoader.PackConfig(packRepository, dataConfiguration, false, false),
 			context -> {
-				WorldDimensions dimensions = dimensionsFor(spec.preset, context.datapackWorldRegistries());
-				WorldDimensions.Complete complete = dimensions.bake(context.datapackDimensions().lookupOrThrow(Registries.LEVEL_STEM));
+				WorldDimensions baseDimensions = dimensionsFor(spec.preset, context.datapackWorldRegistries());
+				WorldDimensions activeDimensions = applyModBiomeRegions(baseDimensions, options.seed(), context.datapackWorldRegistries());
+				WorldDimensions.Complete complete = activeDimensions.bake(context.datapackDimensions().lookupOrThrow(Registries.LEVEL_STEM));
 				return new WorldLoader.DataLoadOutput<>(
 					new LevelDataAndDimensions.WorldDataAndGenSettings(
 						new PrimaryLevelData(settings.withDataConfiguration(context.dataConfiguration()),
 							complete.specialWorldProperty(), complete.lifecycle()),
-						new WorldGenSettings(options, dimensions)
+						new WorldGenSettings(options, baseDimensions)
 					),
 					complete.dimensionsRegistryAccess()
 				);
@@ -900,18 +905,62 @@ public final class WebWorkerServer extends MinecraftServer {
 		return new WorldDataConfiguration(packs, features);
 	}
 
-	private static WorldStem openStem(final LevelStorageSource.LevelStorageAccess access, final PackRepository packRepository)
-			throws Exception {
+	private static WorldLoader.PackConfig withAdditionalEnabledModPacks(
+			final WorldLoader.PackConfig base, final List<String> extraEnabled) {
+		if (extraEnabled == null || extraEnabled.isEmpty()) {
+			return base;
+		}
+		base.packRepository().reload();
+		WorldDataConfiguration cfg = base.initialDataConfig();
+		List<String> enabled = new java.util.ArrayList<>(cfg.dataPacks().getEnabled());
+		List<String> disabled = new java.util.ArrayList<>(cfg.dataPacks().getDisabled());
+		boolean changed = false;
+		for (String packId : extraEnabled) {
+			if (!isAutoModDataPackId(packId) || base.packRepository().getPack(packId) == null) {
+				continue;
+			}
+			if (disabled.remove(packId)) {
+				changed = true;
+			}
+			if (!enabled.contains(packId)) {
+				enabled.add(packId);
+				changed = true;
+			}
+		}
+		if (!changed) {
+			return base;
+		}
+		WorldDataConfiguration nextCfg = new WorldDataConfiguration(
+			new net.minecraft.world.level.DataPackConfig(List.copyOf(enabled), List.copyOf(disabled)),
+			cfg.enabledFeatures());
+		return new WorldLoader.PackConfig(base.packRepository(), nextCfg, base.safeMode(), base.initMode());
+	}
+
+	private static WorldStem openStem(
+			final LevelStorageSource.LevelStorageAccess access,
+			final WebLifecycleMsg.OpenSpec spec,
+			final PackRepository packRepository) throws Exception {
 		Dynamic<?> levelDataTag = access.getUnfixedDataTag(false);
+		WorldLoader.PackConfig packConfig = withAdditionalEnabledModPacks(
+			LevelStorageSource.getPackConfig(levelDataTag, packRepository, false),
+			spec != null ? spec.enabledPacks : null
+		);
 		return loadWithModPackRecovery(
 			access,
-			LevelStorageSource.getPackConfig(levelDataTag, packRepository, false),
+			packConfig,
 			context -> {
 				Registry<LevelStem> datapackDimensions = context.datapackDimensions().lookupOrThrow(Registries.LEVEL_STEM);
 				LevelDataAndDimensions data = LevelStorageSource.getLevelDataAndDimensions(
 					access, levelDataTag, context.dataConfiguration(), datapackDimensions, context.datapackWorldRegistries()
 				);
-				return new WorldLoader.DataLoadOutput<>(data.worldDataAndGenSettings(), data.dimensions().dimensionsRegistryAccess());
+				WorldGenSettings savedGen = data.worldDataAndGenSettings().genSettings();
+				WorldDimensions activeDimensions = applyModBiomeRegions(
+					savedGen.dimensions(), savedGen.options().seed(), context.datapackWorldRegistries()
+				);
+				net.minecraft.core.RegistryAccess.Frozen finalDims = activeDimensions != savedGen.dimensions()
+					? activeDimensions.bake(datapackDimensions).dimensionsRegistryAccess()
+					: data.dimensions().dimensionsRegistryAccess();
+				return new WorldLoader.DataLoadOutput<>(data.worldDataAndGenSettings(), finalDims);
 			},
 			false
 		);
@@ -1688,6 +1737,7 @@ public final class WebWorkerServer extends MinecraftServer {
 	private static final double SERVER_MOD_CMD_BURST = 16.0;
 	private static final int SERVER_MOD_CMD_MAX_ARGS = 512;
 	private static boolean serverModsActive;
+	private static boolean serverModsStartedOnServer;
 	private static String loadedServerModsFingerprint = "";
 	private static boolean serverHostHooksInstalled;
 
@@ -1707,6 +1757,11 @@ public final class WebWorkerServer extends MinecraftServer {
 	}
 
 	private static void applyServerMods(final WebLifecycleMsg.ServerModsSpec spec) {
+		if (spec == null || spec.mods.isEmpty()) {
+			pendingServerMods = null;
+			unloadServerMods();
+			return;
+		}
 		pendingServerMods = spec;
 		WebWorkerServer srv = current;
 		if (srv != null) {
@@ -1714,7 +1769,7 @@ public final class WebWorkerServer extends MinecraftServer {
 		}
 	}
 
-	private static void activatePendingServerMods(final WebWorkerServer server) {
+	private static void preparePendingServerMods() {
 		WebLifecycleMsg.ServerModsSpec spec = pendingServerMods;
 		if (spec == null) {
 			return;
@@ -1727,7 +1782,6 @@ public final class WebWorkerServer extends MinecraftServer {
 		}
 		if (serverModsActive && nextFingerprint.equals(loadedServerModsFingerprint)) {
 			// Preserve running server-side mod runtime state (e.g. clicking "Start LAN" on an already-open world).
-			bindServerModCommands(server);
 			return;
 		}
 		unloadServerMods();
@@ -1756,21 +1810,38 @@ public final class WebWorkerServer extends MinecraftServer {
 		}
 		if (loaded > 0) {
 			serverModsActive = true;
+			serverModsStartedOnServer = false;
 			loadedServerModsFingerprint = nextFingerprint;
-			bindServerModCommands(server);
-			dispatchServerModStartJs(server.serverMetaJson());
-			// Re-bind in case any mod registered commands during SERVER_STARTING/SERVER_STARTED hooks.
-			bindServerModCommands(server);
-			for (net.minecraft.server.level.ServerPlayer p : server.getPlayerList().getPlayers()) {
-				server.getPlayerList().sendPlayerPermissionLevel(p);
-			}
 			System.out.println("[26.3-server] loaded " + loaded + " server-side mod(s) in worker");
+		}
+	}
+
+	private static void activatePendingServerMods(final WebWorkerServer server) {
+		if (pendingServerMods != null) {
+			preparePendingServerMods();
+		}
+		if (!serverModsActive) {
+			return;
+		}
+		if (serverModsStartedOnServer) {
+			bindServerModCommands(server);
+			return;
+		}
+		serverModsStartedOnServer = true;
+		bindServerModCommands(server);
+		dispatchServerModStartJs(server.serverMetaJson());
+		// Re-bind in case any mod registered commands during SERVER_STARTING/SERVER_STARTED hooks.
+		bindServerModCommands(server);
+		for (net.minecraft.server.level.ServerPlayer p : server.getPlayerList().getPlayers()) {
+			server.getPlayerList().sendPlayerPermissionLevel(p);
+			onServerModPlayerJoin(p);
 		}
 	}
 
 	private static void unloadServerMods() {
 		serverCmdRateTokens.clear();
 		loadedServerModsFingerprint = "";
+		serverModsStartedOnServer = false;
 		if (!serverModsActive && loadedServerModKeys.isEmpty()) {
 			return;
 		}
@@ -1789,6 +1860,732 @@ public final class WebWorkerServer extends MinecraftServer {
 			}
 		}
 	}
+
+	// ---- TerraBlender / Mod Worldgen Biome Injection ----
+	private static final int MAX_TB_REGIONS = 64;
+	private static final int MAX_TB_PALETTE = 4096;
+	private static final int MAX_TB_POINTS_PER_REGION = 16384;
+	private static final int TB_POINT_STRIDE = 14;
+	private static final String TB_DEFERRED_PLACEHOLDER = "terrablender:deferred_placeholder";
+
+	private static final class SixAxisKey {
+		final long t0, t1, h0, h1, c0, c1, e0, e1, d0, d1, w0, w1;
+		final int hash;
+
+		SixAxisKey(final net.minecraft.world.level.biome.Climate.ParameterPoint pt) {
+			this.t0 = pt.temperature().min();
+			this.t1 = pt.temperature().max();
+			this.h0 = pt.humidity().min();
+			this.h1 = pt.humidity().max();
+			this.c0 = pt.continentalness().min();
+			this.c1 = pt.continentalness().max();
+			this.e0 = pt.erosion().min();
+			this.e1 = pt.erosion().max();
+			this.d0 = pt.depth().min();
+			this.d1 = pt.depth().max();
+			this.w0 = pt.weirdness().min();
+			this.w1 = pt.weirdness().max();
+			long h = 0x9E3779B97F4A7C15L;
+			h = mix64(h ^ t0);
+			h = mix64(h ^ t1);
+			h = mix64(h ^ h0);
+			h = mix64(h ^ h1);
+			h = mix64(h ^ c0);
+			h = mix64(h ^ c1);
+			h = mix64(h ^ e0);
+			h = mix64(h ^ e1);
+			h = mix64(h ^ d0);
+			h = mix64(h ^ d1);
+			h = mix64(h ^ w0);
+			h = mix64(h ^ w1);
+			this.hash = (int)(h ^ (h >>> 32));
+		}
+
+		@Override
+		public int hashCode() {
+			return this.hash;
+		}
+
+		@Override
+		public boolean equals(final Object o) {
+			if (this == o) {
+				return true;
+			}
+			if (!(o instanceof SixAxisKey k)) {
+				return false;
+			}
+			return t0 == k.t0 && t1 == k.t1 && h0 == k.h0 && h1 == k.h1
+				&& c0 == k.c0 && c1 == k.c1 && e0 == k.e0 && e1 == k.e1
+				&& d0 == k.d0 && d1 == k.d1 && w0 == k.w0 && w1 == k.w1;
+		}
+	}
+
+	private static final class ParsedTerraBlenderRegion {
+		final String name;
+		final int weight;
+		final java.util.List<com.mojang.datafixers.util.Pair<net.minecraft.world.level.biome.Climate.ParameterPoint, net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>>> pointEntries = new java.util.ArrayList<>();
+		final java.util.Map<SixAxisKey, net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>> pointMap = new java.util.HashMap<>();
+		final java.util.Map<String, net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>> replacements = new java.util.HashMap<>();
+		net.minecraft.world.level.biome.Climate.ParameterList<com.mojang.datafixers.util.Pair<net.minecraft.world.level.biome.Climate.ParameterPoint, net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>>> lookupTree;
+		boolean fullGrid;
+
+		ParsedTerraBlenderRegion(final String name, final int weight) {
+			this.name = name;
+			this.weight = weight;
+		}
+	}
+
+	private static final class ParsedTerraBlenderPayload {
+		int vanillaWeight = 10;
+		final java.util.List<ParsedTerraBlenderRegion> regions = new java.util.ArrayList<>();
+	}
+
+	private static long mix64(long z) {
+		z = (z ^ (z >>> 30)) * 0xBF58476D1CE4E5B9L;
+		z = (z ^ (z >>> 27)) * 0x94D049BB133111EBL;
+		return z ^ (z >>> 31);
+	}
+
+	private static long mixClimatePointHash(final long worldSeed, final net.minecraft.world.level.biome.Climate.ParameterPoint pt) {
+		long h = mix64(worldSeed ^ 0x517CC1B727220A95L);
+		h = mix64(h ^ pt.temperature().min() ^ (pt.temperature().max() << 17));
+		h = mix64(h ^ pt.humidity().min() ^ (pt.humidity().max() << 17));
+		h = mix64(h ^ pt.continentalness().min() ^ (pt.continentalness().max() << 17));
+		h = mix64(h ^ pt.erosion().min() ^ (pt.erosion().max() << 17));
+		h = mix64(h ^ pt.depth().min() ^ (pt.depth().max() << 17));
+		h = mix64(h ^ pt.weirdness().min() ^ (pt.weirdness().max() << 17));
+		return h;
+	}
+
+	private static net.minecraft.world.level.biome.Climate.TargetPoint midpointOf(
+			final net.minecraft.world.level.biome.Climate.ParameterPoint pt) {
+		return new net.minecraft.world.level.biome.Climate.TargetPoint(
+			pt.temperature().min() + ((pt.temperature().max() - pt.temperature().min()) >> 1),
+			pt.humidity().min() + ((pt.humidity().max() - pt.humidity().min()) >> 1),
+			pt.continentalness().min() + ((pt.continentalness().max() - pt.continentalness().min()) >> 1),
+			pt.erosion().min() + ((pt.erosion().max() - pt.erosion().min()) >> 1),
+			pt.depth().min() + ((pt.depth().max() - pt.depth().min()) >> 1),
+			pt.weirdness().min() + ((pt.weirdness().max() - pt.weirdness().min()) >> 1)
+		);
+	}
+
+	private static boolean containsTarget(
+			final net.minecraft.world.level.biome.Climate.ParameterPoint pt,
+			final net.minecraft.world.level.biome.Climate.TargetPoint target) {
+		return pt.temperature().distance(target.temperature()) == 0L
+			&& pt.humidity().distance(target.humidity()) == 0L
+			&& pt.continentalness().distance(target.continentalness()) == 0L
+			&& pt.erosion().distance(target.erosion()) == 0L
+			&& pt.depth().distance(target.depth()) == 0L
+			&& pt.weirdness().distance(target.weirdness()) == 0L;
+	}
+
+	private static String holderIdOf(final net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> holder) {
+		if (holder == null) {
+			return "";
+		}
+		Optional<ResourceKey<net.minecraft.world.level.biome.Biome>> key = holder.unwrapKey();
+		return key.isPresent() ? key.get().identifier().toString() : "";
+	}
+
+	private static net.minecraft.world.level.biome.Climate.Parameter makeParam(final long a, final long b) {
+		return a <= b
+			? new net.minecraft.world.level.biome.Climate.Parameter(a, b)
+			: new net.minecraft.world.level.biome.Climate.Parameter(b, a);
+	}
+
+	private static ParsedTerraBlenderPayload parseTerraBlenderPayload(
+			final String regionsJson,
+			final java.util.Map<String, net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>> biomesById) {
+		if (regionsJson == null || regionsJson.isEmpty() || biomesById == null || biomesById.isEmpty()) {
+			return null;
+		}
+		com.google.gson.JsonElement rootEl;
+		try {
+			rootEl = com.google.gson.JsonParser.parseString(regionsJson);
+		} catch (Throwable e) {
+			System.out.println("[26.3-server] failed to parse TerraBlender regions JSON: " + e);
+			return null;
+		}
+		if (rootEl == null || !rootEl.isJsonObject()) {
+			return null;
+		}
+		com.google.gson.JsonObject root = rootEl.getAsJsonObject();
+		ParsedTerraBlenderPayload payload = new ParsedTerraBlenderPayload();
+		if (root.has("vanillaWeight") && root.get("vanillaWeight").isJsonPrimitive()) {
+			try {
+				payload.vanillaWeight = Math.max(1, Math.min(1000, root.get("vanillaWeight").getAsInt()));
+			} catch (Throwable ignored) {
+			}
+		}
+
+		@SuppressWarnings("unchecked")
+		net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>[] paletteHolders =
+			(net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>[]) new net.minecraft.core.Holder<?>[0];
+		if (root.has("palette") && root.get("palette").isJsonArray()) {
+			com.google.gson.JsonArray palArr = root.getAsJsonArray("palette");
+			int palLen = Math.min(palArr.size(), MAX_TB_PALETTE);
+			@SuppressWarnings("unchecked")
+			net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>[] tmp =
+				(net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>[]) new net.minecraft.core.Holder<?>[palLen];
+			for (int i = 0; i < palLen; i++) {
+				com.google.gson.JsonElement el = palArr.get(i);
+				if (el != null && el.isJsonPrimitive()) {
+					String id = el.getAsString();
+					if (id != null && !id.isEmpty() && !TB_DEFERRED_PLACEHOLDER.equals(id)) {
+						tmp[i] = biomesById.get(id);
+					}
+				}
+			}
+			paletteHolders = tmp;
+		}
+
+		if (!root.has("regions") || !root.get("regions").isJsonArray()) {
+			return null;
+		}
+		com.google.gson.JsonArray regArr = root.getAsJsonArray("regions");
+		int regCount = Math.min(regArr.size(), MAX_TB_REGIONS);
+		for (int i = 0; i < regCount; i++) {
+			com.google.gson.JsonElement rEl = regArr.get(i);
+			if (rEl == null || !rEl.isJsonObject()) {
+				continue;
+			}
+			com.google.gson.JsonObject rObj = rEl.getAsJsonObject();
+			String name = rObj.has("name") && rObj.get("name").isJsonPrimitive()
+				? rObj.get("name").getAsString() : ("region_" + i);
+			int weight = 10;
+			if (rObj.has("weight") && rObj.get("weight").isJsonPrimitive()) {
+				try {
+					weight = Math.max(0, Math.min(1000, rObj.get("weight").getAsInt()));
+				} catch (Throwable ignored) {
+				}
+			}
+			if (weight <= 0) {
+				continue;
+			}
+			ParsedTerraBlenderRegion reg = new ParsedTerraBlenderRegion(name, weight);
+
+			if (rObj.has("replacements") && rObj.get("replacements").isJsonObject()) {
+				com.google.gson.JsonObject repObj = rObj.getAsJsonObject("replacements");
+				for (java.util.Map.Entry<String, com.google.gson.JsonElement> e : repObj.entrySet()) {
+					String fromId = e.getKey();
+					com.google.gson.JsonElement v = e.getValue();
+					if (fromId == null || fromId.isEmpty() || v == null || !v.isJsonPrimitive()) {
+						continue;
+					}
+					String toId = v.getAsString();
+					if (toId == null || toId.isEmpty() || TB_DEFERRED_PLACEHOLDER.equals(toId)) {
+						continue;
+					}
+					net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> target = biomesById.get(toId);
+					if (target != null) {
+						reg.replacements.put(fromId, target);
+					}
+				}
+			}
+
+			if (rObj.has("points") && rObj.get("points").isJsonArray()) {
+				com.google.gson.JsonArray pts = rObj.getAsJsonArray("points");
+				int count = Math.min(pts.size() / TB_POINT_STRIDE, MAX_TB_POINTS_PER_REGION);
+				for (int p = 0; p < count; p++) {
+					int base = p * TB_POINT_STRIDE;
+					int palIdx;
+					try {
+						palIdx = pts.get(base + 13).getAsInt();
+					} catch (Throwable ignored) {
+						continue;
+					}
+					if (palIdx < 0 || palIdx >= paletteHolders.length) {
+						continue;
+					}
+					net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> holder = paletteHolders[palIdx];
+					if (holder == null) {
+						continue;
+					}
+					long t0, t1, h0, h1, c0, c1, e0, e1, d0, d1, w0, w1, off;
+					try {
+						t0 = pts.get(base).getAsLong();
+						t1 = pts.get(base + 1).getAsLong();
+						h0 = pts.get(base + 2).getAsLong();
+						h1 = pts.get(base + 3).getAsLong();
+						c0 = pts.get(base + 4).getAsLong();
+						c1 = pts.get(base + 5).getAsLong();
+						e0 = pts.get(base + 6).getAsLong();
+						e1 = pts.get(base + 7).getAsLong();
+						d0 = pts.get(base + 8).getAsLong();
+						d1 = pts.get(base + 9).getAsLong();
+						w0 = pts.get(base + 10).getAsLong();
+						w1 = pts.get(base + 11).getAsLong();
+						off = pts.get(base + 12).getAsLong();
+					} catch (Throwable ignored) {
+						continue;
+					}
+					net.minecraft.world.level.biome.Climate.ParameterPoint pt =
+						new net.minecraft.world.level.biome.Climate.ParameterPoint(
+							makeParam(t0, t1), makeParam(h0, h1), makeParam(c0, c1),
+							makeParam(e0, e1), makeParam(d0, d1), makeParam(w0, w1), off);
+					reg.pointEntries.add(com.mojang.datafixers.util.Pair.of(pt, holder));
+					reg.pointMap.put(new SixAxisKey(pt), holder);
+				}
+			}
+
+			if (!reg.pointEntries.isEmpty() || !reg.replacements.isEmpty()) {
+				payload.regions.add(reg);
+			}
+		}
+		return payload.regions.isEmpty() ? null : payload;
+	}
+
+	private static net.minecraft.world.level.biome.Climate.ParameterList<net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>>
+			mergeNetherTerraBlenderBiomes(
+				final net.minecraft.world.level.biome.Climate.ParameterList<net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>> baseList,
+				final ParsedTerraBlenderPayload payload,
+				final long worldSeed) {
+		List<com.mojang.datafixers.util.Pair<net.minecraft.world.level.biome.Climate.ParameterPoint, net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>>> baseEntries =
+			baseList.values();
+		List<com.mojang.datafixers.util.Pair<net.minecraft.world.level.biome.Climate.ParameterPoint, net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>>> out =
+			new java.util.ArrayList<>(baseEntries.size() + 16);
+		java.util.List<long[]> placedCoords = new java.util.ArrayList<>(baseEntries.size() + 16);
+		java.util.Set<String> presentIds = new java.util.HashSet<>();
+		for (com.mojang.datafixers.util.Pair<net.minecraft.world.level.biome.Climate.ParameterPoint, net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>> pair : baseEntries) {
+			out.add(pair);
+			String id = holderIdOf(pair.getSecond());
+			if (!id.isEmpty()) {
+				presentIds.add(id);
+			}
+			net.minecraft.world.level.biome.Climate.ParameterPoint pt = pair.getFirst();
+			placedCoords.add(new long[] {
+				pt.temperature().min() + ((pt.temperature().max() - pt.temperature().min()) >> 1),
+				pt.humidity().min() + ((pt.humidity().max() - pt.humidity().min()) >> 1)
+			});
+		}
+
+		// Collect unique non-vanilla Nether biomes from all regions with their highest weight and requested (t, h)
+		java.util.Map<String, net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>> modHolders = new java.util.LinkedHashMap<>();
+		java.util.Map<String, long[]> modReqCoords = new java.util.HashMap<>();
+		java.util.Map<String, Integer> modBestWeight = new java.util.HashMap<>();
+		for (ParsedTerraBlenderRegion r : payload.regions) {
+			for (com.mojang.datafixers.util.Pair<net.minecraft.world.level.biome.Climate.ParameterPoint, net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>> entry : r.pointEntries) {
+				String id = holderIdOf(entry.getSecond());
+				if (id.isEmpty() || id.startsWith("minecraft:") || presentIds.contains(id)) {
+					continue;
+				}
+				Integer prevW = modBestWeight.get(id);
+				if (prevW == null || r.weight > prevW) {
+					modHolders.put(id, entry.getSecond());
+					modBestWeight.put(id, r.weight);
+					net.minecraft.world.level.biome.Climate.ParameterPoint pt = entry.getFirst();
+					modReqCoords.put(id, new long[] {
+						pt.temperature().min() + ((pt.temperature().max() - pt.temperature().min()) >> 1),
+						pt.humidity().min() + ((pt.humidity().max() - pt.humidity().min()) >> 1)
+					});
+				}
+			}
+			for (net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> target : r.replacements.values()) {
+				String id = holderIdOf(target);
+				if (id.isEmpty() || id.startsWith("minecraft:") || presentIds.contains(id)) {
+					continue;
+				}
+				if (!modHolders.containsKey(id)) {
+					modHolders.put(id, target);
+					modBestWeight.put(id, r.weight);
+					modReqCoords.put(id, new long[] { 0L, 0L });
+				}
+			}
+		}
+
+		if (modHolders.isEmpty()) {
+			return null;
+		}
+
+		final long[][] candidateSlots = new long[][] {
+			{ -3500L, -3500L }, {  3500L,  3500L }, { -3500L,  3500L }, {  3500L, -3500L },
+			{ -2500L, -1800L }, {  2500L,  1800L }, { -2500L,  1800L }, {  2500L, -1800L },
+			{ -4500L, -2200L }, {  4500L,  2200L }, { -2200L,  4500L }, {  2200L, -4500L },
+			{ -4500L,  2200L }, {  4500L, -2200L }, { -2200L, -4500L }, {  2200L,  4500L }
+		};
+		net.minecraft.world.level.biome.Climate.Parameter zero = net.minecraft.world.level.biome.Climate.Parameter.point(0.0F);
+		int injected = 0;
+		for (java.util.Map.Entry<String, net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>> e : modHolders.entrySet()) {
+			String id = e.getKey();
+			long[] req = modReqCoords.get(id);
+			int weight = modBestWeight.getOrDefault(id, 10);
+			long bestT = req[0];
+			long bestH = req[1];
+			long minDistSqAtReq = minSqDist2D(bestT, bestH, placedCoords);
+			if (minDistSqAtReq < 2200L * 2200L) {
+				long bestScore = Long.MIN_VALUE;
+				int start = (int) Long.remainderUnsigned(mix64(worldSeed ^ id.hashCode()), candidateSlots.length);
+				for (int s = 0; s < candidateSlots.length; s++) {
+					long[] cand = candidateSlots[(start + s) % candidateSlots.length];
+					long dPlaced = minSqDist2D(cand[0], cand[1], placedCoords);
+					long dReq = (cand[0] - req[0]) * (cand[0] - req[0]) + (cand[1] - req[1]) * (cand[1] - req[1]);
+					// Prefer unoccupied spots well separated from existing points, secondarily close to requested (t, h)
+					long score = Math.min(dPlaced, 3200L * 3200L) * 4L - dReq;
+					if (score > bestScore) {
+						bestScore = score;
+						bestT = cand[0];
+						bestH = cand[1];
+					}
+				}
+			}
+			long off = weight >= 8 ? 500L : (weight >= 4 ? 1200L : 2000L);
+			net.minecraft.world.level.biome.Climate.ParameterPoint pt =
+				new net.minecraft.world.level.biome.Climate.ParameterPoint(
+					new net.minecraft.world.level.biome.Climate.Parameter(bestT, bestT),
+					new net.minecraft.world.level.biome.Climate.Parameter(bestH, bestH),
+					zero, zero, zero, zero, off);
+			out.add(com.mojang.datafixers.util.Pair.of(pt, e.getValue()));
+			placedCoords.add(new long[] { bestT, bestH });
+			injected++;
+		}
+		if (injected == 0) {
+			return null;
+		}
+		System.out.println("[26.3-server] TerraBlender injected " + injected + " Nether mod biome(s) from " + payload.regions.size() + " region(s)");
+		return new net.minecraft.world.level.biome.Climate.ParameterList<>(out);
+	}
+
+	private static long minSqDist2D(final long t, final long h, final java.util.List<long[]> coords) {
+		long min = Long.MAX_VALUE;
+		for (long[] c : coords) {
+			long dt = t - c[0];
+			long dh = h - c[1];
+			long d2 = dt * dt + dh * dh;
+			if (d2 < min) {
+				min = d2;
+			}
+		}
+		return min;
+	}
+
+	private static boolean anyRegionCovers(
+			final java.util.List<ParsedTerraBlenderRegion> regions,
+			final net.minecraft.world.level.biome.Climate.TargetPoint target) {
+		for (int i = 0; i < regions.size(); i++) {
+			ParsedTerraBlenderRegion r = regions.get(i);
+			if (r.lookupTree == null) {
+				continue;
+			}
+			com.mojang.datafixers.util.Pair<net.minecraft.world.level.biome.Climate.ParameterPoint, net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>> hit =
+				r.lookupTree.findValue(target);
+			if (hit != null && containsTarget(hit.getFirst(), target)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	static net.minecraft.world.level.biome.Climate.ParameterList<net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>>
+			mergeTerraBlenderParameterList(
+				final net.minecraft.world.level.biome.Climate.ParameterList<net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>> baseList,
+				final String regionsJson,
+				final long worldSeed,
+				final java.util.Map<String, net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>> biomesById,
+				final boolean isNether) {
+		if (baseList == null) {
+			return null;
+		}
+		ParsedTerraBlenderPayload payload = parseTerraBlenderPayload(regionsJson, biomesById);
+		if (payload == null) {
+			return null;
+		}
+		List<com.mojang.datafixers.util.Pair<net.minecraft.world.level.biome.Climate.ParameterPoint, net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>>> baseEntries =
+			baseList.values();
+		if (baseEntries.isEmpty()) {
+			return null;
+		}
+		if (isNether || baseEntries.size() < 32) {
+			return mergeNetherTerraBlenderBiomes(baseList, payload, worldSeed);
+		}
+
+		// Build per-region spatial RTree lookup indexes and identify full-grid regions (if any)
+		java.util.List<ParsedTerraBlenderRegion> fullGridRegions = new java.util.ArrayList<>();
+		int maxFullPoints = 0;
+		for (ParsedTerraBlenderRegion r : payload.regions) {
+			if (!r.pointEntries.isEmpty()) {
+				List<com.mojang.datafixers.util.Pair<net.minecraft.world.level.biome.Climate.ParameterPoint,
+					com.mojang.datafixers.util.Pair<net.minecraft.world.level.biome.Climate.ParameterPoint, net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>>>> wrapped =
+					new java.util.ArrayList<>(r.pointEntries.size());
+				for (com.mojang.datafixers.util.Pair<net.minecraft.world.level.biome.Climate.ParameterPoint, net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>> e : r.pointEntries) {
+					wrapped.add(com.mojang.datafixers.util.Pair.of(e.getFirst(), e));
+				}
+				r.lookupTree = new net.minecraft.world.level.biome.Climate.ParameterList<>(wrapped);
+				r.fullGrid = r.pointEntries.size() >= 100;
+				if (r.fullGrid) {
+					fullGridRegions.add(r);
+					if (r.pointEntries.size() > maxFullPoints) {
+						maxFullPoints = r.pointEntries.size();
+					}
+				}
+			}
+		}
+
+		java.util.Map<SixAxisKey, net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>> baseByKey =
+			new java.util.HashMap<>(baseEntries.size() * 2);
+		for (com.mojang.datafixers.util.Pair<net.minecraft.world.level.biome.Climate.ParameterPoint, net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>> pair : baseEntries) {
+			baseByKey.putIfAbsent(new SixAxisKey(pair.getFirst()), pair.getSecond());
+		}
+
+		// Build the non-overlapping climate partition grid: union of all full-grid regions (preserving BoP's
+		// COMMON/RARE weirdness splits even when Primary defers a cell that Secondary/Rare fills) + any
+		// uncovered vanilla cells or weirdness slices, else vanilla's own base grid.
+		List<net.minecraft.world.level.biome.Climate.ParameterPoint> grid = new java.util.ArrayList<>(
+			!fullGridRegions.isEmpty() ? maxFullPoints + 512 : baseEntries.size());
+		if (!fullGridRegions.isEmpty()) {
+			java.util.Set<SixAxisKey> seen = new java.util.HashSet<>(maxFullPoints * 2);
+			for (ParsedTerraBlenderRegion fg : fullGridRegions) {
+				for (com.mojang.datafixers.util.Pair<net.minecraft.world.level.biome.Climate.ParameterPoint, net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>> e : fg.pointEntries) {
+					if (seen.add(new SixAxisKey(e.getFirst()))) {
+						grid.add(e.getFirst());
+					}
+				}
+			}
+			for (com.mojang.datafixers.util.Pair<net.minecraft.world.level.biome.Climate.ParameterPoint, net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>> pair : baseEntries) {
+				net.minecraft.world.level.biome.Climate.ParameterPoint bPt = pair.getFirst();
+				SixAxisKey bKey = new SixAxisKey(bPt);
+				if (seen.contains(bKey)) {
+					continue;
+				}
+				net.minecraft.world.level.biome.Climate.TargetPoint center = midpointOf(bPt);
+				if (!anyRegionCovers(fullGridRegions, center)) {
+					if (seen.add(bKey)) {
+						grid.add(bPt);
+					}
+				} else if (bPt.weirdness().min() < 3500L && bPt.weirdness().max() > 3500L) {
+					// Check if BoP's RARE_RARENESS_RANGE [0.35, max] half was deferred by all full-grid regions
+					long rareW = 3500L + ((bPt.weirdness().max() - 3500L) >> 1);
+					net.minecraft.world.level.biome.Climate.TargetPoint rareProbe = new net.minecraft.world.level.biome.Climate.TargetPoint(
+						center.temperature(), center.humidity(), center.continentalness(),
+						center.erosion(), center.depth(), rareW);
+					if (!anyRegionCovers(fullGridRegions, rareProbe)) {
+						net.minecraft.world.level.biome.Climate.ParameterPoint rareSlice =
+							new net.minecraft.world.level.biome.Climate.ParameterPoint(
+								bPt.temperature(), bPt.humidity(), bPt.continentalness(),
+								bPt.erosion(), bPt.depth(), makeParam(3500L, bPt.weirdness().max()), bPt.offset());
+						if (seen.add(new SixAxisKey(rareSlice))) {
+							grid.add(rareSlice);
+						}
+					}
+				}
+			}
+		} else {
+			for (com.mojang.datafixers.util.Pair<net.minecraft.world.level.biome.Climate.ParameterPoint, net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>> pair : baseEntries) {
+				grid.add(pair.getFirst());
+			}
+		}
+
+		int maxCandidates = payload.regions.size() + 1;
+		@SuppressWarnings("unchecked")
+		net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>[] candHolders =
+			(net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>[]) new net.minecraft.core.Holder<?>[maxCandidates];
+		int[] candWeights = new int[maxCandidates];
+
+		List<com.mojang.datafixers.util.Pair<net.minecraft.world.level.biome.Climate.ParameterPoint, net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>>> merged =
+			new java.util.ArrayList<>(grid.size() + 32);
+		java.util.Set<String> presentBiomeIds = new java.util.HashSet<>();
+		java.util.Set<String> injectedModBiomes = new java.util.HashSet<>();
+		int replacedCount = 0;
+
+		for (net.minecraft.world.level.biome.Climate.ParameterPoint pt : grid) {
+			SixAxisKey key = new SixAxisKey(pt);
+			net.minecraft.world.level.biome.Climate.TargetPoint center = midpointOf(pt);
+			net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> vanillaHolder = baseByKey.get(key);
+			if (vanillaHolder == null) {
+				vanillaHolder = baseList.findValue(center);
+			}
+			if (vanillaHolder == null) {
+				continue;
+			}
+			String vanillaId = holderIdOf(vanillaHolder);
+
+			int candCount = 1;
+			candHolders[0] = vanillaHolder;
+			candWeights[0] = payload.vanillaWeight;
+			int totalWeight = payload.vanillaWeight;
+			boolean anyDifferent = false;
+
+			for (int rIdx = 0; rIdx < payload.regions.size(); rIdx++) {
+				ParsedTerraBlenderRegion r = payload.regions.get(rIdx);
+				net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> regHolder = r.pointMap.get(key);
+				if (regHolder == null && r.lookupTree != null) {
+					com.mojang.datafixers.util.Pair<net.minecraft.world.level.biome.Climate.ParameterPoint, net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>> hit =
+						r.lookupTree.findValue(center);
+					if (hit != null && containsTarget(hit.getFirst(), center)) {
+						regHolder = hit.getSecond();
+					}
+				}
+				if (regHolder == null && !vanillaId.isEmpty() && !r.replacements.isEmpty()) {
+					regHolder = r.replacements.get(vanillaId);
+				}
+				if (regHolder != null) {
+					candHolders[candCount] = regHolder;
+					candWeights[candCount] = r.weight;
+					candCount++;
+					totalWeight += r.weight;
+					if (!regHolder.equals(vanillaHolder)) {
+						anyDifferent = true;
+					}
+				}
+			}
+
+			net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> winner = vanillaHolder;
+			if (anyDifferent && totalWeight > 0) {
+				long h = mixClimatePointHash(worldSeed, pt);
+				int pick = (int) Long.remainderUnsigned(h, totalWeight);
+				for (int c = 0; c < candCount; c++) {
+					if (pick < candWeights[c]) {
+						winner = candHolders[c];
+						break;
+					}
+					pick -= candWeights[c];
+				}
+				if (!winner.equals(vanillaHolder)) {
+					replacedCount++;
+				}
+			}
+
+			merged.add(com.mojang.datafixers.util.Pair.of(pt, winner));
+			String winId = holderIdOf(winner);
+			if (!winId.isEmpty()) {
+				presentBiomeIds.add(winId);
+				if (!winId.startsWith("minecraft:")) {
+					injectedModBiomes.add(winId);
+				}
+			}
+		}
+
+		// Ensure sparse custom Region.addBiome(...) entries that did not overlap any grid midpoint are still reachable
+		for (ParsedTerraBlenderRegion r : payload.regions) {
+			if (r.fullGrid || r.pointEntries.isEmpty()) {
+				continue;
+			}
+			for (com.mojang.datafixers.util.Pair<net.minecraft.world.level.biome.Climate.ParameterPoint, net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>> e : r.pointEntries) {
+				String id = holderIdOf(e.getSecond());
+				if (!id.isEmpty() && !id.startsWith("minecraft:") && presentBiomeIds.add(id)) {
+					merged.add(e);
+					injectedModBiomes.add(id);
+					replacedCount++;
+				}
+			}
+		}
+
+		if (replacedCount == 0) {
+			return null;
+		}
+		System.out.println("[26.3-server] TerraBlender injected " + injectedModBiomes.size()
+			+ " mod biome(s) across " + replacedCount + "/" + merged.size()
+			+ " overworld climate cells from " + payload.regions.size() + " region(s)");
+		return new net.minecraft.world.level.biome.Climate.ParameterList<>(merged);
+	}
+
+	private static WorldDimensions applyModBiomeRegions(
+			final WorldDimensions dimensions,
+			final long worldSeed,
+			final HolderLookup.Provider registries) {
+		if (!serverModsActive || dimensions == null || registries == null) {
+			return dimensions;
+		}
+		try {
+			Optional<? extends HolderLookup.RegistryLookup<net.minecraft.world.level.biome.Biome>> biomeLookupOpt =
+				registries.lookup(Registries.BIOME);
+			Optional<? extends HolderLookup.RegistryLookup<net.minecraft.world.level.biome.MultiNoiseBiomeSourceParameterList>> paramLookupOpt =
+				registries.lookup(Registries.MULTI_NOISE_BIOME_SOURCE_PARAMETER_LIST);
+			if (biomeLookupOpt.isEmpty() || paramLookupOpt.isEmpty()) {
+				return dimensions;
+			}
+			HolderLookup.RegistryLookup<net.minecraft.world.level.biome.Biome> biomeLookup = biomeLookupOpt.get();
+			HolderLookup.RegistryLookup<net.minecraft.world.level.biome.MultiNoiseBiomeSourceParameterList> paramLookup = paramLookupOpt.get();
+
+			java.util.Map<String, net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>> biomesById = new java.util.HashMap<>();
+			StringBuilder knownCsv = new StringBuilder(4096);
+			biomeLookup.listElements().forEach(ref -> {
+				String id = ref.key().identifier().toString();
+				biomesById.put(id, ref);
+				if (knownCsv.length() > 0) {
+					knownCsv.append('\n');
+				}
+				knownCsv.append(id);
+			});
+			if (biomesById.isEmpty()) {
+				return dimensions;
+			}
+			String knownBiomesStr = knownCsv.toString();
+
+			java.util.Map<ResourceKey<LevelStem>, LevelStem> updated = null;
+			updated = maybePatchDimensionBiomes(dimensions, updated, LevelStem.OVERWORLD,
+				net.minecraft.world.level.biome.MultiNoiseBiomeSourceParameterLists.OVERWORLD,
+				"overworld", false, knownBiomesStr, biomesById, paramLookup, worldSeed);
+			updated = maybePatchDimensionBiomes(dimensions, updated, LevelStem.NETHER,
+				net.minecraft.world.level.biome.MultiNoiseBiomeSourceParameterLists.NETHER,
+				"nether", true, knownBiomesStr, biomesById, paramLookup, worldSeed);
+			return updated != null ? new WorldDimensions(updated) : dimensions;
+		} catch (Throwable e) {
+			System.out.println("[26.3-server] TerraBlender biome injection failed (falling back to vanilla): " + e);
+			return dimensions;
+		}
+	}
+
+	private static java.util.Map<ResourceKey<LevelStem>, LevelStem> maybePatchDimensionBiomes(
+			final WorldDimensions original,
+			java.util.Map<ResourceKey<LevelStem>, LevelStem> updated,
+			final ResourceKey<LevelStem> dimKey,
+			final ResourceKey<net.minecraft.world.level.biome.MultiNoiseBiomeSourceParameterList> presetKey,
+			final String dimName,
+			final boolean isNether,
+			final String knownBiomesStr,
+			final java.util.Map<String, net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>> biomesById,
+			final HolderLookup.RegistryLookup<net.minecraft.world.level.biome.MultiNoiseBiomeSourceParameterList> paramLookup,
+			final long worldSeed) {
+		Optional<LevelStem> stemOpt = original.get(dimKey);
+		if (stemOpt.isEmpty()) {
+			return updated;
+		}
+		LevelStem stem = stemOpt.get();
+		if (!(stem.generator() instanceof net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator noiseGen)) {
+			return updated;
+		}
+		if (!(noiseGen.getBiomeSource() instanceof net.minecraft.world.level.biome.MultiNoiseBiomeSource multiNoise)) {
+			return updated;
+		}
+		if (!multiNoise.stable(presetKey)) {
+			return updated;
+		}
+		String regionsJson = getTerraBlenderRegionsJsonJs(dimName, knownBiomesStr);
+		if (regionsJson == null || regionsJson.isEmpty()) {
+			return updated;
+		}
+		Optional<net.minecraft.core.Holder.Reference<net.minecraft.world.level.biome.MultiNoiseBiomeSourceParameterList>> presetHolder =
+			paramLookup.get(presetKey);
+		if (presetHolder.isEmpty()) {
+			return updated;
+		}
+		net.minecraft.world.level.biome.Climate.ParameterList<net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>> mergedList =
+			mergeTerraBlenderParameterList(presetHolder.get().value().parameters(), regionsJson, worldSeed, biomesById, isNether);
+		if (mergedList == null) {
+			return updated;
+		}
+		net.minecraft.world.level.biome.MultiNoiseBiomeSource moddedSource =
+			net.minecraft.world.level.biome.MultiNoiseBiomeSource.createFromList(mergedList);
+		net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator moddedGen =
+			new net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator(moddedSource, noiseGen.generatorSettings());
+		if (updated == null) {
+			updated = new java.util.LinkedHashMap<>(original.dimensions());
+		}
+		updated.put(dimKey, new LevelStem(stem.type(), moddedGen));
+		return updated;
+	}
+
+	@org.teavm.jso.JSBody(params = { "dimType", "knownBiomesCsv" }, script = ""
+		+ "try {"
+		+ "  var b = self.EaglerJvmBridge;"
+		+ "  if (b && typeof b.getTerraBlenderRegionsJson === 'function') {"
+		+ "    var out = b.getTerraBlenderRegionsJson(String(dimType || 'overworld'), String(knownBiomesCsv || ''));"
+		+ "    return typeof out === 'string' ? out : '';"
+		+ "  }"
+		+ "} catch (e) { try { console.warn('[26.3-server] getTerraBlenderRegionsJson failed:', e); } catch (e2) {} }"
+		+ "return '';")
+	private static native String getTerraBlenderRegionsJsonJs(String dimType, String knownBiomesCsv);
 
 	private static void bindServerModCommands(final WebWorkerServer server) {
 		String raw = listRegisteredServerCommandsJs();
@@ -2006,13 +2803,13 @@ public final class WebWorkerServer extends MinecraftServer {
 		+ "  if (translatorSrc && translatorSrc.length > 0 && !self.EaglerJvmTranslator) { (0, eval)(translatorSrc); }"
 		+ "  if (bridgeSrc && bridgeSrc.length > 0 && !self.EaglerJvmBridge) { (0, eval)(bridgeSrc); }"
 		+ "  if (self.EaglerJvmTranslator && self.EaglerJvmBridge) { return true; }"
-		+ "  if (self.__minecraftBase && !self.__minecraftEmbeddedWorker) {"
+		+ "  if (self.__minecraftBase && !self.__minecraftServerRuntimeSource && /^https?:/i.test(String(self.__minecraftBase))) {"
 		+ "    var tUrl = new URL('minecraft-web-jvm-translator.js', self.__minecraftBase).href;"
 		+ "    var bUrl = new URL('minecraft-web-jvm-bridge.js', self.__minecraftBase).href;"
 		+ "    importScripts(tUrl, bUrl);"
 		+ "  }"
 		+ "  return !!(self.EaglerJvmTranslator && self.EaglerJvmBridge);"
-		+ "} catch (e) { return false; }")
+		+ "} catch (e) { try { console.warn('[26.3-server] ensureServerModRuntimeJs failed:', e); } catch (e2) {} return false; }")
 	private static native boolean ensureServerModRuntimeJs(String translatorSrc, String bridgeSrc);
 
 	@org.teavm.jso.JSBody(script = ""
@@ -2026,7 +2823,7 @@ public final class WebWorkerServer extends MinecraftServer {
 		+ "  if (typeof self.EaglerJvmBridge.setServerHost === 'function') {"
 		+ "    self.EaglerJvmBridge.setServerHost(host, rt);"
 		+ "  }"
-		+ "  if (rt && typeof self.EaglerJvmBridge.install === 'function') {"
+		+ "  if (rt && !rt.__bridgeInstalled && typeof self.EaglerJvmBridge.install === 'function') {"
 		+ "    self.EaglerJvmBridge.install(rt, { side: 'SERVER', host: host });"
 		+ "  }"
 		+ "  return !!rt;"
@@ -2044,8 +2841,11 @@ public final class WebWorkerServer extends MinecraftServer {
 		+ "  } else if (typeof self.EaglerJvmTranslator.loadJar === 'function') {"
 		+ "    res = self.EaglerJvmTranslator.loadJar(filename, u8, opts);"
 		+ "  }"
-		+ "  return !(res && res.error);"
-		+ "} catch (e) { return false; }")
+		+ "  if (res && res.errors && res.errors.length) {"
+		+ "    try { console.warn('[26.3-server] mod ' + filename + ' errors:', res.errors); } catch (e2) {}"
+		+ "  }"
+		+ "  return !!(res && res.ok !== false && !res.error);"
+		+ "} catch (e) { try { console.warn('[26.3-server] loadServerModJarJs failed for ' + filename + ':', e); } catch (e2) {} return false; }")
 	private static native boolean loadServerModJarJs(String filename, org.teavm.jso.typedarrays.Int8Array bytes);
 
 	@org.teavm.jso.JSBody(script = ""

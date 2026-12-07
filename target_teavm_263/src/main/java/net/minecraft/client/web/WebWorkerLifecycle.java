@@ -144,7 +144,6 @@ public final class WebWorkerLifecycle {
 				: net.minecraft.world.flag.FeatureFlags.REGISTRY.toNames(dataConfiguration.enabledFeatures())) {
 			spec.features.add(flag.toString());
 		}
-		collectDataPacks(spec);
 		return spec;
 	}
 
@@ -183,6 +182,11 @@ public final class WebWorkerLifecycle {
 		LanServers.endLanModSession(0L);
 		resetLanUiDefaults();
 		WorldModProfile.setActiveWorldProfile(spec.levelId);
+		if (spec.create && spec.packNames.isEmpty()) {
+			collectDataPacks(spec);
+		} else if (!spec.create && spec.packNames.isEmpty()) {
+			net.minecraft.client.web.mods.WebMods.appendDataPacksTo(spec, WorldModProfile.getAllowedDataPackModFiles(spec.levelId));
+		}
 		String worldMods = WorldModProfile.serializeForWorld(spec.levelId);
 		if (worldMods != null && !worldMods.isEmpty()) {
 			spec.worldModsJson = worldMods;
@@ -194,11 +198,12 @@ public final class WebWorkerLifecycle {
 			minecraft.setScreenAndShow(new LevelLoadingScreen(loadTracker, LevelLoadingScreen.Reason.OTHER));
 		}
 		pending = spec;
-		System.out.println("[26.3-web] ?worker: asking the worker to " + (spec.create ? "create " : "open ") + spec.levelId);
+		pushServerSideModsForWorld(spec.levelId);
+		System.out.println("[26.3-web] -> worker: asking the worker to " + (spec.create ? "create " : "open ") + spec.levelId
+			+ (spec.packNames.isEmpty() ? "" : " (" + spec.packNames.size() + " data pack(s))"));
 		post(WebLifecycleMsg.encodeOpen(spec));
 		spec.packData.clear();
 		spec.packNames.clear();
-		pushServerSideModsForWorld(spec.levelId);
 	}
 
 	public static void updateDistances(final int viewDistance, final int simulationDistance) {
@@ -393,6 +398,8 @@ public final class WebWorkerLifecycle {
 				}
 				byte[] bytes = net.minecraft.client.web.mods.WebMods.readStoredModBytes(filename);
 				if (bytes == null || bytes.length == 0 || bytes.length > WebLifecycleMsg.MAX_SERVER_MOD_BYTES) {
+					System.out.println("[26.3-web] skipping server mod " + filename
+						+ (bytes == null || bytes.length == 0 ? " (missing bytes)" : " (" + bytes.length + " B exceeds limit)"));
 					continue;
 				}
 				net.minecraft.client.web.mods.WebMods.InstalledMod m = byFile.get(filename);

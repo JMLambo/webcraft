@@ -79,9 +79,7 @@ public final class WebWorlds {
 		};
 		CreateWorldScreen.onRecreateInitHook = (screen, sourceWorldFolder) -> {
 			WorldModProfile source = WorldModProfile.loadForWorld(sourceWorldFolder);
-			if (source.isModded()) {
-				screen.webWorldModsState = source;
-			}
+			screen.webWorldModsState = source != null ? source : WorldModProfile.empty();
 		};
 
 		WorldSelectionList.worldBadgeHook = levelId -> {
@@ -146,7 +144,12 @@ public final class WebWorlds {
 		if (screen != null && screen.webWorldModsState instanceof WorldModProfile profile) {
 			return profile;
 		}
-		return WorldModProfile.empty();
+		restoreClientModsIfAtMenu();
+		WorldModProfile defaults = WorldModProfile.defaultForNewWorld();
+		if (screen != null) {
+			screen.webWorldModsState = defaults;
+		}
+		return defaults;
 	}
 
 	private static void openCreateWorldMods(final CreateWorldScreen screen) {

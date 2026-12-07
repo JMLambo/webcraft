@@ -200,8 +200,45 @@ public final class ModJarInspector {
         public String environment = "*";
         public int dataFileCount = 0;
         public List<String> entrypoints = Collections.emptyList();
+        public List<String> depends = Collections.emptyList();
         public boolean isClientSideOnly() { return "client".equalsIgnoreCase(environment); }
         public boolean isServerOnly() { return "server".equalsIgnoreCase(environment); }
+    }
+    public static List<Integer> topoSortIndices(List<ModInfo> infos) {
+        int n = infos == null ? 0 : infos.size();
+        List<Integer> out = new ArrayList<>(n);
+        if (n <= 1) {
+            if (n == 1) out.add(0);
+            return out;
+        }
+        Map<String, Integer> idToIdx = new HashMap<>();
+        for (int i = 0; i < n; i++) {
+            ModInfo m = infos.get(i);
+            if (m != null && m.id != null && !m.id.isEmpty()) idToIdx.put(m.id.toLowerCase(Locale.ROOT), i);
+        }
+        int[] indeg = new int[n];
+        List<List<Integer>> adj = new ArrayList<>(n);
+        for (int i = 0; i < n; i++) adj.add(new ArrayList<>());
+        for (int i = 0; i < n; i++) {
+            ModInfo m = infos.get(i);
+            if (m == null || m.depends == null) continue;
+            for (String dep : m.depends) {
+                Integer p = idToIdx.get(dep.toLowerCase(Locale.ROOT));
+                if (p != null && p != i) {
+                    adj.get(p).add(i);
+                    indeg[i]++;
+                }
+            }
+        }
+        PriorityQueue<Integer> q = new PriorityQueue<>();
+        for (int i = 0; i < n; i++) if (indeg[i] == 0) q.add(i);
+        while (!q.isEmpty()) {
+            int u = q.poll();
+            out.add(u);
+            for (int v : adj.get(u)) if (--indeg[v] == 0) q.add(v);
+        }
+        for (int i = 0; i < n; i++) if (!out.contains(i)) out.add(i);
+        return out;
     }
     public static String escapeJson(String s) {
         if (s == null) return "";
@@ -240,9 +277,15 @@ public final class WebMods {
     public static final class InstalledModpack {
         public final String id, slug, name, version, filename, mcVersion, loader;
         public final List<String> modFiles;
+        public final List<String> dataPacks;
         public InstalledModpack(String id, String slug, String name, String version, String fn, String mc, String l, List<String> mf) {
+            this(id, slug, name, version, fn, mc, l, mf, Collections.emptyList());
+        }
+        public InstalledModpack(String id, String slug, String name, String version, String fn, String mc, String l, List<String> mf, List<String> dp) {
             this.id = id; this.slug = slug; this.name = name; this.version = version;
-            this.filename = fn; this.mcVersion = mc; this.loader = l; this.modFiles = mf;
+            this.filename = fn; this.mcVersion = mc; this.loader = l;
+            this.modFiles = mf == null ? Collections.emptyList() : mf;
+            this.dataPacks = dp == null ? Collections.emptyList() : dp;
         }
     }
     public static final class LanModEntry {
@@ -261,6 +304,33 @@ public final class WebMods {
     }
     public static List<InstalledMod> listMods() { return MODS; }
     public static List<InstalledModpack> listModpacks() { return PACKS; }
+    public static Set<String> getInstalledRequiredDepKeys(String filename) {
+        if (filename == null || filename.isEmpty()) return Collections.emptySet();
+        Map<String, InstalledMod> byId = new LinkedHashMap<>();
+        InstalledMod target = null;
+        for (InstalledMod m : MODS) {
+            if (m == null) continue;
+            if (filename.equals(m.file)) target = m;
+            if (m.info != null && m.info.id != null && !m.info.id.isEmpty()) {
+                byId.putIfAbsent(m.info.id.toLowerCase(Locale.ROOT), m);
+            }
+        }
+        if (target == null || target.info == null || target.info.depends == null) return Collections.emptySet();
+        LinkedHashSet<String> out = new LinkedHashSet<>();
+        ArrayDeque<InstalledMod> q = new ArrayDeque<>();
+        q.add(target);
+        while (!q.isEmpty()) {
+            InstalledMod cur = q.poll();
+            if (cur.info == null || cur.info.depends == null) continue;
+            for (String depId : cur.info.depends) {
+                InstalledMod dep = byId.get(depId.toLowerCase(Locale.ROOT));
+                if (dep != null && !filename.equals(dep.file) && out.add(dep.file)) {
+                    q.add(dep);
+                }
+            }
+        }
+        return out;
+    }
     public static void toast(String title, String body) { TOASTS.add(title + ": " + body); }
     public static int applyEnabledChanges(Map<String, Boolean> desired) {
         persistentApplyCalls++;
@@ -687,6 +757,127 @@ public class WorldModProfileAdversarialTest {
             }
         }
 
+        // =========================================================================
+        // 13. NEW WORLD DEFAULTS + SERVER MOD DEPENDENCY EXPANSION & TOPO ORDER
+        // =========================================================================
+        {
+            List<WebMods.InstalledMod> savedModsSnap = new ArrayList<>(WebMods.MODS);
+            List<WebMods.InstalledModpack> savedPacksSnap = new ArrayList<>(WebMods.PACKS);
+            try {
+                // 13a. Enabled world mods + enabled client-only mods -> defaults to ONLY enabled world mods
+                List<WorldModProfile.ClientModState> st1 = Arrays.asList(
+                    new WorldModProfile.ClientModState("BiomesOPlenty-fabric-26.3.jar", "biomesoplenty", true, true, false),
+                    new WorldModProfile.ClientModState("TerraBlender-fabric-26.3.jar", "terrablender", true, true, false),
+                    new WorldModProfile.ClientModState("GlitchCore-fabric-26.3.jar", "glitchcore", true, true, false),
+                    new WorldModProfile.ClientModState("waystones-disabled-26.3.jar", "waystones", false, true, false),
+                    new WorldModProfile.ClientModState("xaerominimap-26.3.jar", "xaerominimap", true, true, true),
+                    new WorldModProfile.ClientModState("sodium-26.3.jar", "sodium", true, true, true)
+                );
+                WorldModProfile def1 = WorldModProfile.defaultForNewWorld(st1, Collections.emptyList());
+                check(def1.isModded() && !def1.hasModpack()
+                        && def1.enabledModFiles().size() == 3
+                        && def1.enabledModFiles().contains("BiomesOPlenty-fabric-26.3.jar")
+                        && def1.enabledModFiles().contains("TerraBlender-fabric-26.3.jar")
+                        && def1.enabledModFiles().contains("GlitchCore-fabric-26.3.jar")
+                        && !def1.enabledModFiles().contains("waystones-disabled-26.3.jar")
+                        && !def1.enabledModFiles().contains("xaerominimap-26.3.jar")
+                        && !def1.enabledModFiles().contains("sodium-26.3.jar")
+                        && "Mods: 3".equals(def1.createButtonLabel()),
+                    "default_new_world_selects_enabled_world_mods_only",
+                    "files=" + def1.enabledModFiles() + " label=" + def1.createButtonLabel());
+
+                // 13b. ONLY client-only mods enabled (or only disabled world mods) -> stays Mods: Off (EMPTY)
+                List<WorldModProfile.ClientModState> st2 = Arrays.asList(
+                    new WorldModProfile.ClientModState("xaerominimap-26.3.jar", "xaerominimap", true, true, true),
+                    new WorldModProfile.ClientModState("zoomify-26.3.jar", "zoomify", true, true, true),
+                    new WorldModProfile.ClientModState("BiomesOPlenty-fabric-26.3.jar", "biomesoplenty", false, true, false)
+                );
+                WorldModProfile def2 = WorldModProfile.defaultForNewWorld(st2, Collections.emptyList());
+                check(!def2.isModded() && def2.isEmpty() && "Mods: Off".equals(def2.createButtonLabel()),
+                    "default_new_world_stays_off_when_only_client_or_disabled_mods",
+                    "label=" + def2.createButtonLabel() + " files=" + def2.enabledModFiles());
+
+                // 13c. Enabled Modpack + extra world mod + stray client-only mod -> selects pack + extra world mod (no stray client-only, no duplicates)
+                WebMods.InstalledModpack activePack = new WebMods.InstalledModpack(
+                    "bmc", "better-mc", "Better MC", "1.0", "bmc.mrpack", "26.3", "fabric",
+                    Arrays.asList("BiomesOPlenty-fabric-26.3.jar", "sodium-26.3.jar"));
+                List<WorldModProfile.ClientModState> st3 = Arrays.asList(
+                    new WorldModProfile.ClientModState("BiomesOPlenty-fabric-26.3.jar", "biomesoplenty", true, true, false),
+                    new WorldModProfile.ClientModState("sodium-26.3.jar", "sodium", true, true, true),
+                    new WorldModProfile.ClientModState("waystones-26.3.jar", "waystones", true, true, false),
+                    new WorldModProfile.ClientModState("xaerominimap-26.3.jar", "xaerominimap", true, true, true)
+                );
+                WorldModProfile def3 = WorldModProfile.defaultForNewWorld(st3, Collections.singletonList(activePack));
+                check(def3.hasModpack() && "bmc".equals(def3.modpackId())
+                        && def3.enabledModFiles().equals(Collections.singletonList("waystones-26.3.jar"))
+                        && def3.createButtonLabel().startsWith("Modpack: Better MC (+1)"),
+                    "default_new_world_selects_active_modpack_plus_extra_world_mod",
+                    "pack=" + def3.modpackId() + " extra=" + def3.enabledModFiles() + " label=" + def3.createButtonLabel());
+
+                // 13d. Partially disabled Modpack -> does NOT re-enable disabled pack mod; selects only individually enabled world mods
+                List<WorldModProfile.ClientModState> st4 = Arrays.asList(
+                    new WorldModProfile.ClientModState("BiomesOPlenty-fabric-26.3.jar", "biomesoplenty", false, true, false),
+                    new WorldModProfile.ClientModState("sodium-26.3.jar", "sodium", true, true, true),
+                    new WorldModProfile.ClientModState("waystones-26.3.jar", "waystones", true, true, false)
+                );
+                WorldModProfile def4 = WorldModProfile.defaultForNewWorld(st4, Collections.singletonList(activePack));
+                check(!def4.hasModpack() && def4.enabledModFiles().equals(Collections.singletonList("waystones-26.3.jar")),
+                    "default_new_world_partially_disabled_pack_respects_user_toggle",
+                    "pack=" + def4.modpackId() + " files=" + def4.enabledModFiles());
+
+                // 13e. Pure-datapack modpack -> selected by default AND included in getAllowedDataPackModFiles
+                WebMods.InstalledModpack pureDpPack = new WebMods.InstalledModpack(
+                    "dppack", "terralith-pack", "Terralith Pack", "2.0", "tp.mrpack", "26.3", "datapack",
+                    Collections.emptyList(), Collections.singletonList("terralith-26.3.zip"));
+                WorldModProfile def5 = WorldModProfile.defaultForNewWorld(Collections.emptyList(), Collections.singletonList(pureDpPack));
+                WebMods.MODS.clear();
+                WebMods.PACKS.clear();
+                WebMods.PACKS.add(pureDpPack);
+                WorldModProfile.saveForWorld("DpPackWorld", def5);
+                List<String> dpAllowed = WorldModProfile.getAllowedDataPackModFiles("DpPackWorld");
+                check(def5.hasModpack() && dpAllowed.contains("terralith-26.3.zip"),
+                    "pure_datapack_modpack_default_and_allowed_datapacks",
+                    "pack=" + def5.modpackId() + " allowed=" + dpAllowed);
+
+                // 13f. getActiveServerModFiles expands transitive required deps AND topologically orders GlitchCore -> TerraBlender -> BiomesOPlenty
+                WebMods.MODS.clear();
+                WebMods.PACKS.clear();
+                ModJarInspector.ModInfo bopInfo = new ModJarInspector.ModInfo();
+                bopInfo.id = "biomesoplenty"; bopInfo.name = "Biomes O' Plenty"; bopInfo.environment = "*";
+                bopInfo.depends = Arrays.asList("terrablender", "glitchcore");
+                ModJarInspector.ModInfo tbInfo = new ModJarInspector.ModInfo();
+                tbInfo.id = "terrablender"; tbInfo.name = "TerraBlender"; tbInfo.environment = "*";
+                tbInfo.depends = Collections.singletonList("glitchcore");
+                ModJarInspector.ModInfo gcInfo = new ModJarInspector.ModInfo();
+                gcInfo.id = "glitchcore"; gcInfo.name = "GlitchCore"; gcInfo.environment = "*";
+                gcInfo.depends = Collections.emptyList();
+                // Insert in reverse alphabetical / worst order: BiomesOPlenty first!
+                WebMods.MODS.add(new WebMods.InstalledMod("BiomesOPlenty-fabric-26.3.jar", bopInfo, true));
+                WebMods.MODS.add(new WebMods.InstalledMod("TerraBlender-fabric-26.3.jar", tbInfo, true));
+                WebMods.MODS.add(new WebMods.InstalledMod("GlitchCore-fabric-26.3.jar", gcInfo, true));
+
+                WorldModProfile bopOnlyProfile = WorldModProfile.builder()
+                    .addEnabledModFile("BiomesOPlenty-fabric-26.3.jar")
+                    .addEnabledModId("biomesoplenty")
+                    .build();
+                WorldModProfile.saveForWorld("BopDepOrderWorld", bopOnlyProfile);
+                List<String> srvOrder = WorldModProfile.getActiveServerModFiles("BopDepOrderWorld");
+                List<String> dpOrder = WorldModProfile.getAllowedDataPackModFiles("BopDepOrderWorld");
+                check(srvOrder.equals(Arrays.asList("GlitchCore-fabric-26.3.jar", "TerraBlender-fabric-26.3.jar", "BiomesOPlenty-fabric-26.3.jar"))
+                        && dpOrder.contains("GlitchCore-fabric-26.3.jar")
+                        && dpOrder.contains("TerraBlender-fabric-26.3.jar")
+                        && dpOrder.contains("BiomesOPlenty-fabric-26.3.jar"),
+                    "server_mods_expand_required_deps_and_topo_sort",
+                    "srv=" + srvOrder + " dp=" + dpOrder);
+            } finally {
+                WebMods.MODS.clear();
+                WebMods.MODS.addAll(savedModsSnap);
+                WebMods.PACKS.clear();
+                WebMods.PACKS.addAll(savedPacksSnap);
+                WorldModProfile.invalidateCache();
+            }
+        }
+
         // Verify ZERO persistent apply calls across the ENTIRE suite!
         check(WebMods.persistentApplyCalls == 0, "pass2_zero_persistent_apply_calls_total",
             "persistent=" + WebMods.persistentApplyCalls);
@@ -731,7 +922,48 @@ def main() -> int:
             return 1
 
         rp = subprocess.run([str(JAVA_25), "-cp", str(cls), "net.minecraft.client.web.WorldModProfileAdversarialTest"], text=True, timeout=60)
-        return rp.returncode
+        if rp.returncode != 0:
+            return rp.returncode
+
+    # Static pipeline checks covering WebWorlds, WebWorkerLifecycle, and WebWorkerServer
+    static_errors = []
+    web_worlds = (JAVA_WEB / "WebWorlds.java").read_text(encoding="utf-8")
+    if "WorldModProfile.defaultForNewWorld()" not in web_worlds:
+        static_errors.append("WebWorlds.java missing WorldModProfile.defaultForNewWorld() in draftProfileOf")
+    if "screen.webWorldModsState = source != null ? source : WorldModProfile.empty();" not in web_worlds:
+        static_errors.append("WebWorlds.java onRecreateInitHook must preserve Vanilla EMPTY on recreate")
+
+    lifecycle = (JAVA_WEB / "WebWorkerLifecycle.java").read_text(encoding="utf-8")
+    idx_active = lifecycle.find("WorldModProfile.setActiveWorldProfile(spec.levelId);")
+    idx_collect = lifecycle.find("collectDataPacks(spec);", idx_active if idx_active >= 0 else 0)
+    idx_push = lifecycle.find("pushServerSideModsForWorld(spec.levelId);")
+    idx_open = lifecycle.find("post(WebLifecycleMsg.encodeOpen(spec));")
+    if idx_active < 0 or idx_collect < 0 or idx_collect <= idx_active:
+        static_errors.append("WebWorkerLifecycle.requestOpen must run collectDataPacks(spec) AFTER setActiveWorldProfile")
+    if idx_push < 0 or idx_open < 0 or idx_push >= idx_open:
+        static_errors.append("WebWorkerLifecycle.requestOpen must pushServerSideModsForWorld BEFORE encodeOpen")
+
+    worker_srv = (JAVA_WEB / "WebWorkerServer.java").read_text(encoding="utf-8")
+    if "!self.__minecraftEmbeddedWorker" in worker_srv:
+        static_errors.append("WebWorkerServer.ensureServerModRuntimeJs still blocks online sharedModuleBootstrap with !self.__minecraftEmbeddedWorker")
+    if "!self.__minecraftServerRuntimeSource && /^https?:/i.test(String(self.__minecraftBase))" not in worker_srv:
+        static_errors.append("WebWorkerServer.ensureServerModRuntimeJs missing online http(s) importScripts check")
+    if "!rt.__bridgeInstalled" not in worker_srv:
+        static_errors.append("WebWorkerServer.installServerBridgeJs missing !rt.__bridgeInstalled guard")
+    if "res && res.ok !== false && !res.error" not in worker_srv:
+        static_errors.append("WebWorkerServer.loadServerModJarJs missing res.ok !== false check")
+    open_block_start = worker_srv.find("case WebLifecycleMsg.OPEN:")
+    open_block_end = worker_srv.find("case WebLifecycleMsg.STOP:", open_block_start)
+    if open_block_start >= 0 and open_block_end > open_block_start:
+        if "pendingServerMods = null" in worker_srv[open_block_start:open_block_end]:
+            static_errors.append("WebWorkerServer.serve OPEN case must not wipe pendingServerMods sent right before OPEN")
+
+    if static_errors:
+        for err in static_errors:
+            print(f"[FAIL] static_pipeline_check: {err}", file=sys.stderr)
+        return 1
+    print("[PASS] static_pipeline_checks (WebWorlds + WebWorkerLifecycle + WebWorkerServer)")
+    return 0
 
 
 if __name__ == "__main__":

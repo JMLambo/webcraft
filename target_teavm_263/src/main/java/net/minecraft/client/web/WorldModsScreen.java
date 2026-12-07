@@ -481,6 +481,15 @@ public final class WorldModsScreen extends Screen {
 		} else {
 			this.selectedWorldModFiles.add(filename);
 			this.removedMissingModFiles.remove(filename);
+			for (String depFile : WebMods.getInstalledRequiredDepKeys(filename)) {
+				if (depFile != null && !depFile.isEmpty()
+						&& !WorldModProfile.isClientSideOnlyFile(depFile)
+						&& !this.isFileInSelectedModpack(depFile)
+						&& !this.isWorldModSelected(depFile)) {
+					this.selectedWorldModFiles.add(depFile);
+					this.removedMissingModFiles.remove(depFile);
+				}
+			}
 		}
 		this.updateActionState();
 		if (this.modList != null) {

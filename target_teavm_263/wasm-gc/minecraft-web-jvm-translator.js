@@ -5694,8 +5694,9 @@ if(ic.m3===1||ic.m3===3){const v=obj[ic.fn3];return v!==undefined?v:ic.def;}
 if(ic.m3===2&&ic.g3)return ic.g3.call(obj,rt);}}
 const clsName=rt._getClassName(obj);
 const rName=rt.resolveMemberAlias(ic.o||clsName,ic.n);
+const slotKey=rt._resolveFieldSlot(ic.o||clsName,rName,ic.d,clsName);
 const cls=rt._resolveClassNoInit(clsName);
-const hasTraps=rt._hasFieldTraps(cls);
+const hasTraps=slotKey===rName&&rt._hasFieldTraps(cls);
 const pushFieldPic=function(clsKey,mode,fn,getter){
 if(ic.cls&&ic.cls!==clsKey){
 ic.c3=ic.c2;ic.fn3=ic.fn2;ic.m3=ic.m2;ic.g3=ic.g2;
@@ -5706,6 +5707,10 @@ ic.fn=fn;
 ic.mode=mode;
 ic.get=getter;
 trackIC(rt,ic);};
+if(slotKey!==rName){
+if(typeof oc==="string"&&oc.length>0)pushFieldPic(oc,3,slotKey,null);
+const sv=(typeof obj==="object"&&slotKey in obj)?obj[slotKey]:undefined;
+return sv!==undefined?sv:ic.def;}
 if(hasTraps){
 const nf=rt._findNativeFieldDef(cls,rName)||(rName!==ic.n?rt._findNativeFieldDef(cls,ic.n):null);
 if(nf&&typeof nf==="object"&&typeof nf.get==="function"){
@@ -5747,8 +5752,9 @@ if(ic.m3===1||ic.m3===3){obj[ic.fn3]=val;return;}
 if(ic.m3===2&&ic.s3){ic.s3.call(obj,val,rt);return;}}}
 const clsName=rt._getClassName(obj);
 const rName=rt.resolveMemberAlias(ic.o||clsName,ic.n);
+const slotKey=rt._resolveFieldSlot(ic.o||clsName,rName,ic.d,clsName);
 const cls=rt._resolveClassNoInit(clsName);
-const hasTraps=rt._hasFieldTraps(cls);
+const hasTraps=slotKey===rName&&rt._hasFieldTraps(cls);
 const pushPutPic=function(clsKey,mode,fn,setter){
 if(ic.cls&&ic.cls!==clsKey){
 ic.c3=ic.c2;ic.fn3=ic.fn2;ic.m3=ic.m2;ic.s3=ic.s2;
@@ -5759,6 +5765,10 @@ ic.fn=fn;
 ic.mode=mode;
 ic.set=setter;
 trackIC(rt,ic);};
+if(slotKey!==rName){
+obj[slotKey]=val;
+if(typeof oc==="string"&&oc.length>0)pushPutPic(oc,3,slotKey,null);
+return;}
 if(hasTraps){
 const nf=rt._findNativeFieldDef(cls,rName)||(rName!==ic.n?rt._findNativeFieldDef(cls,ic.n):null);
 if(nf&&typeof nf==="object"&&typeof nf.set==="function"){
@@ -7495,7 +7505,9 @@ return makeListObj(Array.prototype.slice.call(arguments));},
 "copyOf(Ljava/util/Collection;)Ljava/util/List;"(col){
 const out=makeListObj([]);
 _iv(out,"addAll","(Ljava/util/Collection;)Z",[col]);
-return out;}};
+return out;},
+stream(){return{__cls:_JUS+"Stream",_arr:(this._items||[]).slice()};},
+parallelStream(){return{__cls:_JUS+"Stream",_arr:(this._items||[]).slice()};}};
 _reg(_JU+"List",{isInterface:true,interfaces:[_COL,_ITB],methods:listMethods});
 _reg(_AL,{interfaces:[_JU+"List",_COL,_ITB],ctor:function(){this._items=[];},methods:_OA({},listMethods)});
 _reg(_JU+"LinkedList",{interfaces:[_JU+"List",_COL,_ITB],ctor:function(){this._items=[];},methods:_OA({},listMethods)});
@@ -7578,7 +7590,9 @@ return makeSetObj(Array.prototype.slice.call(arguments));},
 "copyOf(Ljava/util/Collection;)Ljava/util/Set;"(col){
 const out=makeSetObj([]);
 if(col)_iv(out,"addAll","(Ljava/util/Collection;)Z",[col]);
-return out;}};
+return out;},
+stream(){return{__cls:_JUS+"Stream",_arr:(this._items||[]).slice()};},
+parallelStream(){return{__cls:_JUS+"Stream",_arr:(this._items||[]).slice()};}};
 _reg(_JU+"Set",{isInterface:true,interfaces:[_COL,_ITB],methods:setMethods});
 _reg(_JU+"HashSet",{interfaces:[_JU+"Set",_COL,_ITB],ctor:function(){this._items=[];this._idxCount=-1;},methods:_OA({},setMethods)});
 _reg(_LHS,{interfaces:[_JU+"Set",_COL,_ITB],ctor:function(){this._items=[];this._idxCount=-1;},methods:_OA({},setMethods)});
@@ -7808,6 +7822,40 @@ if(!o||o.__cls!==_OPT)return 0;
 return jvmEquals(optVal(this),optVal(o))?1:0;},
 "hashCode()I"(){const v=optVal(this);return v==null?0:jvmHashCode(v);},
 "toString()Ljava/lang/String;"(){const v=optVal(this);return v==null?"Optional.empty":("Optional["+_jts(v,_LO)+"]");}}});
+const _coreStArr=function(s){return(s&&(_IA(s._arr)?s._arr:(_IA(s._items)?s._items:null)))||[];};
+const _coreMakeSt=function(a){return{__cls:_JUS+"Stream",_arr:a};};
+const _coreStStatics={
+empty(){return _coreMakeSt([]);},
+of(x){return _coreMakeSt(_IA(x)?x.slice():[x]);},
+"of(Ljava/lang/Object;)Ljava/util/stream/Stream;"(x){return _coreMakeSt([x]);},
+"of([Ljava/lang/Object;)Ljava/util/stream/Stream;"(x){return _coreMakeSt(_IA(x)?x.slice():[]);},
+concat(a,b){return _coreMakeSt(_coreStArr(a).concat(_coreStArr(b)));}};
+_reg(_JUS+"Stream",{
+isInterface:true,
+interfaces:[_JL+"AutoCloseable"],
+staticMethods:_coreStStatics,
+methods:{
+filter(p){const a=_coreStArr(this),o=[];for(let i=0;i<a.length;i++)if(_ii(p,_PRD,"test",_DOZ,[a[i]]))o.push(a[i]);return _coreMakeSt(o);},
+map(f){const a=_coreStArr(this),o=new Array(a.length);for(let i=0;i<a.length;i++)o[i]=_ii(f,_FN,"apply",_DOO,[a[i]]);return _coreMakeSt(o);},
+flatMap(f){const a=_coreStArr(this),o=[];for(let i=0;i<a.length;i++){const sub=_ii(f,_FN,"apply",_DOO,[a[i]]),sa=_coreStArr(sub);for(let j=0;j<sa.length;j++)o.push(sa[j]);}return _coreMakeSt(o);},
+distinct(){const a=_coreStArr(this),o=[];for(let i=0;i<a.length;i++){let dup=false;for(let j=0;j<o.length;j++)if(jvmEquals(a[i],o[j])){dup=true;break;}if(!dup)o.push(a[i]);}return _coreMakeSt(o);},
+sorted(cmp){const a=_coreStArr(this).slice();if(cmp)a.sort((x,y)=>_ii(cmp,_JU+"Comparator","compare","(Ljava/lang/Object;Ljava/lang/Object;)I",[x,y])|0);else a.sort((x,y)=>x===y?0:(x==null?-1:(y==null?1:(String(x)<String(y)?-1:1))));return _coreMakeSt(a);},
+limit(n){const k=typeof n==="bigint"?Number(n):(n|0);return _coreMakeSt(_coreStArr(this).slice(0,Math.max(0,k)));},
+skip(n){const k=typeof n==="bigint"?Number(n):(n|0);return _coreMakeSt(_coreStArr(this).slice(Math.max(0,k)));},
+peek(c){const a=_coreStArr(this);for(let i=0;i<a.length;i++)_ii(c,_CON,"accept",_DOV,[a[i]]);return _coreMakeSt(a.slice());},
+forEach(c){const a=_coreStArr(this);for(let i=0;i<a.length;i++)_ii(c,_CON,"accept",_DOV,[a[i]]);},
+forEachOrdered(c){const a=_coreStArr(this);for(let i=0;i<a.length;i++)_ii(c,_CON,"accept",_DOV,[a[i]]);},
+toList(){return makeListObj(_coreStArr(this).slice());},
+toArray(gen){const a=_coreStArr(this);if(gen){const dst=_ii(gen,_JUF+"IntFunction","apply","(I)Ljava/lang/Object;",[a.length]);if(dst){for(let i=0;i<a.length;i++)dst[i]=a[i];return dst;}}const o=_oa(_OBJ,a.length);for(let i=0;i<a.length;i++)o[i]=a[i];return o;},
+collect(col){const a=_coreStArr(this);if(col&&typeof col._collect==="function")return col._collect(a);return makeListObj(a.slice());},
+anyMatch(p){const a=_coreStArr(this);for(let i=0;i<a.length;i++)if(_ii(p,_PRD,"test",_DOZ,[a[i]]))return 1;return 0;},
+allMatch(p){const a=_coreStArr(this);for(let i=0;i<a.length;i++)if(!_ii(p,_PRD,"test",_DOZ,[a[i]]))return 0;return 1;},
+noneMatch(p){const a=_coreStArr(this);for(let i=0;i<a.length;i++)if(_ii(p,_PRD,"test",_DOZ,[a[i]]))return 0;return 1;},
+count(){return BigInt(_coreStArr(this).length);},
+findFirst(){const a=_coreStArr(this);return a.length?{__cls:_OPT,_value:a[0]}:OPT_EMPTY;},
+findAny(){const a=_coreStArr(this);return a.length?{__cls:_OPT,_value:a[0]}:OPT_EMPTY;},
+iterator(){const a=_coreStArr(this).slice();return{__cls:_ITR,_items:a,_arr:a,_idx:0};},
+close:_NOOP}});
 _reg(_JU+"Collections",{
 methods:{
 "emptyList()Ljava/util/List;"(){return makeListObj([]);},
@@ -12960,7 +13008,17 @@ return BigInt(adv);}}
 },false);
 regAugment(_JI+"BufferedReader",{
 methods:{
-"ready()Z":_RET1,
+"<init>(Ljava/io/Reader;)V"(r){this._reader=r||null;if(r&&typeof r._text==="string"){this._text=r._text;this._pos=r._pos|0;}else{this._text="";this._pos=0;}},
+"<init>(Ljava/io/Reader;I)V"(r){this._reader=r||null;if(r&&typeof r._text==="string"){this._text=r._text;this._pos=r._pos|0;}else{this._text="";this._pos=0;}},
+readLine(){
+if(typeof this._text!=="string")return null;
+const p=this._pos|0,len=this._text.length;
+if(p>=len)return null;
+let nl=this._text.indexOf("\n",p);
+if(nl<0){this._pos=len;return this._text.slice(p).replace(/\r$/,"");}
+this._pos=nl+1;
+return this._text.slice(p,nl).replace(/\r$/,"");},
+ready(){return typeof this._text==="string"&&(this._pos|0)<this._text.length?1:0;},
 "markSupported()Z":_RET1,
 "mark(I)V"(){this._markPos=this._pos|0;this._markLine=this._lineIdx|0;},
 "reset()V"(){if(this._markPos!==undefined)this._pos=this._markPos;if(this._markLine!==undefined)this._lineIdx=this._markLine;}}
@@ -20312,8 +20370,15 @@ if(!existing.fieldDescriptors)existing.fieldDescriptors=Object.create(null);
 _OA(existing.fieldDescriptors,d.fieldDescriptors);}
 if(d.methods)_OA(existing.methods,d.methods);
 if(d.staticMethods){
+const prevSm=existing.staticMethods;
 if(!existing.staticMethods)existing.staticMethods=Object.create(null);
-_OA(existing.staticMethods,d.staticMethods);}
+const smKeys=_OK(d.staticMethods);
+for(let i=0;i<smKeys.length;i++){
+const sk=smKeys[i];
+const wasSm=!!(prevSm&&_HOP.call(prevSm,sk));
+existing.staticMethods[sk]=d.staticMethods[sk];
+if((!d.methods||!_HOP.call(d.methods,sk))&&(!_HOP.call(existing.methods,sk)||sk.indexOf("(")>=0||wasSm)){
+existing.methods[sk]=d.staticMethods[sk];}}}
 }else{
 const staticFields=Object.create(null);
 if(d.staticFields)copyOwnPropsWithDescriptors(staticFields,d.staticFields);
@@ -20327,7 +20392,12 @@ methods=d.methods;
 methods=Object.create(null);
 if(d.methods)_OA(methods,d.methods);}
 const staticMethods=Object.create(null);
-if(d.staticMethods)_OA(staticMethods,d.staticMethods);
+if(d.staticMethods){
+_OA(staticMethods,d.staticMethods);
+const smKeys=_OK(d.staticMethods);
+for(let i=0;i<smKeys.length;i++){
+const sk=smKeys[i];
+if(!_HOP.call(methods,sk))methods[sk]=d.staticMethods[sk];}}
 let superName;
 if(d.superName===undefined){
 superName=name===_OBJ?null:_OBJ;
@@ -20805,6 +20875,10 @@ if(name==="hashCode"&&desc==="()I")return this._identityHash(receiver);
 const parsedDesc=parseMethodDescriptor(desc);
 const ret=parsedDesc.ret;
 if(ret==="V")return undefined;
+const srDepth=(this._stubReturnDepth|0)+1;
+if(srDepth>8)return ret.charCodeAt(0)===74?0n:(ret.charCodeAt(0)===76||ret.charCodeAt(0)===91?null:0);
+this._stubReturnDepth=srDepth;
+try{
 if(receiver&&(!callArgs||callArgs.length===0)&&
 (name==="value"||name==="get"||name==="getRealValue"||name==="getDefaultValue"||name==="defaultValue"||name==="getDefault")){
 if(receiver._stubHeldValue!==undefined)return this._adaptValue(receiver._stubHeldValue,_LO,ret);
@@ -20829,15 +20903,27 @@ const emptyArr=[];
 emptyArr.__cls=ret;
 emptyArr.__elemType=ret.slice(1);
 return emptyArr;}
-if(ch!==76)return 0;
+if(ch!==76){
+if(ch===73&&name==="read"&&(desc==="()I"||desc==="([B)I"||desc==="([BII)I"||desc==="([C)I"||desc==="([CII)I"))return-1;
+return 0;}
 const retClsName=this.resolveClassName(descToInternalName(ret));
-if(retClsName===_STR)return"";
-if(retClsName===_OPT)return this.invokeStatic(_OPT,"empty","()Ljava/util/Optional;",_EA);
+if(retClsName===_STR){
+if(name==="readLine"||name==="readUTF"||name==="poll")return null;
+return"";}
+if(retClsName===_OPT){
+const oc=nativeClasses.get(_OPT);
+if(oc&&((oc.staticMethods&&(oc.staticMethods["empty()Ljava/util/Optional;"]||oc.staticMethods.empty))||(oc.methods&&(oc.methods["empty()Ljava/util/Optional;"]||oc.methods.empty)))){
+return this.invokeStatic(_OPT,"empty","()Ljava/util/Optional;",_EA);}
+return{__cls:_OPT,_value:null};}
 if(retClsName===_JU+"List"||retClsName===_COL||retClsName===_ITB){
 return this.newInstance(_AL,_EA);}
 if(retClsName===_JU+"Set")return this.newInstance(_LHS,_EA);
 if(retClsName===_MAP)return this.newInstance(_LHM,_EA);
-if(retClsName===_JUS+"Stream")return this.invokeStatic(_JUS+"Stream","empty","()Ljava/util/stream/Stream;",_EA);
+if(retClsName===_JUS+"Stream"){
+const sc=nativeClasses.get(_JUS+"Stream");
+if(sc&&((sc.staticMethods&&(sc.staticMethods["empty()Ljava/util/stream/Stream;"]||sc.staticMethods.empty))||(sc.methods&&(sc.methods["empty()Ljava/util/stream/Stream;"]||sc.methods.empty)))){
+return this.invokeStatic(_JUS+"Stream","empty","()Ljava/util/stream/Stream;",_EA);}
+return{__cls:_JUS+"Stream",_arr:[]};}
 if(retClsName===_CS+"Codec")return{__cls:_CS+"Codec"};
 if(retClsName===_CS+"MapCodec")return{__cls:_CS+"MapCodec"};
 if(retClsName===_MC+"network/codec/StreamCodec")return{__cls:_MC+"network/codec/StreamCodec"};
@@ -20881,7 +20967,8 @@ if(candVal!==undefined&&candVal!==null){
 const pDesc=parsedDesc.params[candIdx];
 holder._stubHeldValue=(pDesc&&pDesc.length===1)?this._adaptValue(candVal,pDesc,_LO):candVal;}}
 return holder;}
-return null;},
+return null;
+}finally{this._stubReturnDepth=srDepth-1;}},
 _tryInstantiateConcrete(internalName){
 try{
 const c=this.loadClass(internalName);
@@ -20912,29 +20999,36 @@ const plainMap=new Map();
 const reservedMap=new Map();
 const dynFields=[];
 const mixinInits=[];
+const seenFieldNames=new Set();
 for(let i=chain.length-1;i>=0;i--){
 const c=chain[i];
+const ownNames=[];
 if(c.instanceFieldDefs){
 for(let k=0;k<c.instanceFieldDefs.length;k++){
 const fd=c.instanceFieldDefs[k];
 const defVal=defaultValueForDesc(fd.descriptor);
-if(isReservedFieldKey(fd.name)){
-reservedMap.set(fd.name,defVal);
+const slotKey=seenFieldNames.has(fd.name)?(fd.name+"\0"+c.name):fd.name;
+ownNames.push(fd.name);
+if(isReservedFieldKey(slotKey)){
+reservedMap.set(slotKey,defVal);
 }else{
-plainMap.set(fd.name,defVal);}}}
+plainMap.set(slotKey,defVal);}}}
 if(c.isNative&&c.fields){
 const fKeys=_OK(c.fields);
 for(let k=0;k<fKeys.length;k++){
 const fk=fKeys[k];
 const fv=c.fields[fk];
+ownNames.push(fk);
 if(fv&&typeof fv==="object"&&(typeof fv.get==="function"||typeof fv.set==="function")){
 continue;}
+const slotKey=seenFieldNames.has(fk)?(fk+"\0"+c.name):fk;
 if(typeof fv==="function"){
-dynFields.push([fk,fv,isReservedFieldKey(fk)]);
-}else if(isReservedFieldKey(fk)){
-reservedMap.set(fk,fv);
+dynFields.push([slotKey,fv,isReservedFieldKey(slotKey)]);
+}else if(isReservedFieldKey(slotKey)){
+reservedMap.set(slotKey,fv);
 }else{
-plainMap.set(fk,fv);}}}
+plainMap.set(slotKey,fv);}}}
+for(let k=0;k<ownNames.length;k++)seenFieldNames.add(ownNames[k]);
 if(c._mixinFieldInits&&c._mixinFieldInits.length){
 for(let k=0;k<c._mixinFieldInits.length;k++){
 mixinInits.push(c._mixinFieldInits[k]);}}}
@@ -21186,11 +21280,81 @@ if(cur.isNative&&cur.fields&&_HOP.call(cur.fields,name)){
 return cur.fields[name];}
 cur=cur.superName?this._resolveClassNoInit(cur.superName):null;}
 return null;},
+_getMixinTargets(cls){
+if(!cls||cls.isNative||!cls.parsed||!cls.parsed.annotations)return null;
+if(cls._mixinTargets!==undefined)return cls._mixinTargets;
+const anns=cls.parsed.annotations;
+let tgts=null;
+for(let i=0;i<anns.length;i++){
+const ann=anns[i];
+if(!ann||ann.internalName!=="org/spongepowered/asm/mixin/Mixin"||!ann.values)continue;
+tgts=[];
+const rv=ann.values.value;
+if(_IA(rv)){
+for(let j=0;j<rv.length;j++){
+const it=rv[j];
+const t=(it&&typeof it==="object"&&it.className)?String(it.className):(typeof it==="string"?it.replace(/\./g,"/"):"");
+if(t)tgts.push(t);}
+}else if(rv&&typeof rv==="object"&&rv.className){
+tgts.push(String(rv.className));}
+const rt2=ann.values.targets;
+const tl=_IA(rt2)?rt2:(typeof rt2==="string"?[rt2]:[]);
+for(let j=0;j<tl.length;j++){
+const t=String(tl[j]||"").replace(/\./g,"/");
+if(t)tgts.push(t);}
+break;}
+cls._mixinTargets=tgts;
+return tgts;},
+_resolveFieldSlot(ownerName,fieldName,desc,runtimeClsName){
+if(!ownerName||!fieldName)return fieldName;
+let startCls=this._resolveClassNoInit(ownerName);
+if(!startCls)return fieldName;
+const mxTargets=this._getMixinTargets(startCls);
+if(mxTargets){
+let picked=null;
+if(runtimeClsName&&mxTargets.length>1){
+for(let i=0;i<mxTargets.length;i++){
+if(this.isAssignableFrom(mxTargets[i],runtimeClsName)){picked=mxTargets[i];break;}}}
+if(!picked&&mxTargets.length>0)picked=mxTargets[0];
+if(!picked)return fieldName;
+startCls=this._resolveClassNoInit(picked);
+if(!startCls)return fieldName;}
+const canonDesc=desc?this.canonicalizeDescriptor(desc):null;
+let cur=startCls,declCls=null,fallbackDecl=null,depth=0;
+while(cur&&depth++<64){
+if(cur.instanceFieldDefs){
+for(let i=0;i<cur.instanceFieldDefs.length;i++){
+const f=cur.instanceFieldDefs[i];
+if(f.name===fieldName){
+if(!fallbackDecl)fallbackDecl=cur;
+if(!desc||f.descriptor===desc||(canonDesc&&this.canonicalizeDescriptor(f.descriptor)===canonDesc)){
+declCls=cur;break;}}}
+if(declCls)break;}
+if(cur.isNative&&cur.fields&&_HOP.call(cur.fields,fieldName)){
+if(!fallbackDecl)fallbackDecl=cur;
+const nd=cur.fieldDescriptors&&cur.fieldDescriptors[fieldName];
+if(!desc||!nd||nd===desc||(canonDesc&&this.canonicalizeDescriptor(nd)===canonDesc)){
+declCls=cur;break;}}
+cur=cur.superName?this._resolveClassNoInit(cur.superName):null;}
+if(!declCls)declCls=fallbackDecl;
+if(!declCls||!declCls.superName)return fieldName;
+let anc=this._resolveClassNoInit(declCls.superName),d2=0;
+while(anc&&d2++<64){
+if(anc.instanceFieldDefs){
+for(let i=0;i<anc.instanceFieldDefs.length;i++){
+if(anc.instanceFieldDefs[i].name===fieldName)return fieldName+"\0"+declCls.name;}}
+if(anc.isNative&&anc.fields&&_HOP.call(anc.fields,fieldName))return fieldName+"\0"+declCls.name;
+anc=anc.superName?this._resolveClassNoInit(anc.superName):null;}
+return fieldName;},
 getField(obj,owner,name,desc){
 if(obj==null){
 throw this.makeException(_NPE,"Cannot read field "+name+" on null");}
 const clsName=this._getClassName(obj);
 const rName=this.resolveMemberAlias(owner||clsName,name);
+const slotKey=this._resolveFieldSlot(owner||clsName,rName,desc,clsName);
+if(slotKey!==rName){
+const sv=(typeof obj==="object"&&slotKey in obj)?obj[slotKey]:undefined;
+return sv!==undefined?sv:defaultValueForDesc(desc);}
 const cls=this._resolveClassNoInit(clsName);
 if(this._hasFieldTraps(cls)){
 const nf=this._findNativeFieldDef(cls,rName)||(rName!==name?this._findNativeFieldDef(cls,name):null);
@@ -21214,6 +21378,10 @@ if(obj==null){
 throw this.makeException(_NPE,"Cannot write field "+name+" on null");}
 const clsName=this._getClassName(obj);
 const rName=this.resolveMemberAlias(owner||clsName,name);
+const slotKey=this._resolveFieldSlot(owner||clsName,rName,desc,clsName);
+if(slotKey!==rName){
+obj[slotKey]=val;
+return;}
 const cls=this._resolveClassNoInit(clsName);
 if(this._hasFieldTraps(cls)){
 const nf=this._findNativeFieldDef(cls,rName)||(rName!==name?this._findNativeFieldDef(cls,name):null);

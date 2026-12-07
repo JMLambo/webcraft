@@ -2335,7 +2335,7 @@ def check_css_and_java_mod_sources() -> list:
         ("WebLodEngine.java", lod_srcs["WebLodEngine.java"]),
         ("WebWorkerLodBridge.java", w_lod_bridge_src), ("WebWorkerNet.java", w_net_src),
     ):
-        for m in re.finditer(r"@JSBody\s*\((.*?)\)\s*(?:(?:private|public|protected)\s+)?static\s+native", jsrc, re.S):
+        for m in re.finditer(r"@JSBody\s*\((.*?)\)\s*(?:@[A-Za-z_][\w.]*(?:\([^)]*\))?\s*)*(?:(?:private|public|protected)\s+)?static\s+native", jsrc, re.S):
             ann = m.group(1)
             pm = re.search(r"params\s*=\s*\{([^}]*)\}", ann, re.S)
             if pm:

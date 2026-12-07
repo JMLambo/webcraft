@@ -155,6 +155,25 @@ return String(v);}
 function toJsStrOrNull(v){
 if(v===null||v===undefined){return null;}
 return toJsStr(v);}
+function collectIterable(src,rtOpt){
+if(!src){return[];}
+if(Array.isArray(src)){return src.slice();}
+if(Array.isArray(src._arr)){return src._arr.slice();}
+if(Array.isArray(src._items)){return src._items.slice();}
+if(Array.isArray(src.data)){return src.data.slice();}
+var r=rtOpt||(activeBridgeCtx&&activeBridgeCtx.rt)||null;
+if(r&&typeof r.invokeInterface==="function"){
+try{
+var it=r.invokeInterface(src,_JL+"Iterable","iterator","()Ljava/util/Iterator;",[]);
+var out=[];
+while(it&&toBool(r.invokeInterface(it,_JU+"Iterator","hasNext","()Z",[]))){
+out.push(r.invokeInterface(it,_JU+"Iterator","next","()Ljava/lang/Object;",[]));}
+return out;}catch(_eCi){}}
+return[];}
+function widgetGetX(w){return(w&&w._x!==undefined?w._x:(w&&w.x!==undefined?w.x:0))|0;}
+function widgetGetY(w){return(w&&w._y!==undefined?w._y:(w&&w.y!==undefined?w.y:0))|0;}
+function widgetGetW(w){return(w&&w._w!==undefined?w._w:(w&&w.width!==undefined?w.width:150))|0;}
+function widgetGetH(w){return(w&&w._h!==undefined?w._h:(w&&w.height!==undefined?w.height:20))|0;}
 function toNum(v){
 if(typeof v==="number"){return v;}
 if(typeof v==="bigint"){return Number(v);}
@@ -1473,6 +1492,15 @@ _cmdCurStr:new Array(256),
 _cmdCurObj:new Array(256),
 _cmdPrevNum:new Float64Array(256*7),
 _cmdPrevStr:new Array(256),
+_nscrNum:new Float64Array(256*12),
+_nscrStr:new Array(256),
+_nscrCount:0,
+_nscrHasCustomOverlay:false,
+_nscrWidthCache:Object.create(null),
+_nscrWidthCacheSize:0,
+_hoveredTooltip:null,
+_hoveredTooltipX:0,
+_hoveredTooltipY:0,
 _cmdPrevObj:new Array(256),
 _cmdCurCount:0,
 _cmdCurHash:0,
@@ -8386,23 +8414,9 @@ staticMethods:guavaTtStatics});
 _R(_GC+"reflect/TypeToken$SimpleTypeToken",{
 superName:_GC+"reflect/TypeToken",
 methods:{}});
-function collectIterable(src){
-if(!src){return[];}
-if(Array.isArray(src)){return src.slice();}
-if(Array.isArray(src._arr)){return src._arr.slice();}
-if(Array.isArray(src._items)){return src._items.slice();}
-if(Array.isArray(src.data)){return src.data.slice();}
-if(rt&&typeof rt.invokeInterface==="function"){
-try{
-var it=rt.invokeInterface(src,_JL+"Iterable","iterator","()Ljava/util/Iterator;",[]);
-var out=[];
-while(it&&toBool(rt.invokeInterface(it,_JU+"Iterator","hasNext","()Z",[]))){
-out.push(rt.invokeInterface(it,_JU+"Iterator","next","()Ljava/lang/Object;",[]));}
-return out;}catch(e){}}
-return[];}
 function makeGuavaSet(clsName,src){
 var s=_O(clsName||_JU+"HashSet",{_arr:[]});
-var items=collectIterable(src);
+var items=collectIterable(src,rt);
 var setDef=_ND[_JU+"HashSet"];
 for(var i=0;i<items.length;i++){
 if(setDef&&setDef.methods&&setDef.methods.add){setDef.methods.add.call(s,items[i]);}
@@ -11221,6 +11235,20 @@ var h=(ev&&ev.handler)||_O(_MS+"network/ServerGamePacketListenerImpl",{_player:g
 inv(h,srv);});});
 _R(_FA+"networking/v1/ServerPlayConnectionEvents",{statics:{INIT:srvPlayJoinEv,JOIN:srvPlayJoinEv,DISCONNECT:srvPlayDiscEv}});
 _R(_FC+"rendering/v1/ClientTooltipComponentCallback",{isInterface:true,statics:{EVENT:noopFabricEv}});
+var vheIds={
+MISC_OVERLAYS:"misc_overlays",SLEEP:"sleep",DEMO_TIMER:"demo_timer",SCOREBOARD:"scoreboard",
+OVERLAY_MESSAGE:"overlay_message",TITLE_AND_SUBTITLE:"title_and_subtitle",CHAT:"chat",
+PLAYER_LIST:"player_list",SUBTITLES:"subtitles",HOTBAR:"hotbar",INFO_BAR:"info_bar",
+STATUS_EFFECTS:"status_effects",BOSS_BAR:"boss_bar",CROSSHAIR:"crosshair",
+SPECTATOR_MENU:"spectator_menu",MOUNT_HEALTH:"mount_health",HEALTH_BAR:"health_bar",
+ARMOR_BAR:"armor_bar",FOOD_BAR:"food_bar",AIR_BAR:"air_bar",EXPERIENCE_BAR:"experience_bar",
+JUMP_BAR:"jump_bar",ITEM_NAME:"item_name",SPECTATOR_TOOLTIP:"spectator_tooltip",
+HELD_ITEM_TOOLTIP:"held_item_tooltip",LOCATOR_BAR:"locator_bar"};
+var vheStatics={};
+var vheKeys=Object.keys(vheIds);
+for(var vhi=0;vhi<vheKeys.length;vhi++){
+vheStatics[vheKeys[vhi]]=_O(_MRES+"Identifier",{_ns:"minecraft",_path:vheIds[vhi]});}
+_R(_FC+"rendering/v1/hud/VanillaHudElements",{statics:vheStatics});
 ctx.regEnum(_FA+"resource/v1/pack/PackActivationType",["NORMAL","DEFAULT_ENABLED","ALWAYS_ENABLED"]);
 _R(_FA+"resource/IdentifiableResourceReloadListener",{isInterface:true,interfaces:[_MS+"packs/resources/ResourceManagerReloadListener"],methods:{getFabricId(){return _O(_MRES+"Identifier",{_ns:"minecraft",_path:"reload"});},getFabricDependencies(){return makeJavaList(ctx,[]);}}});
 _R(_FA+"networking/v1/ServerLoginConnectionEvents",{statics:{INIT:noopFabricEv,QUERY_START:noopFabricEv,DISCONNECT:noopFabricEv}});
@@ -12262,36 +12290,203 @@ return holder;},
 getConfigHolder(cls){
 var cn=cls?String(cls._internalName||cls._name||"mod").replace(/\./g,"/"):"mod";
 return autoConfigStore[cn]||_ND["me/shedaniel/autoconfig/AutoConfig"].staticMethods.register(cls);},
-getConfigScreen(_cls,parent){
+getConfigScreen(cls,parent){
+var cn=cls?String(cls._internalName||cls._name||"mod").replace(/\./g,"/"):"mod";
+var holder=autoConfigStore[cn]||_ND["me/shedaniel/autoconfig/AutoConfig"].staticMethods.register(cls);
 var p=parent||null;
-return{__cls:_JUF+"Supplier",__interfaces:[_JUF+"Supplier"],get(){return p;}};}}});
+return{__cls:_JUF+"Supplier",__interfaces:[_JUF+"Supplier"],get(){
+var inst=holder&&typeof holder.getConfig==="function"?holder.getConfig():(holder&&holder._inst);
+var entries=[];
+if(inst&&typeof inst==="object"){
+var ks=Object.keys(inst);
+for(var ki=0;ki<ks.length;ki++){
+var k=ks[ki];
+if(!k||k.charAt(0)==="_"||k==="$class"){continue;}
+var v=inst[k];
+if(typeof v==="function"){continue;}
+var kind=typeof v==="boolean"?"bool":(typeof v==="number"?((v|0)===v?"int":"double"):(typeof v==="string"?"str":null));
+if(kind){
+(function(key,val,knd){
+entries.push({kind:knd,name:key,value:val,def:val,
+onSave:function(nv){inst[key]=nv;}});})(k,v,kind);}}}
+return buildInteractiveConfigScreen(ctx,{
+title:cn.split("/").pop()+" Config",parent:p,
+categories:[{name:"General",entries:entries}],
+onSave:function(){if(holder&&typeof holder.save==="function"){try{holder.save();}catch(_eAs){}}}});}};}}});
+function buildInteractiveConfigScreen(ctx0,spec){
+var scr=_O(_MGS+"Screen",{_title:makeComponentLiteral(ctx0,spec&&spec.title?String(spec.title):"Mod Config"),_parent:(spec&&spec.parent)||null});
+var cats=(spec&&spec.categories&&spec.categories.length)?spec.categories:[{name:"General",entries:[]}];
+var activeCatIdx=0;
+var workingVals=new Map();
+for(var ci=0;ci<cats.length;ci++){
+var es=cats[ci].entries||[];
+for(var ei=0;ei<es.length;ei++){workingVals.set(es[ei],es[ei].value);}}
+function populateScreen(self){
+var w=(self.width|0)>0?(self.width|0):427;
+var h=(self.height|0)>0?(self.height|0):240;
+var sm=_ND[_MGS+"Screen"].methods;
+sm.clearWidgets.call(self);
+var topY=cats.length>1?32:28;
+var listH=Math.max(60,h-topY-34);
+var titleTxt=componentToText(self._title)||"Mod Config";
+var titleW=Math.max(60,measureMcWidthHost(ctx0,titleTxt));
+sm.addRenderableWidget.call(self,_O(_MGC+"StringWidget",{
+_msg:self._title,_font:getFontInstance(ctx0),_align:1,
+_x:(w-titleW)>>1,_y:8,_w:titleW,_h:10,x:(w-titleW)>>1,y:8,width:titleW,height:10,visible:1,active:1}));
+if(cats.length>1){
+var tabW=Math.min(110,Math.max(52,Math.floor((w-24)/cats.length)));
+var startX=(w-tabW*cats.length)>>1;
+for(var ti=0;ti<cats.length;ti++){
+(function(idx){
+var tb=_O(_MGC+"Button$Plain",{
+_msg:makeComponentLiteral(ctx0,cats[idx].name||("Tab "+(idx+1))),
+_x:startX+idx*tabW,_y:12,_w:tabW-2,_h:18,x:startX+idx*tabW,y:12,width:tabW-2,height:18,
+visible:1,active:idx===activeCatIdx?0:1,isHovered:0,_focused:0,
+_jsOnPress:function(){activeCatIdx=idx;populateScreen(self);}});
+sm.addRenderableWidget.call(self,tb);})(ti);}}
+var list=_O(_MGC+"ContainerObjectSelectionList",{});
+_ND[_MGC+"AbstractSelectionList"].methods["<init>"].call(list,getMinecraftInstance(ctx0),w,listH,topY,26);
+var curEntries=(cats[activeCatIdx]&&cats[activeCatIdx].entries)||[];
+var rowL=Math.max(12,(w-Math.min(310,w-24))>>1);
+var rowW=Math.min(310,w-24);
+var ctrlW=Math.min(130,Math.max(80,Math.floor(rowW*0.42)));
+var lblW=Math.max(60,rowW-ctrlW-8);
+if(curEntries.length===0){
+var emp=_O(_MGC+"StringWidget",{
+_msg:makeComponentLiteral(ctx0,"No editable options in this category"),_font:getFontInstance(ctx0),_align:1,
+_x:rowL,_y:0,_w:rowW,_h:18,x:rowL,y:0,width:rowW,height:18,_rowOffsetY:4,_color:0xFFA0A0A0|0,visible:1,active:1});
+_ND[_MGC+"AbstractSelectionList"].methods.addEntry.call(list,_O(_MGC+"ContainerObjectSelectionList$Entry",{_entryWidgets:[emp],_h:24,height:24}),24);}
+for(var i=0;i<curEntries.length;i++){
+(function(ent){
+var lbl=_O(_MGC+"StringWidget",{
+_msg:makeComponentLiteral(ctx0,ent.name||"Option"),_font:getFontInstance(ctx0),_align:0,
+_x:rowL,_y:0,_w:lblW,_h:20,x:rowL,y:0,width:lblW,height:20,_rowOffsetY:2,
+_tooltip:ent.tooltip?_O(_MGC+"Tooltip",{_msg:makeComponentLiteral(ctx0,ent.tooltip)}):null,visible:1,active:1});
+var ctrl=null,cx=rowL+lblW+8,curV=workingVals.get(ent);
+if(ent.kind==="bool"){
+var bCur=toBool(curV);
+ctrl=_O(_MGC+"Button$Plain",{
+_msg:makeComponentLiteral(ctx0,bCur?"\u00a7aON":"\u00a7cOFF"),
+_x:cx,_y:0,_w:ctrlW,_h:20,x:cx,y:0,width:ctrlW,height:20,_rowOffsetY:2,visible:1,active:1,isHovered:0,_focused:0,
+_jsOnPress:function(b){
+var nv=!toBool(workingVals.get(ent));
+workingVals.set(ent,nv);
+b._msg=makeComponentLiteral(ctx0,nv?"\u00a7aON":"\u00a7cOFF");}});}else if(ent.kind==="slider"){
+var lo=toNum(ent.min!==undefined?ent.min:0),hi=toNum(ent.max!==undefined?ent.max:100);
+var fr=hi>lo?Math.max(0,Math.min(1,(toNum(curV)-lo)/(hi-lo))):0.5;
+ctrl=_O(_MGC+"AbstractSliderButton",{
+_x:cx,_y:0,_w:ctrlW,_h:20,x:cx,y:0,width:ctrlW,height:20,_rowOffsetY:2,
+_msg:makeComponentLiteral(ctx0,String(Math.round(toNum(curV)))),value:fr,visible:1,active:1,isHovered:0,_focused:0,
+_jsOnSlide:function(sl,nv){
+var outV=Math.round(lo+nv*(hi-lo));
+workingVals.set(ent,outV);
+sl._msg=makeComponentLiteral(ctx0,String(outV));}});}else if(ent.kind==="enum"&&ent.values&&ent.values.length>0){
+var eIdx=Math.max(0,ent.values.indexOf(curV));
+ctrl=_O(_MGC+"Button$Plain",{
+_msg:makeComponentLiteral(ctx0,componentToText(ent.values[eIdx])||String(ent.values[eIdx])),
+_x:cx,_y:0,_w:ctrlW,_h:20,x:cx,y:0,width:ctrlW,height:20,_rowOffsetY:2,visible:1,active:1,isHovered:0,_focused:0,
+_jsOnPress:function(b){
+eIdx=(eIdx+1)%ent.values.length;
+workingVals.set(ent,ent.values[eIdx]);
+b._msg=makeComponentLiteral(ctx0,componentToText(ent.values[eIdx])||String(ent.values[eIdx]));}});}else if(ent.kind==="text"){
+lbl._w=lbl.width=rowW;lbl._align=1;}else{
+var eb=_O(_MGC+"EditBox",{});
+_ND[_MGC+"EditBox"].methods["<init>"].call(eb,getFontInstance(ctx0),cx,0,ctrlW,20,makeComponentLiteral(ctx0,ent.name||""));
+eb._rowOffsetY=2;
+eb._value=curV!=null?String(curV):"";
+eb._jsOnChange=function(nv){
+if(ent.kind==="int"){var iv=parseInt(nv,10);if(!isNaN(iv)){workingVals.set(ent,iv);}}
+else if(ent.kind==="double"||ent.kind==="float"){var fv=parseFloat(nv);if(!isNaN(fv)){workingVals.set(ent,fv);}}
+else{workingVals.set(ent,nv);}};
+ctrl=eb;}
+var wArr=ctrl?[lbl,ctrl]:[lbl];
+_ND[_MGC+"AbstractSelectionList"].methods.addEntry.call(list,_O(_MGC+"ContainerObjectSelectionList$Entry",{_entryWidgets:wArr,_h:26,height:26}),26);})(curEntries[i]);}
+sm.addRenderableWidget.call(self,list);
+var btnW=Math.min(140,Math.max(80,(w>>1)-18)),btnY=h-27;
+var cancelBtn=_O(_MGC+"Button$Plain",{
+_msg:makeComponentLiteral(ctx0,"Cancel"),
+_x:(w>>1)-btnW-6,_y:btnY,_w:btnW,_h:20,x:(w>>1)-btnW-6,y:btnY,width:btnW,height:20,visible:1,active:1,isHovered:0,_focused:0,
+_jsOnPress:function(){openModScreen(ctx0,self._parent||null);}});
+var saveBtn=_O(_MGC+"Button$Plain",{
+_msg:makeComponentLiteral(ctx0,"Save & Done"),
+_x:(w>>1)+6,_y:btnY,_w:btnW,_h:20,x:(w>>1)+6,y:btnY,width:btnW,height:20,visible:1,active:1,isHovered:0,_focused:0,
+_jsOnPress:function(){
+workingVals.forEach(function(val,ent){
+if(ent&&typeof ent.onSave==="function"){try{ent.onSave(val);}catch(_eSv){}}});
+if(spec&&typeof spec.onSave==="function"){try{spec.onSave();}catch(_eS2){}}
+openModScreen(ctx0,self._parent||null);}});
+sm.addRenderableWidget.call(self,cancelBtn);
+sm.addRenderableWidget.call(self,saveBtn);}
+scr.init=function(a,b,c){
+if(arguments.length>=3){this._scrWidth=this.width=toInt(b);this._scrHeight=this.height=toInt(c);}
+else if(arguments.length===2){this._scrWidth=this.width=toInt(a);this._scrHeight=this.height=toInt(b);}
+populateScreen(this);};
+scr.resize=function(a,b,c){scr.init.apply(this,arguments);};
+scr.onClose=function(){openModScreen(ctx0,this._parent||null);};
+return scr;}
+function makeClothFieldBuilder(kind,nameComp,val,minV,maxV){
+return _O("me/shedaniel/clothconfig2/impl/builders/AbstractFieldBuilder",{
+_kind:kind,_name:componentToText(nameComp)||"Option",_val:val,_def:val,
+_min:minV,_max:maxV,_tooltip:null,_saveConsumer:null,_values:null});}
 var fluentEntryMethods={
-setDefaultValue:RET_T,setTooltip:RET_T,setSaveConsumer:RET_T,setMin:RET_T,setMax:RET_T,
+setDefaultValue(v){this._def=v;return this;},
+setTooltip(t){
+if(Array.isArray(t)||t&&t._arr){var arr=collectIterable(t,rt);this._tooltip=arr.map(componentToText).join("\n");}
+else{this._tooltip=componentToText(t);}
+return this;},
+setSaveConsumer(c){this._saveConsumer=c;return this;},
+setMin(v){this._min=toNum(v);return this;},
+setMax(v){this._max=toNum(v);return this;},
 setTextGetter:RET_T,setErrorSupplier:RET_T,setRequirement:RET_T,requireRestart:RET_T,
 setYesNoTextSupplier:RET_T,setEnumNameProvider:RET_T,setAlphaMode:RET_T,setExpanded:RET_T,
-add:RET_T,build(){return _O("me/shedaniel/clothconfig2/api/AbstractConfigListEntry",{});}};
-fb("me/shedaniel/clothconfig2/api/AbstractConfigListEntry",{methods:{getValue:RET_N}});
+add(e){if(!this._subEntries){this._subEntries=[];}if(e){this._subEntries.push(e);}return this;},
+build(){
+var self=this;
+var spec={kind:this._kind||"str",name:this._name||"Option",value:this._val,def:this._def,
+min:this._min,max:this._max,tooltip:this._tooltip,values:this._values,
+onSave:function(nv){
+if(!self._saveConsumer){return;}
+var boxed=nv;
+if(self._kind==="bool"){boxed=_ND[_JL+"Boolean"].staticMethods.valueOf(toBool(nv));}
+else if(self._kind==="int"||self._kind==="slider"){boxed=ctx._boxInt(toInt(nv));}
+else if(self._kind==="float"){boxed=_ND[_JL+"Float"].staticMethods.valueOf(Math.fround(toNum(nv)));}
+else if(self._kind==="double"){boxed=_ND[_JL+"Double"].staticMethods.valueOf(toNum(nv));}
+try{invokeJavaCallback(rt,self._saveConsumer,"accept",_DOV,[boxed]);}catch(_eSc){}}};
+return _O("me/shedaniel/clothconfig2/api/AbstractConfigListEntry",{_spec:spec,_val:this._val,_sub:this._subEntries||null});}};
+fb("me/shedaniel/clothconfig2/api/AbstractConfigListEntry",{methods:{getValue(){return this._val!==undefined?this._val:null;}}});
 fb("me/shedaniel/clothconfig2/impl/builders/AbstractFieldBuilder",{methods:fluentEntryMethods});
 fb("me/shedaniel/clothconfig2/api/ConfigEntryBuilder",{
 isInterface:true,
 methods:{
-startBooleanToggle(){return _O("me/shedaniel/clothconfig2/impl/builders/AbstractFieldBuilder",{});},
-startIntField(){return _O("me/shedaniel/clothconfig2/impl/builders/AbstractFieldBuilder",{});},
-startIntSlider(){return _O("me/shedaniel/clothconfig2/impl/builders/AbstractFieldBuilder",{});},
-startLongField(){return _O("me/shedaniel/clothconfig2/impl/builders/AbstractFieldBuilder",{});},
-startFloatField(){return _O("me/shedaniel/clothconfig2/impl/builders/AbstractFieldBuilder",{});},
-startDoubleField(){return _O("me/shedaniel/clothconfig2/impl/builders/AbstractFieldBuilder",{});},
-startStrField(){return _O("me/shedaniel/clothconfig2/impl/builders/AbstractFieldBuilder",{});},
-startStrList(){return _O("me/shedaniel/clothconfig2/impl/builders/AbstractFieldBuilder",{});},
-startColorField(){return _O("me/shedaniel/clothconfig2/impl/builders/AbstractFieldBuilder",{});},
-startAlphaColorField(){return _O("me/shedaniel/clothconfig2/impl/builders/AbstractFieldBuilder",{});},
-startEnumSelector(){return _O("me/shedaniel/clothconfig2/impl/builders/AbstractFieldBuilder",{});},
-startSelector(){return _O("me/shedaniel/clothconfig2/impl/builders/AbstractFieldBuilder",{});},
-startSubCategory(){return _O("me/shedaniel/clothconfig2/impl/builders/AbstractFieldBuilder",{});},
-startTextDescription(){return _O("me/shedaniel/clothconfig2/impl/builders/AbstractFieldBuilder",{});},
-startKeyCodeField(){return _O("me/shedaniel/clothconfig2/impl/builders/AbstractFieldBuilder",{});}},
+startBooleanToggle(n,v){return makeClothFieldBuilder("bool",n,toBool(v));},
+startIntField(n,v){return makeClothFieldBuilder("int",n,toInt(v));},
+startIntSlider(n,v,mn,mx){return makeClothFieldBuilder("slider",n,toInt(v),toInt(mn),toInt(mx));},
+startLongField(n,v){return makeClothFieldBuilder("int",n,toNum(v));},
+startFloatField(n,v){return makeClothFieldBuilder("float",n,toNum(v));},
+startDoubleField(n,v){return makeClothFieldBuilder("double",n,toNum(v));},
+startStrField(n,v){return makeClothFieldBuilder("str",n,toJsStr(v));},
+startStrList(n,v){return makeClothFieldBuilder("str",n,collectIterable(v,rt).map(toJsStr).join(", "));},
+startColorField(n,v){return makeClothFieldBuilder("int",n,toInt(v));},
+startAlphaColorField(n,v){return makeClothFieldBuilder("int",n,toInt(v));},
+startEnumSelector(n,cls,v){
+var fbObj=makeClothFieldBuilder("enum",n,v);
+if(cls&&cls._internalName){
+try{var vals=rt.invokeStatic(cls._internalName,"values","()[L"+cls._internalName+";",[]);if(vals){fbObj._values=collectIterable(vals,rt);}}catch(_eEv){}}
+return fbObj;},
+startSelector(n,vals,v){var fbObj=makeClothFieldBuilder("enum",n,v);fbObj._values=collectIterable(vals,rt);return fbObj;},
+startSubCategory(n){return makeClothFieldBuilder("text",n,"");},
+startTextDescription(n){return makeClothFieldBuilder("text",n,"");},
+startKeyCodeField(n,v){return makeClothFieldBuilder("str",n,javaToString(rt,v));}},
 staticMethods:{create(){return _O("me/shedaniel/clothconfig2/api/ConfigEntryBuilder",{});}}});
-fb("me/shedaniel/clothconfig2/api/ConfigCategory",{isInterface:true,methods:{addEntry:RET_T,setCategoryBackground:RET_T,setDescription:RET_T,removeCategory:NOOP}});
+fb("me/shedaniel/clothconfig2/api/ConfigCategory",{
+isInterface:true,
+methods:{
+addEntry(e){
+if(!this._entries){this._entries=[];}
+if(e&&e._spec){this._entries.push(e._spec);}
+if(e&&e._sub){for(var i=0;i<e._sub.length;i++){if(e._sub[i]&&e._sub[i]._spec){this._entries.push(e._sub[i]._spec);}}}
+return this;},
+setCategoryBackground:RET_T,setDescription:RET_T,removeCategory:NOOP}});
 fb("me/shedaniel/clothconfig2/api/ConfigBuilder",{
 isInterface:true,
 methods:{
@@ -12300,17 +12495,77 @@ setTitle(t){this._title=t;return this;},
 setSavingRunnable(r){this._onSave=r;return this;},
 setTransparentBackground:RET_T,setDefaultBackgroundTexture:RET_T,setFallbackCategory:RET_T,
 transparentBackground:RET_T,setShouldListSmoothScroll:RET_T,setShouldTabsSmoothScroll:RET_T,
-getOrCreateCategory(){return _O("me/shedaniel/clothconfig2/api/ConfigCategory",{});},
+getOrCreateCategory(t){
+if(!this._cats){this._cats=[];}
+var nm=componentToText(t)||"General";
+for(var i=0;i<this._cats.length;i++){if(this._cats[i]._name===nm){return this._cats[i];}}
+var cat=_O("me/shedaniel/clothconfig2/api/ConfigCategory",{_name:nm,_entries:[]});
+this._cats.push(cat);
+return cat;},
 entryBuilder(){return _O("me/shedaniel/clothconfig2/api/ConfigEntryBuilder",{});},
-build(){return _O(_MGS+"Screen",{_title:this._title?componentToText(this._title):"Config",_parent:this._parent||null});}},
-staticMethods:{create(){return _O("me/shedaniel/clothconfig2/api/ConfigBuilder",{});}}});
+build(){
+var self=this;
+var cats=(this._cats||[]).map(function(c){return{name:c._name||"General",entries:c._entries||[]};});
+return buildInteractiveConfigScreen(ctx,{
+title:this._title?componentToText(this._title):"Mod Config",
+parent:this._parent||null,
+categories:cats,
+onSave:function(){if(self._onSave){try{invokeJavaCallback(rt,self._onSave,"run","()V",[]);}catch(_eSr){}}}});}},
+staticMethods:{create(){return _O("me/shedaniel/clothconfig2/api/ConfigBuilder",{_cats:[]});}}});
 var yaclFluent={
-title:RET_T,name:RET_T,description:RET_T,binding:RET_T,controller:RET_T,customController:RET_T,
-category:RET_T,categories:RET_T,group:RET_T,groups:RET_T,option:RET_T,options:RET_T,
-optionIf:RET_T,collapsed:RET_T,flag:RET_T,listener:RET_T,available:RET_T,save:RET_T,
-text:RET_T,image:RET_T,id:RET_T,serializer:RET_T,setPath:RET_T,setJson5:RET_T,
+title(t){this._title=componentToText(t);return this;},
+name(n){this._name=componentToText(n);return this;},
+description(d){this._desc=(d&&d._desc)||componentToText(d);return this;},
+binding(a,b,c){
+if(arguments.length>=3){this._bind={def:a,getter:b,setter:c};}
+else if(a&&typeof a==="object"){this._bind={def:a._def,getter:a._g,setter:a._s};}
+return this;},
+controller:RET_T,customController:RET_T,
+category(c){if(!this._cats){this._cats=[];}if(c){this._cats.push(c);}return this;},
+categories(cs){if(!this._cats){this._cats=[];}var arr=collectIterable(cs,rt);for(var i=0;i<arr.length;i++){if(arr[i]){this._cats.push(arr[i]);}}return this;},
+group(g){if(!this._groups){this._groups=[];}if(g){this._groups.push(g);}return this;},
+groups(gs){if(!this._groups){this._groups=[];}var arr=collectIterable(gs,rt);for(var i=0;i<arr.length;i++){if(arr[i]){this._groups.push(arr[i]);}}return this;},
+option(o){if(!this._opts){this._opts=[];}if(o){this._opts.push(o);}return this;},
+options(os){if(!this._opts){this._opts=[];}var arr=collectIterable(os,rt);for(var i=0;i<arr.length;i++){if(arr[i]){this._opts.push(arr[i]);}}return this;},
+optionIf(cond,o){if(toBool(cond)){yaclFluent.option.call(this,o);}return this;},
+collapsed:RET_T,flag:RET_T,listener:RET_T,available:RET_T,
+save(r){this._onSave=r;return this;},
+text(t){this._desc=(this._desc?(this._desc+"\n"):"")+componentToText(t);return this;},
+image:RET_T,id:RET_T,serializer:RET_T,setPath:RET_T,setJson5:RET_T,
 build:RET_THIS,
-generateScreen(p){return _O(_MGS+"Screen",{_title:"Config",_parent:p||null});}};
+generateScreen(p){
+var self=this;
+var cats=[];
+var rawCats=this._cats||[];
+function collectOptSpec(o){
+var cur=o._bind?o._bind.def:null;
+if(o._bind&&o._bind.getter){try{cur=invokeJavaCallback(rt,o._bind.getter,"get","()Ljava/lang/Object;",[]);}catch(_eYg){}}
+var isBool=(typeof cur==="boolean")||(cur&&cur.__cls===_JL+"Boolean");
+var isInt=(cur&&cur.__cls===_JL+"Integer");
+var isNum=(typeof cur==="number")||(cur&&(cur.__cls===_JL+"Double"||cur.__cls===_JL+"Float"));
+return{
+kind:isBool?"bool":(isInt?"int":(isNum?"double":"str")),
+name:o._name||"Option",
+value:isBool?toBool(cur):(isNum||isInt?toNum(cur):toJsStr(cur)),
+tooltip:o._desc||null,
+onSave:function(nv){
+if(!o._bind||!o._bind.setter){return;}
+var boxed=isBool?_ND[_JL+"Boolean"].staticMethods.valueOf(toBool(nv)):(isInt?ctx._boxInt(toInt(nv)):(isNum?_ND[_JL+"Double"].staticMethods.valueOf(toNum(nv)):nv));
+try{invokeJavaCallback(rt,o._bind.setter,"accept",_DOV,[boxed]);}catch(_eYs){}}};}
+for(var ci=0;ci<rawCats.length;ci++){
+var c=rawCats[ci],es=[];
+var cOpts=c._opts||[];
+for(var oi=0;oi<cOpts.length;oi++){es.push(collectOptSpec(cOpts[oi]));}
+var cGrps=c._groups||[];
+for(var gi=0;gi<cGrps.length;gi++){
+var g=cGrps[gi];
+if(g._name){es.push({kind:"text",name:"\u00a7e"+g._name,value:""});}
+var gOpts=g._opts||[];
+for(var goi=0;goi<gOpts.length;goi++){es.push(collectOptSpec(gOpts[goi]));}}
+cats.push({name:c._name||("Category "+(ci+1)),entries:es});}
+return buildInteractiveConfigScreen(ctx,{
+title:this._title||"Mod Config",parent:p||null,categories:cats,
+onSave:function(){if(self._onSave){try{invokeJavaCallback(rt,self._onSave,"run","()V",[]);}catch(_eYsv){}}}});}};
 fb("dev/isxander/yacl3/api/YetAnotherConfigLib",{isInterface:true,methods:yaclFluent,staticMethods:{createBuilder(){return _O("dev/isxander/yacl3/api/YetAnotherConfigLib$Builder",{});},create(h,fn){var b=_O("dev/isxander/yacl3/api/YetAnotherConfigLib$Builder",{});return b;}}});
 fb("dev/isxander/yacl3/api/YetAnotherConfigLib$Builder",{isInterface:true,methods:yaclFluent});
 fb("dev/isxander/yacl3/api/ConfigCategory",{isInterface:true,methods:yaclFluent,staticMethods:{createBuilder(){return _O("dev/isxander/yacl3/api/ConfigCategory$Builder",{});}}});
@@ -12495,11 +12750,33 @@ fb("eu/midnightdust/lib/config/MidnightConfig",{
 staticMethods:{
 init(modId,cls){
 if(!cls){return;}
+var mid=toJsStr(modId||"mod");
 var cn=String(cls._internalName||cls._name||"").replace(/\./g,"/");
+if(!ctx._midnightCfgClasses){ctx._midnightCfgClasses=Object.create(null);}
+ctx._midnightCfgClasses[mid]=cn;
 var def=rt&&rt.getDefinedClass?rt.getDefinedClass(cn):null;
-if(def&&def.staticFields){loadJsonConfigInto(def.staticFields,"/config/"+toJsStr(modId)+".json");}},
-write(modId){},
-getScreen(parent){return parent||_O(_MGS+"Screen",{_title:"Config"});}}});
+if(def&&def.staticFields){loadJsonConfigInto(def.staticFields,"/config/"+mid+".json");}},
+write(modId){
+var mid=toJsStr(modId||"mod");
+var cn=ctx._midnightCfgClasses&&ctx._midnightCfgClasses[mid];
+var def=cn&&rt&&rt.getDefinedClass?rt.getDefinedClass(cn):null;
+if(def&&def.staticFields){saveJsonConfigFrom(def.staticFields,"/config/"+mid+".json");}},
+getScreen(parent,modId){
+var mid=toJsStr(modId||"");
+var cn=ctx._midnightCfgClasses&&ctx._midnightCfgClasses[mid];
+var def=cn&&rt&&rt.getDefinedClass?rt.getDefinedClass(cn):null;
+var entries=[];
+if(def&&def.staticFields){
+var ks=Object.keys(def.staticFields);
+for(var i=0;i<ks.length;i++){
+var k=ks[i],v=def.staticFields[k];
+if(!k||k.charAt(0)==="_"||typeof v==="function"){continue;}
+var kind=typeof v==="boolean"?"bool":(typeof v==="number"?((v|0)===v?"int":"double"):(typeof v==="string"?"str":null));
+if(kind){(function(key,val,knd){entries.push({kind:knd,name:key,value:val,def:val,onSave:function(nv){def.staticFields[key]=nv;}});})(k,v,kind);}}}
+return buildInteractiveConfigScreen(ctx,{
+title:(mid||"Mod")+" Config",parent:parent||null,
+categories:[{name:"General",entries:entries}],
+onSave:function(){if(mid){_ND["eu/midnightdust/lib/config/MidnightConfig"].staticMethods.write(mid);}}});}}});
 var balmObj={getEvents(){return _O("net/blay09/mods/balm/api/event/BalmEvents",{});},getConfig(){return _O("net/blay09/mods/balm/api/config/BalmConfig",{});},getHooks(){return _O("net/blay09/mods/balm/api/BalmHooks",{});},getNetworking(){return _O("net/blay09/mods/balm/api/network/BalmNetworking",{});},isModLoaded(id){return ctx.isModIdLoaded(toJsStr(id))?1:0;},init(_id,_c,run){if(run){try{invokeJavaCallback(rt,run,"run","()V",[]);}catch(_eBi){}}}};
 fb("net/blay09/mods/balm/api/Balm",{staticMethods:balmObj});
 fb("net/blay09/mods/balm/api/client/BalmClient",{staticMethods:{init:balmObj.init,getKeyMappings(){return _O("net/blay09/mods/balm/api/client/keymappings/BalmKeyMappings",{});},getScreens(){return _O("net/blay09/mods/balm/api/client/screen/BalmScreens",{});}}});
@@ -12779,6 +13056,90 @@ var CMD_BLIT=11;
 var CMD_QUAD=12;
 var CMD_SCISSOR=13;
 var CMD_SCISSOR_END=14;
+var NSCR_STRIDE=12;
+var NSCR_FILL=1;
+var NSCR_FILL_GRAD=2;
+var NSCR_OUTLINE=3;
+var NSCR_TEXT=4;
+var NSCR_SPRITE=5;
+var NSCR_TEXTURE=6;
+var NSCR_SCISSOR_PUSH=7;
+var NSCR_SCISSOR_POP=8;
+var NSCR_POSE_PUSH=9;
+var NSCR_POSE_POP=10;
+var NSCR_POSE_TRANSLATE=11;
+var NSCR_POSE_SCALE=12;
+var NSCR_TOOLTIP=13;
+var NSCR_MENU_LIST_BG=14;
+var NSCR_ITEM=15;
+function normOpaqueArgb(col){
+var c=toInt(col)|0;
+if(((c>>>24)&0xff)===0&&(c&0xffffff)!==0){return(0xff000000|c)|0;}
+return c;}
+function isModHostScreenActive(ctx){
+var em=ctx&&ctx.eagler();
+return!!(em&&typeof em.isModHostScreenActive==="function"&&em.isModHostScreenActive());}
+function playUiClickSound(ctx){
+var em=ctx&&ctx.eagler();
+if(em&&typeof em.playUiClickSound==="function"){
+try{em.playUiClickSound();}catch(_eSnd){}}}
+function measureMcWidthHost(ctx,str){
+var s=typeof str==="string"?str:String(str||"");
+if(!s){return 0;}
+var em=ctx&&ctx.eagler();
+if(em&&typeof em.measureMcTextWidth==="function"){
+var cache=ctx._nscrWidthCache;
+if(cache&&_HOP.call(cache,s)){return cache[s];}
+try{
+var w=em.measureMcTextWidth(s)|0;
+if(w>=0){
+if(cache){
+if((ctx._nscrWidthCacheSize|0)>=512){ctx._nscrWidthCache=Object.create(null);ctx._nscrWidthCacheSize=0;cache=ctx._nscrWidthCache;}
+cache[s]=w;ctx._nscrWidthCacheSize=(ctx._nscrWidthCacheSize|0)+1;}
+return w;}}catch(_eMw){}}
+return measureMcWidth(s);}
+function pushNativeScreenCmd(ctx,op,a,b,c,d,e,f,g,h,i,j,k,str){
+if(!ctx){return;}
+var idx=ctx._nscrCount|0;
+var num=ctx._nscrNum;
+var base=idx*NSCR_STRIDE;
+if(!num||base+NSCR_STRIDE>num.length){
+var curCap=num?(num.length/NSCR_STRIDE):0;
+var nextCap=Math.max(256,curCap*2);
+var nextNum=new Float64Array(nextCap*NSCR_STRIDE);
+if(num){nextNum.set(num);}
+ctx._nscrNum=nextNum;
+num=nextNum;
+var nextStr=new Array(nextCap);
+if(ctx._nscrStr){for(var si=0;si<idx;si++){nextStr[si]=ctx._nscrStr[si];}}
+ctx._nscrStr=nextStr;}
+num[base]=op;
+num[base+1]=a||0;
+num[base+2]=b||0;
+num[base+3]=c||0;
+num[base+4]=d||0;
+num[base+5]=e||0;
+num[base+6]=f||0;
+num[base+7]=g||0;
+num[base+8]=h||0;
+num[base+9]=i||0;
+num[base+10]=j||0;
+num[base+11]=k||0;
+ctx._nscrStr[idx]=str!==undefined&&str!==null?String(str):null;
+ctx._nscrCount=idx+1;
+if(op===NSCR_SCISSOR_PUSH){ctx._nscrScissorDepth=(ctx._nscrScissorDepth|0)+1;}
+else if(op===NSCR_SCISSOR_POP){if((ctx._nscrScissorDepth|0)>0){ctx._nscrScissorDepth=(ctx._nscrScissorDepth|0)-1;}}
+else if(op===NSCR_POSE_PUSH){ctx._nscrPoseDepth=(ctx._nscrPoseDepth|0)+1;}
+else if(op===NSCR_POSE_POP){if((ctx._nscrPoseDepth|0)>0){ctx._nscrPoseDepth=(ctx._nscrPoseDepth|0)-1;}}}
+function unwindNativeScreenState(ctx,targetScissor,targetPose){
+if(!ctx){return;}
+var ts=Math.max(0,targetScissor|0),tp=Math.max(0,targetPose|0);
+while((ctx._nscrScissorDepth|0)>ts){pushNativeScreenCmd(ctx,NSCR_SCISSOR_POP,0,0,0,0,0,0,0,0,0,0,0,null);}
+while((ctx._nscrPoseDepth|0)>tp){pushNativeScreenCmd(ctx,NSCR_POSE_POP,0,0,0,0,0,0,0,0,0,0,0,null);}
+if(ctx._pose2DSingleton&&ctx._pose2DSingleton._stack&&ctx._pose2DSingleton._stack.length>tp){
+while(ctx._pose2DSingleton._stack.length>tp){
+var prevP=ctx._pose2DSingleton._stack.pop();
+if(prevP){ctx._pose2DSingleton.m00=prevP[0];ctx._pose2DSingleton.m01=prevP[1];ctx._pose2DSingleton.m10=prevP[2];ctx._pose2DSingleton.m11=prevP[3];ctx._pose2DSingleton.m20=prevP[4];ctx._pose2DSingleton.m21=prevP[5];}}}}
 var _GPU_IS_LITTLE_ENDIAN=(function(){
 try{
 var b=new ArrayBuffer(2);
@@ -13256,7 +13617,10 @@ ctx._observedCanvas=gc;}catch(e){
 ctx._observedCanvas=null;}}}
 function computeWindowMetrics(ctx,overrideCtx){
 var m=ctx._metrics;
-if(!overrideCtx&&!ctx._metricsDirty&&ctx._metricsPulseId===ctx.statePulseId&&ctx.statePulseId>0){
+var hostSyncW=(!overrideCtx&&ctx&&ctx._activeModScreen&&(ctx._modScreenLastW|0)>0&&isModHostScreenActive(ctx))?(ctx._modScreenLastW|0):0;
+var hostSyncH=(!overrideCtx&&ctx&&ctx._activeModScreen&&(ctx._modScreenLastH|0)>0&&isModHostScreenActive(ctx))?(ctx._modScreenLastH|0):0;
+if(!overrideCtx&&!ctx._metricsDirty&&ctx._metricsPulseId===ctx.statePulseId&&ctx.statePulseId>0&&
+(!hostSyncW||(m.guiWidth===hostSyncW&&m.guiHeight===hostSyncH))){
 return m;}
 var gc=ctx._gameCanvas;
 if(!gc||gc.isConnected===false){
@@ -13296,10 +13660,20 @@ if(overrideCtx&&typeof overrideCtx==="object"){
 if(typeof overrideCtx.guiScale==="number"&&overrideCtx.guiScale>0){guiScale=overrideCtx.guiScale|0;}
 if(typeof overrideCtx.guiWidth==="number"&&overrideCtx.guiWidth>0){authGuiW=overrideCtx.guiWidth|0;}
 if(typeof overrideCtx.guiHeight==="number"&&overrideCtx.guiHeight>0){authGuiH=overrideCtx.guiHeight|0;}}
+if(hostSyncW>0&&hostSyncH>0){
+authGuiW=hostSyncW;authGuiH=hostSyncH;
+if(guiScale<=0&&m.fbW>0){guiScale=Math.max(1,Math.round(m.fbW/hostSyncW));}}
 if(st&&typeof st==="object"){
 if(guiScale<=0&&typeof st.guiScale==="number"&&st.guiScale>0){guiScale=st.guiScale|0;}
 if(authGuiW<=0&&typeof st.guiWidth==="number"&&st.guiWidth>0){authGuiW=st.guiWidth|0;}
 if(authGuiH<=0&&typeof st.guiHeight==="number"&&st.guiHeight>0){authGuiH=st.guiHeight|0;}}
+if((authGuiW<=0||authGuiH<=0)&&em&&typeof em.getState==="function"){
+try{
+var liveSt=em.getState();
+if(liveSt&&typeof liveSt==="object"){
+if(guiScale<=0&&typeof liveSt.guiScale==="number"&&liveSt.guiScale>0){guiScale=liveSt.guiScale|0;}
+if(authGuiW<=0&&typeof liveSt.guiWidth==="number"&&liveSt.guiWidth>0){authGuiW=liveSt.guiWidth|0;}
+if(authGuiH<=0&&typeof liveSt.guiHeight==="number"&&liveSt.guiHeight>0){authGuiH=liveSt.guiHeight|0;}}}catch(_eGs){}}
 if(guiScale<=0&&em&&typeof em.getGuiScale==="function"){
 try{guiScale=em.getGuiScale()|0;}catch(e){guiScale=0;}}
 if(guiScale<=0){
@@ -13487,22 +13861,32 @@ if(sdlCode<0){sdlCode=41;}
 if(glfwCode<0){glfwCode=256;}}
 var mods=domModsToGlfw(ev);
 dispatchModScreenKeyImpl(ctx,"up",sdlCode>=0?sdlCode:glfwCode,glfwCode>=0?glfwCode:0,mods,"",sdlCode>=0);},true);}}
-function closeModScreen(ctx,skipRemoved){
+function closeModScreen(ctx,skipRemoved,fromHost){
 if(!ctx){return;}
 var prev=ctx._activeModScreen;
-if(!prev){return;}
+if(!prev){
+if(!fromHost&&isModHostScreenActive(ctx)){
+var em0=ctx.eagler();
+if(em0&&typeof em0.closeModHostScreen==="function"){try{em0.closeModHostScreen();}catch(_eCh0){}}}
+return;}
 ctx._activeModScreen=null;
 ctx._modScreenDraggingBtn=-1;
 ctx._modWheelRemX=0;
 ctx._modWheelRemY=0;
 ctx._modScreenLastW=0;
 ctx._modScreenLastH=0;
+ctx._nscrCount=0;
+ctx._nscrScissorDepth=0;
+ctx._nscrPoseDepth=0;
+ctx._nscrHasCustomOverlay=false;
+ctx._hoveredTooltip=null;
 if(!skipRemoved){
 try{invokeModScreenMethodSafe(ctx,prev,["removed"],["()V"],[[]]);}catch(_eRm){}}
 if(ctx.overlayCanvas&&ctx.overlayCanvas.style){
 ctx.overlayCanvas.style.pointerEvents="none";}
 var em=ctx.eagler();
-if(em&&typeof em.setVirtualScreenOpen==="function"){
+if(!fromHost&&em&&typeof em.closeModHostScreen==="function"&&isModHostScreenActive(ctx)){
+try{em.closeModHostScreen();}catch(_eCh){}}else if(em&&typeof em.setVirtualScreenOpen==="function"){
 try{em.setVirtualScreenOpen(false,true);}catch(_eVs){}}
 ctx._cmdPrevCount=-1;
 ctx._hookEpoch=((ctx._hookEpoch|0)+1)|0;}
@@ -13510,14 +13894,15 @@ function openModScreen(ctx,scr){
 if(!ctx){return;}
 var em=ctx.eagler();
 if(!scr){
-closeModScreen(ctx,false);
+closeModScreen(ctx,false,false);
 return;}
 if(scr._screenName==="ModsScreen"){
-closeModScreen(ctx,false);
-if(em&&typeof em.openModsScreen==="function"){em.openModsScreen();}
+var wasHost=isModHostScreenActive(ctx);
+closeModScreen(ctx,false,false);
+if(!wasHost&&em&&typeof em.openModsScreen==="function"){em.openModsScreen();}
 return;}
 if(scr._isVanillaScreen){
-closeModScreen(ctx,false);
+closeModScreen(ctx,false,false);
 return;}
 var prev=ctx._activeModScreen;
 if(prev&&prev!==scr){
@@ -13526,18 +13911,38 @@ ctx._activeModScreen=scr;
 ctx._modScreenDraggingBtn=-1;
 ctx._modWheelRemX=0;
 ctx._modWheelRemY=0;
+ctx._hoveredTooltip=null;
+var wasHostActive=isModHostScreenActive(ctx);
+var prevHostW=(wasHostActive&&(ctx._modScreenLastW|0)>0)?(ctx._modScreenLastW|0):0;
+var prevHostH=(wasHostActive&&(ctx._modScreenLastH|0)>0)?(ctx._modScreenLastH|0):0;
 var m=computeWindowMetrics(ctx);
-if(!prev||ctx._modScreenMouseX===undefined||ctx._modScreenMouseY===undefined){
-ctx._modScreenMouseX=(m.guiWidth*0.5)|0;
-ctx._modScreenMouseY=(m.guiHeight*0.5)|0;}
 var mc=getMinecraftInstance(ctx);
 var fnt=getFontInstance(ctx);
-scr.width=m.guiWidth|0;
-scr.height=m.guiHeight|0;
 scr.minecraft=mc;
 scr.font=fnt;
-ctx._modScreenLastW=m.guiWidth|0;
-ctx._modScreenLastH=m.guiHeight|0;
+ctx._modScreenLastW=prevHostW;
+ctx._modScreenLastH=prevHostH;
+ctx._modScreenHostOpening=true;
+var hostOpened=false;
+try{
+if(em&&typeof em.openModHostScreen==="function"){
+if(!wasHostActive){
+var titleStr=componentToText(scr._title||scr.title)||"Mod Settings";
+em.openModHostScreen(titleStr);}
+hostOpened=isModHostScreenActive(ctx);}}catch(_eOh){hostOpened=false;}finally{
+ctx._modScreenHostOpening=false;}
+var initW=(ctx._modScreenLastW|0)>0?(ctx._modScreenLastW|0):(m.guiWidth|0);
+var initH=(ctx._modScreenLastH|0)>0?(ctx._modScreenLastH|0):(m.guiHeight|0);
+if(!prev||ctx._modScreenMouseX===undefined||ctx._modScreenMouseY===undefined){
+ctx._modScreenMouseX=(initW*0.5)|0;
+ctx._modScreenMouseY=(initH*0.5)|0;}
+scr._scrWidth=scr.width=initW;
+scr._scrHeight=scr.height=initH;
+ctx._modScreenLastW=initW;
+ctx._modScreenLastH=initH;
+if(hostOpened){
+if(ctx.overlayCanvas&&ctx.overlayCanvas.style){
+ctx.overlayCanvas.style.pointerEvents="none";}}else{
 if(em&&typeof em.setVirtualScreenOpen==="function"){
 try{em.setVirtualScreenOpen(true,false);}catch(_eVs){}}
 var ov=ensureOverlayCanvas(ctx);
@@ -13546,30 +13951,45 @@ if(ov.canvas.style){
 ov.canvas.style.display="block";
 ov.canvas.style.pointerEvents="auto";}
 ctx._overlayVisible=true;
-ensureModScreenInputListeners(ctx,ov.canvas);}
+ensureModScreenInputListeners(ctx,ov.canvas);}}
 try{
 var resInit=invokeModScreenMethodSafe(ctx,scr,["init"],
 ["(Lnet/minecraft/client/Minecraft;II)V","(II)V","()V"],
-[[mc,m.guiWidth|0,m.guiHeight|0],[m.guiWidth|0,m.guiHeight|0],[]],false);
+[[mc,initW,initH],[initW,initH],[]],false);
 if(!resInit.called&&ctx.nativeDefs[_MGS+"Screen"]){
-ctx.nativeDefs[_MGS+"Screen"].methods.init.call(scr,mc,m.guiWidth|0,m.guiHeight|0);}}catch(eInit){
+ctx.nativeDefs[_MGS+"Screen"].methods.init.call(scr,mc,initW,initH);}}catch(eInit){
 if(typeof console!=="undefined"&&console.warn){
 console.warn("[jvm-bridge] mod screen init error:",eInit&&eInit.message?eInit.message:eInit);}}
 ctx._cmdPrevCount=-1;
 ctx._hookEpoch=((ctx._hookEpoch|0)+1)|0;
 fireHooks(ctx,"screenInit",{screen:String(scr.__cls||"ModScreen"),prev:prev?String(prev.__cls||""):"",title:"",screenObj:scr});}
-function invokeModScreenRender(ctx,scr,gg,mx,my,tickDelta){
-if(!ctx||!scr||!gg){return;}
-var m=computeWindowMetrics(ctx);
-if((m.guiWidth|0)!==(ctx._modScreenLastW|0)||(m.guiHeight|0)!==(ctx._modScreenLastH|0)){
-ctx._modScreenLastW=m.guiWidth|0;
-ctx._modScreenLastH=m.guiHeight|0;
-scr.width=m.guiWidth|0;
-scr.height=m.guiHeight|0;
+function resizeModScreenImpl(ctx,w,h){
+var scr=ctx&&ctx._activeModScreen;
+if(!scr){return;}
+var nw=Math.max(1,toInt(w)),nh=Math.max(1,toInt(h));
+if(ctx._modScreenHostOpening){
+ctx._modScreenLastW=nw;
+ctx._modScreenLastH=nh;
+scr._scrWidth=scr.width=nw;
+scr._scrHeight=scr.height=nh;
+return;}
+if(nw===(ctx._modScreenLastW|0)&&nh===(ctx._modScreenLastH|0)&&(scr._scrWidth|0)===nw&&(scr._scrHeight|0)===nh&&(scr.width|0)===nw&&(scr.height|0)===nh){return;}
+ctx._modScreenLastW=nw;
+ctx._modScreenLastH=nh;
+scr._scrWidth=scr.width=nw;
+scr._scrHeight=scr.height=nh;
 try{
 invokeModScreenMethodSafe(ctx,scr,["resize"],
 ["(Lnet/minecraft/client/Minecraft;II)V","(II)V"],
-[[getMinecraftInstance(ctx),m.guiWidth|0,m.guiHeight|0],[m.guiWidth|0,m.guiHeight|0]],false);}catch(_eRs){}}
+[[getMinecraftInstance(ctx),nw,nh],[nw,nh]],false);}catch(_eRs){}
+ctx._cmdPrevCount=-1;}
+function invokeModScreenRender(ctx,scr,gg,mx,my,tickDelta){
+if(!ctx||!scr||!gg){return;}
+var gw=(gg._guiWidth|0)>0?(gg._guiWidth|0):computeWindowMetrics(ctx).guiWidth;
+var gh=(gg._guiHeight|0)>0?(gg._guiHeight|0):computeWindowMetrics(ctx).guiHeight;
+if(gw!==(ctx._modScreenLastW|0)||gh!==(ctx._modScreenLastH|0)||(scr._scrWidth|0)!==gw||(scr._scrHeight|0)!==gh||(scr.width|0)!==gw||(scr.height|0)!==gh){
+resizeModScreenImpl(ctx,gw,gh);}
+ctx._hoveredTooltip=null;
 var imx=mx|0,imy=my|0,td=Math.fround(tickDelta||0);
 var hasExtSub=false;
 var rt=ctx&&ctx.rt;
@@ -13582,18 +14002,91 @@ if(hasExtSub){
 try{
 invokeModScreenMethodSafe(ctx,scr,["extractBackground"],
 ["(Lnet/minecraft/client/gui/GuiGraphicsExtractor;IIF)V"],[[gg,imx,imy,td]],false);}catch(_eBg){}
-rt.invokeVirtual(scr,"extractRenderState","(Lnet/minecraft/client/gui/GuiGraphicsExtractor;IIF)V",[gg,imx,imy,td]);
-return;}
+rt.invokeVirtual(scr,"extractRenderState","(Lnet/minecraft/client/gui/GuiGraphicsExtractor;IIF)V",[gg,imx,imy,td]);}else{
 var res=invokeModScreenMethodSafe(ctx,scr,["extractRenderState","render"],
 ["(Lnet/minecraft/client/gui/GuiGraphicsExtractor;IIF)V","(Lnet/minecraft/client/gui/GuiGraphics;IIF)V"],
 [[gg,imx,imy,td],[gg,imx,imy,td]],true);
 if(!res.called){
 var sDef=ctx.nativeDefs[_MGS+"Screen"];
 if(sDef&&sDef.methods&&typeof sDef.methods.render==="function"){
-sDef.methods.render.call(scr,gg,imx,imy,td);}}else if(!res.isSubclass&&res.name==="extractRenderState"){
-var sDef2=ctx.nativeDefs[_MGS+"Screen"];
-if(sDef2&&sDef2.methods&&typeof sDef2.methods.render==="function"){
-sDef2.methods.render.call(scr,gg,imx,imy,td);}}}
+sDef.methods.render.call(scr,gg,imx,imy,td);}}}
+if(ctx._hoveredTooltip){
+var ttText=componentToText(ctx._hoveredTooltip._msg||ctx._hoveredTooltip);
+if(ttText){
+if(gg._nativeScreen){
+pushNativeScreenCmd(ctx,NSCR_TOOLTIP,ctx._hoveredTooltipX|0,ctx._hoveredTooltipY|0,0,0,0,0,0,0,0,0,0,ttText);}else{
+var lines=ttText.split("\n"),maxW=0;
+for(var ti=0;ti<lines.length;ti++){var lw=measureMcWidth(lines[ti]);if(lw>maxW){maxW=lw;}}
+var th=lines.length*10,tx=Math.min(Math.max(4,(ctx._hoveredTooltipX|0)+10),Math.max(4,gw-maxW-8));
+var ty=Math.min(Math.max(4,(ctx._hoveredTooltipY|0)-10),Math.max(4,gh-th-8));
+var ttUtil=ctx.nativeDefs[_MGS+"inventory/tooltip/TooltipRenderUtil"];
+if(ttUtil&&ttUtil.staticMethods&&typeof ttUtil.staticMethods.renderTooltipBackground==="function"){
+ttUtil.staticMethods.renderTooltipBackground(gg,tx,ty,maxW,th);}
+var ggDefT=ctx.nativeDefs[_MG+"GuiGraphics"];
+if(ggDefT&&ggDefT.methods&&typeof ggDefT.methods.drawString==="function"){
+for(var tj=0;tj<lines.length;tj++){
+ggDefT.methods.drawString.call(gg,getFontInstance(ctx),lines[tj],tx,ty+tj*10,0xffffffff|0,true);}}}}}}
+function renderModScreenNativeImpl(ctx,guiW,guiH,mx,my,partialTick){
+if(!ctx||!ctx._activeModScreen){
+Bridge._modScreenCmdNum=ctx?ctx._nscrNum:null;
+Bridge._modScreenCmdStr=ctx?ctx._nscrStr:null;
+Bridge._modScreenHasCustomOverlay=false;
+return 0;}
+var scr=ctx._activeModScreen;
+var gw=Math.max(1,toInt(guiW)||computeWindowMetrics(ctx).guiWidth);
+var gh=Math.max(1,toInt(guiH)||computeWindowMetrics(ctx).guiHeight);
+var m=computeWindowMetrics(ctx,{guiWidth:gw,guiHeight:gh});
+ctx._modScreenMouseX=toNum(mx);
+ctx._modScreenMouseY=toNum(my);
+ctx._nscrCount=0;
+ctx._nscrScissorDepth=0;
+ctx._nscrPoseDepth=0;
+ctx._nscrHasCustomOverlay=false;
+ctx._cmdCurCount=0;
+ctx._cmdCurHash=0x811c9dc5|0;
+ctx._cmdCurMinX=1e9;ctx._cmdCurMinY=1e9;ctx._cmdCurMaxX=-1e9;ctx._cmdCurMaxY=-1e9;
+ctx._cmdCurFullDirty=false;
+ctx._cmdTx=0;ctx._cmdTy=0;ctx._cmdSx=1;ctx._cmdSy=1;ctx._cmdBboxDepth=0;
+if(ctx._pose2DSingleton){
+var p2=ctx._pose2DSingleton;
+p2.m00=1;p2.m01=0;p2.m10=0;p2.m11=1;p2.m20=0;p2.m21=0;
+if(p2._stack){p2._stack.length=0;}}
+var gg=getGuiGraphicsInstance(ctx);
+if(gg._scissorStack&&gg._scissorStack._stack){gg._scissorStack._stack.length=0;}
+gg._ctx=ctx;
+gg._guiWidth=gw;
+gg._guiHeight=gh;
+gg._guiScale=m.guiScale||2;
+gg._nativeScreen=true;
+gg._recording=true;
+gg._ctx2d=null;
+ctx.dispatchDepth++;
+try{
+invokeModScreenRender(ctx,scr,gg,toNum(mx),toNum(my),typeof partialTick==="number"?partialTick:0);}catch(eNr){
+logHookErrorOnce(ctx,"modScreenRender",scr.__cls||"",eNr);}finally{
+unwindNativeScreenState(ctx,0,0);
+gg._nativeScreen=false;
+gg._recording=false;
+ctx.dispatchDepth--;}
+Bridge._modScreenCmdNum=ctx._nscrNum;
+Bridge._modScreenCmdStr=ctx._nscrStr;
+Bridge._modScreenHasCustomOverlay=!!ctx._nscrHasCustomOverlay;
+if(ctx._nscrHasCustomOverlay&&ctx._cmdCurCount>0){
+var ov=ensureOverlayCanvas(ctx,{guiWidth:gw,guiHeight:gh});
+if(ov&&ov.ctx2d){
+if(ov.canvas&&ov.canvas.style){
+ov.canvas.style.pointerEvents="none";
+if(!ctx._overlayVisible){ov.canvas.style.display="block";ctx._overlayVisible=true;}}
+var c2d=ov.ctx2d;
+var cw=ov.canvas.width|0,ch=ov.canvas.height|0;
+c2d.clearRect(0,0,cw,ch);
+c2d.save();
+c2d.scale(cw/Math.max(1,gw),ch/Math.max(1,gh));
+c2d.imageSmoothingEnabled=false;
+try{replayHudCmds(ctx,c2d);}catch(_eRo){}finally{c2d.restore();}
+ctx._overlayDirty=true;ctx._cmdPrevCount=-1;}}else if(ctx._overlayVisible||ctx._overlayDirty){
+clearHudOverlayForCtx(ctx);}
+return ctx._nscrCount|0;}
 function invokeModScreenTick(ctx){
 var scr=ctx&&ctx._activeModScreen;
 if(!scr){return;}
@@ -13607,7 +14100,15 @@ ctx._modScreenMouseY=gy;
 var mbe=ctx.makeObj(_MC+"input/MouseButtonEvent",{x:gx,y:gy,button:btn|0,modifiers:0});
 var consumed=false;
 try{
-if(type==="move"){
+if(type==="drag"){
+var dragBtn=(btn!==undefined&&btn>=0)?(btn|0):(ctx._modScreenDraggingBtn>=0?ctx._modScreenDraggingBtn:0);
+var ddx=(dx||dy)?toNum(dx):(gx-prevX);
+var ddy=(dx||dy)?toNum(dy):(gy-prevY);
+var mbeDr=ctx.makeObj(_MC+"input/MouseButtonEvent",{x:gx,y:gy,button:dragBtn,modifiers:0});
+var rdr=invokeModScreenMethodSafe(ctx,scr,["mouseDragged"],
+["(Lnet/minecraft/client/input/MouseButtonEvent;DD)Z","(DDIDD)Z"],
+[[mbeDr,ddx,ddy],[gx,gy,dragBtn,ddx,ddy]]);
+consumed=!!(rdr.called&&toBool(rdr.value));}else if(type==="move"){
 if(ctx._modScreenDraggingBtn>=0){
 var mbeD=ctx.makeObj(_MC+"input/MouseButtonEvent",{x:gx,y:gy,button:ctx._modScreenDraggingBtn|0,modifiers:0});
 var rd=invokeModScreenMethodSafe(ctx,scr,["mouseDragged"],
@@ -13638,6 +14139,20 @@ return consumed;}
 function dispatchModScreenKeyImpl(ctx,type,keyCode,scancode,mods,ch,isSdlPrimary){
 var scr=ctx&&ctx._activeModScreen;
 if(!scr){return false;}
+if(type==="char"){
+var cp0=ch&&ch.length>0?(ch.codePointAt?ch.codePointAt(0):ch.charCodeAt(0)):(keyCode|0);
+if(cp0<=0){return false;}
+var ce0=ctx.makeObj(_MC+"input/CharacterEvent",{codepoint:cp0|0,modifiers:mods|0});
+var rc0=false;
+try{
+var rct=invokeModScreenMethodSafe(ctx,scr,["charTyped"],
+["(Lnet/minecraft/client/input/CharacterEvent;)Z","(CI)Z"],
+[[ce0],[cp0&0xffff,mods|0]],true);
+rc0=!!(rct.called&&toBool(rct.value));}catch(eCh){
+if(typeof console!=="undefined"&&console.warn){
+console.warn("[jvm-bridge] mod screen char error:",eCh&&eCh.message?eCh.message:eCh);}}
+ctx._cmdPrevCount=-1;
+return rc0;}
 var rawK=keyCode|0;
 var sdlKey,glfwKey;
 if(isSdlPrimary){
@@ -13662,7 +14177,7 @@ var escRes=invokeModScreenMethodSafe(ctx,scr,["shouldCloseOnEsc"],["()Z"],[[]],t
 var canEsc=escRes.called?toBool(escRes.value):true;
 if(canEsc){
 try{invokeModScreenMethodSafe(ctx,scr,["onClose"],["()V"],[[]],true);}catch(_eOc){}
-if(ctx._activeModScreen===scr){closeModScreen(ctx,false);}
+if(ctx._activeModScreen===scr){closeModScreen(ctx,false,false);}
 consumed=true;}}
 if(ch&&ch.length>0&&ctx._activeModScreen===scr){
 var cp=ch.codePointAt?ch.codePointAt(0):ch.charCodeAt(0);
@@ -13719,8 +14234,13 @@ ctx.deltaTrackerSingleton._partial=Math.max(0,Math.min(1,tickDelta));}
 return ctx.deltaTrackerSingleton;}
 function getGuiGraphicsInstance(ctx){
 if(!ctx.guiGraphicsSingleton){
-ctx.guiGraphicsSingleton=ctx.makeObj(_MG+"GuiGraphics",{
-_ctx:ctx,_ctx2d:null,_recording:false,_guiWidth:427,_guiHeight:240,_guiScale:2});}
+var scis=ctx.makeObj(_MG+"GuiGraphics$ScissorStack",{_stack:[]});
+var grs=ctx._guiRenderStateSingleton||(ctx._guiRenderStateSingleton=ctx.makeObj(_MRS+"gui/GuiRenderState",{_ctx:ctx,_pipQueue:[]}));
+var gg=ctx.makeObj(_MG+"GuiGraphics",{
+_ctx:ctx,_ctx2d:null,_recording:false,_guiWidth:427,_guiHeight:240,_guiScale:2,
+_scissorStack:scis,scissorStack:scis,guiRenderState:grs,minecraft:getMinecraftInstance(ctx)});
+gg.pose=getPose2DInstance(ctx,gg);
+ctx.guiGraphicsSingleton=gg;}
 return ctx.guiGraphicsSingleton;}
 function getPoseStackInstance(ctx,gg){
 if(!ctx.poseStackSingleton){
@@ -13923,6 +14443,8 @@ return String(ctx._vanillaLangMap[k]);}
 if(k.indexOf("key.keyboard.")===0||k.indexOf("key.mouse.")===0){
 var trKey=translateKeyName(k);
 if(trKey!==null){return trKey;}}
+var _guiFb={"gui.done":"Done","gui.cancel":"Cancel","gui.back":"Back","gui.yes":"Yes","gui.no":"No","gui.ok":"OK","gui.proceed":"Proceed","gui.toTitle":"Back to Title Screen","options.on":"ON","options.off":"OFF","options.title":"Options","controls.reset":"Reset"};
+if(_HOP.call(_guiFb,k)){return _guiFb[k];}
 if(k.indexOf("biome.")===0){
 var bParts=k.split(".");
 if(bParts.length>=3&&bParts[2]){
@@ -15074,6 +15596,10 @@ var id=mcRegMethods.getKey.call(this,v);
 return id?optOfVal(ctx,makeResourceKey(regKeyOf(this),id)):optEmptyOf(ctx);},
 containsKey(k){
 var id=k&&k._id?k._id:k;
+if(this._knownSet){
+var ks=id&&id._ns?(id._ns+":"+id._path):toJsStr(id);
+return!!this._knownSet[ks];}
+if(this._allowAllKeys){return true;}
 var m=this._map;
 return!!(m&&_ND[_JU+"LinkedHashMap"].methods.containsKey.call(m,id));},
 keySet(){
@@ -15965,6 +16491,7 @@ var nm21=this.m01*tx+this.m11*ty+this.m21;
 out.m00=this.m00;out.m01=this.m01;out.m10=this.m10;out.m11=this.m11;
 out.m20=Math.fround(nm20);out.m21=Math.fround(nm21);
 if(out===this){
+if(this._gg&&this._gg._nativeScreen){pushNativeScreenCmd(this._ctx,NSCR_POSE_TRANSLATE,tx,ty,0,0,0,0,0,0,0,0,0,null);}
 if(this._gg&&this._gg._recording){pushHudCmd(this._ctx,CMD_TRANSLATE,tx,ty,0,0,0,0,"");}
 else if(this._ctx2d){this._ctx2d.translate(tx,ty);}}
 return out;},
@@ -15985,6 +16512,7 @@ out.m00=Math.fround(this.m00*fx);out.m01=Math.fround(this.m01*fx);
 out.m10=Math.fround(this.m10*fy);out.m11=Math.fround(this.m11*fy);
 out.m20=this.m20;out.m21=this.m21;
 if(out===this){
+if(this._gg&&this._gg._nativeScreen){pushNativeScreenCmd(this._ctx,NSCR_POSE_SCALE,fx,fy,0,0,0,0,0,0,0,0,0,null);}
 if(this._gg&&this._gg._recording){pushHudCmd(this._ctx,CMD_SCALE,fx,fy,0,0,0,0,"");}
 else if(this._ctx2d){this._ctx2d.scale(fx,fy);}}
 return out;},
@@ -16070,6 +16598,7 @@ var mat3x2StackMethods=Object.assign({},mat3x2Methods,{
 pushMatrix(){
 if(!this._stack){this._stack=[];}
 this._stack.push([this.m00,this.m01,this.m10,this.m11,this.m20,this.m21]);
+if(this._gg&&this._gg._nativeScreen){pushNativeScreenCmd(this._ctx,NSCR_POSE_PUSH,0,0,0,0,0,0,0,0,0,0,0,null);}
 if(this._gg&&this._gg._recording){pushHudCmd(this._ctx,CMD_PUSH,0,0,0,0,0,0,"");}
 else if(this._ctx2d){this._ctx2d.save();}
 return this;},
@@ -16077,6 +16606,7 @@ popMatrix(){
 if(this._stack&&this._stack.length>0){
 var top=this._stack.pop();
 this.m00=top[0];this.m01=top[1];this.m10=top[2];this.m11=top[3];this.m20=top[4];this.m21=top[5];}
+if(this._gg&&this._gg._nativeScreen){pushNativeScreenCmd(this._ctx,NSCR_POSE_POP,0,0,0,0,0,0,0,0,0,0,0,null);}
 if(this._gg&&this._gg._recording){pushHudCmd(this._ctx,CMD_POP,0,0,0,0,0,0,"");}
 else if(this._ctx2d){this._ctx2d.restore();}
 return this;},
@@ -17512,6 +18042,30 @@ SDL_GetDisplays:RET_NULL,
 SDL_GetWindowFlags(){return makeLong(ctx,0);},
 SDL_SetWindowTitle:NOOP_FN,
 SDL_FlashWindow:RET_TRUE}});
+_R("org/lwjgl/sdl/SDLMouse",{
+statics:{
+SDL_BUTTON_LEFT:1,SDL_BUTTON_MIDDLE:2,SDL_BUTTON_RIGHT:3,SDL_BUTTON_X1:4,SDL_BUTTON_X2:5,
+SDL_BUTTON_LMASK:1,SDL_BUTTON_MMASK:2,SDL_BUTTON_RMASK:4,SDL_BUTTON_X1MASK:8,SDL_BUTTON_X2MASK:16},
+staticMethods:{
+SDL_GetMouseState(xBuf,yBuf){
+var m=computeWindowMetrics(ctx);
+var mx=(ctx._modScreenMouseX!==undefined?ctx._modScreenMouseX*m.scaleX:m.fbW*0.5);
+var my=(ctx._modScreenMouseY!==undefined?ctx._modScreenMouseY*m.scaleY:m.fbH*0.5);
+if(xBuf&&typeof xBuf.put==="function"){try{xBuf.put(0,Math.fround(mx));}catch(_eSx){}}
+if(yBuf&&typeof yBuf.put==="function"){try{yBuf.put(0,Math.fround(my));}catch(_eSy){}}
+return 0;},
+SDL_GetGlobalMouseState(xBuf,yBuf){return _ND["org/lwjgl/sdl/SDLMouse"].staticMethods.SDL_GetMouseState(xBuf,yBuf);},
+SDL_GetRelativeMouseState:RET_ZERO,
+SDL_ShowCursor:RET_TRUE,SDL_HideCursor:RET_TRUE,SDL_CursorVisible:RET_TRUE,
+SDL_SetWindowRelativeMouseMode:RET_TRUE,SDL_GetWindowRelativeMouseMode:RET_FALSE,
+SDL_WarpMouseInWindow:NOOP_FN,SDL_SetCursor:RET_TRUE,SDL_GetDefaultCursor(){return makeLong(ctx,0);},
+SDL_CreateSystemCursor(){return makeLong(ctx,0);},SDL_DestroyCursor:NOOP_FN}});
+_R(_MC+"OptionInstance$TooltipSupplier",{
+isInterface:true,
+methods:{apply:RET_NULL}});
+_R(_MC+"OptionInstance$CaptionBasedToString",{
+isInterface:true,
+methods:{toString(cap,val){return makeComponentLiteral(ctx,componentToText(cap)+": "+javaToString(rt,val));}}});
 _R(_MC+"OptionInstance$ValueSet",{
 isInterface:true,
 methods:{
@@ -17546,13 +18100,40 @@ _R(_MC+"OptionInstance",{
 fields:{
 caption:{get(){return this._caption||compStatics.translatable("options.unknown");}}},
 methods:{
+"<init>"(key,tooltip,toStr,values,a,b,c){
+this._key=toJsStr(key||"options.unknown");
+this._caption=compStatics.translatable(this._key);
+this._tooltip=tooltip||null;
+this._toString=toStr||null;
+this._values=values||null;
+if(arguments.length>=7){this._codec=a;this._val=b;this._onValueUpdate=c||null;}
+else{this._val=a;this._onValueUpdate=b||null;}
+this._defaultBoxed=this._val;},
 get(){
 var v=typeof this._getter==="function"?this._getter():this._val;
 if(v===undefined||v===null){
 return this._defaultBoxed!==undefined?this._defaultBoxed:_ND[_JL+"Double"].staticMethods.valueOf(1.0);}
 return v;},
-set(v){if(typeof this._setter==="function"){this._setter(v);}else{this._val=v;}},
-toString(){return this.caption?this.caption.getString():"OptionInstance";}}});
+set(v){
+if(typeof this._setter==="function"){this._setter(v);}else{this._val=v;}
+if(this._onValueUpdate){
+try{invokeJavaCallback(rt,this._onValueUpdate,["valueChanged","accept"],null,[v]);}catch(_eOu){}}},
+createButton(opts,x,y,w){return makeOptionWidget(this,toInt(x||0),toInt(y||0),toInt(w||150),20);},
+toString(){return this.caption?this.caption.getString():"OptionInstance";}},
+staticMethods:{
+noTooltip(){return _O(_MC+"OptionInstance$TooltipSupplier",{apply:RET_NULL});},
+cachedConstantTooltip(comp){var tt=_O(_MGC+"Tooltip",{_msg:comp});return _O(_MC+"OptionInstance$TooltipSupplier",{apply(){return tt;}});},
+createBoolean(key,a,b,c){
+var initVal=false,onUpd=null,tt=null;
+if(arguments.length===2){initVal=toBool(a);}
+else if(arguments.length===3){
+if(typeof a==="boolean"||(a&&a.__cls===_JL+"Boolean")){initVal=toBool(a);onUpd=b;}
+else{tt=a;initVal=toBool(b);}}else if(arguments.length>=4){
+tt=a;initVal=toBool(b);onUpd=c;}
+var bv=_ND[_JL+"Boolean"].staticMethods.valueOf(initVal);
+return _O(_MC+"OptionInstance",{
+_key:toJsStr(key||"options.unknown"),_caption:compStatics.translatable(toJsStr(key||"options.unknown")),
+_tooltip:tt,_val:bv,_defaultBoxed:bv,_onValueUpdate:onUpd});}}});
 function makeOption(getter,setter,captionKey){
 return _O(_MC+"OptionInstance",{
 _getter:getter,_setter:setter,
@@ -17895,8 +18476,8 @@ splitter:{get(){return this._splitter||ctx._stringSplitterSingleton||(ctx._strin
 methods:{
 "<init>"(prov){this._provider=prov||null;this.lineHeight=9;},
 getGlyphSource(){return ctx._defaultGlyphSource||(ctx._defaultGlyphSource=_O(_MG+"GlyphSource",{}));},
-width(text){return measureMcWidth(componentToText(text));},
-"width(Ljava/lang/String;)I"(s){return measureMcWidth(toJsStr(s));},
+width(text){return measureMcWidthHost(ctx,componentToText(text));},
+"width(Ljava/lang/String;)I"(s){return measureMcWidthHost(ctx,toJsStr(s));},
 getSplitter(){return ctx._stringSplitterSingleton||(ctx._stringSplitterSingleton=_O(_MC+"StringSplitter",{}));},
 split(ft,maxW){
 var s=componentToText(ft);
@@ -17970,6 +18551,7 @@ var next=(this._posePool&&this._posePool.length>0)?this._posePool.pop():makePose
 mat4Copy(next.pose,top.pose||mat4fFields);
 mat3Copy(next.normal,top.normal||mat3fFields);
 arr.push(next);
+if(this._gg&&this._gg._nativeScreen){pushNativeScreenCmd(this._ctx,NSCR_POSE_PUSH,0,0,0,0,0,0,0,0,0,0,0,null);}
 if(this._gg&&this._gg._recording){pushHudCmd(this._ctx,CMD_PUSH,0,0,0,0,0,0,"");}
 else if(this._ctx2d){this._ctx2d.save();}},
 popPose(){
@@ -17979,6 +18561,7 @@ var popped=arr.pop();
 if(popped&&popped.pose&&popped.normal){
 if(!this._posePool){this._posePool=[];}
 if(this._posePool.length<32){this._posePool.push(popped);}}}
+if(this._gg&&this._gg._nativeScreen){pushNativeScreenCmd(this._ctx,NSCR_POSE_POP,0,0,0,0,0,0,0,0,0,0,0,null);}
 if(this._gg&&this._gg._recording){pushHudCmd(this._ctx,CMD_POP,0,0,0,0,0,0,"");}
 else if(this._ctx2d){this._ctx2d.restore();}},
 last(){
@@ -17994,6 +18577,7 @@ var tx,ty,tz;
 if(arguments.length===1&&x&&typeof x==="object"){tx=toNum(x.x);ty=toNum(x.y);tz=toNum(x.z);}
 else{tx=toNum(x);ty=toNum(y);tz=arguments.length>=3?toNum(z):0;}
 mat4fMethods.translate.call(this.last().pose,tx,ty,tz);
+if(this._gg&&this._gg._nativeScreen){pushNativeScreenCmd(this._ctx,NSCR_POSE_TRANSLATE,tx,ty,0,0,0,0,0,0,0,0,0,null);}
 if(this._gg&&this._gg._recording){pushHudCmd(this._ctx,CMD_TRANSLATE,tx,ty,0,0,0,0,"");}
 else if(this._ctx2d){this._ctx2d.translate(tx,ty);}},
 scale(sx,sy,sz){
@@ -18002,6 +18586,7 @@ var top=this.last();
 mat4fMethods.scale.call(top.pose,fsx,fsy,fsz);
 if(fsx!==0&&fsy!==0&&fsz!==0){
 mat3fMethods.scale.call(top.normal,1.0/fsx,1.0/fsy,1.0/fsz);}
+if(this._gg&&this._gg._nativeScreen){pushNativeScreenCmd(this._ctx,NSCR_POSE_SCALE,fsx,fsy,0,0,0,0,0,0,0,0,0,null);}
 if(this._gg&&this._gg._recording){pushHudCmd(this._ctx,CMD_SCALE,fsx,fsy,0,0,0,0,"");}
 else if(this._ctx2d){this._ctx2d.scale(fsx,fsy);}},
 mulPose(qOrM){
@@ -18037,6 +18622,9 @@ var col=(text&&typeof text==="object"&&typeof text._colorInt==="number"&&(rawCol
 var sh=arguments.length>=6?toBool(shadow):true;
 var ix=Math.floor(toNum(x));
 var iy=Math.floor(toNum(y));
+if(this._nativeScreen){
+if(str){pushNativeScreenCmd(this._ctx,NSCR_TEXT,ix,iy,normOpaqueArgb(col),sh?1:0,0,0,0,0,0,0,0,str);}
+return(ix+measureMcWidthHost(this._ctx,str))|0;}
 if(this._recording){
 pushHudCmd(this._ctx,CMD_TEXT,ix,iy,col,sh?1:0,0,0,str);
 return(ix+measureMcWidth(str))|0;}
@@ -18151,6 +18739,7 @@ return null;}
 function ggEmitBlit(self,tex,sx,sy,sw,sh,dx,dy,dw,dh,color){
 if(!tex||!tex._rgba){return;}
 var col=color!==undefined&&color!==null?(toInt(color)|0):-1;
+if(self._nativeScreen&&self._ctx){self._ctx._nscrHasCustomOverlay=true;}
 if(self._recording){
 pushHudBlitCmd(self._ctx,dx,dy,dw,dh,tex,sx,sy,sw,sh,col);
 return;}
@@ -18158,6 +18747,21 @@ if(self._ctx2d){
 drawGpuTextureToC2d(self._ctx2d,tex,sx,sy,sw,sh,dx,dy,dw,dh,col);}}
 ctx._resolveTexForBlit=resolveTexForBlit;
 ctx._ggEmitBlit=ggEmitBlit;
+function tryEmitNativeTextureBlit(self,idArg,dx,dy,dw,dh,u,v,rw,rh,tw,th,col){
+if(!self._nativeScreen||!idArg){return false;}
+if(idArg._rgba&&typeof idArg._width==="number"){return false;}
+if(idArg._texture||typeof idArg.texture==="function"){return false;}
+var np=parseIdNsPath(idArg);
+if(!np.path){return false;}
+if(np.ns==="minecraft"||!np.ns){
+var texId=(np.ns||"minecraft")+":"+np.path;
+pushNativeScreenCmd(self._ctx,NSCR_TEXTURE,dx,dy,dw,dh,u,v,rw,rh,tw||256,th||256,col,texId);
+return true;}
+var resolved=resolveTexForBlit(self._ctx,idArg,false);
+if(resolved){return false;}
+var modTexId=np.ns+":"+np.path;
+pushNativeScreenCmd(self._ctx,NSCR_TEXTURE,dx,dy,dw,dh,u,v,rw,rh,tw||256,th||256,col,modTexId);
+return true;}
 function ggBlitImpl(){
 var args=arguments,n=args.length;
 var tex=null,sx=0,sy=0,sw=0,sh=0,dx=0,dy=0,dw=0,dh=0,col=-1;
@@ -18169,10 +18773,12 @@ var u0=toNum(args[6]),u1=toNum(args[7]),v0=toNum(args[8]),v1=toNum(args[9]);
 dx=x0;dy=y0;dw=x1-x0;dh=y1-y0;
 sx=u0*tex._width;sy=v0*tex._height;
 sw=(u1-u0)*tex._width;sh=(v1-v0)*tex._height;}else if(n===9&&args[0]&&(args[0]._ns!==undefined||typeof args[0]==="string")){
-tex=resolveTexForBlit(this._ctx,args[0]);
-if(!tex){return;}
 var a1=toNum(args[1]),a2=toNum(args[2]),a3=toNum(args[3]),a4=toNum(args[4]);
 var a5=toNum(args[5]),a6=toNum(args[6]),a7=toNum(args[7]),a8=toNum(args[8]);
+if(!(a5<=1.0&&a6<=1.0&&a7<=1.0&&a8<=1.0&&(a5!==a6||a7!==a8)&&a3>a1&&a4>a2)){
+if(tryEmitNativeTextureBlit(this,args[0],a1,a2,a5,a6,a3,a4,a5,a6,a7||256,a8||256,-1)){return;}}
+tex=resolveTexForBlit(this._ctx,args[0]);
+if(!tex){return;}
 if(a5<=1.0&&a6<=1.0&&a7<=1.0&&a8<=1.0&&(a5!==a6||a7!==a8)&&a3>a1&&a4>a2){
 dx=a1;dy=a2;dw=a3-a1;dh=a4-a2;
 sx=a5*tex._width;sy=a7*tex._height;
@@ -18181,23 +18787,29 @@ dx=a1;dy=a2;dw=a5;dh=a6;
 var tw9=a7||tex._width||256,th9=a8||tex._height||256;
 sx=(a3/tw9)*tex._width;sy=(a4/th9)*tex._height;
 sw=(a5/tw9)*tex._width;sh=(a6/th9)*tex._height;}}else if(n>=10&&args[0]&&(args[0].__cls===_RP+"pipeline/RenderPipeline"||args[1]&&(args[1]._ns!==undefined||typeof args[1]==="string"))){
-tex=resolveTexForBlit(this._ctx,args[1]);
-if(!tex){return;}
 dx=toNum(args[2]);dy=toNum(args[3]);
 var u=toNum(args[4]),v=toNum(args[5]);
 dw=toNum(args[6]);dh=toNum(args[7]);
-var rw=dw,rh=dh,tw=tex._width||256,th=tex._height||256;
-if(n===10){tw=toNum(args[8])||tw;th=toNum(args[9])||th;}
-else if(n===11){tw=toNum(args[8])||tw;th=toNum(args[9])||th;col=toInt(args[10]);}
-else if(n===12){rw=toNum(args[8]);rh=toNum(args[9]);tw=toNum(args[10])||tw;th=toNum(args[11])||th;}
-else if(n>=13){rw=toNum(args[8]);rh=toNum(args[9]);tw=toNum(args[10])||tw;th=toNum(args[11])||th;col=toInt(args[12]);}
+var rw=dw,rh=dh,tw=256,th=256;
+if(n===10){tw=toNum(args[8])||256;th=toNum(args[9])||256;}
+else if(n===11){tw=toNum(args[8])||256;th=toNum(args[9])||256;col=toInt(args[10]);}
+else if(n===12){rw=toNum(args[8]);rh=toNum(args[9]);tw=toNum(args[10])||256;th=toNum(args[11])||256;}
+else if(n>=13){rw=toNum(args[8]);rh=toNum(args[9]);tw=toNum(args[10])||256;th=toNum(args[11])||256;col=toInt(args[12]);}
+if(tryEmitNativeTextureBlit(this,args[1],dx,dy,dw,dh,u,v,rw,rh,tw,th,col)){return;}
+tex=resolveTexForBlit(this._ctx,args[1]);
+if(!tex){return;}
+tw=(n===10||n===11)?(toNum(args[8])||tex._width||256):(n>=12?(toNum(args[10])||tex._width||256):(tex._width||256));
+th=(n===10||n===11)?(toNum(args[9])||tex._height||256):(n>=12?(toNum(args[11])||tex._height||256):(tex._height||256));
 sx=(u/tw)*tex._width;sy=(v/th)*tex._height;
 sw=(rw/tw)*tex._width;sh=(rh/th)*tex._height;}else if(n>=7){
-tex=resolveTexForBlit(this._ctx,args[0]);
-if(!tex){return;}
 dx=toNum(args[1]);dy=toNum(args[2]);
 var lu=toNum(args[3]),lv=toNum(args[4]);
 dw=toNum(args[5]);dh=toNum(args[6]);
+var ltwN=n>=9?(toNum(args[7])||256):256;
+var lthN=n>=9?(toNum(args[8])||256):256;
+if(tryEmitNativeTextureBlit(this,args[0],dx,dy,dw,dh,lu,lv,dw,dh,ltwN,lthN,-1)){return;}
+tex=resolveTexForBlit(this._ctx,args[0]);
+if(!tex){return;}
 var ltw=n>=9?(toNum(args[7])||256):(tex._width||256);
 var lth=n>=9?(toNum(args[8])||256):(tex._height||256);
 sx=(lu/ltw)*tex._width;sy=(lv/lth)*tex._height;
@@ -18289,6 +18901,9 @@ function ggRenderItemImpl(stack,x,y){
 if(!stack||(typeof stack.isEmpty==="function"&&stack.isEmpty())||!stack._count||stack._id==="minecraft:air"){return;}
 var ix=toInt(x),iy=toInt(y);
 var idStr=String(stack._id||(stack._item&&stack._item._id)||"minecraft:stone");
+if(this._nativeScreen){
+pushNativeScreenCmd(this._ctx,NSCR_ITEM,ix,iy,stack._count|0,0,0,0,0,0,0,0,0,idStr);
+return;}
 var np=parseIdNsPath(idStr);
 var p=np.path||"stone";
 var tex=loadResourceGpuTexture(this._ctx||ctx,[
@@ -18327,6 +18942,12 @@ text:ggDrawStringImpl,
 "text(Lnet/minecraft/client/gui/Font;Lnet/minecraft/util/FormattedCharSequence;IIIZ)V"(f,s,x,y,c,sh){ggDrawStringImpl.call(this,f,s,x,y,c,sh);},
 drawCenteredString(font,text,centerX,y,color){
 var str=componentToText(text);
+if(this._nativeScreen){
+var rawC=toInt(color);
+var colC=(text&&typeof text==="object"&&typeof text._colorInt==="number"&&(rawC===-1||rawC===0xffffff))
+?(0xff000000|text._colorInt):rawC;
+if(str){pushNativeScreenCmd(this._ctx,NSCR_TEXT,Math.floor(toNum(centerX)),Math.floor(toNum(y)),normOpaqueArgb(colC),1,1,0,0,0,0,0,0,str);}
+return(Math.floor(toNum(centerX))+Math.floor(measureMcWidthHost(this._ctx,str)/2))|0;}
 var w=measureMcWidth(str);
 return ggDrawStringImpl.call(this,font,text,Math.floor(toNum(centerX)-w/2),y,color,true);},
 centeredText(font,text,centerX,y,color){ggMethods.drawCenteredString.call(this,font,text,centerX,y,color);},
@@ -18344,6 +18965,9 @@ else if(arguments.length>=6){x1=toInt(a);y1=toInt(b);x2=toInt(c);y2=toInt(d);col
 else{x1=toInt(a);y1=toInt(b);x2=toInt(c);y2=toInt(d);col=toInt(e);}
 if(x1>x2){var tx=x1;x1=x2;x2=tx;}
 if(y1>y2){var ty=y1;y1=y2;y2=ty;}
+if(this._nativeScreen){
+pushNativeScreenCmd(this._ctx,NSCR_FILL,x1,y1,x2-x1,y2-y1,col,0,0,0,0,0,0,null);
+return;}
 if(this._recording){
 pushHudCmd(this._ctx,CMD_FILL,x1,y1,x2-x1,y2-y1,col,0,"");
 return;}
@@ -18357,6 +18981,9 @@ var cFrom=arguments.length>=7?toInt(f):toInt(e);
 var cTo=arguments.length>=7?toInt(g):toInt(f);
 if(x1>x2){var tx=x1;x1=x2;x2=tx;}
 if(y1>y2){var ty=y1;y1=y2;y2=ty;}
+if(this._nativeScreen){
+pushNativeScreenCmd(this._ctx,NSCR_FILL_GRAD,x1,y1,x2-x1,y2-y1,cFrom,cTo,0,0,0,0,0,null);
+return;}
 if(this._recording){
 pushHudCmd(this._ctx,CMD_FILL_GRAD,x1,y1,x2-x1,y2-y1,cFrom,cTo,"");
 return;}
@@ -18371,6 +18998,9 @@ c2d.fillStyle=grad;}
 c2d.fillRect(x1,y1,x2-x1,y2-y1);},
 renderOutline(x,y,w,h,color){
 var ix=toInt(x),iy=toInt(y),iw=toInt(w),ih=toInt(h),col=toInt(color);
+if(this._nativeScreen){
+pushNativeScreenCmd(this._ctx,NSCR_OUTLINE,ix,iy,iw,ih,col,0,0,0,0,0,0,null);
+return;}
 if(this._recording){
 pushHudCmd(this._ctx,CMD_OUTLINE,ix,iy,iw,ih,col,0,"");
 return;}
@@ -18410,6 +19040,21 @@ if(n>=6){col=toInt(a[5]);}}else{
 return;}
 if(!(dw>0&&dh>0)){return;}
 var ctx0=this._ctx||ctx;
+if(this._nativeScreen&&idOrSprite){
+var npN=parseIdNsPath(idOrSprite);
+if(npN.path){
+var spId=(npN.ns||"minecraft")+":"+npN.path;
+if(npN.ns==="minecraft"||!npN.ns){
+pushNativeScreenCmd(ctx0,NSCR_SPRITE,dx,dy,dw,dh,col,subRegion?tw:0,subRegion?th:0,subRegion?sx:0,subRegion?sy:0,0,0,spId);
+return;}
+var modTex=resolveTexForBlit(ctx0,idOrSprite,true);
+if(!modTex){
+pushNativeScreenCmd(ctx0,NSCR_SPRITE,dx,dy,dw,dh,col,subRegion?tw:0,subRegion?th:0,subRegion?sx:0,subRegion?sy:0,0,0,spId);
+return;}
+if(subRegion&&tw>0&&th>0){
+ggEmitBlit(this,modTex,(sx/tw)*modTex._width,(sy/th)*modTex._height,(sw/tw)*modTex._width,(sh/th)*modTex._height,dx,dy,dw,dh,col);}else{
+ggEmitBlit(this,modTex,0,0,modTex._width,modTex._height,dx,dy,dw,dh,col);}
+return;}}
 var tex=resolveTexForBlit(ctx0,idOrSprite,true);
 if(!tex&&idOrSprite){
 var npS=parseIdNsPath(idOrSprite);
@@ -18435,6 +19080,7 @@ var ix1=toInt(x1),iy1=toInt(y1),ix2=toInt(x2),iy2=toInt(y2);
 var w=Math.max(0,ix2-ix1),h=Math.max(0,iy2-iy1);
 if(!this._scissorStack){this._scissorStack=_O(_MG+"GuiGraphics$ScissorStack",{_stack:[]});}
 this._scissorStack.push(makeScreenRect(ix1,iy1,w,h));
+if(this._nativeScreen){pushNativeScreenCmd(this._ctx,NSCR_SCISSOR_PUSH,ix1,iy1,w,h,0,0,0,0,0,0,0,null);}
 if(this._recording){pushHudCmd(this._ctx,CMD_SCISSOR,ix1,iy1,w,h,0,0,"");}
 else if(this._ctx2d){
 this._ctx2d.save();
@@ -18442,11 +19088,28 @@ if(typeof this._ctx2d.beginPath==="function"){
 this._ctx2d.beginPath();this._ctx2d.rect(ix1,iy1,w,h);this._ctx2d.clip();}}},
 disableScissor(){
 if(this._scissorStack&&typeof this._scissorStack.pop==="function"){this._scissorStack.pop();}
+if(this._nativeScreen){pushNativeScreenCmd(this._ctx,NSCR_SCISSOR_POP,0,0,0,0,0,0,0,0,0,0,0,null);}
 if(this._recording){pushHudCmd(this._ctx,CMD_SCISSOR_END,0,0,0,0,0,0,"");}
 else if(this._ctx2d){this._ctx2d.restore();}},
+setTooltipForNextFrame(a,b,c,d){
+var lines=[],mx=0,my=0;
+if(arguments.length>=4){
+var raw=b;
+mx=toInt(c);my=toInt(d);
+if(raw&&(Array.isArray(raw)||Array.isArray(raw._arr)||Array.isArray(raw._items))){
+var arr=collectIterable(raw,rt);
+for(var i=0;i<arr.length;i++){var t=componentToText(arr[i]);if(t){lines.push(t);}}}
+else{var t1=componentToText(raw);if(t1){lines.push(t1);}}}else if(arguments.length>=3){
+var t2=componentToText(a);if(t2){lines.push(t2);}mx=toInt(b);my=toInt(c);}
+if(lines.length>0&&this._nativeScreen){
+pushNativeScreenCmd(this._ctx,NSCR_TOOLTIP,mx,my,0,0,0,0,0,0,0,0,0,lines.join("\n"));}},
+renderTooltip(a,b,c,d){ggMethods.setTooltipForNextFrame.apply(this,arguments);},
+renderComponentTooltip(a,b,c,d){ggMethods.setTooltipForNextFrame.apply(this,arguments);},
+setComponentTooltipForNextFrame(a,b,c,d){ggMethods.setTooltipForNextFrame.apply(this,arguments);},
 containsPointInScissor(x,y){
 if(this._scissorStack&&typeof this._scissorStack.containsPoint==="function"){return this._scissorStack.containsPoint(x,y);}
 return true;},
+requestCursor:NOOP_FN,
 nextStratum:NOOP_FN,
 blurBeforeThisStratum:NOOP_FN,
 flush:NOOP_FN,
@@ -18572,14 +19235,24 @@ if(rn&&rn.length>0&&gg){
 for(var i=0;i<rn.length;i++){
 var w=rn[i];
 if(!w){continue;}
+var sSc=ctx._nscrScissorDepth|0,sPo=ctx._nscrPoseDepth|0;
 try{
 var rRes=invokeModScreenMethodSafe(ctx,w,["extractRenderState","render"],
 ["(Lnet/minecraft/client/gui/GuiGraphicsExtractor;IIF)V","(Lnet/minecraft/client/gui/GuiGraphics;IIF)V"],
 [[gg,mx|0,my|0,Math.fround(td||0)],[gg,mx|0,my|0,Math.fround(td||0)]],true);
 if(!rRes.called&&_ND[_MGC+"AbstractWidget"]){
-_ND[_MGC+"AbstractWidget"].methods.extractRenderState.call(w,gg,mx|0,my|0,Math.fround(td||0));}}catch(_eWr){}}}}
+_ND[_MGC+"AbstractWidget"].methods.extractRenderState.call(w,gg,mx|0,my|0,Math.fround(td||0));}
+if(w.isHovered&&w._tooltip){
+ctx._hoveredTooltip=w._tooltip;
+ctx._hoveredTooltipX=mx|0;
+ctx._hoveredTooltipY=my|0;}}catch(_eWr){
+if(gg._nativeScreen){unwindNativeScreenState(ctx,sSc,sPo);}}}}}
 function screenFillBackdrop(self,gg,color,x,y,w,h){
 if(!gg){return;}
+if(gg._nativeScreen){
+if(arguments.length>=7){
+pushNativeScreenCmd(ctx,NSCR_MENU_LIST_BG,toInt(x),toInt(y),toInt(w),toInt(h),0,0,0,0,0,0,0,null);}
+return;}
 var ggDef=_ND[_MG+"GuiGraphics"];
 if(ggDef&&ggDef.methods&&typeof ggDef.methods.fill==="function"){
 var x0=arguments.length>=4?toInt(x):0;
@@ -18587,6 +19260,11 @@ var y0=arguments.length>=5?toInt(y):0;
 var ww=arguments.length>=6?toInt(w):(self.width||gg._guiWidth||427);
 var hh=arguments.length>=7?toInt(h):(self.height||gg._guiHeight||240);
 ggDef.methods.fill.call(gg,x0,y0,x0+ww,y0+hh,color|0);}}
+function dispatchChildFocusBlur(prev,next){
+if(prev&&prev!==next){
+try{invokeModScreenMethodSafe(ctx,prev,["setFocused"],["(Z)V"],[[0]],false);}catch(_eBl){}}
+if(next){
+try{invokeModScreenMethodSafe(ctx,next,["setFocused"],["(Z)V"],[[1]],false);}catch(_eFc){}}}
 var screenMethods={
 "<init>"(title){this._title=this.title=title||makeComponentLiteral(ctx,"");},
 getTitle(){return this._title||this.title||makeComponentLiteral(ctx,this._screenName||"");},
@@ -18594,40 +19272,44 @@ children(){return screenGetChildren(this);},
 addRenderableWidget(w){
 if(w){
 var ch=screenGetChildren(this);
-if(ch&&ch._arr){ch._arr.push(w);}
+if(ch&&ch._arr&&ch._arr.indexOf(w)<0){ch._arr.push(w);}
 var rn=screenGetRenderables(this);
-if(rn&&rn._arr){rn._arr.push(w);}}
+if(rn&&rn._arr&&rn._arr.indexOf(w)<0){rn._arr.push(w);}}
 return w;},
 addWidget(w){
 if(w){
 var ch=screenGetChildren(this);
-if(ch&&ch._arr){ch._arr.push(w);}}
+if(ch&&ch._arr&&ch._arr.indexOf(w)<0){ch._arr.push(w);}}
 return w;},
 addRenderableOnly(r){
 if(r){
 var rn=screenGetRenderables(this);
-if(rn&&rn._arr){rn._arr.push(r);}}
+if(rn&&rn._arr&&rn._arr.indexOf(r)<0){rn._arr.push(r);}}
 return r;},
 removeWidget(w){
 if(this._children&&this._children._arr){var ci=this._children._arr.indexOf(w);if(ci>=0){this._children._arr.splice(ci,1);}}
 if(this._renderables&&this._renderables._arr){var ri=this._renderables._arr.indexOf(w);if(ri>=0){this._renderables._arr.splice(ri,1);}}},
 clearWidgets(){
 if(this._children&&this._children._arr){this._children._arr.length=0;}
-if(this._renderables&&this._renderables._arr){this._renderables._arr.length=0;}},
+if(this._renderables&&this._renderables._arr){this._renderables._arr.length=0;}
+if(this._narratables&&this._narratables._arr){this._narratables._arr.length=0;}
+this._focused=null;},
 init(a,b,c){
 if(arguments.length>=3){
 this.minecraft=a||getMinecraftInstance(ctx);
-this.width=toInt(b);this.height=toInt(c);
+this._scrWidth=this.width=toInt(b);this._scrHeight=this.height=toInt(c);
 if(!this.font){this.font=getFontInstance(ctx);}
 screenMethods.clearWidgets.call(this);
 if(rt&&typeof rt.invokeVirtual==="function"){
-try{rt.invokeVirtual(this,"init","()V",[]);}catch(_eI3){}}}else if(arguments.length===2){
+try{rt.invokeVirtual(this,"init","()V",[]);}catch(eI3){
+if(typeof console!=="undefined"&&console.warn){console.warn("[jvm-bridge] Screen.init() error ("+(this.__cls||"")+"):",eI3&&(eI3.detailMessage||eI3.message)||eI3);}}}}else if(arguments.length===2){
 if(!this.minecraft){this.minecraft=getMinecraftInstance(ctx);}
-this.width=toInt(a);this.height=toInt(b);
+this._scrWidth=this.width=toInt(a);this._scrHeight=this.height=toInt(b);
 if(!this.font){this.font=getFontInstance(ctx);}
 screenMethods.clearWidgets.call(this);
 if(rt&&typeof rt.invokeVirtual==="function"){
-try{rt.invokeVirtual(this,"init","()V",[]);}catch(_eI2){}}}else{
+try{rt.invokeVirtual(this,"init","()V",[]);}catch(eI2){
+if(typeof console!=="undefined"&&console.warn){console.warn("[jvm-bridge] Screen.init() error ("+(this.__cls||"")+"):",eI2&&(eI2.detailMessage||eI2.message)||eI2);}}}}else{
 if(!this.minecraft){this.minecraft=getMinecraftInstance(ctx);}
 if(!this.font){this.font=getFontInstance(ctx);}}},
 rebuildWidgets(){
@@ -18636,13 +19318,15 @@ if(rt&&typeof rt.invokeVirtual==="function"){
 try{rt.invokeVirtual(this,"init","()V",[]);}catch(_eRb){}}},
 repositionElements(){screenMethods.rebuildWidgets.call(this);},
 resize(a,b,c){
-if(arguments.length>=3){this.width=toInt(b);this.height=toInt(c);}
-else if(arguments.length===2){this.width=toInt(a);this.height=toInt(b);}
+if(arguments.length>=3){this._scrWidth=this.width=toInt(b);this._scrHeight=this.height=toInt(c);}
+else if(arguments.length===2){this._scrWidth=this.width=toInt(a);this._scrHeight=this.height=toInt(b);}
 screenMethods.clearWidgets.call(this);
 if(rt&&typeof rt.invokeVirtual==="function"){
 try{rt.invokeVirtual(this,"init","()V",[]);}catch(_eRi){}}},
 renderBackground(gg){screenFillBackdrop(this,gg,0xC0101010);},
 extractBackground(gg){screenFillBackdrop(this,gg,0xC0101010);},
+extractPanorama(gg){if(gg&&!gg._nativeScreen){screenFillBackdrop(this,gg,0xC0101010);}},
+renderPanorama(gg){if(gg&&!gg._nativeScreen){screenFillBackdrop(this,gg,0xC0101010);}},
 extractBlurredBackground:NOOP_FN,
 renderBlurredBackground:NOOP_FN,
 extractTransparentBackground(gg){screenFillBackdrop(this,gg,0xB8101010);},
@@ -18653,6 +19337,11 @@ else{screenFillBackdrop(this,gg,0xD8181820);}},
 renderMenuBackground(gg,x,y,w,h){
 if(arguments.length>=5){screenFillBackdrop(this,gg,0xD8181820,x,y,w,h);}
 else{screenFillBackdrop(this,gg,0xD8181820);}},
+renderMenuBackgroundTexture(gg,tex,x,y,u,v,w,h){
+if(gg&&gg._nativeScreen){pushNativeScreenCmd(ctx,NSCR_MENU_LIST_BG,toInt(x),toInt(y),toInt(w),toInt(h),0,0,0,0,0,0,0,null);}
+else{screenFillBackdrop(this,gg,0xD8181820,x,y,w,h);}},
+renderDirtBackground(gg){screenFillBackdrop(this,gg,0xD8181820);},
+extractDirtBackground(gg){screenFillBackdrop(this,gg,0xD8181820);},
 extractRenderState(gg,mx,my,td){
 screenRenderRenderables(this,gg,mx,my,td);},
 render(gg,mx,my,td){
@@ -18664,26 +19353,103 @@ var my=(a&&typeof a==="object")?toNum(a.y):toNum(b);
 var btn=(a&&typeof a==="object")?(a.button|0):toInt(c);
 var ch=this._children&&this._children._arr;
 if(ch&&ch.length>0){
+var mbeW=(a&&typeof a==="object")?a:_O(_MC+"input/MouseButtonEvent",{x:mx,y:my,button:btn,modifiers:0});
 for(var i=ch.length-1;i>=0;i--){
 var w=ch[i];
 if(!w){continue;}
 try{
-var mbeW=(a&&typeof a==="object")?a:_O(_MC+"input/MouseButtonEvent",{x:mx,y:my,button:btn,modifiers:0});
 var cr=invokeModScreenMethodSafe(ctx,w,["mouseClicked"],
 ["(Lnet/minecraft/client/input/MouseButtonEvent;Z)Z","(DDI)Z"],
 [[mbeW,0],[mx,my,btn]]);
 var hitW=cr.called?toBool(cr.value):false;
 if(!cr.called&&_ND[_MGC+"AbstractWidget"]){
 hitW=!!_ND[_MGC+"AbstractWidget"].methods.mouseClicked.call(w,mx,my,btn);}
-if(hitW){this._focused=w;return true;}}catch(_eWc){}}}
+if(hitW){
+dispatchChildFocusBlur(this._focused,w);
+this._focused=w;
+this._dragging=true;
+return true;}}catch(_eWc){}}}
+dispatchChildFocusBlur(this._focused,null);
+this._focused=null;
 return false;},
-mouseReleased:RET_FALSE,
-mouseDragged:RET_FALSE,
-mouseScrolled:RET_FALSE,
-mouseMoved:NOOP_FN,
-keyPressed(a){
-var k=(a&&typeof a==="object")?(a.key|0):toInt(a);
-if(k===41||k===256){
+mouseReleased(a,b,c){
+var mx=(a&&typeof a==="object")?toNum(a.x):toNum(a);
+var my=(a&&typeof a==="object")?toNum(a.y):toNum(b);
+var btn=(a&&typeof a==="object")?(a.button|0):toInt(c);
+this._dragging=false;
+var mbeW=(a&&typeof a==="object")?a:_O(_MC+"input/MouseButtonEvent",{x:mx,y:my,button:btn,modifiers:0});
+if(this._focused){
+try{
+var rr=invokeModScreenMethodSafe(ctx,this._focused,["mouseReleased"],
+["(Lnet/minecraft/client/input/MouseButtonEvent;)Z","(DDI)Z"],
+[[mbeW],[mx,my,btn]]);
+if(rr.called&&toBool(rr.value)){return true;}}catch(_eWr){}}
+var ch=this._children&&this._children._arr;
+if(ch&&ch.length>0){
+for(var i=ch.length-1;i>=0;i--){
+var w=ch[i];
+if(!w||w===this._focused){continue;}
+try{
+var rr2=invokeModScreenMethodSafe(ctx,w,["mouseReleased"],
+["(Lnet/minecraft/client/input/MouseButtonEvent;)Z","(DDI)Z"],
+[[mbeW],[mx,my,btn]]);
+if(rr2.called&&toBool(rr2.value)){return true;}}catch(_eWr2){}}}
+return false;},
+mouseDragged(a,b,c,d,e){
+var mx,my,btn,dx,dy,mbeW;
+if(a&&typeof a==="object"){
+mx=toNum(a.x);my=toNum(a.y);btn=a.button|0;dx=toNum(b);dy=toNum(c);mbeW=a;}else{
+mx=toNum(a);my=toNum(b);btn=toInt(c);dx=toNum(d);dy=toNum(e);
+mbeW=_O(_MC+"input/MouseButtonEvent",{x:mx,y:my,button:btn,modifiers:0});}
+if(this._focused){
+try{
+var rd=invokeModScreenMethodSafe(ctx,this._focused,["mouseDragged"],
+["(Lnet/minecraft/client/input/MouseButtonEvent;DD)Z","(DDIDD)Z"],
+[[mbeW,dx,dy],[mx,my,btn,dx,dy]]);
+if(rd.called&&toBool(rd.value)){return true;}}catch(_eWd){}}
+var ch=this._children&&this._children._arr;
+if(ch&&ch.length>0){
+for(var i=ch.length-1;i>=0;i--){
+var w=ch[i];
+if(!w||w===this._focused){continue;}
+try{
+var rd2=invokeModScreenMethodSafe(ctx,w,["mouseDragged"],
+["(Lnet/minecraft/client/input/MouseButtonEvent;DD)Z","(DDIDD)Z"],
+[[mbeW,dx,dy],[mx,my,btn,dx,dy]]);
+if(rd2.called&&toBool(rd2.value)){return true;}}catch(_eWd2){}}}
+return false;},
+mouseScrolled(mx,my,dx,dy){
+var sx=toNum(mx),sy=toNum(my);
+var sdx=arguments.length>=4?toNum(dx):0;
+var sdy=arguments.length>=4?toNum(dy):toNum(dx);
+var ch=this._children&&this._children._arr;
+if(ch&&ch.length>0){
+for(var i=ch.length-1;i>=0;i--){
+var w=ch[i];
+if(!w){continue;}
+try{
+var rw=invokeModScreenMethodSafe(ctx,w,["mouseScrolled"],
+["(DDDD)Z","(DDD)Z"],
+[[sx,sy,sdx,sdy],[sx,sy,sdy]]);
+if(rw.called&&toBool(rw.value)){return true;}}catch(_eWs){}}}
+return false;},
+mouseMoved(mx,my){
+var ch=this._children&&this._children._arr;
+if(ch&&ch.length>0){
+for(var i=0;i<ch.length;i++){
+var w=ch[i];
+if(!w){continue;}
+try{invokeModScreenMethodSafe(ctx,w,["mouseMoved"],["(DD)V"],[[toNum(mx),toNum(my)]]);}catch(_eWm){}}}},
+keyPressed(a,b,c){
+var ke=(a&&typeof a==="object")?a:_O(_MC+"input/KeyEvent",{key:toInt(a),scancode:toInt(b||0),modifiers:toInt(c||0)});
+var k=ke.key|0,sc=ke.scancode|0,mods=ke.modifiers|0;
+if(this._focused){
+try{
+var rkf=invokeModScreenMethodSafe(ctx,this._focused,["keyPressed"],
+["(Lnet/minecraft/client/input/KeyEvent;)Z","(III)Z"],
+[[ke],[sc||k,k,mods]]);
+if(rkf.called&&toBool(rkf.value)){return true;}}catch(_eKf){}}
+if(k===41||k===256||sc===256){
 var escRes=invokeModScreenMethodSafe(ctx,this,["shouldCloseOnEsc"],["()Z"],[[]],true);
 var canEsc=escRes.called?toBool(escRes.value):true;
 if(canEsc){
@@ -18691,28 +19457,51 @@ var ocRes=invokeModScreenMethodSafe(ctx,this,["onClose"],["()V"],[[]],true);
 if(!ocRes.called||ctx._activeModScreen===this){screenMethods.onClose.call(this);}
 return true;}}
 return false;},
-keyReleased:RET_FALSE,
-charTyped:RET_FALSE,
+keyReleased(a,b,c){
+if(this._focused){
+var ke=(a&&typeof a==="object")?a:_O(_MC+"input/KeyEvent",{key:toInt(a),scancode:toInt(b||0),modifiers:toInt(c||0)});
+try{
+var rkr=invokeModScreenMethodSafe(ctx,this._focused,["keyReleased"],
+["(Lnet/minecraft/client/input/KeyEvent;)Z","(III)Z"],
+[[ke],[ke.scancode||ke.key,ke.key,ke.modifiers]]);
+if(rkr.called&&toBool(rkr.value)){return true;}}catch(_eKr){}}
+return false;},
+charTyped(a,b){
+var ce=(a&&typeof a==="object")?a:_O(_MC+"input/CharacterEvent",{codepoint:toInt(a),modifiers:toInt(b||0)});
+if(this._focused){
+try{
+var rct=invokeModScreenMethodSafe(ctx,this._focused,["charTyped"],
+["(Lnet/minecraft/client/input/CharacterEvent;)Z","(CI)Z"],
+[[ce],[ce.codepoint&0xffff,ce.modifiers]]);
+if(rct.called&&toBool(rct.value)){return true;}}catch(_eCt){}}
+return false;},
 shouldCloseOnEsc:RET_TRUE,
+isInGameUi:RET_FALSE,
 getFocused(){return this._focused||null;},
-setFocused(w){this._focused=w||null;},
+setFocused(w){dispatchChildFocusBlur(this._focused,w||null);this._focused=w||null;},
+setInitialFocus(w){screenMethods.setFocused.call(this,w);},
+isDragging(){return!!this._dragging;},
+setDragging(b){this._dragging=toBool(b);},
 tick:NOOP_FN,
-onClose(){if(ctx._activeModScreen===this){closeModScreen(ctx,false);}},
+added:NOOP_FN,
+onClose(){if(ctx._activeModScreen===this){closeModScreen(ctx,false,false);}},
 removed:NOOP_FN,
-getWidth(){return(this.width|0)>0?(this.width|0):computeWindowMetrics(ctx).guiWidth;},
-getHeight(){return(this.height|0)>0?(this.height|0):computeWindowMetrics(ctx).guiHeight;},
+getWidth(){return(this._scrWidth|0)>0?(this._scrWidth|0):((this.width|0)>0?(this.width|0):computeWindowMetrics(ctx).guiWidth);},
+getHeight(){return(this._scrHeight|0)>0?(this._scrHeight|0):((this.height|0)>0?(this.height|0):computeWindowMetrics(ctx).guiHeight);},
 isPauseScreen(){return this._screenName==="PauseScreen";}};
 _R(_MGS+"Screen",{
 interfaces:[_F+"fabric/impl/client/screen/ScreenExtensions"],
 fields:{
 minecraft:{get(){return getMinecraftInstance(ctx);}},
 width:{
-get(){return(this._scrWidth|0)>0?(this._scrWidth|0):computeWindowMetrics(ctx).guiWidth;},
-set(v){this._scrWidth=toInt(v);}},
+get(){return(this._scrWidth|0)>0?(this._scrWidth|0):((this.width|0)>0?(this.width|0):computeWindowMetrics(ctx).guiWidth);},
+set(v){this._scrWidth=this.width=toInt(v);}},
 height:{
-get(){return(this._scrHeight|0)>0?(this._scrHeight|0):computeWindowMetrics(ctx).guiHeight;},
-set(v){this._scrHeight=toInt(v);}},
+get(){return(this._scrHeight|0)>0?(this._scrHeight|0):((this.height|0)>0?(this.height|0):computeWindowMetrics(ctx).guiHeight);},
+set(v){this._scrHeight=this.height=toInt(v);}},
 renderables:{get(){return this._renderables||(this._renderables=makeJavaList(ctx,[]));},set(v){this._renderables=v;}},
+children:{get(){return screenGetChildren(this);},set(v){this._children=v;}},
+narratables:{get(){return this._narratables||(this._narratables=makeJavaList(ctx,[]));},set(v){this._narratables=v;}},
 title:{get(){return this._title||makeComponentLiteral(ctx,this._screenName||"");},set(v){this._title=v;}},
 font:{get(){return this._font||getFontInstance(ctx);},set(v){this._font=v;}}},
 methods:screenMethods});
@@ -19211,6 +20000,107 @@ hasPrecipitation(){return!!this.hasPrecipitation;},
 temperature(){return Math.fround(this.temperature||0.8);},
 downfall(){return Math.fround(this.downfall||0.4);}}});
 ctx._defaultClimate=_O(_ML+"biome/Biome$ClimateSettings",{hasPrecipitation:true,temperature:0.8,downfall:0.4});
+function quantizeClimate(f){return Math.trunc(Math.fround(toNum(f))*10000);}
+function makeClimateParam(minQ,maxQ){
+var lo=Math.trunc(toNum(minQ)),hi=Math.trunc(toNum(maxQ));
+if(lo>hi){var t=lo;lo=hi;hi=t;}
+return _O(_ML+"biome/Climate$Parameter",{_min:lo,_max:hi});}
+_R(_ML+"biome/Climate$Parameter",{
+methods:{
+"<init>"(min,max){this._min=Math.trunc(toNum(min));this._max=Math.trunc(toNum(max));},
+min(){return makeLong(ctx,this._min|0);},
+max(){return makeLong(ctx,this._max|0);},
+distance(v){
+var n=v&&typeof v==="object"?(v._min|0):Math.trunc(toNum(v));
+var lo=this._min|0,hi=this._max|0;
+if(v&&typeof v==="object"){
+var oHi=v._max|0;
+var d1=n-hi,d2=lo-oHi;
+return makeLong(ctx,d1>0?d1:Math.max(d2,0));}
+var a=n-hi,b=lo-n;
+return makeLong(ctx,a>0?a:Math.max(b,0));},
+"span(Lnet/minecraft/world/level/biome/Climate$Parameter;)Lnet/minecraft/world/level/biome/Climate$Parameter;"(other){
+if(!other){return this;}
+return makeClimateParam(Math.min(this._min|0,other._min|0),Math.max(this._max|0,other._max|0));},
+equals:_B(function(o){return!!(o&&o.__cls===_ML+"biome/Climate$Parameter"&&(this._min|0)===(o._min|0)&&(this._max|0)===(o._max|0));}),
+hashCode(){return((Math.imul(this._min|0,31)+(this._max|0))|0);},
+toString(){return "["+(this._min|0)+","+(this._max|0)+"]";}},
+staticMethods:{
+point(f){var q=quantizeClimate(f);return makeClimateParam(q,q);},
+"span(FF)Lnet/minecraft/world/level/biome/Climate$Parameter;"(a,b){return makeClimateParam(quantizeClimate(a),quantizeClimate(b));},
+"span(Lnet/minecraft/world/level/biome/Climate$Parameter;Lnet/minecraft/world/level/biome/Climate$Parameter;)Lnet/minecraft/world/level/biome/Climate$Parameter;"(a,b){
+var lo=Math.min(a?(a._min|0):0,b?(b._min|0):(a?(a._min|0):0));
+var hi=Math.max(a?(a._max|0):0,b?(b._max|0):(a?(a._max|0):0));
+return makeClimateParam(lo,hi);},
+span(a,b){
+if(a&&typeof a==="object"){
+return makeClimateParam(Math.min(a._min|0,b?(b._min|0):(a._min|0)),Math.max(a._max|0,b?(b._max|0):(a._max|0)));}
+return makeClimateParam(quantizeClimate(a),quantizeClimate(b));}}});
+var defaultClimateParam=makeClimateParam(0,0);
+function makeClimatePoint(t,h,c,e,d,w,offQ){
+return _O(_ML+"biome/Climate$ParameterPoint",{
+_t:t||defaultClimateParam,_h:h||defaultClimateParam,_c:c||defaultClimateParam,
+_e:e||defaultClimateParam,_d:d||defaultClimateParam,_w:w||defaultClimateParam,
+_off:Math.trunc(toNum(offQ))});}
+_R(_ML+"biome/Climate$ParameterPoint",{
+methods:{
+"<init>"(t,h,c,e,d,w,off){
+this._t=t||defaultClimateParam;this._h=h||defaultClimateParam;this._c=c||defaultClimateParam;
+this._e=e||defaultClimateParam;this._d=d||defaultClimateParam;this._w=w||defaultClimateParam;
+this._off=Math.trunc(toNum(off));},
+temperature(){return this._t||defaultClimateParam;},
+humidity(){return this._h||defaultClimateParam;},
+continentalness(){return this._c||defaultClimateParam;},
+erosion(){return this._e||defaultClimateParam;},
+depth(){return this._d||defaultClimateParam;},
+weirdness(){return this._w||defaultClimateParam;},
+offset(){return makeLong(ctx,this._off|0);},
+parameterSpace(){return makeJavaList(ctx,[this._t,this._h,this._c,this._e,this._d,this._w,makeClimateParam(this._off,this._off)]);},
+fitness(tgt){
+if(!tgt){return makeLong(ctx,0);}
+var dp=function(p,v){var lo=p._min|0,hi=p._max|0,x=Math.round(toNum(v));var d=x>hi?x-hi:(x<lo?lo-x:0);return d*d;};
+var sum=dp(this._t,tgt._t||0)+dp(this._h,tgt._h||0)+dp(this._c,tgt._c||0)+dp(this._e,tgt._e||0)+dp(this._d,tgt._d||0)+dp(this._w,tgt._w||0)+(this._off|0)*(this._off|0);
+return makeLong(ctx,sum);},
+equals:_B(function(o){
+if(this===o){return true;}
+if(!o||o.__cls!==_ML+"biome/Climate$ParameterPoint"){return false;}
+var eqP=function(a,b){return(a._min|0)===(b._min|0)&&(a._max|0)===(b._max|0);};
+return eqP(this._t,o._t)&&eqP(this._h,o._h)&&eqP(this._c,o._c)&&eqP(this._e,o._e)&&eqP(this._d,o._d)&&eqP(this._w,o._w)&&(this._off|0)===(o._off|0);}),
+hashCode(){
+var p=function(x){return((Math.imul(x._min|0,31)+(x._max|0))|0);};
+var h=p(this._t);
+h=(Math.imul(h,31)+p(this._h))|0;h=(Math.imul(h,31)+p(this._c))|0;
+h=(Math.imul(h,31)+p(this._e))|0;h=(Math.imul(h,31)+p(this._d))|0;
+h=(Math.imul(h,31)+p(this._w))|0;h=(Math.imul(h,31)+(this._off|0))|0;
+return h;},
+toString(){return "ParameterPoint["+this._t+","+this._h+","+this._c+","+this._e+","+this._d+","+this._w+","+this._off+"]";}}});
+_R(_ML+"biome/Climate$TargetPoint",{
+methods:{
+"<init>"(t,h,c,e,d,w){this._t=toNum(t);this._h=toNum(h);this._c=toNum(c);this._e=toNum(e);this._d=toNum(d);this._w=toNum(w);},
+temperature(){return makeLong(ctx,this._t);},humidity(){return makeLong(ctx,this._h);},
+continentalness(){return makeLong(ctx,this._c);},erosion(){return makeLong(ctx,this._e);},
+depth(){return makeLong(ctx,this._d);},weirdness(){return makeLong(ctx,this._w);}}});
+_R(_ML+"biome/Climate$ParameterList",{
+methods:{
+"<init>"(vals){this._vals=vals||makeJavaList(ctx,[]);},
+values(){return this._vals||makeJavaList(ctx,[]);}}});
+_R(_ML+"biome/Climate",{
+staticMethods:{
+quantizeCoord(f){return makeLong(ctx,quantizeClimate(f));},
+unquantizeCoord(l){return Math.fround(toNum(l)/10000.0);},
+parameters(t,h,c,e,d,w,off){
+if(t&&typeof t==="object"){
+return makeClimatePoint(t,h,c,e,d,w,quantizeClimate(off));}
+return makeClimatePoint(
+makeClimateParam(quantizeClimate(t),quantizeClimate(t)),
+makeClimateParam(quantizeClimate(h),quantizeClimate(h)),
+makeClimateParam(quantizeClimate(c),quantizeClimate(c)),
+makeClimateParam(quantizeClimate(e),quantizeClimate(e)),
+makeClimateParam(quantizeClimate(d),quantizeClimate(d)),
+makeClimateParam(quantizeClimate(w),quantizeClimate(w)),
+quantizeClimate(off));},
+target(t,h,c,e,d,w){
+return _O(_ML+"biome/Climate$TargetPoint",{_t:quantizeClimate(t),_h:quantizeClimate(h),_c:quantizeClimate(c),_e:quantizeClimate(e),_d:quantizeClimate(d),_w:quantizeClimate(w)});}}});
 _R(_F+"fabric/impl/transfer/fluid/FluidVariantCache",{
 isInterface:true,
 methods:{fabric_getCachedFluidVariant:RET_NULL}});
@@ -21068,42 +21958,74 @@ methods:{
 mouseClicked:RET_FALSE,mouseReleased:RET_FALSE,mouseDragged:RET_FALSE,mouseScrolled:RET_FALSE,
 mouseMoved:NOOP_FN,keyPressed:RET_FALSE,keyReleased:RET_FALSE,charTyped:RET_FALSE,
 isMouseOver:RET_FALSE,isFocused:RET_FALSE,setFocused:NOOP_FN}});
-function widgetGetX(w){return(w._x!==undefined?w._x:(w.x!==undefined?w.x:0))|0;}
-function widgetGetY(w){return(w._y!==undefined?w._y:(w.y!==undefined?w.y:0))|0;}
-function widgetGetW(w){return(w._w!==undefined?w._w:(w.width!==undefined?w.width:150))|0;}
-function widgetGetH(w){return(w._h!==undefined?w._h:(w.height!==undefined?w.height:20))|0;}
 function drawDefaultButtonSprite(self,gg){
 if(!gg){return;}
 var x=widgetGetX(self),y=widgetGetY(self),w=widgetGetW(self),h=widgetGetH(self);
-var hov=!!(self.isHovered&&self.active!==0);
+var active=self.active!==0;
+var hov=!!((self.isHovered||self._focused)&&active);
+if(gg._nativeScreen){
+var sp=!active?"minecraft:widget/button_disabled":(hov?"minecraft:widget/button_highlighted":"minecraft:widget/button");
+pushNativeScreenCmd(ctx,NSCR_SPRITE,x,y,w,h,-1,0,0,0,0,0,0,sp);
+return;}
 var ggDef=_ND[_MG+"GuiGraphics"];
 if(ggDef&&ggDef.methods&&typeof ggDef.methods.fill==="function"){
-var bg=self.active===0?(0xCC333333|0):(hov?(0xE0586888|0):(0xD8484848|0));
-var bd=hov?(0xFFFFFFFF|0):(0xFF999999|0);
-ggDef.methods.fill.call(gg,x,y,x+w,y+h,bd);
-ggDef.methods.fill.call(gg,x+1,y+1,x+w-1,y+h-1,bg);}}
+var border=!active?(0xFF1A1A1A|0):(hov?(0xFFFFFFFF|0):(0xFF000000|0));
+var body=!active?(0xFF2B2B2B|0):(hov?(0xFF6B7BA6|0):(0xFF565656|0));
+var hi=!active?(0xFF383838|0):(hov?(0xFF94A6D6|0):(0xFF8C8C8C|0));
+var lo=!active?(0xFF202020|0):(hov?(0xFF475478|0):(0xFF383838|0));
+ggDef.methods.fill.call(gg,x,y,x+w,y+h,border);
+if(w>2&&h>2){
+ggDef.methods.fill.call(gg,x+1,y+1,x+w-1,y+h-1,body);
+ggDef.methods.fill.call(gg,x+1,y+1,x+w-1,y+2,hi);
+ggDef.methods.fill.call(gg,x+1,y+1,x+2,y+h-1,hi);
+ggDef.methods.fill.call(gg,x+1,y+h-2,x+w-1,y+h-1,lo);
+ggDef.methods.fill.call(gg,x+w-2,y+1,x+w-1,y+h-1,lo);}}}
 function drawDefaultButtonLabel(self,ggOrAtc){
 var gg=(ggOrAtc&&ggOrAtc._gg)?ggOrAtc._gg:ggOrAtc;
 if(!gg){return;}
 var x=widgetGetX(self),y=widgetGetY(self),w=widgetGetW(self),h=widgetGetH(self);
-var ggDef=_ND[_MG+"GuiGraphics"];
 var txt=componentToText(self._msg);
-if(txt&&ggDef&&ggDef.methods&&typeof ggDef.methods.drawCenteredString==="function"){
-ggDef.methods.drawCenteredString.call(gg,getFontInstance(ctx),txt,x+(w>>1),y+((h-8)>>1),self.active===0?(0xFFA0A0A0|0):(0xFFFFFFFF|0));}}
+if(!txt){return;}
+var col=self.active===0?(0xFFA0A0A0|0):((self.isHovered||self._focused)?(0xFFFFFFA0|0):(0xFFFFFFFF|0));
+if(gg._nativeScreen){
+pushNativeScreenCmd(ctx,NSCR_TEXT,x+(w>>1),y+((h-8)>>1),col,1,1,Math.max(4,w-8),0,0,0,0,0,txt);
+return;}
+var ggDef=_ND[_MG+"GuiGraphics"];
+if(ggDef&&ggDef.methods&&typeof ggDef.methods.drawCenteredString==="function"){
+ggDef.methods.drawCenteredString.call(gg,getFontInstance(ctx),txt,x+(w>>1),y+((h-8)>>1),col);}}
 var hteStatics=ctx.regEnum(_MG+"GuiGraphicsExtractor$HoveredTextEffects",["NONE","TOOLTIP_ONLY","TOOLTIP_AND_CURSOR"]);
+_R(_MG+"ActiveTextCollector$Parameters",{
+methods:{
+"<init>"(pose,opacity,scissor){this._pose=pose||null;this._opacity=typeof opacity==="number"?opacity:1.0;this._scissor=scissor||null;},
+pose(){return this._pose||null;},
+opacity(){return typeof this._opacity==="number"?this._opacity:1.0;},
+scissor(){return this._scissor||null;},
+withPose(p){return _O(_MG+"ActiveTextCollector$Parameters",{_pose:p,_opacity:this._opacity,_scissor:this._scissor});},
+withOpacity(o){return _O(_MG+"ActiveTextCollector$Parameters",{_pose:this._pose,_opacity:toNum(o),_scissor:this._scissor});},
+withScissor(s){return _O(_MG+"ActiveTextCollector$Parameters",{_pose:this._pose,_opacity:this._opacity,_scissor:s});}}});
 _R(_MG+"ActiveTextCollector",{
 isInterface:true,
 methods:{
-accept(a,b,c,d){
+defaultParameters(p){
+if(arguments.length>=1){this._params=p||null;return;}
+return this._params||_O(_MG+"ActiveTextCollector$Parameters",{_pose:null,_opacity:1.0,_scissor:null});},
+accept(a,b,c,d,e){
 var gg=this._gg;
 if(!gg){return;}
 var ggDef=_ND[_MG+"GuiGraphics"];
 if(!ggDef||!ggDef.methods){return;}
-if(arguments.length>=4&&typeof a==="object"){
-var txt4=componentToText(d);
-if(txt4){ggDef.methods.drawString.call(gg,getFontInstance(ctx),txt4,toInt(b),toInt(c),0xFFFFFFFF|0,true);}}else if(arguments.length>=3){
-var txt3=componentToText(c);
-if(txt3){ggDef.methods.drawString.call(gg,getFontInstance(ctx),txt3,toInt(a),toInt(b),0xFFFFFFFF|0,true);}}},
+var tx=0,ty=0,txt="",align=0;
+if(arguments.length>=5&&a&&typeof a==="object"){
+align=(a._enumName==="CENTER"||a._ordinal===1)?1:((a._enumName==="RIGHT"||a._ordinal===2)?2:0);
+tx=toInt(b);ty=toInt(c);txt=componentToText(e);}else if(arguments.length>=4&&a&&typeof a==="object"){
+align=(a._enumName==="CENTER"||a._ordinal===1)?1:((a._enumName==="RIGHT"||a._ordinal===2)?2:0);
+tx=toInt(b);ty=toInt(c);txt=componentToText(d);}else if(arguments.length>=3){
+tx=toInt(a);ty=toInt(b);txt=componentToText(c);}
+if(!txt){return;}
+if(align===1){ggDef.methods.drawCenteredString.call(gg,getFontInstance(ctx),txt,tx,ty,0xFFFFFFFF|0);}
+else{
+if(align===2){tx-=measureMcWidthHost(ctx,txt);}
+ggDef.methods.drawString.call(gg,getFontInstance(ctx),txt,tx,ty,0xFFFFFFFF|0,true);}},
 acceptScrolling(msg,centerX,minX,maxX,minY,maxY){
 var gg=this._gg;
 if(!gg){return;}
@@ -21153,6 +22075,8 @@ isHoveredOrFocused(){return!!(this.isHovered||this._focused);},
 setAlpha(a){this.alpha=toNum(a);},
 setTooltip(t){this._tooltip=t||null;},
 getTooltip(){return this._tooltip||null;},
+getRectangle(){return makeScreenRect(widgetGetX(this),widgetGetY(this),widgetGetW(this),widgetGetH(this));},
+visitWidgets(cons){if(cons){try{invokeJavaCallback(rt,cons,"accept",_DOV,[this]);}catch(_eVw){}}},
 isValidClickButton(info){
 var btn=(info&&typeof info==="object")?(info.button|0):toInt(info);
 return btn===0;},
@@ -21180,13 +22104,42 @@ var btn=(a&&typeof a==="object")?(a.button|0):toInt(c);
 if(btn!==0||this.active===0||this.visible===0){return false;}
 var x=widgetGetX(this),y=widgetGetY(this),w=widgetGetW(this),h=widgetGetH(this);
 if(mx>=x&&my>=y&&mx<x+w&&my<y+h){
+playUiClickSound(ctx);
+var mbe=(a&&typeof a==="object")?a:_O(_MC+"input/MouseButtonEvent",{x:mx,y:my,button:btn,modifiers:0});
 if(typeof this._onPress==="object"&&this._onPress){
-invokeJavaCallback(rt,this._onPress,"onPress","(Lnet/minecraft/client/gui/components/Button;)V",[this]);}else{
-invokeModScreenMethodSafe(ctx,this,["onPress","onClick"],["()V","(Lnet/minecraft/client/input/InputWithModifiers;)V","(DD)V"],[[],[a],[mx,my]],true);}
+invokeJavaCallback(rt,this._onPress,"onPress","(Lnet/minecraft/client/gui/components/Button;)V",[this]);}else if(typeof this._jsOnPress==="function"){
+this._jsOnPress(this,mx,my);}else{
+var oc=invokeModScreenMethodSafe(ctx,this,["onClick","onPress"],
+["(Lnet/minecraft/client/input/MouseButtonEvent;Z)V","(Lnet/minecraft/client/input/InputWithModifiers;)V","(DD)V","()V"],
+[[mbe,0],[mbe],[mx,my],[]],true);
+if(!oc.called){
+invokeModScreenMethodSafe(ctx,this,["onPress","onClick"],["()V","(DD)V"],[[],[mx,my]],false);}}
 return true;}
 return false;},
+mouseDragged(a,b,c,d,e){
+if(this.active===0||this.visible===0){return false;}
+var mx,my,btn,dx,dy,mbe;
+if(a&&typeof a==="object"){mx=toNum(a.x);my=toNum(a.y);btn=a.button|0;dx=toNum(b);dy=toNum(c);mbe=a;}
+else{mx=toNum(a);my=toNum(b);btn=toInt(c);dx=toNum(d);dy=toNum(e);mbe=_O(_MC+"input/MouseButtonEvent",{x:mx,y:my,button:btn,modifiers:0});}
+if(btn!==0){return false;}
+var od=invokeModScreenMethodSafe(ctx,this,["onDrag"],
+["(Lnet/minecraft/client/input/MouseButtonEvent;DD)V","(DDDD)V"],
+[[mbe,dx,dy],[mx,my,dx,dy]],false);
+return!!od.called;},
+mouseReleased(a,b,c){
+var mx=(a&&typeof a==="object")?toNum(a.x):toNum(a);
+var my=(a&&typeof a==="object")?toNum(a.y):toNum(b);
+var btn=(a&&typeof a==="object")?(a.button|0):toInt(c);
+var mbe=(a&&typeof a==="object")?a:_O(_MC+"input/MouseButtonEvent",{x:mx,y:my,button:btn,modifiers:0});
+var orr=invokeModScreenMethodSafe(ctx,this,["onRelease"],
+["(Lnet/minecraft/client/input/MouseButtonEvent;)V","(DD)V"],
+[[mbe],[mx,my]],true);
+return!!orr.called;},
+onDrag:NOOP_FN,
+onRelease:NOOP_FN,
 onClick(){
-if(this._onPress){invokeJavaCallback(rt,this._onPress,"onPress","(Lnet/minecraft/client/gui/components/Button;)V",[this]);}}};
+if(this._onPress){invokeJavaCallback(rt,this._onPress,"onPress","(Lnet/minecraft/client/gui/components/Button;)V",[this]);}
+else if(typeof this._jsOnPress==="function"){this._jsOnPress(this);}}};
 _R(_MGC+"AbstractWidget",{
 interfaces:[_MGC+"Renderable",_MGC+"events/GuiEventListener",_MG+"layouts/LayoutElement"],
 fields:{visible:1,active:1,isHovered:0,alpha:1.0},
@@ -21194,6 +22147,13 @@ methods:abstractWidgetMethods});
 var abstractButtonMethods={
 "<init>"(x,y,w,h,msg){
 abstractWidgetMethods["<init>"].call(this,x,y,w,h,msg);},
+onClick(a,b){
+var mbe=(a&&typeof a==="object")?a:_O(_MC+"input/MouseButtonEvent",{x:toNum(a||0),y:toNum(b||0),button:0,modifiers:0});
+var pr=invokeModScreenMethodSafe(ctx,this,["onPress"],
+["(Lnet/minecraft/client/input/InputWithModifiers;)V","()V"],[[mbe],[]],false);
+if(!pr.called){
+if(this._onPress){invokeJavaCallback(rt,this._onPress,"onPress","(Lnet/minecraft/client/gui/components/Button;)V",[this]);}
+else if(typeof this._jsOnPress==="function"){this._jsOnPress(this);}}},
 extractDefaultSprite(gg){drawDefaultButtonSprite(this,gg);},
 renderDefaultSprite(gg){drawDefaultButtonSprite(this,gg);},
 extractDefaultLabel(atc){drawDefaultButtonLabel(this,atc);},
@@ -21219,10 +22179,11 @@ pos(x,y){this._x=toInt(x);this._y=toInt(y);return this;},
 width(w){this._w=toInt(w);return this;},
 size(w,h){this._w=toInt(w);this._h=toInt(h);return this;},
 bounds(x,y,w,h){this._x=toInt(x);this._y=toInt(y);this._w=toInt(w);this._h=toInt(h);return this;},
-tooltip:RET_THIS,createNarration:RET_THIS,
+tooltip(t){this._tooltip=t||null;return this;},
+createNarration:RET_THIS,
 build(){
 return _O(_MGC+"Button$Plain",{
-_msg:this._msg,_onPress:this._onPress,
+_msg:this._msg,_onPress:this._onPress,_tooltip:this._tooltip||null,
 _x:this._x,_y:this._y,_w:this._w,_h:this._h,
 x:this._x,y:this._y,width:this._w,height:this._h,
 visible:1,active:1,alpha:1.0,isHovered:0,_focused:0});}}});
@@ -21236,7 +22197,8 @@ statics:{DEFAULT_NARRATION:defaultButtonNarration},
 methods:{
 "<init>":buttonInitImpl,
 onPress(){
-if(this._onPress){invokeJavaCallback(rt,this._onPress,"onPress","(Lnet/minecraft/client/gui/components/Button;)V",[this]);}}},
+if(this._onPress){invokeJavaCallback(rt,this._onPress,"onPress","(Lnet/minecraft/client/gui/components/Button;)V",[this]);}
+else if(typeof this._jsOnPress==="function"){this._jsOnPress(this);}}},
 staticMethods:{
 builder(msg,onPress){return _O(_MGC+"Button$Builder",{_msg:msg,_onPress:onPress,_x:0,_y:0,_w:150,_h:20});}}});
 _SF(_MGC+"Button","DEFAULT_NARRATION",defaultButtonNarration);
@@ -21270,34 +22232,66 @@ methods:{
 var argc=arguments.length;
 if(argc===5){this._font=font;this._x=this.x=0;this._y=this.y=0;this._w=this.width=toInt(x);this._h=this.height=toInt(y);this._msg=h||makeComponentLiteral(ctx,"");}
 else{this._font=font;this._x=this.x=toInt(x);this._y=this.y=toInt(y);this._w=this.width=toInt(w);this._h=this.height=toInt(h);this._msg=msg||makeComponentLiteral(ctx,"");}
-this._value="";this._maxLen=32;this._editable=true;this.visible=1;this.active=1;this._focused=false;},
+this._value="";this._maxLen=64;this._editable=true;this._bordered=true;this.visible=1;this.active=1;this._focused=0;},
 getValue(){return String(this._value||"");},
 setValue(s){
-var nv=String(s==null?"":s).slice(0,this._maxLen||32);
+var nv=String(s==null?"":s).slice(0,this._maxLen||64);
+if(this._filter){
+try{
+var ok=invokeJavaCallback(rt,this._filter,"test","(Ljava/lang/Object;)Z",[nv]);
+if(!toBool(ok)){return;}}catch(_eEf){}}
 this._value=nv;
-if(this._responder){try{invokeJavaCallback(rt,this._responder,"accept","(Ljava/lang/String;)V",[nv]);}catch(_eEr){}}},
+if(this._responder){try{invokeJavaCallback(rt,this._responder,"accept","(Ljava/lang/String;)V",[nv]);}catch(_eEr){}}
+if(typeof this._jsOnChange==="function"){try{this._jsOnChange(nv);}catch(_eEj){}}},
+insertText(s){_ND[_MGC+"EditBox"].methods.setValue.call(this,(this._value||"")+toJsStr(s));},
 setMaxLength(n){this._maxLen=Math.max(1,toInt(n));},
+getMaxLength(){return this._maxLen||64;},
 setResponder(r){this._responder=r||null;},
 setEditable(b){this._editable=toBool(b);},
+isEditable(){return!!this._editable;},
 setBordered(b){this._bordered=toBool(b);},
+isBordered(){return this._bordered!==false;},
 setHint(h){this._hint=h||null;},
 setSuggestion(s){this._suggestion=s==null?null:toJsStr(s);},
 setTextColor(c){this._textColor=toInt(c);},
+setTextColorUneditable(c){this._textColorUneditable=toInt(c);},
 setFilter(p){this._filter=p||null;},
-setFocused(f){this._focused=toBool(f);},
+setFocused(f){this._focused=toBool(f)?1:0;},
 isFocused(){return!!this._focused;},
+isVisible(){return this.visible!==0;},
+setVisible(b){this.visible=toBool(b)?1:0;},
+getCursorPosition(){return(this._value||"").length;},
+setCursorPosition:NOOP_FN,setHighlightPos:NOOP_FN,
 moveCursorToStart:NOOP_FN,moveCursorToEnd:NOOP_FN,
+mouseClicked(a,b,c){
+var mx=(a&&typeof a==="object")?toNum(a.x):toNum(a);
+var my=(a&&typeof a==="object")?toNum(a.y):toNum(b);
+var btn=(a&&typeof a==="object")?(a.button|0):toInt(c);
+if(this.visible===0||this.active===0||btn!==0){return false;}
+var x=widgetGetX(this),y=widgetGetY(this),w=widgetGetW(this),h=widgetGetH(this);
+var inside=(mx>=x&&my>=y&&mx<x+w&&my<y+h);
+this._focused=inside?1:0;
+return inside;},
 render(gg,mx,my){
 if(this.visible===0||!gg){return;}
 var x=widgetGetX(this),y=widgetGetY(this),w=widgetGetW(this),h=widgetGetH(this);
 var ggDef=_ND[_MG+"GuiGraphics"];
-if(ggDef&&ggDef.methods){
+if(this._bordered!==false){
+if(gg._nativeScreen){
+var tfSp=(this._focused||this.isHovered)?"minecraft:widget/text_field_highlighted":"minecraft:widget/text_field";
+pushNativeScreenCmd(ctx,NSCR_SPRITE,x,y,w,h,-1,0,0,0,0,0,0,tfSp);}else if(ggDef&&ggDef.methods){
 ggDef.methods.fill.call(gg,x,y,x+w,y+h,this._focused?(0xFFFFFFFF|0):(0xFFA0A0A0|0));
-ggDef.methods.fill.call(gg,x+1,y+1,x+w-1,y+h-1,0xFF000000|0);
-var txt=this._value||componentToText(this._hint)||"";
-var col=this._value?((this._textColor|0)||(0xFFE0E0E0|0)):(0xFF707070|0);
-if(txt&&typeof ggDef.methods.drawString==="function"){
-ggDef.methods.drawString.call(gg,this._font||getFontInstance(ctx),txt,x+4,y+((h-8)>>1),col,false);}}},
+ggDef.methods.fill.call(gg,x+1,y+1,x+w-1,y+h-1,0xFF000000|0);}}
+var rawVal=this._value||"";
+var showCursor=!!(this._focused&&this._editable&&((Date.now()>>9)&1)===0);
+var txt=rawVal?(showCursor?(rawVal+"_"):rawVal):(showCursor?"_":(componentToText(this._hint)||""));
+var col=rawVal?((this._textColor|0)||(0xFFE0E0E0|0)):(showCursor?(0xFFE0E0E0|0):(0xFF707070|0));
+if(txt&&ggDef&&ggDef.methods&&typeof ggDef.methods.drawString==="function"){
+var tx=this._bordered!==false?(x+4):x;
+var ty=y+((h-8)>>1);
+if(gg._nativeScreen){
+pushNativeScreenCmd(ctx,NSCR_TEXT,tx,ty,normOpaqueArgb(col),1,0,Math.max(4,w-8),0,0,0,0,0,txt);}else{
+ggDef.methods.drawString.call(gg,this._font||getFontInstance(ctx),txt,tx,ty,col,true);}}},
 extractWidgetRenderState(gg,mx,my){
 _ND[_MGC+"EditBox"].methods.render.call(this,gg,mx,my);},
 charTyped(ch){
@@ -21305,123 +22299,428 @@ if(!this._focused||!this._editable){return false;}
 var code=(ch&&typeof ch==="object")?(ch.codepoint|0):toInt(ch);
 if(code>=32){
 var next=(this._value||"")+String.fromCharCode(code);
-if(next.length<=(this._maxLen||32)){_ND[_MGC+"EditBox"].methods.setValue.call(this,next);}
+if(next.length<=(this._maxLen||64)){_ND[_MGC+"EditBox"].methods.setValue.call(this,next);}
 return true;}
 return false;},
 keyPressed(a){
 if(!this._focused||!this._editable){return false;}
 var k=(a&&typeof a==="object")?(a.key|0):toInt(a);
-if((k===42||k===259)&&this._value&&this._value.length>0){
+var sc=(a&&typeof a==="object")?(a.scancode|0):0;
+if((k===42||k===259||sc===259||k===76||k===261)&&this._value&&this._value.length>0){
 _ND[_MGC+"EditBox"].methods.setValue.call(this,this._value.slice(0,-1));
 return true;}
 return false;}}});
+function sliderUpdateFromX(self,mx){
+var x=widgetGetX(self),w=Math.max(1,widgetGetW(self)-8);
+var nv=Math.max(0,Math.min(1,(toNum(mx)-(x+4))/w));
+if(Math.abs(nv-toNum(self.value))>1e-6){
+self.value=nv;
+if(typeof self._jsOnSlide==="function"){try{self._jsOnSlide(self,nv);}catch(_eJs){}}
+try{invokeModScreenMethodSafe(ctx,self,["applyValue"],["()V"],[[]]);}catch(_eAv){}
+try{invokeModScreenMethodSafe(ctx,self,["updateMessage"],["()V"],[[]]);}catch(_eUm){}}}
 _R(_MGC+"AbstractSliderButton",{
 superName:_MGC+"AbstractWidget",
 fields:{value:0.5},
 methods:{
 "<init>"(x,y,w,h,msg,val){
 this._x=this.x=toInt(x);this._y=this.y=toInt(y);this._w=this.width=toInt(w);this._h=this.height=toInt(h);
-this._msg=msg||makeComponentLiteral(ctx,"");this.value=toNum(val);this.visible=1;this.active=1;},
+this._msg=msg||makeComponentLiteral(ctx,"");this.value=toNum(val);this.visible=1;this.active=1;this.isHovered=0;this._focused=0;},
 updateMessage:NOOP_FN,
 applyValue:NOOP_FN,
 render(gg,mx,my){
 if(this.visible===0||!gg){return;}
 var x=widgetGetX(this),y=widgetGetY(this),w=widgetGetW(this),h=widgetGetH(this);
-var ggDef=_ND[_MG+"GuiGraphics"];
-if(ggDef&&ggDef.methods){
-ggDef.methods.fill.call(gg,x,y,x+w,y+h,0xFF888888|0);
-ggDef.methods.fill.call(gg,x+1,y+1,x+w-1,y+h-1,0xFF282828|0);
+var hov=!!((this.isHovered||this._focused)&&this.active!==0);
 var v=Math.max(0,Math.min(1,toNum(this.value)));
 var kx=x+Math.round(v*Math.max(1,w-8));
-ggDef.methods.fill.call(gg,kx,y,kx+8,y+h,0xFFCCCCCC|0);
-var txt=componentToText(this._msg);
-if(txt&&typeof ggDef.methods.drawCenteredString==="function"){
-ggDef.methods.drawCenteredString.call(gg,getFontInstance(ctx),txt,x+(w>>1),y+((h-8)>>1),0xFFFFFFFF|0);}}},
+if(gg._nativeScreen){
+pushNativeScreenCmd(ctx,NSCR_SPRITE,x,y,w,h,-1,0,0,0,0,0,0,hov?"minecraft:widget/slider_highlighted":"minecraft:widget/slider");
+pushNativeScreenCmd(ctx,NSCR_SPRITE,kx,y,8,h,-1,0,0,0,0,0,0,hov?"minecraft:widget/slider_handle_highlighted":"minecraft:widget/slider_handle");
+drawDefaultButtonLabel(this,gg);
+return;}
+var ggDef=_ND[_MG+"GuiGraphics"];
+if(ggDef&&ggDef.methods){
+ggDef.methods.fill.call(gg,x,y,x+w,y+h,0xFF000000|0);
+ggDef.methods.fill.call(gg,x+1,y+1,x+w-1,y+h-1,0xFF282828|0);
+ggDef.methods.fill.call(gg,kx,y,kx+8,y+h,hov?(0xFFFFFFFF|0):(0xFFCCCCCC|0));
+drawDefaultButtonLabel(this,gg);}},
 extractWidgetRenderState(gg,mx,my){
 _ND[_MGC+"AbstractSliderButton"].methods.render.call(this,gg,mx,my);},
-onClick(mx){
-var x=widgetGetX(this),w=Math.max(1,widgetGetW(this)-8);
-this.value=Math.max(0,Math.min(1,(toNum(mx)-(x+4))/w));
-try{invokeModScreenMethodSafe(ctx,this,["applyValue"],["()V"],[[]]);}catch(_eAv){}
-try{invokeModScreenMethodSafe(ctx,this,["updateMessage"],["()V"],[[]]);}catch(_eUm){}}}});
+onClick(a){
+var mx=(a&&typeof a==="object")?toNum(a.x):toNum(a);
+sliderUpdateFromX(this,mx);},
+onDrag(a){
+var mx=(a&&typeof a==="object")?toNum(a.x):toNum(a);
+sliderUpdateFromX(this,mx);}}});
+function formatCycleButtonMsg(btn){
+var val=(btn._values&&btn._values.length>0)?btn._values[(btn._idx|0)%btn._values.length]:null;
+var valTxt="";
+if(btn._fn&&val!==undefined){
+try{
+var r=invokeJavaCallback(rt,btn._fn,"apply",_DOO,[val]);
+valTxt=componentToText(r);}catch(_eCf){valTxt="";}}
+if(!valTxt){
+if(val===true||val===1||(val&&val.__cls===_JL+"Boolean"&&toBool(val))){valTxt=btn._trueTxt||"ON";}
+else if(val===false||val===0||(val&&val.__cls===_JL+"Boolean"&&!toBool(val))){valTxt=btn._falseTxt||"OFF";}
+else if(val&&typeof val==="object"&&val._enumName){valTxt=val._enumName;}
+else if(val!=null){valTxt=componentToText(val);}}
+var nameTxt=componentToText(btn._name||btn._msg);
+var full=(btn._displayOnlyValue||!nameTxt)?valTxt:(nameTxt+": "+valTxt);
+btn._msg=makeComponentLiteral(ctx,full);}
+ctx._formatCycleButtonMsg=formatCycleButtonMsg;
 _R(_MGC+"CycleButton$Builder",{
 methods:{
-withValues(vals){this._values=collectIterable(vals);return this;},
-withInitialValue(v){this._init=v;return this;},
-displayOnlyValue:RET_THIS,
-withTooltip:RET_THIS,
-create(x,y,w,h,name,onChange){
-var vals=(this._values&&this._values.length)?this._values:[this._init];
-var idx=Math.max(0,vals.indexOf(this._init));
-return _O(_MGC+"CycleButton",{
-_x:toInt(x),_y:toInt(y),_w:toInt(w),_h:toInt(h),x:toInt(x),y:toInt(y),width:toInt(w),height:toInt(h),
-_msg:name||makeComponentLiteral(ctx,""),_values:vals,_idx:idx,_onChange:onChange||null,visible:1,active:1});}}});
+withValues(a,b){
+var arr=collectIterable(a,rt);
+if(b&&arguments.length>=2){
+var arr2=collectIterable(b,rt);
+if(arr2.length>arr.length){arr=arr2;}}
+this._values=arr;
+return this;},
+withInitialValue(v){this._init=v;this._hasInit=true;return this;},
+displayOnlyValue(){this._displayOnlyValue=true;return this;},
+withTooltip(t){this._tooltipFn=t||null;return this;},
+withCustomNarration:RET_THIS,
+create(a,b,c,d,e,f){
+var x=0,y=0,w=150,h=20,name=null,onChange=null;
+if(arguments.length>=5){
+x=toInt(a);y=toInt(b);w=toInt(c);h=toInt(d);name=e;onChange=f||null;}else{
+name=a;onChange=b||null;}
+var vals=(this._values&&this._values.length)?this._values:(this._hasInit?[this._init]:[]);
+var idx=0;
+if(this._hasInit&&vals.length>0){
+for(var vi=0;vi<vals.length;vi++){
+if(vals[vi]===this._init||javaEquals(rt,vals[vi],this._init)){idx=vi;break;}}}
+var btn=_O(_MGC+"CycleButton",{
+_x:x,_y:y,_w:w,_h:h,x:x,y:y,width:w,height:h,
+_name:name||makeComponentLiteral(ctx,""),_msg:name||makeComponentLiteral(ctx,""),
+_fn:this._fn||null,_displayOnlyValue:!!this._displayOnlyValue,
+_trueTxt:this._trueTxt||null,_falseTxt:this._falseTxt||null,
+_values:vals,_idx:idx,_onChange:onChange||null,visible:1,active:1,isHovered:0,_focused:0});
+formatCycleButtonMsg(btn);
+return btn;}}});
 _R(_MGC+"CycleButton",{
-superName:_MGC+"AbstractWidget",
+superName:_MGC+"AbstractButton",
 methods:{
 getValue(){return(this._values&&this._values[this._idx|0])||null;},
-setValue(v){if(this._values){var i=this._values.indexOf(v);if(i>=0){this._idx=i;}}},
+setValue(v){
+if(this._values){
+for(var i=0;i<this._values.length;i++){
+if(this._values[i]===v||javaEquals(rt,this._values[i],v)){this._idx=i;break;}}}
+formatCycleButtonMsg(this);},
 onPress(){
 if(this._values&&this._values.length>0){
 this._idx=((this._idx|0)+1)%this._values.length;
+formatCycleButtonMsg(this);
 if(this._onChange){
-try{invokeJavaCallback(rt,this._onChange,"onValueChange","(Lnet/minecraft/client/gui/components/CycleButton;Ljava/lang/Object;)V",[this,this._values[this._idx]]);}catch(_eOc){}}}}},
+try{invokeJavaCallback(rt,this._onChange,"onValueChange","(Lnet/minecraft/client/gui/components/CycleButton;Ljava/lang/Object;)V",[this,this._values[this._idx]]);}catch(_eOc){}}
+if(typeof this._jsOnChange==="function"){try{this._jsOnChange(this,this._values[this._idx]);}catch(_eJc){}}}}},
 staticMethods:{
-builder(fn){return _O(_MGC+"CycleButton$Builder",{_fn:fn,_values:[]});},
-onOffBuilder(init){return _O(_MGC+"CycleButton$Builder",{_values:[true,false],_init:arguments.length?toBool(init):true});}}});
+builder(fn,initVal){
+var b=_O(_MGC+"CycleButton$Builder",{_fn:fn,_values:[]});
+if(arguments.length>=2&&initVal!==undefined){
+var iv=initVal;
+if(iv&&typeof iv==="object"&&(iv.__samName==="get"||iv.__cls===_JUF+"Supplier"||(Array.isArray(iv.__interfaces)&&iv.__interfaces.indexOf(_JUF+"Supplier")>=0))){
+try{iv=invokeJavaCallback(rt,iv,"get","()Ljava/lang/Object;",[]);}catch(_eCbS){}}
+b._init=iv;b._hasInit=true;}
+return b;},
+onOffBuilder(init){
+var bObj=_ND[_JL+"Boolean"];
+var tVal=bObj?bObj.staticMethods.valueOf(true):true;
+var fVal=bObj?bObj.staticMethods.valueOf(false):false;
+var initV=arguments.length?(toBool(init)?tVal:fVal):tVal;
+return _O(_MGC+"CycleButton$Builder",{_values:[tVal,fVal],_init:initV,_hasInit:true,_trueTxt:"ON",_falseTxt:"OFF"});},
+booleanBuilder(trueComp,falseComp,init){
+var bObj=_ND[_JL+"Boolean"];
+var tVal=bObj?bObj.staticMethods.valueOf(true):true;
+var fVal=bObj?bObj.staticMethods.valueOf(false):false;
+var initV=arguments.length>=3?(toBool(init)?tVal:fVal):tVal;
+return _O(_MGC+"CycleButton$Builder",{_values:[tVal,fVal],_init:initV,_hasInit:true,_trueTxt:componentToText(trueComp)||"ON",_falseTxt:componentToText(falseComp)||"OFF"});}}});
 _R(_MGC+"Checkbox$Builder",{
 methods:{
 pos(x,y){this._x=toInt(x);this._y=toInt(y);return this;},
 selected(b){this._sel=toBool(b);return this;},
 onValueChange(cb){this._cb=cb;return this;},
-tooltip:RET_THIS,maxWidth:RET_THIS,
+tooltip(t){this._tooltip=t||null;return this;},
+maxWidth:RET_THIS,
 build(){
 return _O(_MGC+"Checkbox",{
-_msg:this._msg||makeComponentLiteral(ctx,""),_x:this._x||0,_y:this._y||0,_w:150,_h:20,
-x:this._x||0,y:this._y||0,width:150,height:20,_sel:!!this._sel,_cb:this._cb||null,visible:1,active:1});}}});
+_msg:this._msg||makeComponentLiteral(ctx,""),_tooltip:this._tooltip||null,
+_x:this._x||0,_y:this._y||0,_w:150,_h:17,
+x:this._x||0,y:this._y||0,width:150,height:17,_sel:!!this._sel,_cb:this._cb||null,visible:1,active:1,isHovered:0,_focused:0});}}});
 _R(_MGC+"Checkbox",{
-superName:_MGC+"AbstractWidget",
+superName:_MGC+"AbstractButton",
 methods:{
 selected(){return!!this._sel;},
+extractWidgetRenderState(gg,mx,my){
+if(this.visible===0||!gg){return;}
+var x=widgetGetX(this),y=widgetGetY(this),h=widgetGetH(this);
+var box=17,by=y+((h-box)>>1);
+var hov=!!((this.isHovered||this._focused)&&this.active!==0);
+if(gg._nativeScreen){
+var sp=this._sel?(hov?"minecraft:widget/checkbox_selected_highlighted":"minecraft:widget/checkbox_selected"):(hov?"minecraft:widget/checkbox_highlighted":"minecraft:widget/checkbox");
+pushNativeScreenCmd(ctx,NSCR_SPRITE,x,by,box,box,-1,0,0,0,0,0,0,sp);}else{
+var ggDef=_ND[_MG+"GuiGraphics"];
+if(ggDef&&ggDef.methods){
+ggDef.methods.fill.call(gg,x,by,x+box,by+box,hov?(0xFFFFFFFF|0):(0xFF999999|0));
+ggDef.methods.fill.call(gg,x+1,by+1,x+box-1,by+box-1,0xFF181818|0);
+if(this._sel){ggDef.methods.fill.call(gg,x+4,by+4,x+box-4,by+box-4,0xFF55FF55|0);}}}
+var txt=componentToText(this._msg);
+if(txt){
+var ggDef2=_ND[_MG+"GuiGraphics"];
+if(ggDef2&&ggDef2.methods&&typeof ggDef2.methods.drawString==="function"){
+ggDef2.methods.drawString.call(gg,getFontInstance(ctx),txt,x+box+4,y+((h-8)>>1),this.active===0?(0xFFA0A0A0|0):(0xFFFFFFFF|0),true);}}},
+extractContents(gg,mx,my){_ND[_MGC+"Checkbox"].methods.extractWidgetRenderState.call(this,gg,mx,my);},
 onPress(){
 this._sel=!this._sel;
 if(this._cb){try{invokeJavaCallback(rt,this._cb,"onValueChange","(Lnet/minecraft/client/gui/components/Checkbox;Z)V",[this,this._sel?1:0]);}catch(_eCb){}}}},
 staticMethods:{
 builder(msg,font){return _O(_MGC+"Checkbox$Builder",{_msg:msg,_font:font});}}});
+_R(_MGC+"Tooltip",{
+methods:{
+toCharSequence(){
+var s=componentToText(this._msg);
+return _ND[_MG+"Font"].methods.split.call(getFontInstance(ctx),s,170);}},
+staticMethods:{
+create(msg,narration){return _O(_MGC+"Tooltip",{_msg:msg||makeComponentLiteral(ctx,""),_narration:narration||msg});}}});
+function renderStringWidgetImpl(self,gg){
+if(self.visible===0||!gg){return;}
+var ggDef=_ND[_MG+"GuiGraphics"];
+var txt=componentToText(self._msg);
+if(!txt||!ggDef||!ggDef.methods){return;}
+var x=widgetGetX(self),y=widgetGetY(self),w=widgetGetW(self),h=widgetGetH(self);
+var col=self._color!==undefined?(self._color|0):(0xFFFFFFFF|0);
+var ty=y+Math.max(0,((h-9)>>1));
+if(self._align===1){
+ggDef.methods.drawCenteredString.call(gg,self._font||getFontInstance(ctx),txt,x+(w>>1),ty,col);}else if(self._align===2){
+var tw=measureMcWidthHost(ctx,txt);
+ggDef.methods.drawString.call(gg,self._font||getFontInstance(ctx),txt,x+w-tw,ty,col,true);}else{
+ggDef.methods.drawString.call(gg,self._font||getFontInstance(ctx),txt,x,ty,col,true);}}
 _R(_MGC+"StringWidget",{
 superName:_MGC+"AbstractWidget",
 methods:{
 "<init>"(a,b,c,d,e,f){
 if(arguments.length>=6){this._x=this.x=toInt(a);this._y=this.y=toInt(b);this._w=this.width=toInt(c);this._h=this.height=toInt(d);this._msg=e;this._font=f;}
-else if(arguments.length>=4){this._w=this.width=toInt(a);this._h=this.height=toInt(b);this._msg=c;this._font=d;}
-else{this._msg=a;this._font=b;this._w=this.width=120;this._h=this.height=10;}
-this.visible=1;this.active=1;},
-alignLeft:RET_THIS,alignCenter:RET_THIS,alignRight:RET_THIS,setColor:RET_THIS,
-render(gg){
+else if(arguments.length>=4){this._w=this.width=toInt(a);this._h=this.height=toInt(b);this._msg=c;this._font=d;this._x=this.x=0;this._y=this.y=0;}
+else{this._msg=a;this._font=b;var tw=measureMcWidthHost(ctx,componentToText(a));this._w=this.width=Math.max(10,tw);this._h=this.height=9;this._x=this.x=0;this._y=this.y=0;}
+this._align=1;this.visible=1;this.active=1;},
+alignLeft(){this._align=0;return this;},
+alignCenter(){this._align=1;return this;},
+alignRight(){this._align=2;return this;},
+setColor(c){this._color=toInt(c);return this;},
+render(gg){renderStringWidgetImpl(this,gg);},
+extractWidgetRenderState(gg){renderStringWidgetImpl(this,gg);}}});
+_R(_MGC+"MultiLineTextWidget",{
+superName:_MGC+"AbstractWidget",
+methods:{
+"<init>"(a,b,c,d){
+if(arguments.length>=4){this._x=this.x=toInt(a);this._y=this.y=toInt(b);this._msg=c;this._font=d;}
+else{this._x=this.x=0;this._y=this.y=0;this._msg=a;this._font=b;}
+this._maxW=200;this._centered=false;this._color=0xFFFFFFFF|0;
+this._w=this.width=Math.min(this._maxW,Math.max(20,measureMcWidthHost(ctx,componentToText(this._msg))));
+this._h=this.height=10;this.visible=1;this.active=1;},
+setMaxWidth(mw){this._maxW=Math.max(20,toInt(mw));this._w=this.width=this._maxW;return this;},
+setMaxRows(mr){this._maxRows=toInt(mr);return this;},
+setCentered(b){this._centered=toBool(b);return this;},
+setColor(c){this._color=toInt(c);return this;},
+extractWidgetRenderState(gg){
 if(this.visible===0||!gg){return;}
 var ggDef=_ND[_MG+"GuiGraphics"];
-var txt=componentToText(this._msg);
-if(txt&&ggDef&&ggDef.methods&&typeof ggDef.methods.drawString==="function"){
-ggDef.methods.drawString.call(gg,this._font||getFontInstance(ctx),txt,widgetGetX(this),widgetGetY(this),0xFFFFFFFF|0,true);}}}});
-_R(_MG+"layouts/HeaderAndFooterLayout",{
+if(!ggDef||!ggDef.methods){return;}
+var f=this._font||getFontInstance(ctx);
+var lines=_ND[_MG+"Font"].methods.split.call(f,this._msg,this._maxW||200);
+var arr=(lines&&lines._arr)||[];
+var maxR=this._maxRows>0?Math.min(arr.length,this._maxRows):arr.length;
+var x=widgetGetX(this),y=widgetGetY(this),w=widgetGetW(this);
+for(var i=0;i<maxR;i++){
+var ln=componentToText(arr[i]);
+if(this._centered){ggDef.methods.drawCenteredString.call(gg,f,ln,x+(w>>1),y+i*10,this._color);}
+else{ggDef.methods.drawString.call(gg,f,ln,x,y+i*10,this._color,true);}}},
+render(gg){_ND[_MGC+"MultiLineTextWidget"].methods.extractWidgetRenderState.call(this,gg);}}});
+_R(_MGC+"FocusableTextWidget",{superName:_MGC+"MultiLineTextWidget"});
+_R(_MGC+"MultiLineLabel",{
+isInterface:true,
+statics:{EMPTY:null},
 methods:{
-"<init>"(scr,hh,fh){this._scr=scr;this._hh=arguments.length>=2?toInt(hh):33;this._fh=arguments.length>=3?toInt(fh):33;this._widgets=[];},
+renderCentered(gg,cx,y,lineH,col){
+var lines=this._lines||[];
+var lh=toInt(lineH||9),c=arguments.length>=5?toInt(col):(0xFFFFFFFF|0);
+var ggDef=_ND[_MG+"GuiGraphics"];
+if(gg&&ggDef&&ggDef.methods){
+for(var i=0;i<lines.length;i++){
+ggDef.methods.drawCenteredString.call(gg,this._font||getFontInstance(ctx),lines[i],toInt(cx),toInt(y)+i*lh,c);}}},
+renderLeftAligned(gg,x,y,lineH,col){
+var lines=this._lines||[];
+var lh=toInt(lineH||9),c=arguments.length>=5?toInt(col):(0xFFFFFFFF|0);
+var ggDef=_ND[_MG+"GuiGraphics"];
+if(gg&&ggDef&&ggDef.methods){
+for(var i=0;i<lines.length;i++){
+ggDef.methods.drawString.call(gg,this._font||getFontInstance(ctx),lines[i],toInt(x),toInt(y)+i*lh,c,true);}}},
+renderLeftAlignedNoShadow(gg,x,y,lineH,col){
+var lines=this._lines||[];
+var lh=toInt(lineH||9),c=arguments.length>=5?toInt(col):(0xFFFFFFFF|0);
+var ggDef=_ND[_MG+"GuiGraphics"];
+if(gg&&ggDef&&ggDef.methods){
+for(var i=0;i<lines.length;i++){
+ggDef.methods.drawString.call(gg,this._font||getFontInstance(ctx),lines[i],toInt(x),toInt(y)+i*lh,c,false);}}},
+visitLines(a,b,c,d,e){
+var lines=this._lines||[];
+var textAlign=a,x=toInt(b),y=toInt(c),lh=toInt(d||9),atc=e;
+var gg=atc&&atc._gg?atc._gg:null;
+if(gg){
+var ggDef=_ND[_MG+"GuiGraphics"];
+if(ggDef&&ggDef.methods){
+for(var i=0;i<lines.length;i++){
+ggDef.methods.drawString.call(gg,this._font||getFontInstance(ctx),lines[i],x,y+i*lh,0xFFFFFFFF|0,true);}}}
+return(y+lines.length*lh)|0;},
+getLineCount(){return(this._lines&&this._lines.length)|0;},
+getWidth(){
+var lines=this._lines||[],mw=0;
+for(var i=0;i<lines.length;i++){var w=measureMcWidthHost(ctx,lines[i]);if(w>mw){mw=w;}}
+return mw|0;}},
+staticMethods:{
+create(font,a,b,c){
+var f=font||getFontInstance(ctx),txt="",mw=999999,maxLines=999999;
+if(Array.isArray(a)||(a&&a._arr)||(a&&a.data)){
+txt=collectIterable(a,rt).map(componentToText).join("\n");}else{
+txt=componentToText(a);
+if(arguments.length>=3){mw=Math.max(16,toInt(b));}
+if(arguments.length>=4){maxLines=Math.max(1,toInt(c));}}
+var split=_ND[_MG+"Font"].methods.split.call(f,txt,mw);
+var raw=(split&&split._arr)||[];
+var out=[];
+for(var i=0;i<raw.length&&i<maxLines;i++){out.push(componentToText(raw[i]));}
+return _O(_MGC+"MultiLineLabel",{_font:f,_lines:out});}}});
+_SF(_MGC+"MultiLineLabel","EMPTY",_O(_MGC+"MultiLineLabel",{_font:getFontInstance(ctx),_lines:[]}));
+_R("org/apache/commons/compress/utils/Lists",{
+staticMethods:{
+newArrayList(src){return makeJavaList(ctx,src?collectIterable(src,rt):[]);}}});
+function layoutElemSetPos(el,x,y){
+if(!el){return;}
+try{
+if(rt&&rt.isInstanceOf&&rt.isInstanceOf(el,_MG+"layouts/LayoutElement")){
+rt.invokeInterface(el,_MG+"layouts/LayoutElement","setX","(I)V",[x|0]);
+rt.invokeInterface(el,_MG+"layouts/LayoutElement","setY","(I)V",[y|0]);
+return;}}catch(_eLp){}
+el._x=el.x=x|0;el._y=el.y=y|0;}
+function layoutElemGetW(el){
+if(!el){return 0;}
+try{
+if(rt&&rt.isInstanceOf&&rt.isInstanceOf(el,_MG+"layouts/LayoutElement")){
+return toInt(rt.invokeInterface(el,_MG+"layouts/LayoutElement","getWidth","()I",[]));}}catch(_eLw){}
+return widgetGetW(el);}
+function layoutElemGetH(el){
+if(!el){return 0;}
+try{
+if(rt&&rt.isInstanceOf&&rt.isInstanceOf(el,_MG+"layouts/LayoutElement")){
+return toInt(rt.invokeInterface(el,_MG+"layouts/LayoutElement","getHeight","()I",[]));}}catch(_eLh){}
+return widgetGetH(el);}
+function layoutArrangeIfLayout(el){
+if(!el){return;}
+try{
+if(rt&&rt.isInstanceOf&&rt.isInstanceOf(el,_MG+"layouts/Layout")){
+rt.invokeInterface(el,_MG+"layouts/Layout","arrangeElements","()V",[]);}}catch(_eLa){}}
+function layoutVisitRec(el,cons){
+if(!el||!cons){return;}
+try{
+if(rt&&rt.isInstanceOf&&rt.isInstanceOf(el,_MG+"layouts/Layout")){
+rt.invokeInterface(el,_MG+"layouts/Layout","visitWidgets","(Ljava/util/function/Consumer;)V",[cons]);
+return;}}catch(_eLv){}
+try{invokeJavaCallback(rt,cons,"accept",_DOV,[el]);}catch(_eLv2){}}
+_R(_MG+"layouts/FrameLayout",{
+superName:_MG+"layouts/AbstractLayout",
+interfaces:[_MG+"layouts/Layout",_MG+"layouts/LayoutElement"],
+methods:{
+"<init>"(a,b,c,d){
+this._children=[];
+if(arguments.length>=4){this.x=toInt(a);this.y=toInt(b);this._minW=this.width=toInt(c);this._minH=this.height=toInt(d);}
+else if(arguments.length>=2){this.x=0;this.y=0;this._minW=this.width=toInt(a);this._minH=this.height=toInt(b);}
+else{this.x=0;this.y=0;this._minW=this.width=0;this._minH=this.height=0;}},
+setMinDimensions(w,h){this._minW=toInt(w);this._minH=toInt(h);return this;},
+setMinWidth(w){this._minW=toInt(w);return this;},
+setMinHeight(h){this._minH=toInt(h);return this;},
+addChild(ch,s){if(!this._children){this._children=[];}if(ch){this._children.push(ch);}return ch;},
+defaultChildLayoutSetting(){return _O(_MG+"layouts/LayoutSettings",{});},
+arrangeElements(){
+var list=this._children||[],mw=this._minW|0,mh=this._minH|0;
+for(var i=0;i<list.length;i++){
+var c=list[i];layoutArrangeIfLayout(c);
+var cw=layoutElemGetW(c),ch=layoutElemGetH(c);
+if(cw>mw){mw=cw;}if(ch>mh){mh=ch;}}
+this.width=mw;this.height=mh;
+for(var j=0;j<list.length;j++){
+var c2=list[j];
+var cw2=layoutElemGetW(c2),ch2=layoutElemGetH(c2);
+layoutElemSetPos(c2,(this.x|0)+((mw-cw2)>>1),(this.y|0)+((mh-ch2)>>1));
+layoutArrangeIfLayout(c2);}},
+visitChildren(cons){var list=this._children||[];for(var i=0;i<list.length;i++){if(list[i]){invokeJavaCallback(rt,cons,"accept",_DOV,[list[i]]);}}},
+visitWidgets(cons){var list=this._children||[];for(var i=0;i<list.length;i++){layoutVisitRec(list[i],cons);}}},
+staticMethods:{
+alignInRectangle(el,x,y,w,h,ax,ay){
+if(!el){return;}
+var rx=0,ry=0,rw=0,rh=0,fx=0.5,fy=0.5;
+if(arguments.length===4&&x&&typeof x==="object"){
+rx=srX(x);ry=srY(x);rw=srW(x);rh=srH(x);fx=toNum(y);fy=toNum(w);}else{
+rx=toInt(x);ry=toInt(y);rw=toInt(w);rh=toInt(h);fx=toNum(ax);fy=toNum(ay);}
+var cw=layoutElemGetW(el),ch=layoutElemGetH(el);
+layoutElemSetPos(el,Math.round(rx+(rw-cw)*fx),Math.round(ry+(rh-ch)*fy));
+layoutArrangeIfLayout(el);},
+centerInRectangle(el,a,b,c,d){
+if(arguments.length===2&&a&&typeof a==="object"){
+_ND[_MG+"layouts/FrameLayout"].staticMethods.alignInRectangle(el,a,0.5,0.5);}else{
+_ND[_MG+"layouts/FrameLayout"].staticMethods.alignInRectangle(el,a,b,c,d,0.5,0.5);}}}});
+_R(_MG+"layouts/HeaderAndFooterLayout",{
+interfaces:[_MG+"layouts/Layout",_MG+"layouts/LayoutElement"],
+methods:{
+"<init>"(scr,hh,fh){
+this._scr=scr;this._hh=arguments.length>=2?toInt(hh):33;this._fh=arguments.length>=3?toInt(fh):33;
+this._header=[];this._contents=[];this._footer=[];},
+setHeaderHeight(h){this._hh=toInt(h);},
+setFooterHeight(h){this._fh=toInt(h);},
 getHeaderHeight(){return this._hh||33;},
 getFooterHeight(){return this._fh||33;},
-getContentHeight(){return Math.max(40,(computeWindowMetrics(ctx).guiHeight|0)-(this._hh||33)-(this._fh||33));},
-addToHeader(w){if(w){this._widgets.push(w);}return w;},
-addToFooter(w){if(w){this._widgets.push(w);}return w;},
-addToContents(w){if(w){this._widgets.push(w);}return w;},
-addTitleHeader(title,font){return _O(_MGC+"AbstractWidget",{_msg:title,_w:150,_h:20,width:150,height:20});},
-arrangeElements:NOOP_FN,
+getContentHeight(){
+var sh=(this._scr&&this._scr.height>0)?(this._scr.height|0):(computeWindowMetrics(ctx).guiHeight|0);
+return Math.max(40,sh-(this._hh||33)-(this._fh||33));},
+getWidth(){return(this._scr&&this._scr.width>0)?(this._scr.width|0):(computeWindowMetrics(ctx).guiWidth|0);},
+getHeight(){return(this._scr&&this._scr.height>0)?(this._scr.height|0):(computeWindowMetrics(ctx).guiHeight|0);},
+getX:RET_ZERO,getY:RET_ZERO,setX:NOOP_FN,setY:NOOP_FN,
+addToHeader(w){if(w){if(!this._header){this._header=[];}this._header.push(w);}return w;},
+addToFooter(w){if(w){if(!this._footer){this._footer=[];}this._footer.push(w);}return w;},
+addToContents(w){if(w){if(!this._contents){this._contents=[];}this._contents.push(w);}return w;},
+addTitleHeader(title,font){
+var tw=Math.max(40,measureMcWidthHost(ctx,componentToText(title)));
+var sw=_O(_MGC+"StringWidget",{_msg:title,_font:font||getFontInstance(ctx),_align:1,_x:0,_y:0,_w:tw,_h:10,x:0,y:0,width:tw,height:10,visible:1,active:1});
+if(!this._header){this._header=[];}
+this._header.push(sw);
+return sw;},
+arrangeElements(){
+var sw=this.getWidth(),sh=this.getHeight(),hh=this._hh||33,fh=this._fh||33;
+var chH=Math.max(40,sh-hh-fh);
+var placeIn=function(arr,rx,ry,rw,rh){
+if(!arr){return;}
+for(var i=0;i<arr.length;i++){
+var el=arr[i];if(!el){continue;}
+layoutArrangeIfLayout(el);
+var ew=layoutElemGetW(el),eh=layoutElemGetH(el);
+var ex=rx+Math.max(0,((rw-ew)>>1));
+var ey=ry+Math.max(0,((rh-eh)>>1));
+layoutElemSetPos(el,ex,ey);
+layoutArrangeIfLayout(el);}};
+placeIn(this._header,0,0,sw,hh);
+placeIn(this._contents,0,hh,sw,chH);
+placeIn(this._footer,0,sh-fh,sw,fh);},
+visitChildren(cons){
+var all=(this._header||[]).concat(this._contents||[],this._footer||[]);
+for(var i=0;i<all.length;i++){if(all[i]){invokeJavaCallback(rt,cons,"accept",_DOV,[all[i]]);}}},
 visitWidgets(cons){
-if(cons&&this._widgets){
-for(var i=0;i<this._widgets.length;i++){
-try{invokeJavaCallback(rt,cons,"accept",_DOV,[this._widgets[i]]);}catch(_eVw){}}}}}});
+if(!cons){return;}
+var all=(this._header||[]).concat(this._contents||[],this._footer||[]);
+for(var i=0;i<all.length;i++){layoutVisitRec(all[i],cons);}}}});
 _R(_MGS+"options/OptionsScreen",{
 superName:_MGS+"Screen",
 fields:{
-layout:{get(){return this._layout||(this._layout=_O(_MG+"layouts/HeaderAndFooterLayout",{_hh:33,_fh:33,_widgets:[]}));}}}});
+layout:{get(){return this._layout||(this._layout=_O(_MG+"layouts/HeaderAndFooterLayout",{_scr:this,_hh:33,_fh:33,_header:[],_contents:[],_footer:[]}));}}}});
 _R(_MGC+"debug/DebugEntrySystemSpecs",{
 methods:{
 "<init>":NOOP_FN,
@@ -21870,22 +23169,313 @@ horizontal(){return _O(_MG+"layouts/LinearLayout",{_children:[],_spacing:0,_orie
 vertical(){return _O(_MG+"layouts/LinearLayout",{_children:[],_spacing:0,_orientation:linOrientStatics.VERTICAL,x:0,y:0,width:0,height:0});}}});
 _R(_MG+"layouts/GridLayout$RowHelper",{
 methods:{
-addChild(child){return child;},
-defaultCellSetting(){return _O(_MG+"layouts/LayoutSettings",{});},
-getGrid(){return _O(_MG+"layouts/GridLayout",{});}}});
+"<init>"(grid,cols){this._grid=grid;this._cols=Math.max(1,toInt(cols||1));this._idx=0;},
+addChild(child,a,b){
+var span=1,settings=null;
+if(typeof a==="number"){span=Math.max(1,toInt(a));settings=b||null;}else if(a&&typeof a==="object"){settings=a;}
+var col=this._idx%this._cols;
+var row=(this._idx/this._cols)|0;
+if(col+span>this._cols){row++;col=0;this._idx=row*this._cols;}
+this._idx+=span;
+if(this._grid&&_ND[_MG+"layouts/GridLayout"]){
+return _ND[_MG+"layouts/GridLayout"].methods.addChild.call(this._grid,child,row,col,1,span,settings);}
+return child;},
+defaultCellSetting(){return this._grid&&this._grid._defaultSettings?this._grid._defaultSettings:_O(_MG+"layouts/LayoutSettings",{});},
+getGrid(){return this._grid||_O(_MG+"layouts/GridLayout",{_cells:[],_colSp:0,_rowSp:0,x:0,y:0,width:0,height:0});}}});
 _R(_MG+"layouts/GridLayout",{
+superName:_MG+"layouts/AbstractLayout",
 interfaces:[_MG+"layouts/Layout",_MG+"layouts/LayoutElement"],
 methods:{
-"<init>"(){this._children=[];},
-addChild(child){return child;},
-createRowHelper(){return _O(_MG+"layouts/GridLayout$RowHelper",{});},
-defaultCellSetting(){return _O(_MG+"layouts/LayoutSettings",{});},
-spacing:RET_THIS,columnSpacing:RET_THIS,rowSpacing:RET_THIS,
-arrangeElements:NOOP_FN,visitChildren:NOOP_FN,visitWidgets:NOOP_FN,
+"<init>"(x,y){
+this._cells=[];this._children=[];this._colSp=0;this._rowSp=0;
+this.x=arguments.length>=2?toInt(x):0;this.y=arguments.length>=2?toInt(y):0;
+this.width=0;this.height=0;},
+addChild(child,row,col,a,b,c){
+if(!child){return null;}
+if(!this._cells){this._cells=[];}
+var r=toInt(row||0),cl=toInt(col||0),rs=1,cs=1,ls=null;
+if(typeof a==="number"){rs=Math.max(1,toInt(a));if(typeof b==="number"){cs=Math.max(1,toInt(b));ls=c||null;}else{ls=b||null;}}
+else if(a&&typeof a==="object"){ls=a;}
+this._cells.push({child:child,row:r,col:cl,rowSpan:rs,colSpan:cs,settings:ls});
+return child;},
+createRowHelper(cols){return _O(_MG+"layouts/GridLayout$RowHelper",{_grid:this,_cols:Math.max(1,toInt(cols||1)),_idx:0});},
+defaultCellSetting(){return this._defaultSettings||(this._defaultSettings=_O(_MG+"layouts/LayoutSettings",{}));},
+newCellSettings(){return _O(_MG+"layouts/LayoutSettings",{});},
+spacing(s){var v=toInt(s);this._colSp=v;this._rowSp=v;return this;},
+columnSpacing(s){this._colSp=toInt(s);return this;},
+rowSpacing(s){this._rowSp=toInt(s);return this;},
+arrangeElements(){
+var cells=this._cells||[];
+if(!cells.length){this.width=0;this.height=0;return;}
+var maxRow=0,maxCol=0;
+for(var i=0;i<cells.length;i++){
+var ce=cells[i];
+layoutArrangeIfLayout(ce.child);
+if(ce.row+ce.rowSpan>maxRow){maxRow=ce.row+ce.rowSpan;}
+if(ce.col+ce.colSpan>maxCol){maxCol=ce.col+ce.colSpan;}}
+var colW=new Array(maxCol).fill(0);
+var rowH=new Array(maxRow).fill(0);
+for(var j=0;j<cells.length;j++){
+var c2=cells[j];
+var cw=layoutElemGetW(c2.child),ch=layoutElemGetH(c2.child);
+var perCol=Math.ceil(cw/Math.max(1,c2.colSpan));
+var perRow=Math.ceil(ch/Math.max(1,c2.rowSpan));
+for(var cc=c2.col;cc<c2.col+c2.colSpan;cc++){if(perCol>colW[cc]){colW[cc]=perCol;}}
+for(var rr=c2.row;rr<c2.row+c2.rowSpan;rr++){if(perRow>rowH[rr]){rowH[rr]=perRow;}}}
+var colX=new Array(maxCol),rowY=new Array(maxRow);
+var curX=this.x|0,curY=this.y|0,csp=this._colSp|0,rsp=this._rowSp|0;
+for(var ci=0;ci<maxCol;ci++){colX[ci]=curX;curX+=colW[ci]+(ci+1<maxCol?csp:0);}
+for(var ri=0;ri<maxRow;ri++){rowY[ri]=curY;curY+=rowH[ri]+(ri+1<maxRow?rsp:0);}
+this.width=Math.max(0,curX-(this.x|0));
+this.height=Math.max(0,curY-(this.y|0));
+for(var k=0;k<cells.length;k++){
+var c3=cells[k];
+var cellW=0,cellH=0;
+for(var cc2=c3.col;cc2<c3.col+c3.colSpan;cc2++){cellW+=colW[cc2]+(cc2>c3.col?csp:0);}
+for(var rr2=c3.row;rr2<c3.row+c3.rowSpan;rr2++){cellH+=rowH[rr2]+(rr2>c3.row?rsp:0);}
+var ew=layoutElemGetW(c3.child),eh=layoutElemGetH(c3.child);
+layoutElemSetPos(c3.child,colX[c3.col]+Math.max(0,((cellW-ew)>>1)),rowY[c3.row]+Math.max(0,((cellH-eh)>>1)));
+layoutArrangeIfLayout(c3.child);}},
+visitChildren(cons){
+if(!cons){return;}
+var cells=this._cells||[];
+for(var i=0;i<cells.length;i++){if(cells[i]&&cells[i].child){invokeJavaCallback(rt,cons,"accept",_DOV,[cells[i].child]);}}},
+visitWidgets(cons){
+if(!cons){return;}
+var cells=this._cells||[];
+for(var i=0;i<cells.length;i++){if(cells[i]&&cells[i].child){layoutVisitRec(cells[i].child,cons);}}},
 getX(){return this.x|0;},getY(){return this.y|0;},
 getWidth(){return this.width|0;},getHeight(){return this.height|0;},
 setX(x){this.x=toInt(x);},setY(y){this.y=toInt(y);},
 setPosition(x,y){this.x=toInt(x);this.y=toInt(y);}}});
+_R(_MGC+"tabs/Tab",{
+isInterface:true,
+methods:{
+getTabTitle(){return this._title||makeComponentLiteral(ctx,"");},
+getTabExtraNarration(){return makeComponentLiteral(ctx,"");},
+visitChildren:NOOP_FN,
+doLayout:NOOP_FN}});
+_R(_MGC+"tabs/GridLayoutTab",{
+interfaces:[_MGC+"tabs/Tab"],
+fields:{
+layout:{get(){return this._layout||(this._layout=_O(_MG+"layouts/GridLayout",{_cells:[],_children:[],_colSp:0,_rowSp:0,x:0,y:0,width:0,height:0}));},set(v){this._layout=v;}},
+title:{get(){return this._title||makeComponentLiteral(ctx,"");},set(v){this._title=v;}}},
+methods:{
+"<init>"(title){
+this._title=this.title=title||makeComponentLiteral(ctx,"");
+this._layout=this.layout=_O(_MG+"layouts/GridLayout",{_cells:[],_children:[],_colSp:0,_rowSp:0,x:0,y:0,width:0,height:0});},
+getTabTitle(){return this._title||this.title||makeComponentLiteral(ctx,"");},
+getTabExtraNarration(){return makeComponentLiteral(ctx,"");},
+visitChildren(cons){
+var lay=this._layout||this.layout;
+if(lay&&cons){layoutVisitRec(lay,cons);}},
+doLayout(rect){
+var lay=this._layout||this.layout;
+if(lay){
+layoutArrangeIfLayout(lay);
+if(rect){_ND[_MG+"layouts/FrameLayout"].staticMethods.alignInRectangle(lay,rect,0.5,0.16666667);}}}}});
+_R(_MGC+"tabs/TabManager",{
+methods:{
+"<init>"(addFn,removeFn,onSelect,onDeselect){
+this._addFn=addFn||null;this._removeFn=removeFn||null;
+this._onSelect=onSelect||null;this._onDeselect=onDeselect||null;
+this._currentTab=null;this._tabArea=null;},
+setTabArea(rect){
+this._tabArea=rect||null;
+if(this._currentTab&&rect){
+try{rt.invokeInterface(this._currentTab,_MGC+"tabs/Tab","doLayout","(Lnet/minecraft/client/gui/navigation/ScreenRectangle;)V",[rect]);}catch(_eTl){}}},
+setCurrentTab(tab,playSound){
+if(this._currentTab===tab){return;}
+var prev=this._currentTab;
+if(prev){
+if(this._removeFn){
+try{rt.invokeInterface(prev,_MGC+"tabs/Tab","visitChildren","(Ljava/util/function/Consumer;)V",[this._removeFn]);}catch(_eTr){}}
+if(this._onDeselect){
+try{invokeJavaCallback(rt,this._onDeselect,"accept",_DOV,[prev]);}catch(_eTd){}}}
+this._currentTab=tab||null;
+if(tab){
+if(this._addFn){
+try{rt.invokeInterface(tab,_MGC+"tabs/Tab","visitChildren","(Ljava/util/function/Consumer;)V",[this._addFn]);}catch(_eTa){}}
+if(this._tabArea){
+try{rt.invokeInterface(tab,_MGC+"tabs/Tab","doLayout","(Lnet/minecraft/client/gui/navigation/ScreenRectangle;)V",[this._tabArea]);}catch(_eTl2){}}
+if(this._onSelect){
+try{invokeJavaCallback(rt,this._onSelect,"accept",_DOV,[tab]);}catch(_eTs){}}}
+if(toBool(playSound)){playUiClickSound(ctx);}},
+getCurrentTab(){return this._currentTab||null;}}});
+function tabBarGetTabRect(bar,i){
+var btns=bar._immBtns&&bar._immBtns._arr;
+if(btns&&btns[i]){
+var b=btns[i],bw=widgetGetW(b),bh=widgetGetH(b),bx=widgetGetX(b),by=widgetGetY(b);
+if(bw>0&&bh>0&&(bar._arranged||bx!==0||by!==0)){return{x:bx,y:by,w:bw,h:bh};}}
+var tabs=bar._tabs||[];
+var n=Math.max(1,tabs.length);
+var totalW=Math.min(400,Math.max(120,(bar._w||bar.width||300)-28));
+var tabW=Math.min(130,Math.max(40,Math.floor(totalW/n)));
+var startX=((bar._w||bar.width||427)-(tabW*n))>>1;
+return{x:startX+i*tabW,y:0,w:tabW,h:24};}
+function tabBarRenderDefault(bar,gg,mx,my,td){
+if(!gg){return;}
+var tabs=bar._tabs||[];
+var btns=(bar._immBtns&&bar._immBtns._arr)||[];
+var cur=bar._tabManager?bar._tabManager._currentTab:null;
+var bw=bar._w||bar.width||gg._guiWidth||427;
+if(gg._nativeScreen){
+pushNativeScreenCmd(ctx,NSCR_FILL,0,0,bw,24,0x80000000|0,0,0,0,0,0,0,null);}
+var count=Math.max(tabs.length,btns.length);
+for(var i=0;i<count;i++){
+var tb=tabs[i]||(btns[i]&&btns[i]._tab)||null;
+var btn=btns[i]||null;
+var r=tabBarGetTabRect(bar,i);
+var isSel=(tb&&tb===cur)||(cur===null&&i===0);
+var hov=(mx>=r.x&&my>=r.y&&mx<r.x+r.w&&my<r.y+r.h);
+if(btn){btn.isHovered=hov?1:0;}
+if(gg._nativeScreen){
+var sp=isSel?(hov?"minecraft:widget/tab_selected_highlighted":"minecraft:widget/tab_selected"):(hov?"minecraft:widget/tab_highlighted":"minecraft:widget/tab");
+pushNativeScreenCmd(ctx,NSCR_SPRITE,r.x,r.y,r.w,r.h,-1,0,0,0,0,0,0,sp);}else{
+var ggDef=_ND[_MG+"GuiGraphics"];
+if(ggDef&&ggDef.methods){
+ggDef.methods.fill.call(gg,r.x,r.y,r.x+r.w,r.y+r.h,isSel?(0xFFFFFFFF|0):(0xFF555555|0));
+ggDef.methods.fill.call(gg,r.x+1,r.y+1,r.x+r.w-1,r.y+r.h-(isSel?0:1),isSel?(0xFF282828|0):(hov?(0xFF484848|0):(0xFF343434|0)));}}
+var titleObj=btn&&btn._msg?btn._msg:null;
+if(!titleObj&&tb){
+try{titleObj=rt.invokeInterface(tb,_MGC+"tabs/Tab","getTabTitle","()Lnet/minecraft/network/chat/Component;",[]);}catch(_eGt){titleObj=tb._title;}}
+var txt=componentToText(titleObj)||("Tab "+(i+1));
+var tCol=isSel?(0xFFFFFFFF|0):(hov?(0xFFFFFFA0|0):(0xFFA0A0A0|0));
+if(gg._nativeScreen){
+pushNativeScreenCmd(ctx,NSCR_TEXT,r.x+(r.w>>1),r.y+8,tCol,1,1,Math.max(4,r.w-8),0,0,0,0,0,txt);}else{
+var ggDef2=_ND[_MG+"GuiGraphics"];
+if(ggDef2&&ggDef2.methods){ggDef2.methods.drawCenteredString.call(gg,getFontInstance(ctx),txt,r.x+(r.w>>1),r.y+8,tCol);}}}}
+function makeTabBarMethods(){
+return{
+setWidth(w){this._w=this.width=toInt(w);},
+getWidth(){return this._w||this.width||427;},
+getHeight(){return this._h||this.height||24;},
+getX(){return this._x||this.x||0;},
+getY(){return this._y||this.y||0;},
+setX(v){this._x=this.x=toInt(v);},
+setY(v){this._y=this.y=toInt(v);},
+arrangeElements(){
+var btns=(this._immBtns&&this._immBtns._arr)||[];
+var n=Math.max(1,btns.length);
+var bw=this._w||this.width||427;
+var totalW=Math.min(400,Math.max(120,bw-28));
+var tabW=Math.min(130,Math.max(40,Math.floor(totalW/n)));
+for(var i=0;i<btns.length;i++){
+if(btns[i]){btns[i]._w=btns[i].width=tabW;btns[i]._h=btns[i].height=24;}}
+if(this.layout){
+_ND[_MG+"layouts/LinearLayout"].methods.arrangeElements.call(this.layout);
+abstractLayoutMethods.setY.call(this.layout,this._y||this.y||0);
+abstractLayoutMethods.setX.call(this.layout,(bw-(tabW*n))>>1);}
+this._arranged=true;},
+selectTab(idx,playSound){
+var tabs=this._tabs||[];
+var i=Math.max(0,Math.min(tabs.length-1,toInt(idx)));
+if(tabs[i]&&this._tabManager){
+_ND[_MGC+"tabs/TabManager"].methods.setCurrentTab.call(this._tabManager,tabs[i],playSound!==undefined?playSound:true);}},
+getRectangle(){return makeScreenRect(this._x||0,this._y||0,this._w||this.width||427,this._h||this.height||24);},
+extractWidgetRenderState(gg,mx,my,td){tabBarRenderDefault(this,gg,mx,my,td);},
+extractRenderState(gg,mx,my,td){
+if(!gg){return;}
+var clsN=(this.__cls&&rt&&typeof rt.resolveClassName==="function")?rt.resolveClassName(this.__cls):this.__cls;
+var rSub=clsN?lookupScreenMethod(rt,clsN,"extractWidgetRenderState","(Lnet/minecraft/client/gui/GuiGraphicsExtractor;IIF)V"):null;
+var subOwner=rSub&&(rSub.owner||rSub.cls);
+if(subOwner&&!subOwner.isNative){
+rt.invokeVirtual(this,"extractWidgetRenderState","(Lnet/minecraft/client/gui/GuiGraphicsExtractor;IIF)V",[gg,mx|0,my|0,Math.fround(td||0)]);}else{
+tabBarRenderDefault(this,gg,mx,my,td);}},
+render(gg,mx,my,td){_ND[_MGC+"tabs/TabNavigationBar"].methods.extractRenderState.call(this,gg,mx,my,td);},
+mouseClicked(a,b,c){
+var mx=(a&&typeof a==="object")?toNum(a.x):toNum(a);
+var my=(a&&typeof a==="object")?toNum(a.y):toNum(b);
+var btn=(a&&typeof a==="object")?(a.button|0):toInt(c);
+if(btn!==0){return false;}
+var tabs=this._tabs||[];
+var btns=(this._immBtns&&this._immBtns._arr)||[];
+var count=Math.max(tabs.length,btns.length);
+for(var i=0;i<count;i++){
+var r=tabBarGetTabRect(this,i);
+if(mx>=r.x&&my>=r.y&&mx<r.x+r.w&&my<r.y+r.h){
+_ND[_MGC+"tabs/TabNavigationBar"].methods.selectTab.call(this,i,true);
+return true;}}
+return false;},
+keyPressed:RET_FALSE,
+children(){return this.tabButtons||_O(_GC+"collect/ImmutableList",{_arr:[],_items:[]});},
+isFocused:RET_FALSE,setFocused:NOOP_FN};}
+_R(_MGC+"TabButton",{
+superName:_MGC+"AbstractWidget",
+methods:{
+"<init>"(tm,tab,w,h){
+this._tabManager=tm;this._tab=tab;
+this._x=this.x=0;this._y=this.y=0;this._w=this.width=toInt(w||100);this._h=this.height=toInt(h||24);
+var tt=null;
+if(tab){try{tt=rt.invokeInterface(tab,_MGC+"tabs/Tab","getTabTitle","()Lnet/minecraft/network/chat/Component;",[]);}catch(_eTb){tt=tab._title;}}
+this._msg=tt||makeComponentLiteral(ctx,"Tab");this.visible=1;this.active=1;this.isHovered=0;this._focused=0;},
+tab(){return this._tab||null;},
+isSelected(){return!!(this._tabManager&&this._tab&&this._tabManager._currentTab===this._tab);},
+onClick(){if(this._tabManager&&this._tab){_ND[_MGC+"tabs/TabManager"].methods.setCurrentTab.call(this._tabManager,this._tab,true);}},
+extractWidgetRenderState(gg,mx,my){
+if(this.visible===0||!gg){return;}
+var x=widgetGetX(this),y=widgetGetY(this),w=widgetGetW(this),h=widgetGetH(this);
+var isSel=this.isSelected(),hov=!!(this.isHovered||this._focused);
+if(gg._nativeScreen){
+var sp=isSel?(hov?"minecraft:widget/tab_selected_highlighted":"minecraft:widget/tab_selected"):(hov?"minecraft:widget/tab_highlighted":"minecraft:widget/tab");
+pushNativeScreenCmd(ctx,NSCR_SPRITE,x,y,w,h,-1,0,0,0,0,0,0,sp);}
+drawDefaultButtonLabel(this,gg);}}});
+ctx.regAlias(_MGC+"tabs/MenuTabBar$MenuTabButton",_MGC+"TabButton");
+function tabBarInitImpl(){
+var x=0,y=0,w=427,h=24,tm=null,btns=[],tArr=[];
+if(arguments.length>=7){
+x=toInt(arguments[0]);y=toInt(arguments[1]);w=toInt(arguments[2]||427);h=toInt(arguments[3]||24);
+tm=arguments[4]||null;
+btns=collectIterable(arguments[5],rt);
+tArr=collectIterable(arguments[6],rt);}else{
+w=toInt(arguments[0]||427);tm=arguments[1]||null;
+tArr=collectIterable(arguments[2],rt);
+for(var i=0;i<tArr.length;i++){
+var tb=_O(_MGC+"TabButton",{});
+_ND[_MGC+"TabButton"].methods["<init>"].call(tb,tm,tArr[i],100,24);
+btns.push(tb);}}
+var lay=_ND[_MG+"layouts/LinearLayout"].staticMethods.horizontal();
+for(var j=0;j<btns.length;j++){if(btns[j]){linLayoutAddChild(lay,btns[j],null);}}
+this._x=this.x=x;this._y=this.y=y;
+this._w=this.width=w;this._h=this.height=h;
+this._tabManager=this.tabManager=tm;
+this._layout=this.layout=lay;
+this._tabs=tArr;
+this._immTabs=this.tabs=_O(_GC+"collect/ImmutableList",{_arr:tArr,_items:tArr});
+this._immBtns=this.tabButtons=_O(_GC+"collect/ImmutableList",{_arr:btns,_items:btns});}
+_R(_MGC+"tabs/TabNavigationBar$Builder",{
+methods:{
+addTabs(tabsArg){
+if(!this._tabs){this._tabs=[];}
+var items=collectIterable(tabsArg,rt);
+if(!items.length&&tabsArg&&typeof tabsArg==="object"){items=[tabsArg];}
+for(var i=0;i<items.length;i++){if(items[i]){this._tabs.push(items[i]);}}
+return this;},
+build(){
+var bar=_O(_MGC+"tabs/TabNavigationBar",{});
+tabBarInitImpl.call(bar,this._w||427,this._tm,this._tabs||[]);
+return bar;}}});
+_R(_MGC+"tabs/TabNavigationBar",{
+interfaces:[_MGC+"Renderable",_MGC+"events/GuiEventListener",_MG+"layouts/LayoutElement"],
+fields:{
+layout:{get(){return this._layout||(this._layout=_ND[_MG+"layouts/LinearLayout"].staticMethods.horizontal());},set(v){this._layout=v;}},
+tabManager:{get(){return this._tabManager||null;},set(v){this._tabManager=v;}},
+tabs:{get(){var a=this._tabs||[];return this._immTabs||(this._immTabs=_O(_GC+"collect/ImmutableList",{_arr:a,_items:a}));},set(v){this._immTabs=v;}},
+tabButtons:{get(){return this._immBtns||(this._immBtns=_O(_GC+"collect/ImmutableList",{_arr:[],_items:[]}));},set(v){this._immBtns=v;}}},
+methods:Object.assign(makeTabBarMethods(),{
+"<init>"(){tabBarInitImpl.apply(this,arguments);},
+getTabs(){return this.tabs||_O(_GC+"collect/ImmutableList",{_arr:this._tabs||[],_items:this._tabs||[]});},
+children(){return this.tabButtons||_O(_GC+"collect/ImmutableList",{_arr:[],_items:[]});}}),
+staticMethods:{
+builder(tm,w){return _O(_MGC+"tabs/TabNavigationBar$Builder",{_tm:tm,_w:toInt(w||427),_tabs:[]});}}});
+_R(_B3+"Blaze3D",{
+staticMethods:{
+getTime(){return performance?performance.now()/1000.0:Date.now()/1000.0;},
+youJustLostTheGame:NOOP_FN}});
+ctx.regEnum(_MG+"TextAlignment",["LEFT","CENTER","RIGHT"]);
+ctx.regEnum(_MC+"InputType",["NONE","MOUSE","KEYBOARD_ARROW","KEYBOARD_TAB"]);
+ctx.regAlias(_MGC+"tabs/MenuTabBar",_MGC+"tabs/TabNavigationBar");
+ctx.regAlias(_MGC+"tabs/MenuTabBar$Builder",_MGC+"tabs/TabNavigationBar$Builder");
 var sdTypes=ctx.regEnum(_MCM+"ServerData$Type",["LAN","REALM","OTHER"]);
 ctx.regSubs(_JL+"Enum",[_MCM+"ServerData$ServerPackStatus",_MCM+"ServerData$State"]);
 _R(_MCM+"ServerData",{
@@ -22214,8 +23804,108 @@ staticMethods:{
 register(id,prov){return prov;},
 getProvider(){return null;}}});
 _R(_MS+"permissions/PermissionProviderCheck",{isInterface:true,methods:{test:RET_TRUE}});
-_R(_MG+"components/events/ContainerEventHandler",{isInterface:true,methods:{children(){return makeJavaList(ctx,[]);},isDragging:RET_FALSE,setDragging:NOOP_FN,getFocused:RET_NULL,setFocused:NOOP_FN}});
-_R(_MG+"components/events/AbstractContainerEventHandler",{interfaces:[_MG+"components/events/ContainerEventHandler"],methods:{"<init>":NOOP_FN,isDragging:RET_FALSE,setDragging:NOOP_FN,getFocused:RET_NULL,setFocused:NOOP_FN}});
+function cehChildren(self){
+try{
+if(rt&&typeof rt.invokeInterface==="function"){
+var lst=rt.invokeInterface(self,_MGC+"events/ContainerEventHandler","children","()Ljava/util/List;",[]);
+return collectIterable(lst,rt);}}catch(_eCeh){}
+return(self&&self._children&&Array.isArray(self._children._arr))?self._children._arr:[];}
+var cehMethods={
+children(){return this._children||(this._children=makeJavaList(ctx,[]));},
+isDragging(){return!!this._dragging;},
+setDragging(b){this._dragging=toBool(b);},
+getFocused(){return this._focused||null;},
+"setFocused(Z)V"(b){this._isFocused=toBool(b);},
+"setFocused(Lnet/minecraft/client/gui/components/events/GuiEventListener;)V"(w){
+var prev=this._focused||null;
+if(prev&&prev!==w){try{invokeModScreenMethodSafe(ctx,prev,["setFocused"],["(Z)V"],[[0]],false);}catch(_eCf1){}}
+this._focused=w||null;
+if(w){try{invokeModScreenMethodSafe(ctx,w,["setFocused"],["(Z)V"],[[1]],false);}catch(_eCf2){}}},
+setFocused(w){
+if(typeof w==="boolean"||typeof w==="number"){this._isFocused=toBool(w);return;}
+cehMethods["setFocused(Lnet/minecraft/client/gui/components/events/GuiEventListener;)V"].call(this,w);},
+isFocused(){return!!(this._isFocused||this._focused);},
+getChildAt(mx,my){
+var ch=cehChildren(this),nx=toNum(mx),ny=toNum(my);
+for(var i=ch.length-1;i>=0;i--){
+var w=ch[i];if(!w){continue;}
+try{
+var ov=invokeModScreenMethodSafe(ctx,w,["isMouseOver"],["(DD)Z"],[[nx,ny]],false);
+if(ov.called&&toBool(ov.value)){return optOfVal(ctx,w);}}catch(_eGo){}}
+return optEmptyOf(ctx);},
+mouseClicked(a,b,c){
+var mx=(a&&typeof a==="object")?toNum(a.x):toNum(a);
+var my=(a&&typeof a==="object")?toNum(a.y):toNum(b);
+var btn=(a&&typeof a==="object")?(a.button|0):toInt(c);
+var dbl=(a&&typeof a==="object")?toBool(b):false;
+var mbe=(a&&typeof a==="object")?a:_O(_MC+"input/MouseButtonEvent",{x:mx,y:my,button:btn,modifiers:0});
+var ch=cehChildren(this);
+for(var i=ch.length-1;i>=0;i--){
+var w=ch[i];if(!w){continue;}
+try{
+var cr=invokeModScreenMethodSafe(ctx,w,["mouseClicked"],
+["(Lnet/minecraft/client/input/MouseButtonEvent;Z)Z","(DDI)Z"],[[mbe,dbl?1:0],[mx,my,btn]],false);
+if(cr.called&&toBool(cr.value)){
+cehMethods.setFocused.call(this,w);
+if(btn===0){this._dragging=true;}
+return true;}}catch(_eCm){}}
+return false;},
+mouseReleased(a,b,c){
+if(this._dragging&&((a&&typeof a==="object")?(a.button|0):toInt(c))===0){this._dragging=false;}
+var f=this._focused;
+if(f){
+var mx=(a&&typeof a==="object")?toNum(a.x):toNum(a);
+var my=(a&&typeof a==="object")?toNum(a.y):toNum(b);
+var btn=(a&&typeof a==="object")?(a.button|0):toInt(c);
+var mbe=(a&&typeof a==="object")?a:_O(_MC+"input/MouseButtonEvent",{x:mx,y:my,button:btn,modifiers:0});
+var rr=invokeModScreenMethodSafe(ctx,f,["mouseReleased"],
+["(Lnet/minecraft/client/input/MouseButtonEvent;)Z","(DDI)Z"],[[mbe],[mx,my,btn]],false);
+if(rr.called&&toBool(rr.value)){return true;}}
+return false;},
+mouseDragged(a,b,c,d,e){
+var f=this._focused;
+if(f&&this._dragging){
+var mx,my,btn,dx,dy,mbe;
+if(a&&typeof a==="object"){mx=toNum(a.x);my=toNum(a.y);btn=a.button|0;dx=toNum(b);dy=toNum(c);mbe=a;}
+else{mx=toNum(a);my=toNum(b);btn=toInt(c);dx=toNum(d);dy=toNum(e);mbe=_O(_MC+"input/MouseButtonEvent",{x:mx,y:my,button:btn,modifiers:0});}
+var rd=invokeModScreenMethodSafe(ctx,f,["mouseDragged"],
+["(Lnet/minecraft/client/input/MouseButtonEvent;DD)Z","(DDIDD)Z"],[[mbe,dx,dy],[mx,my,btn,dx,dy]],false);
+return!!(rd.called&&toBool(rd.value));}
+return false;},
+mouseScrolled(mx,my,dx,dy){
+var ch=cehChildren(this),nx=toNum(mx),ny=toNum(my),ndx=toNum(dx),ndy=arguments.length>=4?toNum(dy):toNum(dx);
+for(var i=ch.length-1;i>=0;i--){
+var w=ch[i];if(!w){continue;}
+try{
+var rs=invokeModScreenMethodSafe(ctx,w,["mouseScrolled"],["(DDDD)Z","(DDD)Z"],[[nx,ny,ndx,ndy],[nx,ny,ndy]],false);
+if(rs.called&&toBool(rs.value)){return true;}}catch(_eCs){}}
+return false;},
+keyPressed(a,b,c){
+var f=this._focused;
+if(f){
+var ke=(a&&typeof a==="object")?a:_O(_MC+"input/KeyEvent",{key:toInt(a),scancode:toInt(b||0),modifiers:toInt(c||0)});
+var rk=invokeModScreenMethodSafe(ctx,f,["keyPressed"],
+["(Lnet/minecraft/client/input/KeyEvent;)Z","(III)Z"],[[ke],[ke.scancode||ke.key,ke.key,ke.modifiers]],false);
+return!!(rk.called&&toBool(rk.value));}
+return false;},
+keyReleased(a,b,c){
+var f=this._focused;
+if(f){
+var ke=(a&&typeof a==="object")?a:_O(_MC+"input/KeyEvent",{key:toInt(a),scancode:toInt(b||0),modifiers:toInt(c||0)});
+var rk=invokeModScreenMethodSafe(ctx,f,["keyReleased"],
+["(Lnet/minecraft/client/input/KeyEvent;)Z","(III)Z"],[[ke],[ke.scancode||ke.key,ke.key,ke.modifiers]],false);
+return!!(rk.called&&toBool(rk.value));}
+return false;},
+charTyped(a,b){
+var f=this._focused;
+if(f){
+var ce=(a&&typeof a==="object")?a:_O(_MC+"input/CharacterEvent",{codepoint:toInt(a),modifiers:toInt(b||0)});
+var rc=invokeModScreenMethodSafe(ctx,f,["charTyped"],
+["(Lnet/minecraft/client/input/CharacterEvent;)Z","(CI)Z"],[[ce],[ce.codepoint&0xffff,ce.modifiers]],false);
+return!!(rc.called&&toBool(rc.value));}
+return false;}};
+_R(_MG+"components/events/ContainerEventHandler",{isInterface:true,methods:cehMethods});
+_R(_MG+"components/events/AbstractContainerEventHandler",{interfaces:[_MG+"components/events/ContainerEventHandler"],methods:Object.assign({"<init>":NOOP_FN},cehMethods)});
 _R(_MG+"narration/NarrationSupplier",{isInterface:true,methods:{updateNarration:NOOP_FN}});
 _R(_MG+"narration/NarratableEntry",{isInterface:true,interfaces:[_MG+"narration/NarrationSupplier"],methods:{narrationPriority:RET_NULL,isActive:RET_TRUE,updateNarration:NOOP_FN}});
 _R(_MG+"components/AbstractScrollArea",{superName:_MGC+"AbstractWidget",methods:{"<init>":NOOP_FN,scrollAmount(){return 0;},setScrollAmount:NOOP_FN,maxScrollAmount:RET_ZERO}});
@@ -26066,7 +27756,18 @@ var grsMethods={
 addGuiElement(elem){
 if(!elem||typeof elem!=="object"){return;}
 var gg=ctx.guiGraphicsSingleton;
-if(!gg||(!gg._recording&&!gg._ctx2d)){return;}
+if(!gg||(!gg._nativeScreen&&!gg._recording&&!gg._ctx2d)){return;}
+if(gg._nativeScreen&&typeof elem.x0==="number"&&typeof elem.y0==="number"&&typeof elem.x1==="number"&&typeof elem.y1==="number"){
+var c1=elem.col1!==undefined?elem.col1:(elem.colTopLeft!==undefined?elem.colTopLeft:(elem.colorTopLeft!==undefined?elem.colorTopLeft:(elem.color!==undefined?elem.color:undefined)));
+var c2=elem.col2!==undefined?elem.col2:(elem.colBottomLeft!==undefined?elem.colBottomLeft:(elem.colorBottomLeft!==undefined?elem.colorBottomLeft:c1));
+if(typeof c1==="number"){
+var rx0=toInt(elem.x0),ry0=toInt(elem.y0),rx1=toInt(elem.x1),ry1=toInt(elem.y1);
+if(rx1<rx0){var tx=rx0;rx0=rx1;rx1=tx;}
+if(ry1<ry0){var ty=ry0;ry0=ry1;ry1=ty;}
+if(rx1>rx0&&ry1>ry0){
+if((c1|0)===(c2|0)){pushNativeScreenCmd(ctx,NSCR_FILL,rx0,ry0,rx1-rx0,ry1-ry0,c1|0,0,0,0,0,0,0,null);}
+else{pushNativeScreenCmd(ctx,NSCR_FILL_GRADIENT,rx0,ry0,rx1-rx0,ry1-ry0,c1|0,c2|0,0,0,0,0,0,null);}}
+return;}}
 if(elem.__cls===_MRS+"gui/BlitRenderState"||(typeof elem.x0==="number"&&typeof elem.x1==="number"&&typeof elem.buildVertices!=="function")){
 emitGuiBlitState(this,elem);
 return;}
@@ -28182,41 +29883,504 @@ fields:{
 isClientSide:1,
 dimension:{get(){return upgradedLevelMethods.dimension.call(this);}}},
 methods:upgradedLevelMethods});
+function makeOptionWidget(opt,x,y,w,h){
+var cap=opt&&(opt._caption||opt.caption)||makeComponentLiteral(ctx,"Option");
+var cur=null;
+try{cur=opt&&typeof opt.get==="function"?opt.get():(opt?opt._val:null);}catch(_eOg){}
+var isBool=(typeof cur==="boolean")||(cur&&cur.__cls===_JL+"Boolean");
+var vs=opt&&opt._values;
+if(vs&&typeof vs.createButton==="function"){
+try{
+var customW=rt.invokeInterface(vs,_MC+"OptionInstance$ValueSet","createButton",
+"(Lnet/minecraft/client/OptionInstance$TooltipSupplier;Lnet/minecraft/client/Options;IIILjava/util/function/Consumer;)Ljava/util/function/Function;",
+[opt._tooltip||null,getOptionsInstance(ctx),x|0,y|0,w|0,null]);
+if(customW&&typeof customW==="object"){
+var built=invokeJavaCallback(rt,customW,"apply",_DOO,[opt]);
+if(built){return built;}}}catch(_eCb){}}
+if(isBool){
+var bVal=toBool(cur);
+var cb=_ND[_MGC+"CycleButton"].staticMethods.onOffBuilder(bVal);
+var btn=cb.create(x|0,y|0,w|0,h|0,cap,null);
+btn._jsOnChange=function(_b,v){
+try{
+var bv=_ND[_JL+"Boolean"].staticMethods.valueOf(toBool(v));
+if(opt&&typeof opt.set==="function"){opt.set(bv);}else if(opt){opt._val=bv;}}catch(_eOs){}};
+return btn;}
+if(vs&&vs._values){
+var enumVals=collectIterable(vs._values,rt);
+if(enumVals.length>0){
+var ecb=_ND[_MGC+"CycleButton"].staticMethods.builder(opt._toString?{__cls:_JUF+"Function",apply(v){try{return invokeJavaCallback(rt,opt._toString,"toString","(Lnet/minecraft/network/chat/Component;Ljava/lang/Object;)Lnet/minecraft/network/chat/Component;",[cap,v]);}catch(_eTs){return makeComponentLiteral(ctx,javaToString(rt,v));}}}:null,cur!==null?cur:enumVals[0]);
+ecb.withValues(enumVals);
+var ebtn=ecb.create(x|0,y|0,w|0,h|0,cap,null);
+if(opt._toString){ebtn._displayOnlyValue=true;if(typeof ctx._formatCycleButtonMsg==="function"){ctx._formatCycleButtonMsg(ebtn);}}
+ebtn._jsOnChange=function(_b,v){
+try{if(opt&&typeof opt.set==="function"){opt.set(v);}else if(opt){opt._val=v;}}catch(_eOe){}};
+return ebtn;}}
+if(typeof cur==="number"||(cur&&(cur.__cls===_JL+"Integer"||cur.__cls===_JL+"Double"||cur.__cls===_JL+"Float"))){
+var isInt=(cur&&cur.__cls===_JL+"Integer")||(vs&&vs._min!==undefined);
+var minV=(vs&&vs._min!==undefined)?toNum(vs._min):0;
+var maxV=(vs&&vs._max!==undefined)?toNum(vs._max):(isInt?100:1.0);
+var curN=toNum(cur);
+var frac=maxV>minV?Math.max(0,Math.min(1,(curN-minV)/(maxV-minV))):0.5;
+var fmtSlider=function(f){
+var rv=minV+f*(maxV-minV);
+return makeComponentLiteral(ctx,componentToText(cap)+": "+(isInt?String(Math.round(rv)):(Math.round(rv*100)+"%")));};
+var sl=_O(_MGC+"AbstractSliderButton",{
+_x:x|0,_y:y|0,_w:w|0,_h:h|0,x:x|0,y:y|0,width:w|0,height:h|0,
+_msg:fmtSlider(frac),value:frac,visible:1,active:1,isHovered:0,_focused:0,
+_jsOnSlide:function(self,nv){
+var rv=minV+nv*(maxV-minV);
+self._msg=fmtSlider(nv);
+try{
+var boxed=isInt?ctx._boxInt(Math.round(rv)):_ND[_JL+"Double"].staticMethods.valueOf(rv);
+if(opt&&typeof opt.set==="function"){opt.set(boxed);}else if(opt){opt._val=boxed;}}catch(_eOs2){}}});
+return sl;}
+return _O(_MGC+"Button$Plain",{
+_x:x|0,_y:y|0,_w:w|0,_h:h|0,x:x|0,y:y|0,width:w|0,height:h|0,
+_msg:makeComponentLiteral(ctx,componentToText(cap)+(cur!=null?(": "+javaToString(rt,cur)):"")),
+visible:1,active:1,isHovered:0,_focused:0});}
+function selListGetRowLeft(self){
+var x=widgetGetX(self),w=widgetGetW(self);
+var rw=selListGetRowWidth(self);
+return(x+((w-rw)>>1))|0;}
+function selListGetRowWidth(self){
+if(rt&&typeof rt.invokeVirtual==="function"&&self.__cls&&self.__cls!==_MGC+"AbstractSelectionList"&&self.__cls!==_MGC+"ObjectSelectionList"&&self.__cls!==_MGC+"ContainerObjectSelectionList"&&self.__cls!==_MGC+"OptionsList"){
+try{
+var r=lookupScreenMethod(rt,self.__cls,"getRowWidth","()I");
+var ro=r&&(r.owner||r.cls);
+if(ro&&!ro.isNative){return Math.max(40,toInt(rt.invokeVirtual(self,"getRowWidth","()I",[])));}}catch(_eRw){}}
+return Math.min(310,Math.max(120,(widgetGetW(self)||260)-24));}
+function selListGetEntries(self){return self._entries||(self._entries=[]);}
+function selListEntryHeight(self,e){
+var eh=e&&((e._h|0)>0?(e._h|0):((e.height|0)>0?(e.height|0):0));
+return eh>0?eh:((self.itemHeight|0)>0?(self.itemHeight|0):24);}
+function selListContentHeight(self){
+var arr=selListGetEntries(self),sum=4+(self._headerH|0);
+for(var i=0;i<arr.length;i++){sum+=selListEntryHeight(self,arr[i]);}
+return sum+4;}
+function selListMaxScroll(self){
+return Math.max(0,selListContentHeight(self)-Math.max(20,widgetGetH(self)));}
+function selListClampScroll(self){
+var ms=selListMaxScroll(self);
+var s=Math.max(0,Math.min(ms,toNum(self._scroll||0)));
+self._scroll=s;
+return s;}
+function selListRowTop(self,idx){
+var arr=selListGetEntries(self);
+var top=widgetGetY(self)+4+(self._headerH|0)-Math.round(selListClampScroll(self));
+for(var i=0;i<idx&&i<arr.length;i++){top+=selListEntryHeight(self,arr[i]);}
+return top|0;}
+function selListScrollbarX(self){
+return Math.min(widgetGetX(self)+widgetGetW(self)-6,selListGetRowLeft(self)+selListGetRowWidth(self)+6);}
+var selEntryMethods={
+"<init>"(){this._x=0;this._y=0;this._w=220;this._h=24;this.x=0;this.y=0;this.width=220;this.height=24;},
+getX(){return(this._x!==undefined?this._x:(this.x|0))|0;},
+getY(){return(this._y!==undefined?this._y:(this.y|0))|0;},
+getWidth(){return(this._w!==undefined?this._w:(this.width||220))|0;},
+getHeight(){return(this._h!==undefined?this._h:(this.height||24))|0;},
+setX(v){this._x=this.x=toInt(v);},
+setY(v){this._y=this.y=toInt(v);},
+setWidth(v){this._w=this.width=toInt(v);},
+setHeight(v){this._h=this.height=toInt(v);},
+getContentX(){return selEntryMethods.getX.call(this);},
+getContentY(){return selEntryMethods.getY.call(this);},
+getContentWidth(){return selEntryMethods.getWidth.call(this);},
+getContentHeight(){return selEntryMethods.getHeight.call(this);},
+getContentRight(){return(selEntryMethods.getX.call(this)+selEntryMethods.getWidth.call(this))|0;},
+getContentBottom(){return(selEntryMethods.getY.call(this)+selEntryMethods.getHeight.call(this))|0;},
+getRectangle(){return makeScreenRect(selEntryMethods.getX.call(this),selEntryMethods.getY.call(this),selEntryMethods.getWidth.call(this),selEntryMethods.getHeight.call(this));},
+visitWidgets(cons){
+var ch=this._entryWidgets||null;
+if(!ch&&typeof this.children==="function"){ch=collectIterable(this.children(),rt);}
+if(ch&&cons){for(var i=0;i<ch.length;i++){if(ch[i]){invokeJavaCallback(rt,cons,"accept",_DOV,[ch[i]]);}}}},
+isMouseOver(mx,my){
+var x=selEntryMethods.getX.call(this),y=selEntryMethods.getY.call(this),w=selEntryMethods.getWidth.call(this),h=selEntryMethods.getHeight.call(this);
+var nx=toNum(mx),ny=toNum(my);
+return nx>=x&&ny>=y&&nx<x+w&&ny<y+h;},
+extractContent(gg,mx,my,hov,td){
+var ch=this._entryWidgets||null;
+if(!ch&&rt&&typeof rt.invokeVirtual==="function"){
+try{var cList=rt.invokeVirtual(this,"children","()Ljava/util/List;",[]);ch=collectIterable(cList,rt);}catch(_eCh){}}
+if(ch&&ch.length>0){
+var ey=selEntryMethods.getY.call(this);
+for(var i=0;i<ch.length;i++){
+var w=ch[i];if(!w){continue;}
+if(w._rowOffsetY!==undefined){w._y=w.y=(ey+w._rowOffsetY)|0;}
+else if(w._relY===undefined&&this._entryWidgets){w._y=w.y=ey;}
+var rRes=invokeModScreenMethodSafe(ctx,w,["extractRenderState","render"],
+["(Lnet/minecraft/client/gui/GuiGraphicsExtractor;IIF)V","(Lnet/minecraft/client/gui/GuiGraphics;IIF)V"],
+[[gg,mx|0,my|0,Math.fround(td||0)],[gg,mx|0,my|0,Math.fround(td||0)]],true);
+if(!rRes.called&&_ND[_MGC+"AbstractWidget"]){
+_ND[_MGC+"AbstractWidget"].methods.extractRenderState.call(w,gg,mx|0,my|0,Math.fround(td||0));}
+if(w.isHovered&&w._tooltip){ctx._hoveredTooltip=w._tooltip;ctx._hoveredTooltipX=mx|0;ctx._hoveredTooltipY=my|0;}}}},
+renderContent(gg,mx,my,hov,td){selEntryMethods.extractContent.call(this,gg,mx,my,hov,td);},
+render(gg,idx,top,left,w,h,mx,my,hov,td){
+this._x=this.x=toInt(left);this._y=this.y=toInt(top);this._w=this.width=toInt(w);this._h=this.height=toInt(h);
+selEntryMethods.extractContent.call(this,gg,mx,my,hov,td);},
+extractRenderState(gg,mx,my,td){selEntryMethods.extractContent.call(this,gg,mx,my,false,td);},
+mouseClicked(a,b,c){
+var mx=(a&&typeof a==="object")?toNum(a.x):toNum(a);
+var my=(a&&typeof a==="object")?toNum(a.y):toNum(b);
+var btn=(a&&typeof a==="object")?(a.button|0):toInt(c);
+var ch=this._entryWidgets||null;
+if(!ch&&rt&&typeof rt.invokeVirtual==="function"){
+try{var cList=rt.invokeVirtual(this,"children","()Ljava/util/List;",[]);ch=collectIterable(cList,rt);}catch(_eCh2){}}
+if(ch&&ch.length>0){
+var mbe=(a&&typeof a==="object")?a:_O(_MC+"input/MouseButtonEvent",{x:mx,y:my,button:btn,modifiers:0});
+for(var i=ch.length-1;i>=0;i--){
+var w=ch[i];if(!w){continue;}
+try{
+var cr=invokeModScreenMethodSafe(ctx,w,["mouseClicked"],
+["(Lnet/minecraft/client/input/MouseButtonEvent;Z)Z","(DDI)Z"],
+[[mbe,0],[mx,my,btn]]);
+if(cr.called&&toBool(cr.value)){this._focused=w;return true;}}catch(_eEc){}}}
+return false;},
+mouseReleased(a,b,c){
+if(this._focused){
+var mx=(a&&typeof a==="object")?toNum(a.x):toNum(a);
+var my=(a&&typeof a==="object")?toNum(a.y):toNum(b);
+var btn=(a&&typeof a==="object")?(a.button|0):toInt(c);
+var mbe=(a&&typeof a==="object")?a:_O(_MC+"input/MouseButtonEvent",{x:mx,y:my,button:btn,modifiers:0});
+var rr=invokeModScreenMethodSafe(ctx,this._focused,["mouseReleased"],
+["(Lnet/minecraft/client/input/MouseButtonEvent;)Z","(DDI)Z"],[[mbe],[mx,my,btn]]);
+return!!(rr.called&&toBool(rr.value));}
+return false;},
+mouseDragged(a,b,c,d,e){
+if(this._focused){
+var mx,my,btn,dx,dy,mbe;
+if(a&&typeof a==="object"){mx=toNum(a.x);my=toNum(a.y);btn=a.button|0;dx=toNum(b);dy=toNum(c);mbe=a;}
+else{mx=toNum(a);my=toNum(b);btn=toInt(c);dx=toNum(d);dy=toNum(e);mbe=_O(_MC+"input/MouseButtonEvent",{x:mx,y:my,button:btn,modifiers:0});}
+var rd=invokeModScreenMethodSafe(ctx,this._focused,["mouseDragged"],
+["(Lnet/minecraft/client/input/MouseButtonEvent;DD)Z","(DDIDD)Z"],[[mbe,dx,dy],[mx,my,btn,dx,dy]]);
+return!!(rd.called&&toBool(rd.value));}
+return false;},
+keyPressed(a,b,c){
+if(this._focused){
+var ke=(a&&typeof a==="object")?a:_O(_MC+"input/KeyEvent",{key:toInt(a),scancode:toInt(b||0),modifiers:toInt(c||0)});
+var rk=invokeModScreenMethodSafe(ctx,this._focused,["keyPressed"],
+["(Lnet/minecraft/client/input/KeyEvent;)Z","(III)Z"],[[ke],[ke.scancode||ke.key,ke.key,ke.modifiers]]);
+return!!(rk.called&&toBool(rk.value));}
+return false;},
+charTyped(a,b){
+if(this._focused){
+var ce=(a&&typeof a==="object")?a:_O(_MC+"input/CharacterEvent",{codepoint:toInt(a),modifiers:toInt(b||0)});
+var rc=invokeModScreenMethodSafe(ctx,this._focused,["charTyped"],
+["(Lnet/minecraft/client/input/CharacterEvent;)Z","(CI)Z"],[[ce],[ce.codepoint&0xffff,ce.modifiers]]);
+return!!(rc.called&&toBool(rc.value));}
+return false;},
+children(){return makeJavaList(ctx,this._entryWidgets||[]);},
+narratables(){return makeJavaList(ctx,this._entryWidgets||[]);},
+setFocused(w){this._focused=w||null;},
+getFocused(){return this._focused||null;},
+isFocused(){return!!this._focused;}};
+_R(_MGC+"AbstractSelectionList$Entry",{
+interfaces:[_MGC+"events/GuiEventListener",_MG+"layouts/LayoutElement"],
+methods:selEntryMethods});
+var selListMethods={
+"<init>"(mc,w,h,y,itemH){
+this.minecraft=mc||getMinecraftInstance(ctx);
+this._x=this.x=0;this._y=this.y=toInt(y||32);
+this._w=this.width=toInt(w||300);this._h=this.height=toInt(h||160);
+this.itemHeight=toInt(itemH||25);this._entries=[];this._scroll=0;this._headerH=0;
+this.visible=1;this.active=1;this._renderBg=true;this._renderSep=true;},
+addEntry(e,h){
+if(!e){return 0;}
+if(!this._entries){this._entries=[];}
+if(arguments.length>=2&&toInt(h)>0){e._h=e.height=toInt(h);}
+else if(!(e._h>0||e.height>0)){e._h=e.height=(this.itemHeight|0)||25;}
+this._entries.push(e);
+return(this._entries.length-1)|0;},
+addEntryToTop(e){if(e){if(!this._entries){this._entries=[];}this._entries.unshift(e);}},
+removeEntry(e){
+var arr=selListGetEntries(this),i=arr.indexOf(e);
+if(i>=0){arr.splice(i,1);selListClampScroll(this);return true;}
+return false;},
+removeEntryFromTop(e){return selListMethods.removeEntry.call(this,e);},
+clearEntries(){this._entries=[];this._scroll=0;this._selected=null;},
+replaceEntries(col){
+this._entries=collectIterable(col,rt);
+selListClampScroll(this);},
+children(){return makeJavaList(ctx,selListGetEntries(this));},
+getEntry(i){return selListGetEntries(this)[toInt(i)]||null;},
+getSelected(){return this._selected||null;},
+setSelected(e){this._selected=e||null;},
+getItemCount(){return selListGetEntries(this).length;},
+getRowWidth(){return selListGetRowWidth(this);},
+getRowLeft(){return selListGetRowLeft(this);},
+getRowRight(){return(selListGetRowLeft(this)+selListGetRowWidth(this))|0;},
+getRowTop(i){return selListRowTop(this,toInt(i));},
+getRowBottom(i){var e=selListGetEntries(this)[toInt(i)];return(selListRowTop(this,toInt(i))+selListEntryHeight(this,e))|0;},
+getY(){return widgetGetY(this);},
+getBottom(){return(widgetGetY(this)+widgetGetH(this))|0;},
+getRight(){return(widgetGetX(this)+widgetGetW(this))|0;},
+scrollAmount(){return selListClampScroll(this);},
+setScrollAmount(v){this._scroll=Math.max(0,Math.min(selListMaxScroll(this),toNum(v)));},
+maxScrollAmount(){return selListMaxScroll(this);},
+clampScrollAmount(){selListClampScroll(this);},
+refreshScrollAmount(){selListClampScroll(this);},
+scrollbarVisible(){return selListMaxScroll(this)>0;},
+scrollBarX(){return selListScrollbarX(this);},
+setHeaderHeight(h){this._headerH=toInt(h);},
+setRenderHeader(b,h){this._headerH=toBool(b)?toInt(h||0):0;},
+setRenderListSeparators(b){this._renderSep=toBool(b);},
+updateSize(w,layout){
+var hh=layout&&typeof layout.getHeaderHeight==="function"?toInt(layout.getHeaderHeight()):33;
+var ch=layout&&typeof layout.getContentHeight==="function"?toInt(layout.getContentHeight()):Math.max(40,(computeWindowMetrics(ctx).guiHeight|0)-66);
+this._w=this.width=toInt(w);this._h=this.height=ch;this._y=this.y=hh;this._x=this.x=0;
+selListClampScroll(this);},
+updateSizeAndPosition(w,h,y){
+this._w=this.width=toInt(w);this._h=this.height=toInt(h);this._y=this.y=toInt(y);this._x=this.x=0;
+selListMethods.repositionEntries.call(this);
+selListClampScroll(this);},
+repositionEntries(){
+var arr=selListGetEntries(this);
+var rowL=selListGetRowLeft(this),rowW=selListGetRowWidth(this);
+var curY=widgetGetY(this)+4+(this._headerH|0)-Math.round(selListClampScroll(this));
+for(var i=0;i<arr.length;i++){
+var e=arr[i];if(!e){continue;}
+var eh=selListEntryHeight(this,e);
+e._x=e.x=rowL;e._y=e.y=curY;e._w=e.width=rowW;e._h=e.height=eh;
+curY+=eh;}},
+centerScrollOn(e){
+var arr=selListGetEntries(this),idx=arr.indexOf(e);
+if(idx>=0){
+var yOff=0;
+for(var i=0;i<idx;i++){yOff+=selListEntryHeight(this,arr[i]);}
+this._scroll=Math.max(0,Math.min(selListMaxScroll(this),yOff-(widgetGetH(this)>>1)));}},
+ensureVisible(e){selListMethods.centerScrollOn.call(this,e);},
+getEntryAtPosition(mx,my){
+var x0=selListGetRowLeft(this),rw=selListGetRowWidth(this);
+var nx=toNum(mx),ny=toNum(my);
+if(nx<x0||nx>x0+rw||ny<widgetGetY(this)||ny>widgetGetY(this)+widgetGetH(this)){return null;}
+var arr=selListGetEntries(this);
+var curY=widgetGetY(this)+4+(this._headerH|0)-Math.round(selListClampScroll(this));
+for(var i=0;i<arr.length;i++){
+var eh=selListEntryHeight(this,arr[i]);
+if(ny>=curY&&ny<curY+eh){return arr[i];}
+curY+=eh;}
+return null;},
+extractWidgetRenderState(gg,mx,my,td){
+if(this.visible===0||!gg){return;}
+var x=widgetGetX(this),y=widgetGetY(this),w=widgetGetW(this),h=widgetGetH(this);
+var ggDef=_ND[_MG+"GuiGraphics"];
+if(this._renderBg!==false){
+if(gg._nativeScreen){
+pushNativeScreenCmd(ctx,NSCR_MENU_LIST_BG,x,y,w,h,0,0,0,0,0,0,0,null);}else if(ggDef&&ggDef.methods){
+ggDef.methods.fill.call(gg,x,y,x+w,y+h,0xA0000000|0);
+ggDef.methods.fill.call(gg,x,y,x+w,y+1,0xFF404040|0);
+ggDef.methods.fill.call(gg,x,y+h-1,x+w,y+h,0xFF404040|0);}}
+if(ggDef&&ggDef.methods&&typeof ggDef.methods.enableScissor==="function"){
+ggDef.methods.enableScissor.call(gg,x,y,x+w,y+h);}
+var arr=selListGetEntries(this);
+var rowL=selListGetRowLeft(this),rowW=selListGetRowWidth(this);
+var scroll=Math.round(selListClampScroll(this));
+var curY=y+4+(this._headerH|0)-scroll;
+var imx=mx|0,imy=my|0,ftd=Math.fround(td||0);
+var inList=(imx>=x&&imy>=y&&imx<x+w&&imy<y+h);
+for(var i=0;i<arr.length;i++){
+var e=arr[i];if(!e){continue;}
+var eh=selListEntryHeight(this,e);
+if(curY+eh>=y&&curY<=y+h){
+e._x=e.x=rowL;e._y=e.y=curY;e._w=e.width=rowW;e._h=e.height=eh;
+var hov=inList&&imx>=rowL&&imy>=curY&&imx<rowL+rowW&&imy<curY+eh;
+if(e===this._selected&&ggDef&&ggDef.methods){
+ggDef.methods.renderOutline.call(gg,rowL-2,curY-1,rowW+4,eh+2,0xFFFFFFFF|0);}
+try{
+var er=invokeModScreenMethodSafe(ctx,e,["extractContent","renderContent","extractRenderState","render"],
+["(Lnet/minecraft/client/gui/GuiGraphicsExtractor;IIZF)V","(Lnet/minecraft/client/gui/GuiGraphics;IIZF)V",
+"(Lnet/minecraft/client/gui/GuiGraphicsExtractor;IIF)V","(Lnet/minecraft/client/gui/GuiGraphics;IIIIIIIZF)V"],
+[[gg,imx,imy,hov?1:0,ftd],[gg,imx,imy,hov?1:0,ftd],[gg,imx,imy,ftd],[gg,i,curY,rowL,rowW,eh,imx,imy,hov?1:0,ftd]],true);
+if(!er.called){selEntryMethods.extractContent.call(e,gg,imx,imy,hov,ftd);}}catch(_eEr){}}
+curY+=eh;}
+if(ggDef&&ggDef.methods&&typeof ggDef.methods.disableScissor==="function"){
+ggDef.methods.disableScissor.call(gg);}
+var maxSc=selListMaxScroll(this);
+if(maxSc>0){
+var sbX=selListScrollbarX(this),sbW=6;
+var totH=Math.max(h+1,selListContentHeight(this));
+var thumbH=Math.max(24,Math.min(h-4,Math.round((h*h)/totH)));
+var thumbY=y+Math.round((scroll/maxSc)*Math.max(1,h-thumbH));
+if(gg._nativeScreen){
+pushNativeScreenCmd(ctx,NSCR_SPRITE,sbX,y,sbW,h,-1,0,0,0,0,0,0,"minecraft:widget/scroller_background");
+pushNativeScreenCmd(ctx,NSCR_SPRITE,sbX,thumbY,sbW,thumbH,-1,0,0,0,0,0,0,"minecraft:widget/scroller");}else if(ggDef&&ggDef.methods){
+ggDef.methods.fill.call(gg,sbX,y,sbX+sbW,y+h,0xFF000000|0);
+ggDef.methods.fill.call(gg,sbX,thumbY,sbX+sbW,thumbY+thumbH,0xFF808080|0);
+ggDef.methods.fill.call(gg,sbX,thumbY,sbX+sbW-1,thumbY+thumbH-1,0xFFC0C0C0|0);}}},
+render(gg,mx,my,td){selListMethods.extractWidgetRenderState.call(this,gg,mx,my,td);},
+mouseClicked(a,b,c){
+var mx=(a&&typeof a==="object")?toNum(a.x):toNum(a);
+var my=(a&&typeof a==="object")?toNum(a.y):toNum(b);
+var btn=(a&&typeof a==="object")?(a.button|0):toInt(c);
+var x=widgetGetX(this),y=widgetGetY(this),w=widgetGetW(this),h=widgetGetH(this);
+if(this.visible===0||mx<x||my<y||mx>=x+w||my>=y+h){return false;}
+var maxSc=selListMaxScroll(this);
+var sbX=selListScrollbarX(this);
+if(btn===0&&maxSc>0&&mx>=sbX&&mx<=sbX+8){
+this._scrolling=true;
+var frac=Math.max(0,Math.min(1,(my-y)/Math.max(1,h)));
+this._scroll=frac*maxSc;
+return true;}
+this._scrolling=false;
+var hit=selListMethods.getEntryAtPosition.call(this,mx,my);
+if(hit){
+this._selected=hit;
+this._focusedEntry=hit;
+var mbe=(a&&typeof a==="object")?a:_O(_MC+"input/MouseButtonEvent",{x:mx,y:my,button:btn,modifiers:0});
+var cr=invokeModScreenMethodSafe(ctx,hit,["mouseClicked"],
+["(Lnet/minecraft/client/input/MouseButtonEvent;Z)Z","(DDI)Z"],[[mbe,0],[mx,my,btn]],false);
+return!!(cr.called&&toBool(cr.value))||true;}
+return false;},
+mouseDragged(a,b,c,d,e){
+var mx,my,btn,dx,dy,mbe;
+if(a&&typeof a==="object"){mx=toNum(a.x);my=toNum(a.y);btn=a.button|0;dx=toNum(b);dy=toNum(c);mbe=a;}
+else{mx=toNum(a);my=toNum(b);btn=toInt(c);dx=toNum(d);dy=toNum(e);mbe=_O(_MC+"input/MouseButtonEvent",{x:mx,y:my,button:btn,modifiers:0});}
+if(this._scrolling&&btn===0){
+var y=widgetGetY(this),h=Math.max(1,widgetGetH(this)),maxSc=selListMaxScroll(this);
+this._scroll=Math.max(0,Math.min(maxSc,((my-y)/h)*maxSc));
+return true;}
+if(this._focusedEntry){
+var rd=invokeModScreenMethodSafe(ctx,this._focusedEntry,["mouseDragged"],
+["(Lnet/minecraft/client/input/MouseButtonEvent;DD)Z","(DDIDD)Z"],[[mbe,dx,dy],[mx,my,btn,dx,dy]],false);
+return!!(rd.called&&toBool(rd.value));}
+return false;},
+mouseReleased(a,b,c){
+this._scrolling=false;
+if(this._focusedEntry){
+var mx=(a&&typeof a==="object")?toNum(a.x):toNum(a);
+var my=(a&&typeof a==="object")?toNum(a.y):toNum(b);
+var btn=(a&&typeof a==="object")?(a.button|0):toInt(c);
+var mbe=(a&&typeof a==="object")?a:_O(_MC+"input/MouseButtonEvent",{x:mx,y:my,button:btn,modifiers:0});
+var rr=invokeModScreenMethodSafe(ctx,this._focusedEntry,["mouseReleased"],
+["(Lnet/minecraft/client/input/MouseButtonEvent;)Z","(DDI)Z"],[[mbe],[mx,my,btn]],false);
+return!!(rr.called&&toBool(rr.value));}
+return false;},
+mouseScrolled(mx,my,dx,dy){
+var x=widgetGetX(this),y=widgetGetY(this),w=widgetGetW(this),h=widgetGetH(this);
+var nx=toNum(mx),ny=toNum(my);
+if(this.visible===0||nx<x||ny<y||nx>=x+w||ny>=y+h){return false;}
+var sdy=arguments.length>=4?toNum(dy):toNum(dx);
+var maxSc=selListMaxScroll(this);
+if(maxSc<=0){return false;}
+this._scroll=Math.max(0,Math.min(maxSc,toNum(this._scroll||0)-sdy*18));
+return true;},
+keyPressed(a,b,c){
+if(this._focusedEntry){
+var ke=(a&&typeof a==="object")?a:_O(_MC+"input/KeyEvent",{key:toInt(a),scancode:toInt(b||0),modifiers:toInt(c||0)});
+var rk=invokeModScreenMethodSafe(ctx,this._focusedEntry,["keyPressed"],
+["(Lnet/minecraft/client/input/KeyEvent;)Z","(III)Z"],[[ke],[ke.scancode||ke.key,ke.key,ke.modifiers]],false);
+return!!(rk.called&&toBool(rk.value));}
+return false;},
+charTyped(a,b){
+if(this._focusedEntry){
+var ce=(a&&typeof a==="object")?a:_O(_MC+"input/CharacterEvent",{codepoint:toInt(a),modifiers:toInt(b||0)});
+var rc=invokeModScreenMethodSafe(ctx,this._focusedEntry,["charTyped"],
+["(Lnet/minecraft/client/input/CharacterEvent;)Z","(CI)Z"],[[ce],[ce.codepoint&0xffff,ce.modifiers]],false);
+return!!(rc.called&&toBool(rc.value));}
+return false;}};
+_R(_MGC+"AbstractSelectionList",{
+superName:_MGC+"AbstractWidget",
+methods:selListMethods});
+_R(_MGC+"ObjectSelectionList$Entry",{superName:_MGC+"AbstractSelectionList$Entry",methods:{"<init>":selEntryMethods["<init>"]}});
+_R(_MGC+"ObjectSelectionList",{superName:_MGC+"AbstractSelectionList",methods:{"<init>":selListMethods["<init>"]}});
+_R(_MGC+"ContainerObjectSelectionList$Entry",{superName:_MGC+"AbstractSelectionList$Entry",methods:{"<init>":selEntryMethods["<init>"]}});
+_R(_MGC+"ContainerObjectSelectionList",{superName:_MGC+"AbstractSelectionList",methods:{"<init>":selListMethods["<init>"]}});
+function optionsListAddWidgetRow(self,w1,w2){
+var rowL=selListGetRowLeft(self);
+var widgets=[];
+if(w1&&w2){
+w1._x=w1.x=rowL;w1._w=w1.width=150;w1._h=w1.height=20;w1._rowOffsetY=2;
+w2._x=w2.x=rowL+160;w2._w=w2.width=150;w2._h=w2.height=20;w2._rowOffsetY=2;
+widgets.push(w1,w2);}else if(w1){
+var isBig=(widgetGetW(w1)>160);
+w1._x=w1.x=rowL;w1._w=w1.width=isBig?310:150;w1._h=w1.height=20;w1._rowOffsetY=2;
+widgets.push(w1);}
+var entry=_O(_MGC+"ContainerObjectSelectionList$Entry",{_entryWidgets:widgets,_h:25,height:25});
+selListMethods.addEntry.call(self,entry,25);
+return entry;}
+_R(_MGC+"OptionsList",{
+superName:_MGC+"ContainerObjectSelectionList",
+methods:{
+"<init>"(mc,w,scr){
+var hh=(scr&&scr._layout)?scr._layout.getHeaderHeight():33;
+var ch=(scr&&scr._layout)?scr._layout.getContentHeight():Math.max(60,(computeWindowMetrics(ctx).guiHeight|0)-66);
+selListMethods["<init>"].call(this,mc,w,ch,hh,25);
+this._scr=scr||null;this._optWidgets=new Map();},
+getRowWidth(){return 310;},
+addBig(opt){
+if(!opt){return;}
+var w=makeOptionWidget(opt,0,0,310,20);
+if(this._optWidgets){this._optWidgets.set(opt,w);}
+optionsListAddWidgetRow(this,w,null);},
+addSmall(a,b){
+if(arguments.length===1&&(Array.isArray(a)||(a&&a._arr)||(a&&a.data))){
+var items=collectIterable(a,rt);
+for(var i=0;i<items.length;i+=2){
+var it1=items[i],it2=i+1<items.length?items[i+1]:null;
+var w1=(it1&&it1.__cls===_MC+"OptionInstance")?makeOptionWidget(it1,0,0,150,20):it1;
+var w2=(it2&&it2.__cls===_MC+"OptionInstance")?makeOptionWidget(it2,0,0,150,20):it2;
+if(it1&&it1.__cls===_MC+"OptionInstance"&&this._optWidgets){this._optWidgets.set(it1,w1);}
+if(it2&&it2.__cls===_MC+"OptionInstance"&&this._optWidgets){this._optWidgets.set(it2,w2);}
+optionsListAddWidgetRow(this,w1,w2);}
+return;}
+var wa=(a&&a.__cls===_MC+"OptionInstance")?makeOptionWidget(a,0,0,150,20):a;
+var wb=(b&&b.__cls===_MC+"OptionInstance")?makeOptionWidget(b,0,0,150,20):b;
+if(a&&a.__cls===_MC+"OptionInstance"&&this._optWidgets){this._optWidgets.set(a,wa);}
+if(b&&b.__cls===_MC+"OptionInstance"&&this._optWidgets){this._optWidgets.set(b,wb);}
+optionsListAddWidgetRow(this,wa,wb);},
+addHeader(comp){
+var sw=_O(_MGC+"StringWidget",{_msg:comp,_font:getFontInstance(ctx),_align:1,_x:selListGetRowLeft(this),_y:0,_w:310,_h:18,x:selListGetRowLeft(this),y:0,width:310,height:18,_rowOffsetY:4,visible:1,active:1});
+var entry=_O(_MGC+"ContainerObjectSelectionList$Entry",{_entryWidgets:[sw],_h:22,height:22});
+selListMethods.addEntry.call(this,entry,22);},
+findOption(opt){return(this._optWidgets&&this._optWidgets.get(opt))||null;},
+applyUnsavedChanges:NOOP_FN}});
 _R(_MGS+"options/OptionsSubScreen",{
 superName:_MGS+"Screen",
+fields:{
+layout:{get(){return this._layout||(this._layout=_O(_MG+"layouts/HeaderAndFooterLayout",{_scr:this,_hh:33,_fh:33,_header:[],_contents:[],_footer:[]}));},set(v){this._layout=v;}},
+list:{get(){return this._list||null;},set(v){this._list=v;}}},
 methods:{
 "<init>"(lastScr,opts,title){
 this.lastScreen=lastScr||null;
 this.options=opts||getOptionsInstance(ctx);
-this.title=title||makeComponentLiteral(ctx,"");},
+this._title=this.title=title||makeComponentLiteral(ctx,"Options");
+this._layout=_O(_MG+"layouts/HeaderAndFooterLayout",{_scr:this,_hh:33,_fh:33,_header:[],_contents:[],_footer:[]});},
+init(a,b,c){
+var scrM=_ND[_MGS+"Screen"]&&_ND[_MGS+"Screen"].methods;
+if(arguments.length>=2){
+if(scrM&&scrM.init){scrM.init.apply(this,arguments);}
+return;}
+this._layout=_O(_MG+"layouts/HeaderAndFooterLayout",{_scr:this,_hh:33,_fh:33,_header:[],_contents:[],_footer:[]});
+try{invokeModScreenMethodSafe(ctx,this,["addTitle"],["()V"],[[]],false);}catch(_eAt){}
+try{invokeModScreenMethodSafe(ctx,this,["addContents"],["()V"],[[]],false);}catch(_eAc){}
+try{invokeModScreenMethodSafe(ctx,this,["addFooter"],["()V"],[[]],false);}catch(_eAf){}
+var selfScr=this;
+var addCons=_O(_JUF+"Consumer",{accept(w){if(scrM&&scrM.addRenderableWidget){scrM.addRenderableWidget.call(selfScr,w);}}});
+_ND[_MG+"layouts/HeaderAndFooterLayout"].methods.visitWidgets.call(this._layout,addCons);
+try{invokeModScreenMethodSafe(ctx,this,["repositionElements"],["()V"],[[]],false);}catch(_eRp){}},
+addTitle(){
+if(this._layout){_ND[_MG+"layouts/HeaderAndFooterLayout"].methods.addTitleHeader.call(this._layout,this.title||this._title,this.font||getFontInstance(ctx));}},
+addContents(){
+var ol=_O(_MGC+"OptionsList",{});
+_ND[_MGC+"OptionsList"].methods["<init>"].call(ol,this.minecraft||getMinecraftInstance(ctx),this.width||427,this);
+this._list=this.list=ol;
+if(this._layout){_ND[_MG+"layouts/HeaderAndFooterLayout"].methods.addToContents.call(this._layout,ol);}
+try{invokeModScreenMethodSafe(ctx,this,["addOptions"],["()V"],[[]],true);}catch(_eAo){}},
 addOptions:NOOP_FN,
+addFooter(){
+var selfScr=this;
+var doneBtn=_O(_MGC+"Button$Plain",{
+_msg:makeComponentLiteral(ctx,"Done"),_x:0,_y:0,_w:200,_h:20,x:0,y:0,width:200,height:20,
+visible:1,active:1,isHovered:0,_focused:0,
+_jsOnPress:function(){
+try{invokeModScreenMethodSafe(ctx,selfScr,["onClose"],["()V"],[[]],false);}catch(_eOc){
+if(ctx._activeModScreen===selfScr){closeModScreen(ctx,false,false);}}}});
+if(this._layout){_ND[_MG+"layouts/HeaderAndFooterLayout"].methods.addToFooter.call(this._layout,doneBtn);}},
+repositionElements(){
+if(this._layout){_ND[_MG+"layouts/HeaderAndFooterLayout"].methods.arrangeElements.call(this._layout);}
+if(this._list){_ND[_MGC+"AbstractSelectionList"].methods.updateSize.call(this._list,this.width||427,this._layout);}},
 onClose(){
 if(this.lastScreen){openModScreen(ctx,this.lastScreen);}
-else if(ctx._activeModScreen===this){closeModScreen(ctx,false);}}}});
-_R(_MGC+"AbstractSelectionList$Entry",{
-methods:{
-render:NOOP_FN,renderContent:NOOP_FN,extractRenderState:NOOP_FN,
-mouseClicked:RET_FALSE,setFocused:NOOP_FN,isFocused:RET_FALSE}});
-_R(_MGC+"AbstractSelectionList",{
-superName:_MGC+"AbstractWidget",
-methods:{
-"<init>"(mc,w,h,y,itemH){
-this.minecraft=mc||getMinecraftInstance(ctx);
-this.width=toInt(w||200);this.height=toInt(h||100);this.y=toInt(y||0);
-this.itemHeight=toInt(itemH||20);this._entries=[];},
-addEntry(e){if(!this._entries){this._entries=[];}this._entries.push(e);return(this._entries.length-1)|0;},
-clearEntries(){this._entries=[];},
-children(){return makeJavaList(ctx,this._entries||[]);},
-getSelected(){return this._selected||null;},
-setSelected(e){this._selected=e||null;},
-getItemCount(){return this._entries?this._entries.length:0;},
-getRowWidth(){return Math.min(220,(this.width|0)||220);},
-setScrollAmount(v){this._scroll=toNum(v);},
-scrollAmount(){return toNum(this._scroll||0);}}});
-_R(_MGC+"ObjectSelectionList$Entry",{superName:_MGC+"AbstractSelectionList$Entry"});
-_R(_MGC+"ObjectSelectionList",{superName:_MGC+"AbstractSelectionList"});
-_R(_MGC+"ContainerObjectSelectionList$Entry",{superName:_MGC+"AbstractSelectionList$Entry"});
-_R(_MGC+"ContainerObjectSelectionList",{superName:_MGC+"AbstractSelectionList"});
+else if(ctx._activeModScreen===this){closeModScreen(ctx,false,false);}}}});
 _R(_MS+"packs/resources/PreparableReloadListener$SharedState",{
 methods:{
 resourceManager(){return this._rm||getResourceManagerObj();},
@@ -31132,6 +33296,10 @@ if(ctIdx===0&&(ctx.nativeDefs[curTarget]||(rt&&rt.nativeClasses&&rt.nativeClasse
 (!shadowClsObj.superName||shadowClsObj.superName===_JL+"Object"||
 (rt&&typeof rt._isAssignableFrom==="function"&&rt._isAssignableFrom(curTarget,shadowClsObj.superName)))){
 shadowClsObj.superName=curTarget;}
+if(shadowEntries.length>0&&Array.isArray(shadowClsObj.instanceFieldDefs)){
+var shMap=Object.create(null);
+for(var shj=0;shj<shadowEntries.length;shj++){shMap[shadowEntries[shj].name]=true;}
+shadowClsObj.instanceFieldDefs=shadowClsObj.instanceFieldDefs.filter(function(fd){return !fd||!shMap[fd.name];});}
 var tgtDef=ensureBridgedTargetDef(curTarget);
 var allClassIfaces=(clsInfo.interfaces||[]).slice();
 for(var ipk=0;ipk<implPairs.length;ipk++){allClassIfaces.push(implPairs[ipk].iface);}
@@ -31965,6 +34133,7 @@ var tickDelta=(renderCtx&&typeof renderCtx.tickDelta==="number")
 ?renderCtx.tickDelta
 :Math.min(1,Math.max(0,(Date.now()-ctx.lastTickTimeMs)/50));
 var gg=getGuiGraphicsInstance(ctx);
+if(gg._scissorStack&&gg._scissorStack._stack){gg._scissorStack._stack.length=0;}
 gg._ctx=ctx;
 gg._guiWidth=m.guiWidth;
 gg._guiHeight=m.guiHeight;
@@ -32060,13 +34229,14 @@ var cev=ctx._hudEv;
 cev.guiGraphics=gg;cev.deltaTracker=dt;cev.tickDelta=tickDelta;
 cev.guiWidth=m.guiWidth;cev.guiHeight=m.guiHeight;cev.guiScale=m.guiScale;cev.state=st;
 fireHooks(ctx,"containerRender",cev);}
-if(hasModScreen&&ctx._activeModScreen){
+if(hasModScreen&&ctx._activeModScreen&&!isModHostScreenActive(ctx)){
 invokeModScreenRender(ctx,ctx._activeModScreen,gg,ctx._modScreenMouseX|0,ctx._modScreenMouseY|0,tickDelta);}
 flushPipRenderStates(ctx,gg,m);}catch(e){
 logHookErrorOnce(ctx,"hudRender","",e);}finally{
 gg._recording=false;}
 if(ctx._cmdCurCount===0){
-if(ctx._overlayVisible||ctx._overlayDirty||ctx._cmdPrevCount>0){
+if(!(ctx._activeModScreen&&ctx._nscrHasCustomOverlay)&&
+(ctx._overlayVisible||ctx._overlayDirty||ctx._cmdPrevCount>0)){
 clearHudOverlayForCtx(ctx);}
 return;}
 var ov=ensureOverlayCanvas(ctx,renderCtx);
@@ -33095,10 +35265,21 @@ setModScreen(scr){
 if(activeBridgeCtx){openModScreen(activeBridgeCtx,scr);}},
 getActiveModScreen(){
 return activeBridgeCtx?(activeBridgeCtx._activeModScreen||null):null;},
+isModScreenActive(){
+return!!(activeBridgeCtx&&activeBridgeCtx._activeModScreen);},
+_modScreenCmdNum:null,
+_modScreenCmdStr:null,
+_modScreenHasCustomOverlay:false,
+renderModScreenNative(guiW,guiH,mouseX,mouseY,partialTick){
+return activeBridgeCtx?renderModScreenNativeImpl(activeBridgeCtx,guiW,guiH,mouseX,mouseY,partialTick):0;},
+resizeModScreen(w,h){
+if(activeBridgeCtx){resizeModScreenImpl(activeBridgeCtx,w,h);}},
+closeModScreenFromHost(){
+if(activeBridgeCtx){closeModScreen(activeBridgeCtx,false,true);}},
 dispatchModScreenMouse(type,guiX,guiY,button,deltaX,deltaY){
 return activeBridgeCtx?dispatchModScreenMouseImpl(activeBridgeCtx,type,toNum(guiX),toNum(guiY),toInt(button),toNum(deltaX||0),toNum(deltaY||0)):false;},
-dispatchModScreenKey(type,glfwKey,scancode,mods,ch){
-return activeBridgeCtx?dispatchModScreenKeyImpl(activeBridgeCtx,type,toInt(glfwKey),toInt(scancode||0),toInt(mods||0),ch?String(ch):""):false;},
+dispatchModScreenKey(type,glfwKey,scancode,mods,ch,isSdlPrimary){
+return activeBridgeCtx?dispatchModScreenKeyImpl(activeBridgeCtx,type,toInt(glfwKey),toInt(scancode||0),toInt(mods||0),ch?String(ch):"",!!isSdlPrimary):false;},
 dispatchWorldRender(phase,tickDelta){
 if(!activeBridgeCtx){return false;}
 var hk=(phase==="start"||phase==="worldRenderStart")?"worldRenderStart"
@@ -33117,7 +35298,149 @@ if(!activeBridgeCtx){return false;}
 return!!resolveModConfigFactoryImpl(activeBridgeCtx,modId,filename);},
 openModConfigScreen(modId,filename){
 if(!activeBridgeCtx){return false;}
-return openModConfigScreenImpl(activeBridgeCtx,modId,filename);}};
+return openModConfigScreenImpl(activeBridgeCtx,modId,filename);},
+collectTerraBlenderRegions(){
+return activeBridgeCtx?collectTerraBlenderRegionsImpl(activeBridgeCtx):{overworld:[],nether:[]};},
+getTerraBlenderRegionsJson(dimType,knownBiomesCsv){
+return activeBridgeCtx?getTerraBlenderRegionsJsonImpl(activeBridgeCtx,dimType,knownBiomesCsv):"";}};
+function getTerraBlenderRegionsJsonImpl(ctx0,dimType,knownBiomesCsv){
+var dim=String(dimType||"overworld").toLowerCase();
+var isOw=(dim==="overworld"||dim==="minecraft:overworld"||dim==="");
+var isNether=(dim==="nether"||dim==="the_nether"||dim==="minecraft:the_nether");
+if(!isOw&&!isNether){return "";}
+var wantType=isNether?"NETHER":"OVERWORLD";
+var rt0=ctx0&&ctx0.rt;
+if(!rt0||!rt0.definedClasses){return "";}
+var regCls=rt0.definedClasses.get("terrablender/api/Regions");
+if(!regCls||!regCls.staticFields||!regCls.staticFields.regions){return "";}
+var regionsMap=regCls.staticFields.regions;
+var entries=regionsMap._entries;
+if(!Array.isArray(entries)){return "";}
+var knownSet=null;
+if(typeof knownBiomesCsv==="string"&&knownBiomesCsv.trim().length>0){
+knownSet=Object.create(null);
+var lines=knownBiomesCsv.split(/[\r\n,]+/);
+for(var ki=0;ki<lines.length;ki++){
+var ln=lines[ki].trim();
+if(ln){knownSet[ln]=true;}}}
+var biomeReg=ctx0.makeObj(_MO+"Registry",{
+_key:"minecraft:worldgen/biome",
+_knownSet:knownSet,
+_allowAllKeys:!knownSet});
+var vanillaWeight=10;
+var palette=[];
+var palMap=Object.create(null);
+var regionsOut=[];
+var zP={_min:0,_max:0};
+for(var ei=0;ei<entries.length;ei++){
+var pair=entries[ei];
+if(!pair||!pair[0]||!pair[1]){continue;}
+var rtName=String(pair[0]._enumName||pair[0].name||"");
+if(rtName!==wantType){continue;}
+var subEntries=pair[1]._entries;
+if(!Array.isArray(subEntries)){continue;}
+for(var si=0;si<subEntries.length;si++){
+var sp=subEntries[si];
+if(!sp||!sp[0]||!sp[1]){continue;}
+var rNs=sp[0]._ns||"minecraft",rPath=sp[0]._path||"";
+var regObj=sp[1];
+var weight=Math.max(1,(regObj.weight|0)||1);
+if(rNs==="minecraft"){vanillaWeight=weight;continue;}
+var pts=[];
+var consumer={
+__cls:_JUF+"Consumer",
+__interfaces:[_JUF+"Consumer"],
+accept(p){
+if(!p){return;}
+var pt=p._first||p.first;
+var rk=p._second||p.second;
+if(!pt||!rk){return;}
+var bidObj=rk._id||rk._location||rk;
+var bNs=bidObj&&bidObj._ns?String(bidObj._ns):"minecraft";
+var bPath=bidObj&&bidObj._path?String(bidObj._path):"";
+if(!bPath){return;}
+var fullId=bNs+":"+bPath;
+if(fullId==="terrablender:deferred_placeholder"){return;}
+if(knownSet&&!knownSet[fullId]){return;}
+var pIdx=palMap[fullId];
+if(pIdx===undefined){pIdx=palette.length;palette.push(fullId);palMap[fullId]=pIdx;}
+var t=pt._t||zP,h=pt._h||zP,c=pt._c||zP;
+var e=pt._e||zP,d=pt._d||zP,w=pt._w||zP;
+pts.push(
+t._min|0,t._max|0,h._min|0,h._max|0,c._min|0,c._max|0,
+e._min|0,e._max|0,d._min|0,d._max|0,w._min|0,w._max|0,pt._off|0,pIdx|0);}};
+try{
+rt0.invokeVirtual(regObj,"addBiomes","(Lnet/minecraft/core/Registry;Ljava/util/function/Consumer;)V",[biomeReg,consumer]);}catch(_eTb){continue;}
+if(pts.length>0){
+regionsOut.push({name:rNs+":"+rPath,weight:weight,points:pts});}}}
+if(regionsOut.length===0){return "";}
+return JSON.stringify({vanillaWeight:vanillaWeight,palette:palette,regions:regionsOut});}
+function collectTerraBlenderRegionsImpl(ctx0){
+var out={overworld:[],nether:[]};
+var rt0=ctx0&&ctx0.rt;
+if(!rt0||!rt0.definedClasses){return out;}
+var regCls=rt0.definedClasses.get("terrablender/api/Regions");
+if(!regCls||!regCls.staticFields||!regCls.staticFields.regions){return out;}
+var regionsMap=regCls.staticFields.regions;
+var entries=regionsMap._entries;
+if(!Array.isArray(entries)){return out;}
+var biomeReg=ctx0.makeObj(_MO+"Registry",{_key:"minecraft:worldgen/biome",_allowAllKeys:true});
+for(var ei=0;ei<entries.length;ei++){
+var pair=entries[ei];
+if(!pair||!pair[0]||!pair[1]){continue;}
+var rtName=String(pair[0]._enumName||pair[0].name||"");
+var bucket=rtName==="OVERWORLD"?out.overworld:(rtName==="NETHER"?out.nether:null);
+if(!bucket){continue;}
+var subEntries=pair[1]._entries;
+if(!Array.isArray(subEntries)){continue;}
+for(var si=0;si<subEntries.length;si++){
+var sp=subEntries[si];
+if(!sp||!sp[0]||!sp[1]){continue;}
+var rNs=sp[0]._ns||"minecraft",rPath=sp[0]._path||"";
+if(rNs==="minecraft"){continue;}
+var regObj=sp[1];
+var weight=Math.max(1,(regObj.weight|0)||1);
+var rawPts=[];
+var rawBiomes=[];
+var biomePalette=[];
+var biomeIdxMap=Object.create(null);
+var uniqueModBiomes=Object.create(null);
+var consumer={
+__cls:_JUF+"Consumer",
+__interfaces:[_JUF+"Consumer"],
+accept(p){
+if(!p){return;}
+var pt=p._first||p.first;
+var rk=p._second||p.second;
+if(!pt||!rk){return;}
+var bidObj=rk._id||rk._location||rk;
+var bNs=bidObj&&bidObj._ns?String(bidObj._ns):"minecraft";
+var bPath=bidObj&&bidObj._path?String(bidObj._path):"";
+if(!bPath){return;}
+var fullId=bNs+":"+bPath;
+if(fullId==="terrablender:deferred_placeholder"){return;}
+if(bNs!=="minecraft"){uniqueModBiomes[fullId]=true;}
+var pIdx=biomeIdxMap[fullId];
+if(pIdx===undefined){pIdx=biomePalette.length;biomePalette.push(fullId);biomeIdxMap[fullId]=pIdx;}
+var zP={_min:0,_max:0};
+var t=pt._t||zP,h=pt._h||zP,c=pt._c||zP;
+var e=pt._e||zP,d=pt._d||zP,w=pt._w||zP;
+rawPts.push(
+t._min|0,t._max|0,h._min|0,h._max|0,c._min|0,c._max|0,
+e._min|0,e._max|0,d._min|0,d._max|0,w._min|0,w._max|0,pt._off|0);
+rawBiomes.push(pIdx);}};
+try{
+rt0.invokeVirtual(regObj,"addBiomes","(Lnet/minecraft/core/Registry;Ljava/util/function/Consumer;)V",[biomeReg,consumer]);}catch(_eTb){continue;}
+if(rawBiomes.length>0){
+bucket.push({
+name:rNs+":"+rPath,
+weight:weight,
+count:rawBiomes.length,
+palette:biomePalette,
+modBiomes:Object.keys(uniqueModBiomes),
+coords:new Int32Array(rawPts),
+biomeIndices:new Int16Array(rawBiomes)});}}}
+return out;}
 function resolveTargetModIdForConfig(ctx0,modId,filename){
 var wantId=String(modId||"").trim();
 var wantFile=String(filename||"").trim();
@@ -33163,7 +35486,7 @@ function openModConfigScreenImpl(ctx0,modId,filename){
 var entry=resolveModConfigFactoryImpl(ctx0,modId,filename);
 if(!entry||!ctx0||!ctx0.rt){return false;}
 var rt0=ctx0.rt;
-var parentScr=ctx0._activeModScreen||null;
+var parentScr=ctx0._activeModScreen||makeScreenObj(ctx0,"ModsScreen","Mods");
 var scr=null;
 try{
 if(entry.kind==="modmenu"&&typeof ctx0._resolveEntrypointSpec==="function"){

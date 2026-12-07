@@ -29,6 +29,7 @@ import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.client.renderer.fog.FogData;
 import net.minecraft.client.renderer.fog.FogRenderer;
+import net.minecraft.client.resources.sounds.SimpleSoundInstance;
 import net.minecraft.client.resources.sounds.SoundInstance;
 import net.minecraft.client.sounds.SoundManager;
 import net.minecraft.client.web.WebLifecycleMsg;
@@ -40,6 +41,7 @@ import net.minecraft.resources.Identifier;
 import net.minecraft.server.packs.PackType;
 import net.minecraft.server.packs.metadata.pack.PackFormat;
 import net.minecraft.server.packs.repository.PackRepository;
+import net.minecraft.sounds.SoundEvents;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.food.FoodData;
 import net.minecraft.world.item.ItemStack;
@@ -48,6 +50,7 @@ import net.minecraft.world.phys.Vec3;
 import org.teavm.jso.JSBody;
 import org.teavm.jso.JSFunctor;
 import org.teavm.jso.JSObject;
+import org.teavm.jso.typedarrays.Float64Array;
 import org.teavm.jso.typedarrays.Int8Array;
 
 /**
@@ -468,6 +471,12 @@ public final class WebMods {
 			WebMods::getCameraOverride,
 			WebMods::setVirtualScreenOpen,
 			WebMods::isVirtualScreenOpen);
+		installModScreenHostApi(
+			WebMods::openModHostScreen,
+			WebMods::closeModHostScreen,
+			WebMods::isModHostScreenActive,
+			WebMods::measureMcTextWidth,
+			WebMods::playUiClickSound);
 		installLodApi(
 			WebMods::lodSetEnabled,
 			WebMods::lodSetAutoEnabled,
@@ -828,6 +837,7 @@ public final class WebMods {
 				lastLodDimObj = null;
 				lastTrackedDim = "";
 				clearCameraOverrideInternal();
+				closeModHostScreen();
 				clearVirtualScreenInternal();
 				WebMods3DBridge.onWorldLeave();
 				WebModsWorldBridge.onWorldLeave();
@@ -898,7 +908,8 @@ public final class WebMods {
 		}
 
 		// 4. Per-frame JVM HUD / Container / Virtual Mod Screen render + pixel-aligned overlay canvas
-		if (hasHudHooks || virtualScreenOpen || (isContainerScreen && hasJvmContainerRenderHooks)) {
+		boolean hostScreenActive = isModHostScreenActive();
+		if (!hostScreenActive && (hasHudHooks || virtualScreenOpen || (isContainerScreen && hasJvmContainerRenderHooks))) {
 			Window win = mc.getWindow();
 			int guiWidth = win != null ? win.getGuiScaledWidth() : 0;
 			int guiHeight = win != null ? win.getGuiScaledHeight() : 0;
@@ -950,7 +961,7 @@ public final class WebMods {
 		if (!installed) {
 			return;
 		}
-		if (screen != null && virtualScreenOpen) {
+		if (screen != null && virtualScreenOpen && !(screen instanceof ModsScreen.ModConfigHostScreen)) {
 			clearVirtualScreenInternal();
 		}
 		String screenName = screen == null ? "" : screen.getClass().getSimpleName();
@@ -1042,7 +1053,7 @@ public final class WebMods {
 	}
 
 	private static boolean onKeyPress(final int key, final int scancode, final int action, final int modifiers) {
-		if (!installed) {
+		if (!installed || isModHostScreenActive()) {
 			return false;
 		}
 		boolean handled = (hasJvmKeyHooks || hasRegisteredKeyMappings) && jsDispatchBridgeKey(key, scancode, action, modifiers);
@@ -1050,7 +1061,7 @@ public final class WebMods {
 	}
 
 	private static boolean onMouseButton(final int sdlButton, final int action, final int modifiers) {
-		if (!installed) {
+		if (!installed || isModHostScreenActive()) {
 			return false;
 		}
 		boolean handled = false;
@@ -1066,7 +1077,7 @@ public final class WebMods {
 	}
 
 	private static boolean onMouseScroll(final double dx, final double dy) {
-		if (!installed) {
+		if (!installed || isModHostScreenActive()) {
 			return false;
 		}
 		boolean handled = hasJvmScrollHooks && jsDispatchBridgeMouseScroll(dx, dy);
@@ -1259,11 +1270,14 @@ public final class WebMods {
 	private static void setVirtualScreenOpen(final boolean open, final boolean grabsMouse) {
 		Minecraft mc = Minecraft.getInstance();
 		if (open) {
+			boolean hosted = isModHostScreenActive();
 			virtualScreenOpen = true;
-			net.minecraft.client.MouseHandler.webVirtualScreenOpen = true;
-			net.minecraft.client.KeyboardHandler.webKeyHook = WebMods::onKeyPress;
-			net.minecraft.client.MouseHandler.webMouseButtonHook = WebMods::onMouseButton;
-			net.minecraft.client.MouseHandler.webMouseScrollHook = WebMods::onMouseScroll;
+			net.minecraft.client.MouseHandler.webVirtualScreenOpen = !hosted;
+			if (!hosted) {
+				net.minecraft.client.KeyboardHandler.webKeyHook = WebMods::onKeyPress;
+				net.minecraft.client.MouseHandler.webMouseButtonHook = WebMods::onMouseButton;
+				net.minecraft.client.MouseHandler.webMouseScrollHook = WebMods::onMouseScroll;
+			}
 			net.minecraft.client.KeyMapping.releaseAll();
 			if (mc != null && mc.mouseHandler != null && mc.mouseHandler.isMouseGrabbed()) {
 				mc.mouseHandler.releaseMouse();
@@ -1281,6 +1295,59 @@ public final class WebMods {
 
 	private static boolean isVirtualScreenOpen() {
 		return virtualScreenOpen;
+	}
+
+	/** Open (or update) the real MC 26.3 {@link ModsScreen.ModConfigHostScreen} hosting an active JS mod screen. */
+	static boolean openModHostScreen(final String title) {
+		Minecraft mc = Minecraft.getInstance();
+		if (mc == null || mc.gui == null) {
+			return false;
+		}
+		Screen current = mc.gui.screen();
+		if (current instanceof ModsScreen.ModConfigHostScreen host) {
+			host.updateHostTitle(title);
+			net.minecraft.client.MouseHandler.webVirtualScreenOpen = false;
+			return true;
+		}
+		net.minecraft.client.KeyMapping.releaseAll();
+		if (mc.mouseHandler != null && mc.mouseHandler.isMouseGrabbed()) {
+			mc.mouseHandler.releaseMouse();
+		}
+		net.minecraft.client.MouseHandler.webVirtualScreenOpen = false;
+		mc.gui.setScreen(new ModsScreen.ModConfigHostScreen(current, title));
+		return true;
+	}
+
+	/** Close the active {@link ModsScreen.ModConfigHostScreen} from JS and restore its exact parent screen. */
+	static void closeModHostScreen() {
+		Minecraft mc = Minecraft.getInstance();
+		if (mc != null && mc.gui != null && mc.gui.screen() instanceof ModsScreen.ModConfigHostScreen host) {
+			host.closeFromJs();
+		}
+	}
+
+	/** True when a real MC 26.3 {@link ModsScreen.ModConfigHostScreen} is currently the active screen. */
+	public static boolean isModHostScreenActive() {
+		Minecraft mc = Minecraft.getInstance();
+		return mc != null && mc.gui != null && mc.gui.screen() instanceof ModsScreen.ModConfigHostScreen;
+	}
+
+	private static int measureMcTextWidth(final String text) {
+		if (text == null || text.isEmpty()) {
+			return 0;
+		}
+		Minecraft mc = Minecraft.getInstance();
+		if (mc == null || mc.font == null) {
+			return text.length() * 6;
+		}
+		return ModsScreen.measureLegacyTextWidth(mc.font, text);
+	}
+
+	private static void playUiClickSound() {
+		Minecraft mc = Minecraft.getInstance();
+		if (mc != null && mc.getSoundManager() != null) {
+			mc.getSoundManager().play(SimpleSoundInstance.forUI(SoundEvents.UI_BUTTON_CLICK, 1.0F));
+		}
 	}
 
 	private static void onGameEvent(final int eventId, final float param) {
@@ -5153,6 +5220,11 @@ public final class WebMods {
 	}
 
 	@JSFunctor
+	private interface StringToBool extends JSObject {
+		boolean call(String a);
+	}
+
+	@JSFunctor
 	private interface StringToInt extends JSObject {
 		int call(String a);
 	}
@@ -5823,7 +5895,8 @@ public final class WebMods {
 		+ "} catch (e) {}")
 	private static native void jsSetHasJavaModsFlag(boolean hasMods);
 
-	@JSBody(script = "return !!(window.EaglerJvmTranslator && typeof window.EaglerJvmTranslator.loadJar === 'function');")
+	@JSBody(script = "return !!(window.EaglerJvmTranslator && typeof window.EaglerJvmTranslator.loadJar === 'function'"
+		+ " && window.EaglerJvmBridge && typeof window.EaglerJvmBridge.install === 'function');")
 	private static native boolean jsHasJvmTranslator();
 
 	@JSBody(script = "return typeof window.__minecraftEnsureJvmMods === 'function';")
@@ -5831,14 +5904,19 @@ public final class WebMods {
 
 	@JSBody(params = {"cb"}, script = ""
 		+ "if (typeof window.__minecraftEnsureJvmMods !== 'function') { cb(false); return; }"
-		+ "window.__minecraftEnsureJvmMods().then(function(ok) { cb(!!ok); }, function() { cb(false); });")
+		+ "window.__minecraftEnsureJvmMods().then(function(ok) {"
+		+ "  var ready = !!(ok && window.EaglerJvmTranslator && typeof window.EaglerJvmTranslator.loadJar === 'function'"
+		+ "    && window.EaglerJvmBridge && typeof window.EaglerJvmBridge.install === 'function');"
+		+ "  cb(ready);"
+		+ "}, function() { cb(false); });")
 	private static native void jsEnsureJvmMods(BoolCallback cb);
 
 	@JSBody(params = {"filename", "id", "name", "version", "int8Data"}, script = ""
 		+ "var reports = window.__eaglerJvmReports || (window.__eaglerJvmReports = {});"
 		+ "var t = window.EaglerJvmTranslator;"
-		+ "if (!t || typeof t.loadJar !== 'function') {"
-		+ "  reports[filename] = { ok: false, classesLoaded: 0, entrypointsRun: 0, mixinsAttached: 0, mixinsUnsupported: 0, summary: '', error: 'Offline Java translator not loaded' };"
+		+ "var b = window.EaglerJvmBridge;"
+		+ "if (!t || typeof t.loadJar !== 'function' || !b || typeof b.install !== 'function') {"
+		+ "  reports[filename] = { ok: false, classesLoaded: 0, entrypointsRun: 0, mixinsAttached: 0, mixinsUnsupported: 0, summary: '', error: 'Offline Java mod runtime not fully loaded' };"
 		+ "  return false;"
 		+ "}"
 		+ "try {"
@@ -6481,6 +6559,100 @@ public final class WebMods {
 			ObjectSupplierJs fnGetCameraOverride,
 			TwoBoolAction fnSetVirtualScreenOpen,
 			BooleanSupplierJs fnIsVirtualScreenOpen);
+
+	@JSBody(params = {"fnOpenHost", "fnCloseHost", "fnIsHostActive", "fnMeasureWidth", "fnPlayClick"},
+		script = ""
+		+ "var api = window.EaglerMods;"
+		+ "if (!api) { return; }"
+		+ "api.openModHostScreen = function(title) {"
+		+ "  return !!fnOpenHost(title == null ? '' : String(title));"
+		+ "};"
+		+ "api.closeModHostScreen = function() {"
+		+ "  fnCloseHost();"
+		+ "};"
+		+ "api.isModHostScreenActive = function() {"
+		+ "  return !!fnIsHostActive();"
+		+ "};"
+		+ "api.measureMcTextWidth = function(str) {"
+		+ "  if (str == null || str === '') { return 0; }"
+		+ "  return fnMeasureWidth(String(str)) | 0;"
+		+ "};"
+		+ "api.playUiClickSound = function() {"
+		+ "  fnPlayClick();"
+		+ "};")
+	private static native void installModScreenHostApi(
+			StringToBool fnOpenHost,
+			VoidAction fnCloseHost,
+			BooleanSupplierJs fnIsHostActive,
+			StringToInt fnMeasureWidth,
+			VoidAction fnPlayClick);
+
+	@JSBody(params = {"guiWidth", "guiHeight", "mouseX", "mouseY", "partialTick"}, script = ""
+		+ "var b = window.EaglerJvmBridge;"
+		+ "if (!b || typeof b.renderModScreenNative !== 'function') { return -1; }"
+		+ "try { return b.renderModScreenNative(guiWidth | 0, guiHeight | 0, mouseX | 0, mouseY | 0, partialTick) | 0; }"
+		+ "catch (e) { console.warn('[webmods] renderModScreenNative warn:', e); return 0; }")
+	static native int renderModScreenNative(int guiWidth, int guiHeight, int mouseX, int mouseY, float partialTick);
+
+	@Nullable
+	@JSBody(script = ""
+		+ "var b = window.EaglerJvmBridge;"
+		+ "return (b && b._modScreenCmdNum) ? b._modScreenCmdNum : null;")
+	static native Float64Array getModScreenCmdNum();
+
+	@JSBody(params = {"index"}, script = ""
+		+ "var b = window.EaglerJvmBridge;"
+		+ "var arr = b && b._modScreenCmdStr;"
+		+ "if (!arr || index < 0 || index >= arr.length) { return ''; }"
+		+ "var v = arr[index];"
+		+ "return v == null ? '' : String(v);")
+	static native String getModScreenCmdStr(int index);
+
+	@JSBody(params = {"type", "gx", "gy", "button", "dx", "dy"}, script = ""
+		+ "var b = window.EaglerJvmBridge;"
+		+ "if (!b || typeof b.dispatchModScreenMouse !== 'function') { return false; }"
+		+ "try { return !!b.dispatchModScreenMouse(type, gx, gy, button | 0, dx, dy); }"
+		+ "catch (e) { console.warn('[webmods] dispatchModScreenMouse warn:', e); return false; }")
+	static native boolean dispatchModScreenMouse(String type, double gx, double gy, int button, double dx, double dy);
+
+	@JSBody(params = {"type", "key", "scancode", "mods", "ch", "isSdlPrimary"}, script = ""
+		+ "var b = window.EaglerJvmBridge;"
+		+ "if (!b || typeof b.dispatchModScreenKey !== 'function') { return false; }"
+		+ "try { return !!b.dispatchModScreenKey(type, key | 0, scancode | 0, mods | 0, ch || '', !!isSdlPrimary); }"
+		+ "catch (e) { console.warn('[webmods] dispatchModScreenKey warn:', e); return false; }")
+	static native boolean dispatchModScreenKey(String type, int key, int scancode, int mods, String ch, boolean isSdlPrimary);
+
+	@JSBody(params = {"width", "height"}, script = ""
+		+ "var b = window.EaglerJvmBridge;"
+		+ "if (!b || typeof b.resizeModScreen !== 'function') { return; }"
+		+ "try { b.resizeModScreen(width | 0, height | 0); }"
+		+ "catch (e) { console.warn('[webmods] resizeModScreen warn:', e); }")
+	static native void resizeModScreen(int width, int height);
+
+	@JSBody(script = ""
+		+ "var b = window.EaglerJvmBridge;"
+		+ "if (!b) { return; }"
+		+ "if (typeof b.closeModScreenFromHost === 'function') {"
+		+ "  try { b.closeModScreenFromHost(); } catch (e) { console.warn('[webmods] closeModScreenFromHost warn:', e); }"
+		+ "  return;"
+		+ "}"
+		+ "if (typeof b.setModScreen === 'function') {"
+		+ "  try { b.setModScreen(null); } catch (e) {}"
+		+ "}")
+	static native void closeModScreenFromHost();
+
+	@JSBody(script = ""
+		+ "var b = window.EaglerJvmBridge;"
+		+ "if (!b) { return false; }"
+		+ "if (typeof b.isModScreenActive === 'function') { try { return !!b.isModScreenActive(); } catch (e) { return false; } }"
+		+ "if (typeof b.getActiveModScreen === 'function') { try { return !!b.getActiveModScreen(); } catch (e) { return false; } }"
+		+ "return false;")
+	static native boolean isBridgeModScreenActive();
+
+	@JSBody(script = ""
+		+ "var b = window.EaglerJvmBridge;"
+		+ "if (b && typeof b.clearHudOverlay === 'function') { try { b.clearHudOverlay(); } catch (e) {} }")
+	static native void clearHudOverlayFromHost();
 
 	@JSBody(params = {"fnSetEnabled", "fnSetAutoEnabled", "fnIsEnabled", "fnSetDistance", "fnGetDistance", "fnSetGenEnabled", "fnIsGenEnabled", "fnGetStatsJson"},
 		script = ""

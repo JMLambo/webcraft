@@ -1045,6 +1045,23 @@ check(/event\.button\(\)\s*==\s*1/.test(modsScreenSrc)
 		&& /event\.button\(\)\s*==\s*1/.test(projectScreenSrc)
 		&& /mouseScrolled\(event\.x\(\),\s*event\.y\(\),\s*0\.0,\s*1\.0\)/.test(projectScreenSrc),
 	"java_pass5_right_click_reverse_cycle_buttons", "", true);
+check(/sanitizeBiomeOptionalRefs/.test(modJarInspectorSrc)
+		&& /definedRecipes/.test(modJarInspectorSrc)
+		&& /droppedRecipes/.test(modJarInspectorSrc)
+		&& /definedLootTables/.test(modJarInspectorSrc)
+		&& /droppedAdvancements/.test(modJarInspectorSrc)
+		&& /isDroppedOrMissingDynamicId/.test(modJarInspectorSrc),
+	"java_bop_biome_and_advancement_recipe_sanitization",
+	"ModJarInspector must sanitize optional biome refs and prune advancements referencing dropped recipes/loot/parents", true);
+check(/class\s+ModConfigHostScreen/.test(modsScreenSrc)
+		&& /renderModScreenNative/.test(webModsSrc)
+		&& /EaglerJvmTranslator[\s\S]{0,140}EaglerJvmBridge\.install/.test(webModsSrc),
+	"java_native_mod_config_host_screen_and_bridge_guard", "", true);
+const indexHtmlSrc = fs.readFileSync(path.join(REPO, "target_teavm_263", "wasm-gc", "index.html"), "utf8");
+check(/isTeaVmEngineModule/.test(indexHtmlSrc)
+		&& /WebAssembly\.Module\.exports/.test(indexHtmlSrc),
+	"html_shared_wasm_module_guard_blocks_helper_wasm_poisoning",
+	"index.html must guard window.__minecraftWebSharedModule against helper WASM modules (xz_loader/limg/wgsl)", true);
 
 console.log(`\nMODRINTH_SELFCHECK_SUMMARY: passed=${passed} failed=${failed} warned=${warned} strict=${STRICT}`);
 if (failed > 0) {

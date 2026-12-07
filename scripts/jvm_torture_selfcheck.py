@@ -599,6 +599,7 @@ public class TortureEntrypoint implements ClientModInitializer {
     public static String switchResult = "NOT_RUN";
     public static String lambdaResult = "NOT_RUN";
     public static String reflectResult = "NOT_RUN";
+    public static String shadowResult = "NOT_RUN";
 
     @Override
     public void onInitializeClient() {
@@ -608,6 +609,60 @@ public class TortureEntrypoint implements ClientModInitializer {
         try { switchResult = SwitchAndModernJavaTorture.run(); } catch (Throwable t) { switchResult = "EXC:" + t; }
         try { lambdaResult = LambdaAndConcatTorture.run(); } catch (Throwable t) { lambdaResult = "EXC:" + t; }
         try { reflectResult = ArraysInitReflectionTorture.run(); } catch (Throwable t) { reflectResult = "EXC:" + t; }
+        try { shadowResult = ShadowedFieldTorture.run(); } catch (Throwable t) { shadowResult = "EXC:" + t; }
+    }
+}
+""",
+    "com/torture/core/ShadowedFieldTorture.java": """
+package com.torture.core;
+
+public class ShadowedFieldTorture {
+    static class Base implements Cloneable {
+        protected boolean focused = false;
+        boolean isBaseFocused() { return focused; }
+        void setBaseFocused(boolean v) { focused = v; }
+        Object doClone() throws CloneNotSupportedException { return super.clone(); }
+    }
+    static class Mid extends Base {
+        protected String focused = null;
+        String getMidFocused() { return focused; }
+        void setMidFocused(String s) { focused = s; }
+    }
+    static class Leaf extends Mid {
+        protected double focused = 2.5;
+        double getLeafFocused() { return focused; }
+        void setLeafFocused(double d) { focused = d; }
+    }
+    public static String run() throws Exception {
+        Mid m = new Mid();
+        if (m.getMidFocused() != null || m.isBaseFocused()) return "init:" + m.getMidFocused();
+        m.setBaseFocused(true);
+        if (m.getMidFocused() != null) return "base_clobber";
+        m.setMidFocused("widget");
+        if (!m.isBaseFocused() || !"widget".equals(m.getMidFocused())) return "mid_rw";
+        Leaf l = new Leaf();
+        l.setBaseFocused(true);
+        l.setMidFocused("m");
+        l.setLeafFocused(7.25);
+        Leaf c = (Leaf) l.doClone();
+        if (!c.isBaseFocused() || !"m".equals(c.getMidFocused()) || c.getLeafFocused() != 7.25) return "clone";
+        int sum = 0;
+        for (int i = 0; i < 40; i++) {
+            Leaf x = new Leaf();
+            x.setBaseFocused((i & 1) == 0);
+            x.setMidFocused("v" + i);
+            x.setLeafFocused(i * 0.5);
+            if (x.isBaseFocused()) sum++;
+            if (("v" + i).equals(x.getMidFocused())) sum += 10;
+            if (x.getLeafFocused() == i * 0.5) sum += 100;
+        }
+        if (sum != 40 * 110 + 20) return "hot:" + sum;
+        java.lang.reflect.Field fB = Base.class.getDeclaredField("focused");
+        java.lang.reflect.Field fM = Mid.class.getDeclaredField("focused");
+        fB.setAccessible(true);
+        fM.setAccessible(true);
+        if (!Boolean.TRUE.equals(fB.get(m)) || !"widget".equals(fM.get(m))) return "refl";
+        return "OK";
     }
 }
 """,
@@ -1079,12 +1134,14 @@ const excR = readStatic(rt, ep, "excResult");
 const swR = readStatic(rt, ep, "switchResult");
 const lamR = readStatic(rt, ep, "lambdaResult");
 const refR = readStatic(rt, ep, "reflectResult");
+const shdR = readStatic(rt, ep, "shadowResult");
 check(longR === "OK", "torture_64bit_longs_and_overflow", String(longR));
 check(nanR === "OK", "torture_ieee754_nan_and_branches", String(nanR));
 check(excR === "OK", "torture_nested_try_catch_finally_twr", String(excR));
 check(swR === "OK", "torture_switches_records_pattern_match", String(swR));
 check(lamR === "OK", "torture_lambdas_mrefs_stringconcat", String(lamR));
 check(refR === "OK", "torture_multianewarray_clinit_reflect_proxy_stdlib", String(refR));
+check(shdR === "OK", "torture_shadowed_super_sub_fields_and_clone_pic", String(shdR));
 if (typeof T.unloadMod === "function") T.unloadMod("torture_core.jar");
 
 // =========================================================================
@@ -1275,6 +1332,44 @@ check(!sniffedByEvilFetch, "redteam_fetch_monkeypatch_cannot_sniff_jwt");
   const bCtx = rt.__bridgeCtx;
   const arenaAfterUnload = bCtx && typeof bCtx._getMemArenaSize === "function" ? bCtx._getMemArenaSize() : -1;
   check(fluidsOk && arenaAfterUnload >= 0, "pass5_fluids_distinct_and_arena_tracked", `fluids=${{fluidsOk}} arena=${{arenaAfterUnload}}`, true);
+}}
+
+// =========================================================================
+// SUITE E: Sprint Regressions (Bug #1 _stubReturn recursion/EOF + Bug #2 Native Screen/collectIterable/TerraBlender)
+// =========================================================================
+out("=== SUITE E: Sprint Regressions (_stubReturn, Native ModScreen, TerraBlender) ===");
+{{
+  const rtSolo = T.createRuntime();
+  rtSolo.nativeClasses.delete("java/util/stream/Stream");
+  rtSolo.nativeClasses.delete("java/util/Optional");
+  const stRet = rtSolo._stubReturn(null, "java/nio/file/Files", "list", "(Ljava/nio/file/Path;)Ljava/util/stream/Stream;", []);
+  const opRet = rtSolo._stubReturn(null, "java/util/Map", "find", "()Ljava/util/Optional;", []);
+  const eofRead = rtSolo._stubReturn(null, "foo/Bar", "read", "()I", []);
+  const eofLine = rtSolo._stubReturn(null, "foo/Bar", "readLine", "()Ljava/lang/String;", []);
+  const brSolo = rtSolo.newInstance("java/io/BufferedReader");
+  rtSolo.invokeSpecial(brSolo, "java/io/BufferedReader", "<init>", "(Ljava/io/Reader;)V", [null]);
+  const brLine = rtSolo.invokeVirtual(brSolo, "readLine", "()Ljava/lang/String;", []);
+  const ok1 = !!(stRet && stRet.__cls === "java/util/stream/Stream" && opRet && opRet.__cls === "java/util/Optional"
+    && eofRead === -1 && eofLine === null && brLine === null);
+  check(ok1, "sprint_bug1_stubreturn_no_recursion_and_eof_safe", `read=${{eofRead}} line=${{eofLine}} br=${{brLine}}`);
+}}
+{{
+  const apiOk = !!(B && typeof B.renderModScreenNative === "function"
+    && typeof B.dispatchModScreenMouse === "function"
+    && typeof B.dispatchModScreenKey === "function"
+    && typeof B.resizeModScreen === "function"
+    && typeof B.closeModScreenFromHost === "function"
+    && typeof B.isModScreenActive === "function"
+    && typeof B.getTerraBlenderRegionsJson === "function");
+  const m1 = rt.newInstance("java/util/HashMap");
+  rt.invokeSpecial(m1, "java/util/HashMap", "<init>", "()V", []);
+  rt.invokeVirtual(m1, "put", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", ["a", "b"]);
+  const wm = rt.newInstance("java/util/WeakHashMap");
+  rt.invokeSpecial(wm, "java/util/WeakHashMap", "<init>", "()V", []);
+  rt.invokeVirtual(wm, "putAll", "(Ljava/util/Map;)V", [m1]);
+  const wmOk = rt.invokeVirtual(wm, "get", "(Ljava/lang/Object;)Ljava/lang/Object;", ["a"]) === "b";
+  const tbEmpty = B && B.getTerraBlenderRegionsJson("end", "") === "";
+  check(apiOk && wmOk && tbEmpty, "sprint_bug2_native_screen_exports_collectIterable_and_terrablender", `api=${{apiOk}} wm=${{wmOk}} tbEmpty=${{tbEmpty}}`);
 }}
 
 out(`\\nJVM_TORTURE_SUMMARY: passed=${{passed}} failed=${{failed}} warned=${{warned}} strict=${{CFG.strict}}`);
