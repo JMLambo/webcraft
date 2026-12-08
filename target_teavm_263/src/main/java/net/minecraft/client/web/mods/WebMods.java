@@ -20,10 +20,14 @@ import java.util.Map;
 import java.util.Set;
 import org.jspecify.annotations.Nullable;
 import net.minecraft.SharedConstants;
+import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.toasts.SystemToast;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.TitleScreen;
+import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
+import net.minecraft.client.gui.screens.inventory.WebContainerAccess;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.client.player.LocalPlayer;
@@ -36,15 +40,25 @@ import net.minecraft.client.web.WebLifecycleMsg;
 import net.minecraft.client.web.WebSaves;
 import net.minecraft.client.web.WebWorkerLifecycle;
 import net.minecraft.client.web.lod.WebLodEngine;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.packs.PackType;
 import net.minecraft.server.packs.metadata.pack.PackFormat;
 import net.minecraft.server.packs.repository.PackRepository;
 import net.minecraft.sounds.SoundEvents;
+import net.minecraft.world.effect.MobEffectInstance;
+import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.food.FoodData;
+import net.minecraft.world.food.FoodProperties;
+import net.minecraft.world.inventory.Slot;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.phys.Vec3;
 import org.teavm.jso.JSBody;
@@ -190,7 +204,23 @@ public final class WebMods {
 	private static boolean hasJvmMouseTurnPlayerHooks;
 	private static boolean hasJvmCameraAlignHooks;
 	private static boolean hasRegisteredKeyMappings;
+	private static boolean hasNativeHudOverlays;
+	private static boolean hasNativeScreenOverlays;
+	private static boolean legacyHudCanvasDirty;
 	private static boolean builderActive;
+
+	// Client-side vanilla-formula food exhaustion estimator (server never syncs exhaustion without server AppleSkin)
+	private static float trackedExhaustion;
+	private static float lastTrackedSaturation = -1.0F;
+	private static int lastTrackedFood = -1;
+	private static double lastExhX = Double.NaN;
+	private static double lastExhZ = Double.NaN;
+	private static boolean lastExhOnGround = true;
+	private static long lastExhTick = -1L;
+
+	// Lazy item registry cache for JEI & food metadata lookups
+	private static @Nullable String cachedRegisteredItemIds;
+	private static int cachedRegisteredItemCount = -1;
 
 	// Phase 3 / Phase 4: Unclamped gamma override, camera override & virtual screen state
 	private static float webGammaOverride = Float.NaN;
@@ -491,6 +521,10 @@ public final class WebMods {
 			WebMods::applyPendingChangesFromJsJson,
 			WebMods::buildModpacksListJson,
 			WebMods::exportActiveModManifestJson);
+		installOverlayDataApi(
+			WebMods::getRegisteredItemIdsCsv,
+			WebMods::buildInventoryJson,
+			WebMods::buildFoodPropertiesJson);
 		net.minecraft.client.Options.web263RenderDistanceChangedHook = totalRd -> {
 			Minecraft mc = Minecraft.getInstance();
 			int effectiveRd = (mc != null && mc.options != null)
@@ -675,6 +709,19 @@ public final class WebMods {
 		ClientLevel.webEntityLoadHook = hasJvmEntityLoadHooks ? WebMods::onEntityLoad : null;
 		ClientLevel.webEntityUnloadHook = hasJvmEntityUnloadHooks ? WebMods::onEntityUnload : null;
 		SoundManager.webSoundPlayHook = hasJvmSoundPlayHooks ? WebMods::onSoundPlay : null;
+		hasNativeHudOverlays = hasActiveJvmMods && jsHasNativeHudOverlays();
+		hasNativeScreenOverlays = hasActiveJvmMods && jsHasNativeScreenOverlays();
+		net.minecraft.client.gui.Gui.webModHudOverlayActive = hasNativeHudOverlays;
+		net.minecraft.client.gui.Gui.webModHudOverlayHook = hasNativeHudOverlays ? WebMods::onModHudOverlay : null;
+		if (!hasNativeHudOverlays) {
+			net.minecraft.client.gui.Hud.web263SuppressVanillaCrosshair = false;
+		}
+		net.minecraft.client.gui.Gui.webModScreenOverlayHook = hasNativeScreenOverlays ? WebMods::onModScreenOverlay : null;
+		net.minecraft.client.MouseHandler.webModOverlayMouseButtonHook = hasNativeScreenOverlays ? WebMods::onModOverlayMouseButton : null;
+		net.minecraft.client.MouseHandler.webModOverlayMouseScrollHook = hasNativeScreenOverlays ? WebMods::onModOverlayMouseScroll : null;
+		net.minecraft.client.MouseHandler.webModOverlayMouseMoveHook = hasNativeScreenOverlays ? WebMods::onModOverlayMouseMove : null;
+		net.minecraft.client.KeyboardHandler.webModOverlayKeyHook = hasNativeScreenOverlays ? WebMods::onModOverlayKey : null;
+		net.minecraft.client.KeyboardHandler.webModOverlayCharHook = hasNativeScreenOverlays ? WebMods::onModOverlayChar : null;
 		jsSetDrivesMouse(driveMouseBtn || hasJvmScrollHooks || virtualScreenOpen);
 		jsSetDrivesKey(hasJvmKeyHooks || hasRegisteredKeyMappings || virtualScreenOpen);
 		boolean anyActiveMods = hasActiveJsMods || hasActiveJvmMods || virtualScreenOpen;
@@ -693,6 +740,8 @@ public final class WebMods {
 			lastGameType = null;
 			lastUser = null;
 			webGammaOverride = Float.NaN;
+			resetExhaustionTracker();
+			net.minecraft.client.gui.Hud.web263SuppressVanillaCrosshair = false;
 			clearCameraOverrideInternal();
 			clearVirtualScreenInternal();
 			WebMods3DBridge.resetAll();
@@ -836,6 +885,8 @@ public final class WebMods {
 			} else {
 				lastLodDimObj = null;
 				lastTrackedDim = "";
+				resetExhaustionTracker();
+				net.minecraft.client.gui.Hud.web263SuppressVanillaCrosshair = false;
 				clearCameraOverrideInternal();
 				closeModHostScreen();
 				clearVirtualScreenInternal();
@@ -907,9 +958,13 @@ public final class WebMods {
 			jsEmitFrame((double) frameCounter, (double) System.currentTimeMillis(), dtMs, mc.getFps(), screenName, inWorld);
 		}
 
-		// 4. Per-frame JVM HUD / Container / Virtual Mod Screen render + pixel-aligned overlay canvas
+		// 4. Legacy Canvas 2D fallback ONLY when native GuiGraphicsExtractor hooks are not handling HUD/containers
 		boolean hostScreenActive = isModHostScreenActive();
-		if (!hostScreenActive && (hasHudHooks || virtualScreenOpen || (isContainerScreen && hasJvmContainerRenderHooks))) {
+		boolean legacyHudNeeded = !hostScreenActive && (
+			virtualScreenOpen
+			|| (hasHudHooks && !hasNativeHudOverlays)
+			|| (isContainerScreen && hasJvmContainerRenderHooks && !hasNativeScreenOverlays));
+		if (legacyHudNeeded) {
 			Window win = mc.getWindow();
 			int guiWidth = win != null ? win.getGuiScaledWidth() : 0;
 			int guiHeight = win != null ? win.getGuiScaledHeight() : 0;
@@ -922,6 +977,10 @@ public final class WebMods {
 				}
 			}
 			jsEmitJvmHudRender(guiWidth, guiHeight, guiScale, partialTick, lastScreen != null, inWorld, mc.isPaused(), isContainerScreen);
+			legacyHudCanvasDirty = true;
+		} else if (legacyHudCanvasDirty && !jsModHudHasCustomOverlay()) {
+			clearHudOverlayFromHost();
+			legacyHudCanvasDirty = false;
 		}
 
 		// 5. Fallback 20 Hz tick dispatch when WebMods.onClientTick() is not hooked directly
@@ -1330,6 +1389,317 @@ public final class WebMods {
 	public static boolean isModHostScreenActive() {
 		Minecraft mc = Minecraft.getInstance();
 		return mc != null && mc.gui != null && mc.gui.screen() instanceof ModsScreen.ModConfigHostScreen;
+	}
+
+	/** True when translated Java mods have active native in-game HUD overlays. */
+	public static boolean hasActiveHudOverlays() {
+		return hasNativeHudOverlays;
+	}
+
+	/** True when translated Java mods have active native screen/container overlays (e.g. JEI). */
+	public static boolean hasActiveScreenOverlays() {
+		return hasNativeScreenOverlays;
+	}
+
+	private static void onModHudOverlay(final GuiGraphicsExtractor graphics, final DeltaTracker deltaTracker) {
+		if (!installed || !hasNativeHudOverlays || graphics == null) {
+			net.minecraft.client.gui.Hud.web263SuppressVanillaCrosshair = false;
+			return;
+		}
+		Minecraft mc = Minecraft.getInstance();
+		if (mc == null || mc.level == null || mc.font == null) {
+			net.minecraft.client.gui.Hud.web263SuppressVanillaCrosshair = false;
+			return;
+		}
+		if (mc.gui != null && mc.gui.hud != null && mc.gui.hud.isHidden()) {
+			net.minecraft.client.gui.Hud.web263SuppressVanillaCrosshair = false;
+			return;
+		}
+		Window win = mc.getWindow();
+		int guiW = win != null ? win.getGuiScaledWidth() : 0;
+		int guiH = win != null ? win.getGuiScaledHeight() : 0;
+		if (guiW <= 0 || guiH <= 0) {
+			return;
+		}
+		float partialTick = 1.0F;
+		if (deltaTracker != null) {
+			float pt = deltaTracker.getGameTimeDeltaPartialTick(true);
+			if (Float.isFinite(pt)) {
+				partialTick = pt;
+			}
+		}
+		int cmdCount = jsRenderModHudNative(guiW, guiH, partialTick);
+		net.minecraft.client.gui.Hud.web263SuppressVanillaCrosshair = jsIsModHudCrosshairSuppressed();
+		if (cmdCount > 0) {
+			ModsScreen.replayNativeDrawCommands(graphics, mc.font, cmdCount, true);
+		}
+	}
+
+	private static void onModScreenOverlay(
+			final Screen screen,
+			final GuiGraphicsExtractor graphics,
+			final int mouseX,
+			final int mouseY,
+			final float partialTick) {
+		if (!installed || !hasNativeScreenOverlays || screen == null || graphics == null) {
+			return;
+		}
+		if (screen instanceof ModsScreen.ModConfigHostScreen) {
+			return;
+		}
+		Minecraft mc = Minecraft.getInstance();
+		if (mc == null || mc.font == null) {
+			return;
+		}
+		Window win = mc.getWindow();
+		int guiW = win != null ? win.getGuiScaledWidth() : screen.width;
+		int guiH = win != null ? win.getGuiScaledHeight() : screen.height;
+		if (guiW <= 0 || guiH <= 0) {
+			return;
+		}
+		int leftPos = 0;
+		int topPos = 0;
+		int imageW = 0;
+		int imageH = 0;
+		int hoveredSlotIdx = -1;
+		String hoveredItemId = "";
+		int hoveredItemCount = 0;
+		int hoveredItemDamage = 0;
+		int hoveredItemMaxDamage = 0;
+		int hoveredFoodNut = 0;
+		float hoveredFoodSat = 0.0F;
+		boolean hoveredFoodAlways = false;
+		boolean hoveredConsumable = false;
+		if (screen instanceof AbstractContainerScreen<?> acs) {
+			leftPos = WebContainerAccess.leftPos(acs);
+			topPos = WebContainerAccess.topPos(acs);
+			imageW = WebContainerAccess.imageWidth(acs);
+			imageH = WebContainerAccess.imageHeight(acs);
+			Slot hovered = WebContainerAccess.hoveredSlot(acs);
+			if (hovered != null) {
+				hoveredSlotIdx = hovered.index;
+				ItemStack st = hovered.getItem();
+				if (st != null && !st.isEmpty()) {
+					hoveredItemId = itemIdString(st);
+					hoveredItemCount = st.getCount();
+					hoveredItemDamage = st.getDamageValue();
+					hoveredItemMaxDamage = st.getMaxDamage();
+					FoodProperties fp = st.get(DataComponents.FOOD);
+					if (fp != null) {
+						hoveredFoodNut = fp.nutrition();
+						hoveredFoodSat = safeFloat(fp.saturation());
+						hoveredFoodAlways = fp.canAlwaysEat();
+					}
+					hoveredConsumable = st.get(DataComponents.CONSUMABLE) != null;
+				}
+			}
+		}
+		float pt = Float.isFinite(partialTick) ? partialTick : 1.0F;
+		String screenClass = screen.getClass().getName();
+		int cmdCount = jsRenderModScreenOverlayNative(
+			screenClass, guiW, guiH, mouseX, mouseY, pt,
+			leftPos, topPos, imageW, imageH,
+			hoveredSlotIdx, hoveredItemId, hoveredItemCount, hoveredItemDamage, hoveredItemMaxDamage,
+			hoveredFoodNut, hoveredFoodSat, hoveredFoodAlways, hoveredConsumable);
+		if (cmdCount > 0) {
+			boolean emittedTooltip = ModsScreen.replayNativeDrawCommands(
+				graphics, mc.font, cmdCount, mc.level != null);
+			if (emittedTooltip) {
+				graphics.extractDeferredElements(mouseX, mouseY, pt);
+			}
+		}
+	}
+
+	private static boolean onModOverlayMouseButton(
+			final Screen screen,
+			final double mouseX,
+			final double mouseY,
+			final int button,
+			final int action,
+			final int modifiers) {
+		if (!installed || !hasNativeScreenOverlays || screen == null
+				|| screen instanceof ModsScreen.ModConfigHostScreen) {
+			return false;
+		}
+		String type = action == 0 ? "up" : "down";
+		return jsDispatchModOverlayMouse(type, mouseX, mouseY, button, 0.0, 0.0);
+	}
+
+	private static boolean onModOverlayMouseScroll(
+			final Screen screen,
+			final double mouseX,
+			final double mouseY,
+			final double scrollX,
+			final double scrollY) {
+		if (!installed || !hasNativeScreenOverlays || screen == null
+				|| screen instanceof ModsScreen.ModConfigHostScreen) {
+			return false;
+		}
+		return jsDispatchModOverlayMouse("wheel", mouseX, mouseY, 0, scrollX, scrollY);
+	}
+
+	private static boolean onModOverlayMouseMove(
+			final Screen screen,
+			final double mouseX,
+			final double mouseY,
+			final boolean dragging,
+			final int button,
+			final double dx,
+			final double dy) {
+		if (!installed || !hasNativeScreenOverlays || screen == null
+				|| screen instanceof ModsScreen.ModConfigHostScreen) {
+			return false;
+		}
+		return jsDispatchModOverlayMouse(dragging ? "drag" : "move", mouseX, mouseY, dragging ? button : -1, dx, dy);
+	}
+
+	private static boolean onModOverlayKey(
+			final Screen screen,
+			final int key,
+			final int scancode,
+			final int action,
+			final int modifiers) {
+		if (!installed || !hasNativeScreenOverlays || screen == null
+				|| screen instanceof ModsScreen.ModConfigHostScreen) {
+			return false;
+		}
+		String type = action == 0 ? "up" : "down";
+		return jsDispatchModOverlayKey(type, key, scancode, modifiers, "", true);
+	}
+
+	private static boolean onModOverlayChar(final Screen screen, final int codepoint) {
+		if (!installed || !hasNativeScreenOverlays || screen == null
+				|| screen instanceof ModsScreen.ModConfigHostScreen || codepoint <= 0) {
+			return false;
+		}
+		String s = new String(Character.toChars(codepoint));
+		return jsDispatchModOverlayKey("char", 0, 0, 0, s, true);
+	}
+
+	private static void resetExhaustionTracker() {
+		trackedExhaustion = 0.0F;
+		lastTrackedSaturation = -1.0F;
+		lastTrackedFood = -1;
+		lastExhX = Double.NaN;
+		lastExhZ = Double.NaN;
+		lastExhOnGround = true;
+		lastExhTick = -1L;
+	}
+
+	private static String getRegisteredItemIdsCsv() {
+		int curSize = BuiltInRegistries.ITEM.size();
+		if (cachedRegisteredItemIds != null && cachedRegisteredItemCount == curSize) {
+			return cachedRegisteredItemIds;
+		}
+		StringBuilder sb = new StringBuilder(Math.max(1024, curSize * 24));
+		boolean first = true;
+		for (Identifier key : BuiltInRegistries.ITEM.keySet()) {
+			if (key == null) {
+				continue;
+			}
+			if (!first) {
+				sb.append(',');
+			}
+			first = false;
+			sb.append(key.toString());
+		}
+		cachedRegisteredItemIds = sb.toString();
+		cachedRegisteredItemCount = curSize;
+		return cachedRegisteredItemIds;
+	}
+
+	private static String buildInventoryJson() {
+		Minecraft mc = Minecraft.getInstance();
+		if (mc == null || mc.player == null) {
+			return "[]";
+		}
+		LocalPlayer p = mc.player;
+		Inventory inv = p.getInventory();
+		if (inv == null) {
+			return "[]";
+		}
+		StringBuilder sb = new StringBuilder(512);
+		sb.append('[');
+		for (int i = 0; i < 41; i++) {
+			if (i > 0) {
+				sb.append(',');
+			}
+			ItemStack st;
+			if (i < 36) {
+				st = i < inv.getContainerSize() ? inv.getItem(i) : ItemStack.EMPTY;
+			} else if (i == 36) {
+				st = p.getItemBySlot(EquipmentSlot.FEET);
+			} else if (i == 37) {
+				st = p.getItemBySlot(EquipmentSlot.LEGS);
+			} else if (i == 38) {
+				st = p.getItemBySlot(EquipmentSlot.CHEST);
+			} else if (i == 39) {
+				st = p.getItemBySlot(EquipmentSlot.HEAD);
+			} else {
+				st = p.getItemBySlot(EquipmentSlot.OFFHAND);
+			}
+			if (st == null || st.isEmpty()) {
+				sb.append("null");
+			} else {
+				appendInventorySlotJson(sb, i, st);
+			}
+		}
+		sb.append(']');
+		return sb.toString();
+	}
+
+	private static void appendInventorySlotJson(final StringBuilder sb, final int slot, final ItemStack st) {
+		sb.append("{\"slot\":").append(slot);
+		sb.append(",\"id\":\"").append(ModJarInspector.escapeJson(itemIdString(st))).append('"');
+		sb.append(",\"count\":").append(st.getCount());
+		sb.append(",\"maxStack\":").append(st.getMaxStackSize());
+		sb.append(",\"damage\":").append(st.getDamageValue());
+		sb.append(",\"maxDamage\":").append(st.getMaxDamage());
+		sb.append(",\"enchanted\":").append(st.isEnchanted());
+		FoodProperties fp = st.get(DataComponents.FOOD);
+		if (fp != null) {
+			sb.append(",\"food\":{\"nutrition\":").append(fp.nutrition())
+				.append(",\"saturation\":").append(safeFloat(fp.saturation()))
+				.append(",\"canAlwaysEat\":").append(fp.canAlwaysEat()).append('}');
+		} else {
+			sb.append(",\"food\":null");
+		}
+		sb.append(",\"consumable\":").append(st.get(DataComponents.CONSUMABLE) != null);
+		sb.append('}');
+	}
+
+	private static String buildFoodPropertiesJson(final String rawItemId) {
+		if (rawItemId == null || rawItemId.isEmpty()) {
+			return "";
+		}
+		Identifier id = Identifier.tryParse(rawItemId);
+		if (id == null) {
+			return "";
+		}
+		Item item = BuiltInRegistries.ITEM.getValue(id);
+		if (item == null || item == Items.AIR) {
+			return "";
+		}
+		ItemStack st = item.getDefaultInstance();
+		if (st == null || st.isEmpty()) {
+			return "";
+		}
+		FoodProperties fp = st.get(DataComponents.FOOD);
+		boolean consumable = st.get(DataComponents.CONSUMABLE) != null;
+		if (fp == null && !consumable) {
+			return "";
+		}
+		StringBuilder sb = new StringBuilder(96);
+		sb.append('{');
+		if (fp != null) {
+			sb.append("\"nutrition\":").append(fp.nutrition())
+				.append(",\"saturation\":").append(safeFloat(fp.saturation()))
+				.append(",\"canAlwaysEat\":").append(fp.canAlwaysEat());
+		} else {
+			sb.append("\"nutrition\":0,\"saturation\":0,\"canAlwaysEat\":false");
+		}
+		sb.append(",\"consumable\":").append(consumable).append('}');
+		return sb.toString();
 	}
 
 	private static int measureMcTextWidth(final String text) {
@@ -4839,6 +5209,15 @@ public final class WebMods {
 		int offCount = 0;
 		int offDmg = 0;
 		int offMaxDmg = 0;
+		float attackStrengthScale = 1.0F;
+		int airSupply = 300;
+		int maxAirSupply = 300;
+		int useItemRemainingTicks = 0;
+		int mainFoodNut = 0;
+		float mainFoodSat = 0.0F;
+		int offFoodNut = 0;
+		float offFoodSat = 0.0F;
+		int extFlags = 0;
 		int flagsBitmask = 0;
 		if (inWorld) {
 			flagsBitmask |= 1;
@@ -4907,19 +5286,115 @@ public final class WebMods {
 			offHand = p.getOffhandItem();
 			mainEmpty = mainHand == null || mainHand.isEmpty();
 			offEmpty = offHand == null || offHand.isEmpty();
+			extFlags |= 2048;
+			attackStrengthScale = safeFloat(p.getAttackStrengthScale(0.0F));
+			airSupply = p.getAirSupply();
+			maxAirSupply = Math.max(1, p.getMaxAirSupply());
+			if (p.isUsingItem()) {
+				extFlags |= 1;
+				useItemRemainingTicks = Math.max(0, p.getUseItemRemainingTicks());
+			}
+			if (p.isBlocking()) {
+				extFlags |= 2;
+			}
+			if (p.isFallFlying()) {
+				extFlags |= 4;
+			}
+			if (p.isSprinting()) {
+				extFlags |= 8;
+			}
+			if (p.isCrouching()) {
+				extFlags |= 16;
+			}
 			if (!mainEmpty) {
 				mainCount = mainHand.getCount();
 				mainDmg = mainHand.getDamageValue();
 				mainMaxDmg = mainHand.getMaxDamage();
+				if (mainHand.isEnchanted()) {
+					extFlags |= 32;
+				}
+				FoodProperties mfp = mainHand.get(DataComponents.FOOD);
+				if (mfp != null) {
+					mainFoodNut = mfp.nutrition();
+					mainFoodSat = safeFloat(mfp.saturation());
+					if (mfp.canAlwaysEat()) {
+						extFlags |= 128;
+					}
+				}
+				if (mainHand.get(DataComponents.CONSUMABLE) != null) {
+					extFlags |= 256;
+				}
 			}
 			if (!offEmpty) {
 				offCount = offHand.getCount();
 				offDmg = offHand.getDamageValue();
 				offMaxDmg = offHand.getMaxDamage();
+				if (offHand.isEnchanted()) {
+					extFlags |= 64;
+				}
+				FoodProperties ofp = offHand.get(DataComponents.FOOD);
+				if (ofp != null) {
+					offFoodNut = ofp.nutrition();
+					offFoodSat = safeFloat(ofp.saturation());
+					if (ofp.canAlwaysEat()) {
+						extFlags |= 512;
+					}
+				}
+				if (offHand.get(DataComponents.CONSUMABLE) != null) {
+					extFlags |= 1024;
+				}
 			}
 			if (mc.gameMode != null) {
 				gt = mc.gameMode.getPlayerMode();
 			}
+			// Estimate client-side food exhaustion using exact vanilla MC rates (sprint/swim/jump/Hunger effect)
+			if (p != lastPlayer) {
+				trackedExhaustion = 0.0F;
+				lastTrackedFood = food;
+				lastTrackedSaturation = saturation;
+				lastExhX = x;
+				lastExhZ = z;
+				lastExhOnGround = p.onGround();
+				lastExhTick = tickCounter;
+			} else if (inWorld && !paused) {
+				if ((lastTrackedFood >= 0 && food < lastTrackedFood)
+						|| (lastTrackedSaturation >= 0.0F && saturation < lastTrackedSaturation - 0.01F)) {
+					trackedExhaustion = Math.max(0.0F, trackedExhaustion - 4.0F);
+				}
+				if (gt != GameType.CREATIVE && gt != GameType.SPECTATOR
+						&& Double.isFinite(lastExhX) && Double.isFinite(lastExhZ)) {
+					double ddx = x - lastExhX;
+					double ddz = z - lastExhZ;
+					double hDist = Math.hypot(ddx, ddz);
+					if (hDist > 0.001 && hDist < 8.0) {
+						if (p.isSwimming() || p.isUnderWater()) {
+							trackedExhaustion += (float) (hDist * 0.01);
+						} else if (p.isSprinting() && p.onGround()) {
+							trackedExhaustion += (float) (hDist * 0.1);
+						}
+					}
+					if (lastExhOnGround && !p.onGround() && vy > 0.25) {
+						trackedExhaustion += p.isSprinting() ? 0.2F : 0.05F;
+					}
+					if (tickCounter != lastExhTick) {
+						long dticks = lastExhTick < 0L ? 1L : Math.min(20L, Math.max(1L, tickCounter - lastExhTick));
+						MobEffectInstance hungerInst = p.getEffect(MobEffects.HUNGER);
+						if (hungerInst != null) {
+							trackedExhaustion += 0.005F * (hungerInst.getAmplifier() + 1) * dticks;
+						}
+						lastExhTick = tickCounter;
+					}
+					if (trackedExhaustion > 4.0F) {
+						trackedExhaustion = 4.0F;
+					}
+				}
+				lastTrackedFood = food;
+				lastTrackedSaturation = saturation;
+				lastExhX = x;
+				lastExhZ = z;
+				lastExhOnGround = p.onGround();
+			}
+			exhaustion = trackedExhaustion;
 		}
 
 		double gameTime = 0.0;
@@ -5043,6 +5518,9 @@ public final class WebMods {
 			x, y, z, vx, vy, vz,
 			yaw, pitch, health, maxHealth, absorption, saturation, exhaustion, xpProgress,
 			statsPacked, handCountsPacked, mainDurPacked, offDurPacked);
+		jsPushExtendedLiveState(
+			extFlags, attackStrengthScale, airSupply, maxAirSupply, useItemRemainingTicks,
+			mainFoodNut, mainFoodSat, offFoodNut, offFoodSat);
 	}
 
 	private static int clampU8(final int v) {
@@ -5329,8 +5807,13 @@ public final class WebMods {
 		+ "  sprinting: false, sneaking: false, crouching: false,"
 		+ "  onGround: false, inWater: false, underWater: false,"
 		+ "  fallFlying: false, inVehicle: false, gameMode: '',"
+		+ "  attackStrengthScale: 1, airSupply: 300, maxAirSupply: 300,"
+		+ "  isUsingItem: false, useItemRemainingTicks: 0, isFallFlying: false, isBlocking: false,"
+		+ "  isSprinting: false, isCrouching: false,"
 		+ "  mainHand: 'minecraft:air', mainHandCount: 0, mainHandDamage: 0, mainHandMaxDamage: 0,"
-		+ "  offHand: 'minecraft:air', offHandCount: 0, offHandDamage: 0, offHandMaxDamage: 0"
+		+ "  mainHandEnchanted: false, mainHandFood: null, mainHandConsumable: false,"
+		+ "  offHand: 'minecraft:air', offHandCount: 0, offHandDamage: 0, offHandMaxDamage: 0,"
+		+ "  offHandEnchanted: false, offHandFood: null, offHandConsumable: false"
 		+ "};"
 		+ "var liveWorld = {"
 		+ "  dimension: 'minecraft:overworld', gameTime: 0, dayTime: 0, clockTime: 0,"
@@ -5350,6 +5833,9 @@ public final class WebMods {
 		+ "  xpLevel: 0, xpProgress: 0,"
 		+ "  sprinting: false, sneaking: false, onGround: false,"
 		+ "  inWater: false, underWater: false, fallFlying: false,"
+		+ "  attackStrengthScale: 1, airSupply: 300, maxAirSupply: 300,"
+		+ "  isUsingItem: false, useItemRemainingTicks: 0, isFallFlying: false, isBlocking: false,"
+		+ "  isSprinting: false, isCrouching: false,"
 		+ "  mainHand: 'minecraft:air', mainHandCount: 0, mainHandDamage: 0, mainHandMaxDamage: 0,"
 		+ "  offHand: 'minecraft:air', offHandCount: 0,"
 		+ "  gameTime: 0, dayTime: 0, raining: false, thundering: false, dimension: ''"
@@ -5857,6 +6343,64 @@ public final class WebMods {
 			double x, double y, double z, double vx, double vy, double vz,
 			float yaw, float pitch, float health, float maxHealth, float absorption, float saturation, float exhaustion, float xpProgress,
 			int statsPacked, int handCountsPacked, int mainDurPacked, int offDurPacked);
+
+	@JSBody(params = {
+			"extFlags", "attackStrengthScale", "airSupply", "maxAirSupply", "useItemRemainingTicks",
+			"mainFoodNut", "mainFoodSat", "offFoodNut", "offFoodSat"},
+		script = ""
+		+ "var rt = window.__eaglerModsInternal;"
+		+ "if (!rt) { return; }"
+		+ "var s = rt.liveState;"
+		+ "var p = rt.livePlayer;"
+		+ "var hasPlayer = (extFlags & 2048) !== 0;"
+		+ "if (hasPlayer) {"
+		+ "  var isUsing = (extFlags & 1) !== 0;"
+		+ "  var isBlocking = (extFlags & 2) !== 0;"
+		+ "  var isFallFlying = (extFlags & 4) !== 0;"
+		+ "  var isSprinting = (extFlags & 8) !== 0;"
+		+ "  var isCrouching = (extFlags & 16) !== 0;"
+		+ "  var mainEnch = (extFlags & 32) !== 0;"
+		+ "  var offEnch = (extFlags & 64) !== 0;"
+		+ "  var mainAlways = (extFlags & 128) !== 0;"
+		+ "  var mainCons = (extFlags & 256) !== 0;"
+		+ "  var offAlways = (extFlags & 512) !== 0;"
+		+ "  var offCons = (extFlags & 1024) !== 0;"
+		+ "  p.attackStrengthScale = attackStrengthScale;"
+		+ "  p.airSupply = airSupply | 0;"
+		+ "  p.maxAirSupply = maxAirSupply | 0;"
+		+ "  p.isUsingItem = isUsing;"
+		+ "  p.useItemRemainingTicks = useItemRemainingTicks | 0;"
+		+ "  p.isBlocking = isBlocking;"
+		+ "  p.isFallFlying = isFallFlying;"
+		+ "  p.isSprinting = isSprinting;"
+		+ "  p.isCrouching = isCrouching;"
+		+ "  p.mainHandEnchanted = mainEnch;"
+		+ "  p.offHandEnchanted = offEnch;"
+		+ "  p.mainHandConsumable = mainCons;"
+		+ "  p.offHandConsumable = offCons;"
+		+ "  if (mainFoodNut > 0 || mainAlways) {"
+		+ "    var mf = p.mainHandFood;"
+		+ "    if (!mf) { mf = { nutrition: 0, saturation: 0, canAlwaysEat: false }; p.mainHandFood = mf; }"
+		+ "    mf.nutrition = mainFoodNut | 0; mf.saturation = mainFoodSat; mf.canAlwaysEat = mainAlways;"
+		+ "  } else { p.mainHandFood = null; }"
+		+ "  if (offFoodNut > 0 || offAlways) {"
+		+ "    var ofd = p.offHandFood;"
+		+ "    if (!ofd) { ofd = { nutrition: 0, saturation: 0, canAlwaysEat: false }; p.offHandFood = ofd; }"
+		+ "    ofd.nutrition = offFoodNut | 0; ofd.saturation = offFoodSat; ofd.canAlwaysEat = offAlways;"
+		+ "  } else { p.offHandFood = null; }"
+		+ "  s.attackStrengthScale = attackStrengthScale;"
+		+ "  s.airSupply = p.airSupply; s.maxAirSupply = p.maxAirSupply;"
+		+ "  s.isUsingItem = isUsing; s.useItemRemainingTicks = p.useItemRemainingTicks;"
+		+ "  s.isBlocking = isBlocking; s.isFallFlying = isFallFlying;"
+		+ "  s.isSprinting = isSprinting; s.isCrouching = isCrouching;"
+		+ "} else {"
+		+ "  s.attackStrengthScale = 1; s.airSupply = 300; s.maxAirSupply = 300;"
+		+ "  s.isUsingItem = false; s.useItemRemainingTicks = 0;"
+		+ "  s.isBlocking = false; s.isFallFlying = false; s.isSprinting = false; s.isCrouching = false;"
+		+ "}")
+	private static native void jsPushExtendedLiveState(
+			int extFlags, float attackStrengthScale, int airSupply, int maxAirSupply, int useItemRemainingTicks,
+			int mainFoodNut, float mainFoodSat, int offFoodNut, float offFoodSat);
 
 	@JSBody(script = ""
 		+ "var b = window.EaglerJvmBridge;"
@@ -6653,6 +7197,91 @@ public final class WebMods {
 		+ "var b = window.EaglerJvmBridge;"
 		+ "if (b && typeof b.clearHudOverlay === 'function') { try { b.clearHudOverlay(); } catch (e) {} }")
 	static native void clearHudOverlayFromHost();
+
+	@JSBody(script = ""
+		+ "var b = window.EaglerJvmBridge;"
+		+ "if (!b || typeof b.hasNativeHudOverlays !== 'function' || typeof b.renderModHudNative !== 'function') { return false; }"
+		+ "try { return !!b.hasNativeHudOverlays(); } catch (e) { return false; }")
+	private static native boolean jsHasNativeHudOverlays();
+
+	@JSBody(script = ""
+		+ "var b = window.EaglerJvmBridge;"
+		+ "if (!b || typeof b.hasNativeScreenOverlays !== 'function' || typeof b.renderModScreenOverlayNative !== 'function') { return false; }"
+		+ "try { return !!b.hasNativeScreenOverlays(); } catch (e) { return false; }")
+	private static native boolean jsHasNativeScreenOverlays();
+
+	@JSBody(params = {"guiWidth", "guiHeight", "tickDelta"}, script = ""
+		+ "var b = window.EaglerJvmBridge;"
+		+ "if (!b || typeof b.renderModHudNative !== 'function') { return 0; }"
+		+ "try { return b.renderModHudNative(guiWidth | 0, guiHeight | 0, tickDelta) | 0; }"
+		+ "catch (e) { console.warn('[webmods] renderModHudNative warn:', e); return 0; }")
+	private static native int jsRenderModHudNative(int guiWidth, int guiHeight, float tickDelta);
+
+	@JSBody(script = ""
+		+ "var b = window.EaglerJvmBridge;"
+		+ "return !!(b && b._modHudSuppressCrosshair);")
+	private static native boolean jsIsModHudCrosshairSuppressed();
+
+	@JSBody(script = ""
+		+ "var b = window.EaglerJvmBridge;"
+		+ "return !!(b && (b._modHudHasCustomOverlay || b._modScreenHasCustomOverlay));")
+	private static native boolean jsModHudHasCustomOverlay();
+
+	@JSBody(params = {
+			"screenClass", "guiW", "guiH", "mouseX", "mouseY", "tickDelta",
+			"leftPos", "topPos", "imageW", "imageH",
+			"hoveredSlotIdx", "hoveredItemId", "hoveredItemCount", "hoveredItemDamage", "hoveredItemMaxDamage",
+			"hoveredFoodNut", "hoveredFoodSat", "hoveredFoodAlways", "hoveredConsumable"},
+		script = ""
+		+ "var b = window.EaglerJvmBridge;"
+		+ "if (!b || typeof b.renderModScreenOverlayNative !== 'function') { return 0; }"
+		+ "try {"
+		+ "  return b.renderModScreenOverlayNative("
+		+ "    screenClass || '', guiW | 0, guiH | 0, mouseX | 0, mouseY | 0, tickDelta,"
+		+ "    leftPos | 0, topPos | 0, imageW | 0, imageH | 0,"
+		+ "    hoveredSlotIdx | 0, hoveredItemId || '', hoveredItemCount | 0, hoveredItemDamage | 0, hoveredItemMaxDamage | 0,"
+		+ "    hoveredFoodNut | 0, hoveredFoodSat, !!hoveredFoodAlways, !!hoveredConsumable) | 0;"
+		+ "} catch (e) { console.warn('[webmods] renderModScreenOverlayNative warn:', e); return 0; }")
+	private static native int jsRenderModScreenOverlayNative(
+			String screenClass, int guiW, int guiH, int mouseX, int mouseY, float tickDelta,
+			int leftPos, int topPos, int imageW, int imageH,
+			int hoveredSlotIdx, String hoveredItemId, int hoveredItemCount, int hoveredItemDamage, int hoveredItemMaxDamage,
+			int hoveredFoodNut, float hoveredFoodSat, boolean hoveredFoodAlways, boolean hoveredConsumable);
+
+	@JSBody(params = {"type", "gx", "gy", "button", "dx", "dy"}, script = ""
+		+ "var b = window.EaglerJvmBridge;"
+		+ "if (!b || typeof b.dispatchModOverlayMouse !== 'function') { return false; }"
+		+ "try { return !!b.dispatchModOverlayMouse(type, gx, gy, button | 0, dx, dy); }"
+		+ "catch (e) { console.warn('[webmods] dispatchModOverlayMouse warn:', e); return false; }")
+	private static native boolean jsDispatchModOverlayMouse(String type, double gx, double gy, int button, double dx, double dy);
+
+	@JSBody(params = {"type", "key", "scancode", "mods", "ch", "isSdlPrimary"}, script = ""
+		+ "var b = window.EaglerJvmBridge;"
+		+ "if (!b || typeof b.dispatchModOverlayKey !== 'function') { return false; }"
+		+ "try { return !!b.dispatchModOverlayKey(type, key | 0, scancode | 0, mods | 0, ch || '', !!isSdlPrimary); }"
+		+ "catch (e) { console.warn('[webmods] dispatchModOverlayKey warn:', e); return false; }")
+	private static native boolean jsDispatchModOverlayKey(String type, int key, int scancode, int mods, String ch, boolean isSdlPrimary);
+
+	@JSBody(params = {"fnGetRegisteredItemIds", "fnGetInventoryJson", "fnGetFoodPropsJson"},
+		script = ""
+		+ "var api = window.EaglerMods;"
+		+ "if (!api) { return; }"
+		+ "api.getRegisteredItemIds = function() {"
+		+ "  try { return fnGetRegisteredItemIds() || ''; } catch (e) { return ''; }"
+		+ "};"
+		+ "api.getInventory = function() {"
+		+ "  try { var raw = fnGetInventoryJson(); return raw ? JSON.parse(raw) : []; } catch (e) { return []; }"
+		+ "};"
+		+ "api.getFoodProperties = function(itemId) {"
+		+ "  try {"
+		+ "    var raw = fnGetFoodPropsJson(itemId == null ? '' : String(itemId));"
+		+ "    return raw ? JSON.parse(raw) : null;"
+		+ "  } catch (e) { return null; }"
+		+ "};")
+	private static native void installOverlayDataApi(
+			StringSupplier fnGetRegisteredItemIds,
+			StringSupplier fnGetInventoryJson,
+			StringToString fnGetFoodPropsJson);
 
 	@JSBody(params = {"fnSetEnabled", "fnSetAutoEnabled", "fnIsEnabled", "fnSetDistance", "fnGetDistance", "fnSetGenEnabled", "fnIsGenEnabled", "fnGetStatsJson"},
 		script = ""

@@ -43,6 +43,7 @@ import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.client.renderer.texture.DynamicTexture;
 import net.minecraft.client.resources.sounds.SimpleSoundInstance;
 import net.minecraft.client.web.WebSaves;
+import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.locale.Language;
 import net.minecraft.network.chat.CommonComponents;
@@ -2519,6 +2520,379 @@ public class ModsScreen extends Screen {
 		return font.width(parseLegacyText(raw));
 	}
 
+	private static final int NATIVE_CMD_STRIDE = 12;
+	private static final int NATIVE_OP_FILL = 1;
+	private static final int NATIVE_OP_FILL_GRAD = 2;
+	private static final int NATIVE_OP_OUTLINE = 3;
+	private static final int NATIVE_OP_TEXT = 4;
+	private static final int NATIVE_OP_SPRITE = 5;
+	private static final int NATIVE_OP_TEXTURE = 6;
+	private static final int NATIVE_OP_SCISSOR_PUSH = 7;
+	private static final int NATIVE_OP_SCISSOR_POP = 8;
+	private static final int NATIVE_OP_POSE_PUSH = 9;
+	private static final int NATIVE_OP_POSE_POP = 10;
+	private static final int NATIVE_OP_POSE_TRANSLATE = 11;
+	private static final int NATIVE_OP_POSE_SCALE = 12;
+	private static final int NATIVE_OP_TOOLTIP = 13;
+	private static final int NATIVE_OP_MENU_LIST_BG = 14;
+	private static final int NATIVE_OP_ITEM = 15;
+	private static final int NATIVE_OP_ITEM_DECORATIONS = 16;
+
+	private static final Identifier NATIVE_MENU_LIST_BG =
+		Identifier.withDefaultNamespace("textures/gui/menu_list_background.png");
+	private static final Identifier NATIVE_INWORLD_MENU_LIST_BG =
+		Identifier.withDefaultNamespace("textures/gui/inworld_menu_list_background.png");
+	private static final int MAX_NATIVE_ID_CACHE = 384;
+	private static final Map<String, Identifier> NATIVE_ID_CACHE = new HashMap<>();
+
+	/**
+	 * Replay the JS bridge's flat stride-12 {@link Float64Array} draw command buffer onto a real
+	 * Minecraft 26.3 {@link GuiGraphicsExtractor} (used by {@link ModConfigHostScreen}, in-game mod
+	 * HUD overlays, and container/screen overlays such as JEI and AppleSkin).
+	 *
+	 * @return {@code true} if at least one {@code OP_TOOLTIP} command queued a deferred tooltip
+	 */
+	static boolean replayNativeDrawCommands(
+			final GuiGraphicsExtractor graphics,
+			final Font font,
+			final int cmdCount,
+			final boolean inWorld) {
+		if (graphics == null || font == null || cmdCount <= 0) {
+			return false;
+		}
+		Float64Array num = WebMods.getModScreenCmdNum();
+		if (num == null) {
+			return false;
+		}
+		int avail = num.getLength() / NATIVE_CMD_STRIDE;
+		int count = Math.min(cmdCount, avail);
+		if (count <= 0) {
+			return false;
+		}
+		int scissorDepth = 0;
+		int poseDepth = 0;
+		boolean emittedTooltip = false;
+		try {
+			for (int i = 0; i < count; i++) {
+				int base = i * NATIVE_CMD_STRIDE;
+				int op = (int) num.get(base);
+				switch (op) {
+					case NATIVE_OP_FILL -> {
+						int x = nativeFloorInt(num.get(base + 1));
+						int y = nativeFloorInt(num.get(base + 2));
+						int w = nativeRoundInt(num.get(base + 3));
+						int h = nativeRoundInt(num.get(base + 4));
+						if (w > 0 && h > 0) {
+							graphics.fill(x, y, x + w, y + h, nativeToArgbInt(num.get(base + 5)));
+						}
+					}
+					case NATIVE_OP_FILL_GRAD -> {
+						int x = nativeFloorInt(num.get(base + 1));
+						int y = nativeFloorInt(num.get(base + 2));
+						int w = nativeRoundInt(num.get(base + 3));
+						int h = nativeRoundInt(num.get(base + 4));
+						if (w > 0 && h > 0) {
+							graphics.fillGradient(
+								x, y, x + w, y + h,
+								nativeToArgbInt(num.get(base + 5)),
+								nativeToArgbInt(num.get(base + 6)));
+						}
+					}
+					case NATIVE_OP_OUTLINE -> {
+						int x = nativeFloorInt(num.get(base + 1));
+						int y = nativeFloorInt(num.get(base + 2));
+						int w = nativeRoundInt(num.get(base + 3));
+						int h = nativeRoundInt(num.get(base + 4));
+						if (w > 0 && h > 0) {
+							graphics.outline(x, y, w, h, nativeToArgbInt(num.get(base + 5)));
+						}
+					}
+					case NATIVE_OP_TEXT -> {
+						String text = WebMods.getModScreenCmdStr(i);
+						if (!text.isEmpty()) {
+							int x = nativeFloorInt(num.get(base + 1));
+							int y = nativeFloorInt(num.get(base + 2));
+							int col = nativeToTextArgb(num.get(base + 3));
+							boolean shadow = num.get(base + 4) != 0.0;
+							boolean centered = num.get(base + 5) != 0.0;
+							int maxW = nativeRoundInt(num.get(base + 6));
+							drawNativeFormattedText(graphics, font, text, x, y, col, shadow, centered, maxW);
+						}
+					}
+					case NATIVE_OP_SPRITE -> {
+						int x = nativeFloorInt(num.get(base + 1));
+						int y = nativeFloorInt(num.get(base + 2));
+						int w = nativeRoundInt(num.get(base + 3));
+						int h = nativeRoundInt(num.get(base + 4));
+						if (w > 0 && h > 0) {
+							Identifier id = resolveNativeCachedId(WebMods.getModScreenCmdStr(i));
+							if (id != null) {
+								double rawTint = num.get(base + 5);
+								int tint = rawTint == 0.0 ? -1 : nativeToArgbInt(rawTint);
+								int texW = nativeRoundInt(num.get(base + 6));
+								int texH = nativeRoundInt(num.get(base + 7));
+								int u = nativeRoundInt(num.get(base + 8));
+								int v = nativeRoundInt(num.get(base + 9));
+								if (texW > 0 && texH > 0) {
+									graphics.blitSprite(RenderPipelines.GUI_TEXTURED, id, texW, texH, u, v, x, y, w, h, tint);
+								} else {
+									graphics.blitSprite(RenderPipelines.GUI_TEXTURED, id, x, y, w, h, tint);
+								}
+							}
+						}
+					}
+					case NATIVE_OP_TEXTURE -> {
+						int x = nativeFloorInt(num.get(base + 1));
+						int y = nativeFloorInt(num.get(base + 2));
+						int w = nativeRoundInt(num.get(base + 3));
+						int h = nativeRoundInt(num.get(base + 4));
+						if (w > 0 && h > 0) {
+							Identifier id = resolveNativeCachedId(WebMods.getModScreenCmdStr(i));
+							if (id != null) {
+								float u = (float) num.get(base + 5);
+								float v = (float) num.get(base + 6);
+								int regW = nativeRoundInt(num.get(base + 7));
+								int regH = nativeRoundInt(num.get(base + 8));
+								int texW = nativeRoundInt(num.get(base + 9));
+								int texH = nativeRoundInt(num.get(base + 10));
+								double rawTint = num.get(base + 11);
+								if (regW <= 0) regW = w;
+								if (regH <= 0) regH = h;
+								if (texW <= 0) texW = 256;
+								if (texH <= 0) texH = 256;
+								int tint = rawTint == 0.0 ? -1 : nativeToArgbInt(rawTint);
+								graphics.blit(RenderPipelines.GUI_TEXTURED, id, x, y, u, v, w, h, regW, regH, texW, texH, tint);
+							}
+						}
+					}
+					case NATIVE_OP_SCISSOR_PUSH -> {
+						int x = nativeFloorInt(num.get(base + 1));
+						int y = nativeFloorInt(num.get(base + 2));
+						int w = Math.max(0, nativeRoundInt(num.get(base + 3)));
+						int h = Math.max(0, nativeRoundInt(num.get(base + 4)));
+						graphics.enableScissor(x, y, x + w, y + h);
+						scissorDepth++;
+					}
+					case NATIVE_OP_SCISSOR_POP -> {
+						if (scissorDepth > 0) {
+							graphics.disableScissor();
+							scissorDepth--;
+						}
+					}
+					case NATIVE_OP_POSE_PUSH -> {
+						graphics.pose().pushMatrix();
+						poseDepth++;
+					}
+					case NATIVE_OP_POSE_POP -> {
+						if (poseDepth > 0) {
+							graphics.pose().popMatrix();
+							poseDepth--;
+						}
+					}
+					case NATIVE_OP_POSE_TRANSLATE -> {
+						double tx = num.get(base + 1);
+						double ty = num.get(base + 2);
+						if (Double.isFinite(tx) && Double.isFinite(ty)) {
+							graphics.pose().translate((float) tx, (float) ty);
+						}
+					}
+					case NATIVE_OP_POSE_SCALE -> {
+						double sx = num.get(base + 1);
+						double sy = num.get(base + 2);
+						if (Double.isFinite(sx) && Double.isFinite(sy)) {
+							graphics.pose().scale((float) sx, (float) sy);
+						}
+					}
+					case NATIVE_OP_TOOLTIP -> {
+						String rawTip = WebMods.getModScreenCmdStr(i);
+						if (!rawTip.isEmpty()) {
+							int tx = nativeFloorInt(num.get(base + 1));
+							int ty = nativeFloorInt(num.get(base + 2));
+							String[] parts = rawTip.split("\n", -1);
+							List<Component> lines = new ArrayList<>(parts.length);
+							for (String line : parts) {
+								lines.add(parseLegacyText(line));
+							}
+							graphics.setComponentTooltipForNextFrame(font, lines, tx, ty);
+							emittedTooltip = true;
+						}
+					}
+					case NATIVE_OP_MENU_LIST_BG -> {
+						int x = nativeFloorInt(num.get(base + 1));
+						int y = nativeFloorInt(num.get(base + 2));
+						int w = nativeRoundInt(num.get(base + 3));
+						int h = nativeRoundInt(num.get(base + 4));
+						if (w > 0 && h > 0) {
+							Identifier listBg = inWorld ? NATIVE_INWORLD_MENU_LIST_BG : NATIVE_MENU_LIST_BG;
+							Identifier headSep = inWorld ? Screen.INWORLD_HEADER_SEPARATOR : Screen.HEADER_SEPARATOR;
+							Identifier footSep = inWorld ? Screen.INWORLD_FOOTER_SEPARATOR : Screen.FOOTER_SEPARATOR;
+							graphics.blit(RenderPipelines.GUI_TEXTURED, listBg, x, y, 0.0F, 0.0F, w, h, 32, 32);
+							graphics.blit(RenderPipelines.GUI_TEXTURED, headSep, x, y - 2, 0.0F, 0.0F, w, 2, 32, 2);
+							graphics.blit(RenderPipelines.GUI_TEXTURED, footSep, x, y + h, 0.0F, 0.0F, w, 2, 32, 2);
+						}
+					}
+					case NATIVE_OP_ITEM -> {
+						String raw = WebMods.getModScreenCmdStr(i);
+						if (!raw.isEmpty()) {
+							int tabIdx = raw.indexOf('\t');
+							String idStr = tabIdx >= 0 ? raw.substring(0, tabIdx) : raw;
+							String customLabel = tabIdx >= 0 ? raw.substring(tabIdx + 1) : null;
+							Identifier itemId = resolveNativeCachedId(idStr);
+							if (itemId != null) {
+								Item item = BuiltInRegistries.ITEM.getValue(itemId);
+								if (item != null && item != Items.AIR) {
+									int ix = nativeFloorInt(num.get(base + 1));
+									int iy = nativeFloorInt(num.get(base + 2));
+									int cnt = Math.max(1, nativeRoundInt(num.get(base + 3)));
+									int dmg = Math.max(0, nativeRoundInt(num.get(base + 4)));
+									int maxDmg = Math.max(0, nativeRoundInt(num.get(base + 5)));
+									int flags = nativeRoundInt(num.get(base + 6));
+									boolean enchanted = (flags & 1) != 0;
+									boolean drawDeco = (flags & 2) != 0;
+									ItemStack stack = buildNativeOverlayItemStack(item, cnt, dmg, maxDmg, enchanted);
+									graphics.item(stack, ix, iy);
+									if (drawDeco || customLabel != null || (flags == 0 && dmg == 0 && maxDmg == 0 && cnt > 1)) {
+										if (customLabel != null) {
+											graphics.itemDecorations(font, stack, ix, iy, customLabel);
+										} else {
+											graphics.itemDecorations(font, stack, ix, iy);
+										}
+									}
+								}
+							}
+						}
+					}
+					case NATIVE_OP_ITEM_DECORATIONS -> {
+						String raw = WebMods.getModScreenCmdStr(i);
+						if (!raw.isEmpty()) {
+							int tabIdx = raw.indexOf('\t');
+							String idStr = tabIdx >= 0 ? raw.substring(0, tabIdx) : raw;
+							String customLabel = tabIdx >= 0 ? raw.substring(tabIdx + 1) : null;
+							Identifier itemId = resolveNativeCachedId(idStr);
+							if (itemId != null) {
+								Item item = BuiltInRegistries.ITEM.getValue(itemId);
+								if (item != null && item != Items.AIR) {
+									int ix = nativeFloorInt(num.get(base + 1));
+									int iy = nativeFloorInt(num.get(base + 2));
+									int cnt = Math.max(1, nativeRoundInt(num.get(base + 3)));
+									int dmg = Math.max(0, nativeRoundInt(num.get(base + 4)));
+									int maxDmg = Math.max(0, nativeRoundInt(num.get(base + 5)));
+									int flags = nativeRoundInt(num.get(base + 6));
+									boolean enchanted = (flags & 1) != 0;
+									ItemStack stack = buildNativeOverlayItemStack(item, cnt, dmg, maxDmg, enchanted);
+									if (customLabel != null) {
+										graphics.itemDecorations(font, stack, ix, iy, customLabel);
+									} else {
+										graphics.itemDecorations(font, stack, ix, iy);
+									}
+								}
+							}
+						}
+					}
+					default -> {
+					}
+				}
+			}
+		} finally {
+			while (scissorDepth > 0) {
+				graphics.disableScissor();
+				scissorDepth--;
+			}
+			while (poseDepth > 0) {
+				graphics.pose().popMatrix();
+				poseDepth--;
+			}
+		}
+		return emittedTooltip;
+	}
+
+	private static ItemStack buildNativeOverlayItemStack(
+			final Item item,
+			final int count,
+			final int damage,
+			final int maxDamage,
+			final boolean enchanted) {
+		ItemStack stack = new ItemStack(item, count);
+		if (maxDamage > 0 && maxDamage != stack.getMaxDamage()) {
+			stack.set(DataComponents.MAX_DAMAGE, Integer.valueOf(maxDamage));
+		}
+		if (damage > 0) {
+			stack.set(DataComponents.DAMAGE, Integer.valueOf(damage));
+		}
+		if (enchanted) {
+			stack.set(DataComponents.ENCHANTMENT_GLINT_OVERRIDE, Boolean.TRUE);
+		}
+		return stack;
+	}
+
+	private static int nativeFloorInt(final double v) {
+		return Double.isFinite(v) ? (int) Math.floor(v) : 0;
+	}
+
+	private static int nativeRoundInt(final double v) {
+		return Double.isFinite(v) ? (int) Math.round(v) : 0;
+	}
+
+	private static int nativeToArgbInt(final double v) {
+		return Double.isFinite(v) ? (int) (long) v : 0;
+	}
+
+	private static int nativeToTextArgb(final double v) {
+		int c = nativeToArgbInt(v);
+		if ((c & 0xFF000000) == 0 && (c & 0x00FFFFFF) != 0) {
+			c |= 0xFF000000;
+		}
+		return c;
+	}
+
+	private static @Nullable Identifier resolveNativeCachedId(final String raw) {
+		if (raw == null || raw.isEmpty()) {
+			return null;
+		}
+		Identifier cached = NATIVE_ID_CACHE.get(raw);
+		if (cached != null) {
+			return cached;
+		}
+		Identifier parsed = Identifier.tryParse(raw);
+		if (parsed != null) {
+			if (NATIVE_ID_CACHE.size() >= MAX_NATIVE_ID_CACHE) {
+				NATIVE_ID_CACHE.clear();
+			}
+			NATIVE_ID_CACHE.put(raw, parsed);
+		}
+		return parsed;
+	}
+
+	private static void drawNativeFormattedText(
+			final GuiGraphicsExtractor graphics, final Font font, final String raw,
+			final int x, final int y, final int color, final boolean shadow,
+			final boolean centered, final int maxW) {
+		if (raw.indexOf('\u00A7') < 0) {
+			String s = raw;
+			if (maxW > 0 && font.width(s) > maxW) {
+				int ellW = font.width("...");
+				s = maxW <= ellW
+					? font.plainSubstrByWidth(s, maxW)
+					: (font.plainSubstrByWidth(s, maxW - ellW) + "...");
+			}
+			int drawX = centered ? (x - font.width(s) / 2) : x;
+			graphics.text(font, s, drawX, y, color, shadow);
+			return;
+		}
+		Component comp = parseLegacyText(raw);
+		if (maxW > 0 && font.width(comp) > maxW) {
+			int ellW = font.width("...");
+			FormattedText clipped = maxW <= ellW
+				? font.substrByWidth(comp, maxW)
+				: FormattedText.composite(font.substrByWidth(comp, maxW - ellW), Component.literal("..."));
+			int drawX = centered ? (x - font.width(clipped) / 2) : x;
+			graphics.text(font, Language.getInstance().getVisualOrder(clipped), drawX, y, color, shadow);
+			return;
+		}
+		int drawX = centered ? (x - font.width(comp) / 2) : x;
+		graphics.text(font, comp, drawX, y, color, shadow);
+	}
+
 	/**
 	 * Real Minecraft 26.3 {@link Screen} hosting active translated Java mod config/settings screens
 	 * (ModMenu, Cloth Config, YACL, AutoConfig, MidnightLib, Xaero, OptionsSubScreen, etc.).
@@ -2528,30 +2902,6 @@ public class ModsScreen extends Screen {
 	 * widget sprites, real bitmap font, real GPU scissors, real tooltips, and real vanilla input).
 	 */
 	public static final class ModConfigHostScreen extends Screen {
-		private static final int CMD_STRIDE = 12;
-		private static final int OP_FILL = 1;
-		private static final int OP_FILL_GRAD = 2;
-		private static final int OP_OUTLINE = 3;
-		private static final int OP_TEXT = 4;
-		private static final int OP_SPRITE = 5;
-		private static final int OP_TEXTURE = 6;
-		private static final int OP_SCISSOR_PUSH = 7;
-		private static final int OP_SCISSOR_POP = 8;
-		private static final int OP_POSE_PUSH = 9;
-		private static final int OP_POSE_POP = 10;
-		private static final int OP_POSE_TRANSLATE = 11;
-		private static final int OP_POSE_SCALE = 12;
-		private static final int OP_TOOLTIP = 13;
-		private static final int OP_MENU_LIST_BG = 14;
-		private static final int OP_ITEM = 15;
-
-		private static final Identifier MENU_LIST_BG =
-			Identifier.withDefaultNamespace("textures/gui/menu_list_background.png");
-		private static final Identifier INWORLD_MENU_LIST_BG =
-			Identifier.withDefaultNamespace("textures/gui/inworld_menu_list_background.png");
-		private static final int MAX_ID_CACHE = 256;
-		private static final Map<String, Identifier> ID_CACHE = new HashMap<>();
-
 		final @Nullable Screen parentScreen;
 		private Component hostTitle;
 		private boolean closingFromJs;
@@ -2693,271 +3043,8 @@ public class ModsScreen extends Screen {
 			if (cmdCount <= 0) {
 				return;
 			}
-			Float64Array num = WebMods.getModScreenCmdNum();
-			if (num == null) {
-				return;
-			}
-			int avail = num.getLength() / CMD_STRIDE;
-			int count = Math.min(cmdCount, avail);
-			int scissorDepth = 0;
-			int poseDepth = 0;
-			try {
-				for (int i = 0; i < count; i++) {
-					int base = i * CMD_STRIDE;
-					int op = (int) num.get(base);
-					switch (op) {
-						case OP_FILL -> {
-							int x = floorInt(num.get(base + 1));
-							int y = floorInt(num.get(base + 2));
-							int w = roundInt(num.get(base + 3));
-							int h = roundInt(num.get(base + 4));
-							if (w > 0 && h > 0) {
-								graphics.fill(x, y, x + w, y + h, toArgbInt(num.get(base + 5)));
-							}
-						}
-						case OP_FILL_GRAD -> {
-							int x = floorInt(num.get(base + 1));
-							int y = floorInt(num.get(base + 2));
-							int w = roundInt(num.get(base + 3));
-							int h = roundInt(num.get(base + 4));
-							if (w > 0 && h > 0) {
-								graphics.fillGradient(
-									x, y, x + w, y + h,
-									toArgbInt(num.get(base + 5)),
-									toArgbInt(num.get(base + 6)));
-							}
-						}
-						case OP_OUTLINE -> {
-							int x = floorInt(num.get(base + 1));
-							int y = floorInt(num.get(base + 2));
-							int w = roundInt(num.get(base + 3));
-							int h = roundInt(num.get(base + 4));
-							if (w > 0 && h > 0) {
-								graphics.outline(x, y, w, h, toArgbInt(num.get(base + 5)));
-							}
-						}
-						case OP_TEXT -> {
-							String text = WebMods.getModScreenCmdStr(i);
-							if (!text.isEmpty()) {
-								int x = floorInt(num.get(base + 1));
-								int y = floorInt(num.get(base + 2));
-								int col = toTextArgb(num.get(base + 3));
-								boolean shadow = num.get(base + 4) != 0.0;
-								boolean centered = num.get(base + 5) != 0.0;
-								int maxW = roundInt(num.get(base + 6));
-								drawFormattedText(graphics, this.font, text, x, y, col, shadow, centered, maxW);
-							}
-						}
-						case OP_SPRITE -> {
-							int x = floorInt(num.get(base + 1));
-							int y = floorInt(num.get(base + 2));
-							int w = roundInt(num.get(base + 3));
-							int h = roundInt(num.get(base + 4));
-							if (w > 0 && h > 0) {
-								Identifier id = resolveCachedId(WebMods.getModScreenCmdStr(i));
-								if (id != null) {
-									double rawTint = num.get(base + 5);
-									int tint = rawTint == 0.0 ? -1 : toArgbInt(rawTint);
-									int texW = roundInt(num.get(base + 6));
-									int texH = roundInt(num.get(base + 7));
-									int u = roundInt(num.get(base + 8));
-									int v = roundInt(num.get(base + 9));
-									if (texW > 0 && texH > 0) {
-										graphics.blitSprite(RenderPipelines.GUI_TEXTURED, id, texW, texH, u, v, x, y, w, h, tint);
-									} else {
-										graphics.blitSprite(RenderPipelines.GUI_TEXTURED, id, x, y, w, h, tint);
-									}
-								}
-							}
-						}
-						case OP_TEXTURE -> {
-							int x = floorInt(num.get(base + 1));
-							int y = floorInt(num.get(base + 2));
-							int w = roundInt(num.get(base + 3));
-							int h = roundInt(num.get(base + 4));
-							if (w > 0 && h > 0) {
-								Identifier id = resolveCachedId(WebMods.getModScreenCmdStr(i));
-								if (id != null) {
-									float u = (float) num.get(base + 5);
-									float v = (float) num.get(base + 6);
-									int regW = roundInt(num.get(base + 7));
-									int regH = roundInt(num.get(base + 8));
-									int texW = roundInt(num.get(base + 9));
-									int texH = roundInt(num.get(base + 10));
-									double rawTint = num.get(base + 11);
-									if (regW <= 0) regW = w;
-									if (regH <= 0) regH = h;
-									if (texW <= 0) texW = 256;
-									if (texH <= 0) texH = 256;
-									int tint = rawTint == 0.0 ? -1 : toArgbInt(rawTint);
-									graphics.blit(RenderPipelines.GUI_TEXTURED, id, x, y, u, v, w, h, regW, regH, texW, texH, tint);
-								}
-							}
-						}
-						case OP_SCISSOR_PUSH -> {
-							int x = floorInt(num.get(base + 1));
-							int y = floorInt(num.get(base + 2));
-							int w = Math.max(0, roundInt(num.get(base + 3)));
-							int h = Math.max(0, roundInt(num.get(base + 4)));
-							graphics.enableScissor(x, y, x + w, y + h);
-							scissorDepth++;
-						}
-						case OP_SCISSOR_POP -> {
-							if (scissorDepth > 0) {
-								graphics.disableScissor();
-								scissorDepth--;
-							}
-						}
-						case OP_POSE_PUSH -> {
-							graphics.pose().pushMatrix();
-							poseDepth++;
-						}
-						case OP_POSE_POP -> {
-							if (poseDepth > 0) {
-								graphics.pose().popMatrix();
-								poseDepth--;
-							}
-						}
-						case OP_POSE_TRANSLATE -> {
-							double tx = num.get(base + 1);
-							double ty = num.get(base + 2);
-							if (Double.isFinite(tx) && Double.isFinite(ty)) {
-								graphics.pose().translate((float) tx, (float) ty);
-							}
-						}
-						case OP_POSE_SCALE -> {
-							double sx = num.get(base + 1);
-							double sy = num.get(base + 2);
-							if (Double.isFinite(sx) && Double.isFinite(sy)) {
-								graphics.pose().scale((float) sx, (float) sy);
-							}
-						}
-						case OP_TOOLTIP -> {
-							String rawTip = WebMods.getModScreenCmdStr(i);
-							if (!rawTip.isEmpty()) {
-								int tx = floorInt(num.get(base + 1));
-								int ty = floorInt(num.get(base + 2));
-								String[] parts = rawTip.split("\n", -1);
-								List<Component> lines = new ArrayList<>(parts.length);
-								for (String line : parts) {
-									lines.add(parseLegacyText(line));
-								}
-								graphics.setComponentTooltipForNextFrame(this.font, lines, tx, ty);
-							}
-						}
-						case OP_MENU_LIST_BG -> {
-							int x = floorInt(num.get(base + 1));
-							int y = floorInt(num.get(base + 2));
-							int w = roundInt(num.get(base + 3));
-							int h = roundInt(num.get(base + 4));
-							if (w > 0 && h > 0) {
-								boolean inWorld = this.minecraft != null && this.minecraft.level != null;
-								Identifier listBg = inWorld ? INWORLD_MENU_LIST_BG : MENU_LIST_BG;
-								Identifier headSep = inWorld ? Screen.INWORLD_HEADER_SEPARATOR : Screen.HEADER_SEPARATOR;
-								Identifier footSep = inWorld ? Screen.INWORLD_FOOTER_SEPARATOR : Screen.FOOTER_SEPARATOR;
-								graphics.blit(RenderPipelines.GUI_TEXTURED, listBg, x, y, 0.0F, 0.0F, w, h, 32, 32);
-								graphics.blit(RenderPipelines.GUI_TEXTURED, headSep, x, y - 2, 0.0F, 0.0F, w, 2, 32, 2);
-								graphics.blit(RenderPipelines.GUI_TEXTURED, footSep, x, y + h, 0.0F, 0.0F, w, 2, 32, 2);
-							}
-						}
-						case OP_ITEM -> {
-							Identifier itemId = resolveCachedId(WebMods.getModScreenCmdStr(i));
-							if (itemId != null) {
-								Item item = BuiltInRegistries.ITEM.getValue(itemId);
-								if (item != null && item != Items.AIR) {
-									int ix = floorInt(num.get(base + 1));
-									int iy = floorInt(num.get(base + 2));
-									int cnt = Math.max(1, roundInt(num.get(base + 3)));
-									ItemStack stack = new ItemStack(item, cnt);
-									graphics.item(stack, ix, iy);
-									if (cnt > 1) {
-										graphics.itemDecorations(this.font, stack, ix, iy);
-									}
-								}
-							}
-						}
-						default -> {
-						}
-					}
-				}
-			} finally {
-				while (scissorDepth > 0) {
-					graphics.disableScissor();
-					scissorDepth--;
-				}
-				while (poseDepth > 0) {
-					graphics.pose().popMatrix();
-					poseDepth--;
-				}
-			}
-		}
-
-		private static int floorInt(final double v) {
-			return Double.isFinite(v) ? (int) Math.floor(v) : 0;
-		}
-
-		private static int roundInt(final double v) {
-			return Double.isFinite(v) ? (int) Math.round(v) : 0;
-		}
-
-		private static int toArgbInt(final double v) {
-			return Double.isFinite(v) ? (int) (long) v : 0;
-		}
-
-		private static int toTextArgb(final double v) {
-			int c = toArgbInt(v);
-			if ((c & 0xFF000000) == 0 && (c & 0x00FFFFFF) != 0) {
-				c |= 0xFF000000;
-			}
-			return c;
-		}
-
-		private static @Nullable Identifier resolveCachedId(final String raw) {
-			if (raw == null || raw.isEmpty()) {
-				return null;
-			}
-			Identifier cached = ID_CACHE.get(raw);
-			if (cached != null) {
-				return cached;
-			}
-			Identifier parsed = Identifier.tryParse(raw);
-			if (parsed != null) {
-				if (ID_CACHE.size() >= MAX_ID_CACHE) {
-					ID_CACHE.clear();
-				}
-				ID_CACHE.put(raw, parsed);
-			}
-			return parsed;
-		}
-
-		private static void drawFormattedText(
-				final GuiGraphicsExtractor graphics, final Font font, final String raw,
-				final int x, final int y, final int color, final boolean shadow,
-				final boolean centered, final int maxW) {
-			if (raw.indexOf('\u00A7') < 0) {
-				String s = raw;
-				if (maxW > 0 && font.width(s) > maxW) {
-					int ellW = font.width("...");
-					s = maxW <= ellW
-						? font.plainSubstrByWidth(s, maxW)
-						: (font.plainSubstrByWidth(s, maxW - ellW) + "...");
-				}
-				int drawX = centered ? (x - font.width(s) / 2) : x;
-				graphics.text(font, s, drawX, y, color, shadow);
-				return;
-			}
-			Component comp = parseLegacyText(raw);
-			if (maxW > 0 && font.width(comp) > maxW) {
-				int ellW = font.width("...");
-				FormattedText clipped = maxW <= ellW
-					? font.substrByWidth(comp, maxW)
-					: FormattedText.composite(font.substrByWidth(comp, maxW - ellW), Component.literal("..."));
-				int drawX = centered ? (x - font.width(clipped) / 2) : x;
-				graphics.text(font, Language.getInstance().getVisualOrder(clipped), drawX, y, color, shadow);
-				return;
-			}
-			int drawX = centered ? (x - font.width(comp) / 2) : x;
-			graphics.text(font, comp, drawX, y, color, shadow);
+			boolean inWorld = this.minecraft != null && this.minecraft.level != null;
+			replayNativeDrawCommands(graphics, this.font, cmdCount, inWorld);
 		}
 	}
 }

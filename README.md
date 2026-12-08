@@ -33,7 +33,7 @@ Iris and OptiFine shader packs run on WebGPU and WebGL 2. You can install packs 
 
 ## Mods
 
-Client-side Fabric and Mixin `.jar` mods load and run in the browser through an in-browser JVM translator, with Modrinth search built in.
+Fabric, Quilt, and Mixin `.jar` mods plus `.mrpack` modpacks load and run in the browser through an in-browser JVM translator, with Modrinth search built in. Open **Mods...** from the Title Screen, Pause Menu, or Create New World (or drag and drop `.jar` / `.mrpack` files onto the page) — mods work both offline and when hosted locally with `python scripts/serve_minecraft_web.py --web site` (which includes the built-in `/__mod_proxy` for Modrinth downloads).
 
 <p align="center">
   <img src="docs/media/mods.webp" alt="Built-in Modrinth mod browser" width="640" />

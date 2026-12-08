@@ -178,7 +178,7 @@
 			+ '<svg xmlns="http://www.w3.org/2000/svg" class="tc-when-menu" viewBox="0 0 16 16" aria-hidden="true"><path d="M7 3 2 8l5 5V10h7V6H7z"/></svg>');
 		tappable(pause, function () { tapKey("pause"); });
 		var chat = btn("tc-small-btn", "Chat", '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 3h12v8H7l-3 3v-3H2z"/></svg>');
-		tappable(chat, function () { tapKey("chat"); setTimeout(openKeyboard, 150); });
+		tappable(chat, function () { tapKey("chat"); openKeyboard(false); });
 		top.appendChild(pause);
 		top.appendChild(chat);
 		root.appendChild(top);
@@ -228,9 +228,12 @@
 		field.addEventListener("blur", function () { field.value = last = ""; });
 		root.appendChild(field);
 		var kb = btn("tc-small-btn tc-kb", "Keyboard", '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M1 4h14v8H1zM3 6v1h1V6zm2 0v1h1V6zm2 0v1h1V6zm2 0v1h1V6zm2 0v1h1V6zM4 9v1h8V9z"/></svg>');
-		tappable(kb, openKeyboard);
+		tappable(kb, function () { openKeyboard(false); });
 		root.appendChild(kb);
-		function openKeyboard() { field.value = last = ""; field.focus(); }
+		function openKeyboard(preserveIfFocused) {
+			if (!preserveIfFocused || document.activeElement !== field) { field.value = last = ""; }
+			field.focus();
+		}
 		T.openKeyboard = openKeyboard;
 
 		var rotate = T.el("div", { class: "tc-rotate", text: "Turn your phone sideways to play" });
@@ -374,7 +377,7 @@
 		T.on && T.on("status", function (text) {
 			if (!shown) { return; }
 			var isChat = CHAT_SCREEN_RE.test(text);
-			if (isChat && !wasChat) { T.openKeyboard && T.openKeyboard(); }
+			if (isChat && !wasChat) { T.openKeyboard && T.openKeyboard(true); }
 			wasChat = isChat;
 		});
 	});

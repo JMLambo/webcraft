@@ -25,6 +25,7 @@ public final class WebPacks {
 		net.minecraft.client.web.shaderpack.ShaderPacks.install();
 		net.minecraft.client.web.mods.WebMods.install();
 		net.minecraft.client.gui.screens.TitleScreen.modsScreen = net.minecraft.client.web.mods.ModsScreen::create;
+		net.minecraft.client.gui.screens.PauseScreen.modsScreen = net.minecraft.client.web.mods.ModsScreen::create;
 	}
 
 	public static void choosePack() {

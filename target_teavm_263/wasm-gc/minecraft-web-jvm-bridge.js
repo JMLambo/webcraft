@@ -170,10 +170,10 @@ while(it&&toBool(r.invokeInterface(it,_JU+"Iterator","hasNext","()Z",[]))){
 out.push(r.invokeInterface(it,_JU+"Iterator","next","()Ljava/lang/Object;",[]));}
 return out;}catch(_eCi){}}
 return[];}
-function widgetGetX(w){return(w&&w._x!==undefined?w._x:(w&&w.x!==undefined?w.x:0))|0;}
-function widgetGetY(w){return(w&&w._y!==undefined?w._y:(w&&w.y!==undefined?w.y:0))|0;}
-function widgetGetW(w){return(w&&w._w!==undefined?w._w:(w&&w.width!==undefined?w.width:150))|0;}
-function widgetGetH(w){return(w&&w._h!==undefined?w._h:(w&&w.height!==undefined?w.height:20))|0;}
+function widgetGetX(w){return(w&&w.x!==undefined?w.x:(w&&w._x!==undefined?w._x:0))|0;}
+function widgetGetY(w){return(w&&w.y!==undefined?w.y:(w&&w._y!==undefined?w._y:0))|0;}
+function widgetGetW(w){return(w&&w.width!==undefined?w.width:(w&&w._w!==undefined?w._w:150))|0;}
+function widgetGetH(w){return(w&&w.height!==undefined?w.height:(w&&w._h!==undefined?w._h:20))|0;}
 function toNum(v){
 if(typeof v==="number"){return v;}
 if(typeof v==="bigint"){return Number(v);}
@@ -949,10 +949,10 @@ var names={
 344:"right.shift",345:"right.control",346:"right.alt",347:"right.win",348:"menu"};
 return "key.keyboard."+(names[code]||"unknown");}
 function mouseKeyName(code){
-if(code===0){return "key.mouse.left";}
-if(code===1){return "key.mouse.right";}
+if(code===1||code===0){return "key.mouse.left";}
 if(code===2){return "key.mouse.middle";}
-return code>=0?("key.mouse."+(code+1)):"key.keyboard.unknown";}
+if(code===3){return "key.mouse.right";}
+return code>=1?("key.mouse."+code):"key.keyboard.unknown";}
 var VANILLA_KEY_DISPLAY_NAMES={
 "key.keyboard.unknown":"Not Bound",
 "key.keyboard.space":"Space",
@@ -1813,6 +1813,11 @@ try{emGam.setGamma(ctx.baseGamma);}catch(_eGr){}}}
 ctx._mixinInitChainCache=Object.create(null);
 if(typeof ctx._clearIdEqCache==="function"){ctx._clearIdEqCache();}
 if(typeof ctx._pruneMemArena==="function"){ctx._pruneMemArena(isUnloadedModId,!!(activeMods&&activeMods.size===0));}
+cleanupOverlayScreenObj(ctx);
+if(Bridge){
+Bridge._modHudSuppressCrosshair=false;
+Bridge._modHudHasCustomOverlay=false;
+Bridge._modScreenHasCustomOverlay=false;}
 if(activeMods&&activeMods.size===0){
 if(ctx._worldCache&&typeof ctx._worldCache.clear==="function"){ctx._worldCache.clear();}
 if(ctx._selfBlitCanvas){
@@ -2214,9 +2219,17 @@ var args=extraArgs||[];
 if(args.length===1&&(Array.isArray(args[0])||(args[0]&&Array.isArray(args[0].data)))){
 args=unwrapArray(args[0]);}
 var idx=0;
-return text.replace(/\{\}/g,function(){
+var out=text.replace(/\{\}/g,function(){
 if(idx<args.length){return javaToString(rt,args[idx++]);}
-return "{}";});}
+return "{}";});
+if(idx<args.length){
+var last=args[args.length-1];
+if(last&&typeof last==="object"&&(last instanceof Error||last.detailMessage!==undefined||last._message!==undefined||last._msg!==undefined||last.message!==undefined||(last.__cls&&(last.__cls.indexOf("Exception")>=0||last.__cls.indexOf("Error")>=0)))){
+var clsName=last.__cls||last.name||"Throwable";
+var rawM=last.detailMessage!==undefined?last.detailMessage:(last._message!==undefined?last._message:(last._msg!==undefined?last._msg:last.message));
+var m=rawM!==undefined&&rawM!==null?toJsStr(rawM):"";
+out+=" ["+clsName+(m?": "+m:"")+"]";}}
+return out;}
 function installJavaLang(ctx){var _R=ctx.regClass,_O=ctx.makeObj,_SF=ctx.setStaticField,_ND=ctx.nativeDefs;
 var rt=ctx.rt;
 var markerInterfaces=[
@@ -2448,6 +2461,16 @@ return makeObjectArray(rt,"Ljava/lang/String;",parts);};
 strMethods.concat=function(other){return toJsStr(this)+toJsStr(other);};
 strMethods.repeat=function(count){return toJsStr(this).repeat(Math.max(0,toInt(count)));};
 strMethods.formatted=function(args){return javaStringFormat(toJsStr(this),args);};
+strMethods.regionMatches=_B(function(a,b,c,d,e){
+var ic=false,toff=0,other="",ooff=0,len=0;
+if(arguments.length>=5){ic=toBool(a);toff=toInt(b);other=toJsStr(c);ooff=toInt(d);len=toInt(e);}
+else{toff=toInt(a);other=toJsStr(b);ooff=toInt(c);len=toInt(d);}
+var s=toJsStr(this);
+if(toff<0||ooff<0||len<0||toff+len>s.length||ooff+len>other.length){return false;}
+var sa=s.slice(toff,toff+len),sb=other.slice(ooff,ooff+len);
+return ic?(sa.toLowerCase()===sb.toLowerCase()):(sa===sb);});
+strMethods["regionMatches(ZILjava/lang/String;II)Z"]=strMethods.regionMatches;
+strMethods["regionMatches(ILjava/lang/String;II)Z"]=strMethods.regionMatches;
 strMethods.toCharArray=function(){
 var s=toJsStr(this);
 var out=new Uint16Array(s.length);
@@ -2652,11 +2675,42 @@ mathStatics.signum=function(x){var n=toNum(x);return n>0?1:(n<0?-1:n);};
 mathStatics.copySign=function(mag,sign){var m=Math.abs(toNum(mag));return toNum(sign)<0?-m:m;};
 mathStatics.toRadians=function(deg){return toNum(deg)*Math.PI/180.0;};
 mathStatics.toDegrees=function(rad){return toNum(rad)*180.0/Math.PI;};
-mathStatics.floorDiv=function(x,y){return Math.floor(toNum(x)/toNum(y))|0;};
-mathStatics.floorMod=function(x,y){var a=toInt(x),b=toInt(y);return((a%b)+b)%b;};
-mathStatics.addExact=function(a,b){return(toInt(a)+toInt(b))|0;};
-mathStatics.subtractExact=function(a,b){return(toInt(a)-toInt(b))|0;};
-mathStatics.multiplyExact=function(a,b){return Math.imul(toInt(a),toInt(b));};
+function toBigLong(v){return typeof v==="bigint"?v:BigInt(Math.trunc(toNum(v)));}
+function floorDivLong(x,y){
+var a=toBigLong(x),b=toBigLong(y);
+var q=a/b;
+if((a^b)<0n&&q*b!==a){q-=1n;}
+return q;}
+function floorModLong(x,y){
+var a=toBigLong(x),b=toBigLong(y);
+var r=a%b;
+if((a^b)<0n&&r!==0n){r+=b;}
+return r;}
+mathStatics["floorDiv(II)I"]=function(x,y){return Math.floor(toInt(x)/toInt(y))|0;};
+mathStatics["floorDiv(JI)J"]=function(x,y){observeLongArg(ctx,x);return floorDivLong(x,BigInt(toInt(y)));};
+mathStatics["floorDiv(JJ)J"]=function(x,y){observeLongArg(ctx,x);return floorDivLong(x,y);};
+mathStatics.floorDiv=function(x,y){return(typeof x==="bigint"||typeof y==="bigint")?floorDivLong(x,y):(Math.floor(toInt(x)/toInt(y))|0);};
+mathStatics["floorMod(II)I"]=function(x,y){var a=toInt(x),b=toInt(y);return(((a%b)+b)%b)|0;};
+mathStatics["floorMod(JI)I"]=function(x,y){return Number(floorModLong(x,BigInt(toInt(y))))|0;};
+mathStatics["floorMod(JJ)J"]=function(x,y){observeLongArg(ctx,x);return floorModLong(x,y);};
+mathStatics.floorMod=function(x,y){return(typeof x==="bigint"||typeof y==="bigint")?floorModLong(x,y):((((toInt(x)%toInt(y))+toInt(y))%toInt(y))|0);};
+mathStatics["addExact(II)I"]=function(a,b){return(toInt(a)+toInt(b))|0;};
+mathStatics["addExact(JJ)J"]=function(a,b){observeLongArg(ctx,a);return BigInt.asIntN(64,toBigLong(a)+toBigLong(b));};
+mathStatics.addExact=function(a,b){return(typeof a==="bigint"||typeof b==="bigint")?BigInt.asIntN(64,toBigLong(a)+toBigLong(b)):((toInt(a)+toInt(b))|0);};
+mathStatics["subtractExact(II)I"]=function(a,b){return(toInt(a)-toInt(b))|0;};
+mathStatics["subtractExact(JJ)J"]=function(a,b){observeLongArg(ctx,a);return BigInt.asIntN(64,toBigLong(a)-toBigLong(b));};
+mathStatics.subtractExact=function(a,b){return(typeof a==="bigint"||typeof b==="bigint")?BigInt.asIntN(64,toBigLong(a)-toBigLong(b)):((toInt(a)-toInt(b))|0);};
+mathStatics["multiplyExact(II)I"]=function(a,b){return Math.imul(toInt(a),toInt(b));};
+mathStatics["multiplyExact(JI)J"]=function(a,b){observeLongArg(ctx,a);return BigInt.asIntN(64,toBigLong(a)*BigInt(toInt(b)));};
+mathStatics["multiplyExact(JJ)J"]=function(a,b){observeLongArg(ctx,a);return BigInt.asIntN(64,toBigLong(a)*toBigLong(b));};
+mathStatics.multiplyExact=function(a,b){return(typeof a==="bigint"||typeof b==="bigint")?BigInt.asIntN(64,toBigLong(a)*toBigLong(b)):Math.imul(toInt(a),toInt(b));};
+mathStatics["negateExact(I)I"]=function(a){return(-toInt(a))|0;};
+mathStatics["negateExact(J)J"]=function(a){observeLongArg(ctx,a);return BigInt.asIntN(64,-toBigLong(a));};
+mathStatics.negateExact=function(a){return typeof a==="bigint"?BigInt.asIntN(64,-a):((-toInt(a))|0);};
+mathStatics["incrementExact(I)I"]=function(a){return(toInt(a)+1)|0;};
+mathStatics["incrementExact(J)J"]=function(a){observeLongArg(ctx,a);return BigInt.asIntN(64,toBigLong(a)+1n);};
+mathStatics["decrementExact(I)I"]=function(a){return(toInt(a)-1)|0;};
+mathStatics["decrementExact(J)J"]=function(a){observeLongArg(ctx,a);return BigInt.asIntN(64,toBigLong(a)-1n);};
 mathStatics.toIntExact=function(v){return toInt(v);};
 var mathFields={PI:Math.PI,E:Math.E,TAU:Math.PI*2};
 _R(_JL+"Math",{statics:mathFields,staticMethods:mathStatics});
@@ -2947,6 +3001,9 @@ parseUnsignedLong(s,r){return parseJavaLongStrict(s,r,true);},
 "parseUnsignedLong(Ljava/lang/String;)J"(s){return parseJavaLongStrict(s,10,true);},
 "valueOf(Ljava/lang/String;I)Ljava/lang/Long;"(s,r){return boxLongCached(parseJavaLongStrict(s,r,false));},
 toHexString(n){return typeof n==="bigint"?BigInt.asUintN(64,n).toString(16):(Math.trunc(toNum(n))>>>0).toString(16);},
+"toString(JI)Ljava/lang/String;"(n,r){
+var rad=toInt(r);if(rad<2||rad>36){rad=10;}
+return toBigInt64(n).toString(rad);},
 toBinaryString(n){return BigInt.asUintN(64,toBigInt64(n)).toString(2);},
 toOctalString(n){return BigInt.asUintN(64,toBigInt64(n)).toString(8);},
 toUnsignedString(n,r){return BigInt.asUintN(64,toBigInt64(n)).toString(r?toInt(r):10);},
@@ -3623,7 +3680,121 @@ var hArgs=[ex].concat(args);
 if(hp.params.length>0&&hArgs.length>hp.params.length){
 hArgs=hArgs.slice(0,hp.params.length);}
 return invokeMhObj(handler,hArgs,tp.ret);}
-throw ex;}}};}}});
+throw ex;}}};}},
+staticMethods:{
+byteArrayViewVarHandle(viewCls,byteOrder){return makeViewVarHandle("byteArray",viewCls,byteOrder);},
+byteBufferViewVarHandle(viewCls,byteOrder){return makeViewVarHandle("byteBuffer",viewCls,byteOrder);},
+arrayElementVarHandle(arrCls){return makeViewVarHandle("arrayElement",arrCls,null);}}});
+var vhScratchAb=new ArrayBuffer(8),vhScratchU8=new Uint8Array(vhScratchAb),vhScratchDv=new DataView(vhScratchAb);
+function vhElemKind(viewCls){
+var n=viewCls?String(viewCls._internalName||viewCls._name||""):"";
+if(n.indexOf("[S")===0||n==="short"){return"S";}
+if(n.indexOf("[C")===0||n==="char"){return"C";}
+if(n.indexOf("[J")===0||n==="long"){return"J";}
+if(n.indexOf("[F")===0||n==="float"){return"F";}
+if(n.indexOf("[D")===0||n==="double"){return"D";}
+if(n.indexOf("[B")===0||n==="byte"){return"B";}
+if(n.indexOf("[Z")===0||n==="boolean"){return"Z";}
+if(n.indexOf("[I")===0||n==="int"){return"I";}
+return"L";}
+function vhWidth(k){return(k==="J"||k==="D")?8:(k==="I"||k==="F")?4:(k==="S"||k==="C")?2:1;}
+function makeViewVarHandle(mode,viewCls,byteOrder){
+var kind=vhElemKind(viewCls);
+var le=!!(byteOrder&&byteOrder._le);
+return{__cls:_JL+"invoke/VarHandle",_mode:mode,_kind:kind,_width:vhWidth(kind),_le:le};}
+function vhRead(vh,target,idx){
+var i=toInt(idx),k=vh._kind,le=vh._le;
+if(vh._mode==="arrayElement"){
+var a=unwrapArray(target);
+return a?a[i]:null;}
+var w=vh._width;
+if(vh._mode==="byteBuffer"){
+var dv=target&&target._dv;
+if(!dv){return(k==="J")?0n:0;}
+var bo=i;
+if(k==="S")return dv.getInt16(bo,le);
+if(k==="C")return dv.getUint16(bo,le);
+if(k==="I")return dv.getInt32(bo,le);
+if(k==="J")return dv.getBigInt64(bo,le);
+if(k==="F")return Math.fround(dv.getFloat32(bo,le));
+if(k==="D")return dv.getFloat64(bo,le);
+return dv.getInt8(bo);}
+var arr=unwrapArray(target);
+if(!arr){return(k==="J")?0n:0;}
+for(var j=0;j<w;j++){vhScratchU8[j]=(arr[i+j]|0)&0xff;}
+if(k==="S")return vhScratchDv.getInt16(0,le);
+if(k==="C")return vhScratchDv.getUint16(0,le);
+if(k==="I")return vhScratchDv.getInt32(0,le);
+if(k==="J")return vhScratchDv.getBigInt64(0,le);
+if(k==="F")return Math.fround(vhScratchDv.getFloat32(0,le));
+if(k==="D")return vhScratchDv.getFloat64(0,le);
+return vhScratchDv.getInt8(0);}
+function vhWrite(vh,target,idx,val){
+var i=toInt(idx),k=vh._kind,le=vh._le;
+if(vh._mode==="arrayElement"){
+var a=unwrapArray(target);
+if(a){a[i]=val;}
+return;}
+var w=vh._width;
+if(vh._mode==="byteBuffer"){
+var dv=target&&target._dv;
+if(!dv){return;}
+var bo=i;
+if(k==="S")dv.setInt16(bo,toInt(val),le);
+else if(k==="C")dv.setUint16(bo,toInt(val)&0xffff,le);
+else if(k==="I")dv.setInt32(bo,toInt(val),le);
+else if(k==="J")dv.setBigInt64(bo,typeof val==="bigint"?val:BigInt(Math.trunc(toNum(val))),le);
+else if(k==="F")dv.setFloat32(bo,toNum(val),le);
+else if(k==="D")dv.setFloat64(bo,toNum(val),le);
+else dv.setInt8(bo,toInt(val));
+return;}
+var arr=unwrapArray(target);
+if(!arr){return;}
+if(k==="S")vhScratchDv.setInt16(0,toInt(val),le);
+else if(k==="C")vhScratchDv.setUint16(0,toInt(val)&0xffff,le);
+else if(k==="I")vhScratchDv.setInt32(0,toInt(val),le);
+else if(k==="J")vhScratchDv.setBigInt64(0,typeof val==="bigint"?val:BigInt(Math.trunc(toNum(val))),le);
+else if(k==="F")vhScratchDv.setFloat32(0,toNum(val),le);
+else if(k==="D")vhScratchDv.setFloat64(0,toNum(val),le);
+else vhScratchDv.setInt8(0,toInt(val));
+for(var j=0;j<w;j++){arr[i+j]=(vhScratchU8[j]<<24)>>24;}}
+var prevVhDef=(rt&&rt.nativeClasses&&typeof rt.nativeClasses.get==="function")?rt.nativeClasses.get(_JL+"invoke/VarHandle"):null;
+var prevVhMethods=(prevVhDef&&prevVhDef.methods)?prevVhDef.methods:null;
+function wrapVhMethod(name,viewFn){
+var baseFn=prevVhMethods&&prevVhMethods[name];
+return function(){
+if(this&&this._mode){return viewFn.apply(this,arguments);}
+if(baseFn){return baseFn.apply(this,arguments);}
+return viewFn.apply(this,arguments);};}
+function vhGetFn(target,idx){return vhRead(this,target,idx);}
+function vhSetFn(target,idx,val){vhWrite(this,target,idx,val);}
+function vhCasFn(target,idx,expected,newVal){
+var cur=vhRead(this,target,idx);
+if(cur===expected){vhWrite(this,target,idx,newVal);return true;}
+return false;}
+function vhGetAndSetFn(target,idx,newVal){
+var cur=vhRead(this,target,idx);
+vhWrite(this,target,idx,newVal);
+return cur;}
+function vhGetAndAddFn(target,idx,delta){
+var cur=vhRead(this,target,idx);
+var next=(this._kind==="J")?(BigInt(cur)+BigInt(delta)):((cur|0)+(delta|0));
+vhWrite(this,target,idx,next);
+return cur;}
+var mergedVhMethods=prevVhMethods?Object.assign(Object.create(null),prevVhMethods):Object.create(null);
+var vhSpecPairs=[
+["get",vhGetFn],["getVolatile",vhGetFn],["getOpaque",vhGetFn],["getAcquire",vhGetFn],
+["set",vhSetFn],["setVolatile",vhSetFn],["setOpaque",vhSetFn],["setRelease",vhSetFn],
+["compareAndSet",vhCasFn],["weakCompareAndSet",vhCasFn],["weakCompareAndSetPlain",vhCasFn],
+["weakCompareAndSetAcquire",vhCasFn],["weakCompareAndSetRelease",vhCasFn],
+["getAndSet",vhGetAndSetFn],["getAndSetAcquire",vhGetAndSetFn],["getAndSetRelease",vhGetAndSetFn],
+["getAndAdd",vhGetAndAddFn],["getAndAddAcquire",vhGetAndAddFn],["getAndAddRelease",vhGetAndAddFn]];
+for(var vhi=0;vhi<vhSpecPairs.length;vhi++){
+mergedVhMethods[vhSpecPairs[vhi][0]]=wrapVhMethod(vhSpecPairs[vhi][0],vhSpecPairs[vhi][1]);}
+rt.registerNativeClass(_JL+"invoke/VarHandle",{
+methods:mergedVhMethods,
+staticMethods:Object.assign(Object.create(null),(prevVhDef&&prevVhDef.staticMethods)||null,{
+fullFence:NOOP_FN,acquireFence:NOOP_FN,releaseFence:NOOP_FN,loadLoadFence:NOOP_FN,storeStoreFence:NOOP_FN})});
 function buildLambdaCallSite(invokedName,invokedType,samMethodType,implMethod,instantiatedMethodType,extraIfaces){
 var invP=parseInvokeDesc(invokedType&&invokedType._descriptor);
 var samIface=invP.ret&&invP.ret.charAt(0)==="L"&&invP.ret.charAt(invP.ret.length-1)===";"
@@ -3941,7 +4112,15 @@ sysStatics.setProperty=function(key,val){
 var k=toJsStr(key),prev=ctx.sysProps[k]||null;
 ctx.sysProps[k]=toJsStr(val);
 return prev;};
-sysStatics.getenv=function(){return null;};
+sysStatics.clearProperty=function(key){
+var k=toJsStr(key),prev=ctx.sysProps[k]||null;
+delete ctx.sysProps[k];
+return prev;};
+sysStatics.getProperties=function(){
+var entries=[],ks=Object.keys(ctx.sysProps||{});
+for(var i=0;i<ks.length;i++){entries.push([ks[i],String(ctx.sysProps[ks[i]])]);}
+return _O(_JU+"Properties",{_entries:entries,_defaults:null});};
+sysStatics.getenv=function(k){return arguments.length>=1?null:_O(_JU+"HashMap",{_entries:[]});};
 sysStatics.lineSeparator=function(){return "\n";};
 sysStatics.gc=function(){};
 sysStatics.exit=function(code){console.warn("[jvm] System.exit("+toInt(code)+") ignored in browser");};
@@ -4307,90 +4486,118 @@ if(this.out&&typeof this.out.flush==="function"){this.out.flush();}
 if(this.out&&typeof this.out.close==="function"){this.out.close();}}};
 _R(_JI+"FilterOutputStream",{superName:_JI+"OutputStream",methods:filterOutMethods});
 _R(_JI+"BufferedOutputStream",{superName:_JI+"FilterOutputStream",methods:filterOutMethods});
-function makePathObj(p){return _O(_JN+"file/Path",{_path:VFS.normalize(p)});}
+function makePathObj(p){return _O(_JN+"file/Path",{_path:VFS.normalize(p),_relative:false});}
+function normalizeRelPath(p){
+var raw=String(p||"").replace(/\\/g,"/").split("/"),out=[];
+for(var i=0;i<raw.length;i++){
+var s=raw[i];
+if(!s||s==="."){continue;}
+if(s===".."){if(out.length>0&&out[out.length-1]!==".."){out.pop();}else{out.push("..");}}
+else{out.push(s);}}
+return out.length>0?out.join("/"):"";}
+function makeRelPathObj(p){return _O(_JN+"file/Path",{_path:normalizeRelPath(p),_relative:true});}
 function joinPathArgs(first,more){
-var acc=toJsStr(first);
+var acc=toJsStr(first).replace(/\\/g,"/");
+var isAbs=acc.charAt(0)==="/";
 if(more){
 var arr=unwrapArray(more);
 if(arr&&typeof arr.length==="number"){
-for(var i=0;i<arr.length;i++){acc+="/"+toJsStr(arr[i]);}}else if(typeof more==="string"){
-acc+="/"+more;}}
-return makePathObj(acc);}
+for(var i=0;i<arr.length;i++){
+var seg=toJsStr(arr[i]).replace(/\\/g,"/");
+if(seg){acc=acc?(acc+"/"+seg):seg;}}}else if(typeof more==="string"){
+acc=acc?(acc+"/"+more):more;}}
+return isAbs?makePathObj(acc):makeRelPathObj(acc);}
 var pathMethods={};
 var pathStatics={};
 pathStatics.of=joinPathArgs;
 pathMethods.resolve=function(other){
-var s=(other&&other._path)?other._path:toJsStr(other);
+var isOtherPath=!!(other&&typeof other==="object"&&other._path!==undefined);
+var s=isOtherPath?String(other._path||""):toJsStr(other).replace(/\\/g,"/");
 if(!s||s==="."){return this;}
-if(s.indexOf("/")===0&&!(other&&other._relative)){return makePathObj(s);}
-var cur=this._path||"/";
+var otherAbs=isOtherPath?(!other._relative&&s.charAt(0)==="/"):(s.charAt(0)==="/");
+if(otherAbs){return makePathObj(s);}
+var cur=this._path||(this._relative?"":"/");
 if(cur.length>2&&cur.slice(-2)==="/."){cur=cur.slice(0,-2);}
-if(this._relative){return _O(_JN+"file/Path",{_path:cur+"/"+s,_relative:true});}
-return makePathObj(cur+"/"+s);};
+var joined=cur?(cur+"/"+s):s;
+if(this._relative){return makeRelPathObj(joined);}
+return makePathObj(joined);};
 pathMethods.resolveSibling=function(other){
-var p=this._path||"/";
-var i=p.lastIndexOf("/");
-var base=i<=0?"/":p.slice(0,i);
-var s=(other&&other._path)?other._path:toJsStr(other);
-return makePathObj(base+"/"+s);};
+var par=pathMethods.getParent.call(this);
+if(!par){
+var isOP=!!(other&&typeof other==="object"&&other._path!==undefined);
+return isOP?other:joinPathArgs(other);}
+return pathMethods.resolve.call(par,other);};
 pathMethods.getParent=function(){
-var p=this._path||"/";
+var p=this._path||(this._relative?"":"/");
 while(p.length>1&&p.charAt(p.length-1)==="/"){p=p.slice(0,-1);}
+if(this._relative){
+if(!p||p==="."){return null;}
+var ri=p.lastIndexOf("/");
+return ri<=0?null:makeRelPathObj(p.slice(0,ri));}
 if(p.length>2&&p.slice(-2)==="/."){return makePathObj(p.slice(0,-2));}
 if(p==="/"||p===""){return null;}
 var i=p.lastIndexOf("/");
 if(i<0){return null;}
 return makePathObj(i===0?"/":p.slice(0,i));};
 pathMethods.getFileName=function(){
-var p=this._path||"/";
+var p=this._path||"";
 while(p.length>1&&p.charAt(p.length-1)==="/"){p=p.slice(0,-1);}
 if(p==="/"||p===""){return null;}
 var i=p.lastIndexOf("/");
 var fn=i>=0?p.slice(i+1):p;
 if(!fn){return null;}
 return _O(_JN+"file/Path",{_path:fn,_relative:true});};
-addOverloads(pathMethods,function(){return makePathObj(this._path||"/");},["normalize","toAbsolutePath","toRealPath"]);
-pathMethods.getRoot=function(){return makePathObj("/");};
+pathMethods.normalize=function(){return this._relative?makeRelPathObj(this._path||""):makePathObj(this._path||"/");};
+addOverloads(pathMethods,function(){return makePathObj(this._path||"/");},["toAbsolutePath","toRealPath"]);
+pathMethods.getRoot=function(){return this._relative?null:makePathObj("/");};
 pathMethods.isAbsolute=_B(function(){return!this._relative&&(this._path||"").indexOf("/")===0;});
 pathMethods.getNameCount=function(){
-var p=this._path||"/";
+var p=this._path||"";
 var parts=p.split("/").filter(function(s){return s.length>0;});
 return parts.length|0;};
 pathMethods.getName=function(idx){
-var p=this._path||"/";
+var p=this._path||"";
 var parts=p.split("/").filter(function(s){return s.length>0;});
 var i=toInt(idx);
-return makePathObj(parts[i]||"");};
+return makeRelPathObj(parts[i]||"");};
 pathMethods.subpath=function(b,e){
-var p=this._path||"/";
+var p=this._path||"";
 var parts=p.split("/").filter(function(s){return s.length>0;});
-return makePathObj(parts.slice(Math.max(0,toInt(b)),Math.max(0,toInt(e))).join("/"));};
+return makeRelPathObj(parts.slice(Math.max(0,toInt(b)),Math.max(0,toInt(e))).join("/"));};
 pathMethods.startsWith=_B(function(other){
-var a=this._path||"/",b=(other&&other._path)?other._path:VFS.normalize(toJsStr(other));
-return a===b||a.indexOf(b==="/"?"/":(b+"/"))===0;});
+var isOP=!!(other&&typeof other==="object"&&other._path!==undefined);
+if(isOP&&!!this._relative!==!!other._relative){return false;}
+var a=this._path||(this._relative?"":"/");
+var b=isOP?String(other._path||""):(this._relative?normalizeRelPath(toJsStr(other)):VFS.normalize(toJsStr(other)));
+if(a===b){return true;}
+if(!b){return false;}
+return a.indexOf(b==="/"?"/":(b+"/"))===0;});
 pathMethods.endsWith=_B(function(other){
-var a=this._path||"/",b=(other&&other._path)?other._path:toJsStr(other);
-return a===b||a.slice(-b.length)===b;});
+var a=this._path||"",b=(other&&other._path!==undefined)?String(other._path):toJsStr(other);
+if(a===b){return true;}
+if(!b||b.length>a.length){return false;}
+return a.slice(-b.length)===b&&(a.length===b.length||a.charAt(a.length-b.length-1)==="/");});
 pathMethods.relativize=function(other){
-var a=this._path||"/",b=(other&&other._path)?other._path:VFS.normalize(toJsStr(other));
+var a=this._path||"/",b=(other&&other._path!==undefined)?String(other._path):VFS.normalize(toJsStr(other));
+if(b===a){return makeRelPathObj("");}
 if(b.indexOf(a==="/"?"/":(a+"/"))===0){
 var rel=b.slice(a==="/"?1:a.length+1);
-return makePathObj(rel||".");}
-return makePathObj(b);};
-pathMethods.toUri=function(){var u="file://"+(this._path||"/");return _O("java/net/URI",{_str:u,_uri:u});};
+return makeRelPathObj(rel);}
+return makeRelPathObj(b);};
+pathMethods.toUri=function(){var u="file://"+VFS.normalize(this._path||"/");return _O("java/net/URI",{_str:u,_uri:u});};
 pathMethods.compareTo=function(o){
-var a=this._path||"/",b=(o&&o._path)?o._path:toJsStr(o);
+var a=this._path||"",b=(o&&o._path!==undefined)?String(o._path):toJsStr(o);
 return a<b?-1:(a>b?1:0);};
-pathMethods.toFile=function(){return _O(_JI+"File",{_path:this._path||"/"});};
+pathMethods.toFile=function(){return _O(_JI+"File",{_path:VFS.normalize(this._path||"/")});};
 pathMethods.getFileSystem=function(){
 var fsDef=_ND[_JN+"file/FileSystems"];
 if(fsDef&&fsDef.staticMethods&&typeof fsDef.staticMethods.getDefault==="function"){
 return fsDef.staticMethods.getDefault();}
 return _O(_JN+"file/FileSystem",{});};
 pathMethods.register=function(){return _O(_JN+"file/WatchKey",{_path:this});};
-pathMethods.toString=function(){return this._path||"/";};
-pathMethods.equals=_B(function(o){return!!(o&&o._path===this._path);});
-pathMethods.hashCode=function(){return javaStringHash(this._path||"/");};
+pathMethods.toString=function(){return this._path!==undefined?this._path:"/";};
+pathMethods.equals=_B(function(o){return!!(o&&o._path===this._path&&!!o._relative===!!this._relative);});
+pathMethods.hashCode=function(){return javaStringHash(this._path||"");};
 _R(_JN+"file/WatchEvent$Kind",{isInterface:true,methods:{name(){return this._name||"ENTRY_MODIFY";}}});
 _R(_JN+"file/StandardWatchEventKinds",{
 statics:{
@@ -4425,7 +4632,7 @@ _R(_JN+"file/Paths",{
 staticMethods:{
 get:joinPathArgs}});
 var filesStatics={};
-function pStr(p){return(p&&p._path)?p._path:VFS.normalize(toJsStr(p));}
+function pStr(p){return(p&&p._path!==undefined)?VFS.normalize(p._path):VFS.normalize(toJsStr(p));}
 function jarResBytes(p){
 if(!rt){return null;}
 if(p&&p._jarRes){
@@ -4450,10 +4657,12 @@ filesStatics.isDirectory=_B(function(p){return VFS.isDirectory(pStr(p))||jarResH
 filesStatics.isRegularFile=_B(function(p){return VFS.isFile(pStr(p))||!!jarResBytes(p);});
 addOverloads(filesStatics,function(p){VFS.mkdirs(pStr(p));return p&&p._path?p:makePathObj(pStr(p));},["createDirectories","createDirectory"]);
 filesStatics.readString=function(p){
-var s=VFS.readString(pStr(p));
+var pathS=pStr(p);
+var s=VFS.readString(pathS);
 if(s!==null){return s;}
 var jb=jarResBytes(p);
-return jb!==null?VFS.decodeUtf8(jb):"";};
+if(jb!==null){return VFS.decodeUtf8(jb);}
+throw rt.makeException(_JN+"file/NoSuchFileException",pathS);};
 filesStatics.writeString=function(p,content){
 VFS.writeString(pStr(p),toJsStr(content),false);
 return p&&p._path?p:makePathObj(pStr(p));};
@@ -4467,9 +4676,11 @@ var i8=new Int8Array(u8.length);
 for(var i=0;i<u8.length;i++){i8[i]=(u8[i]<<24)>>24;}
 return makeByteArray(rt,i8);};
 filesStatics.readAllLines=function(p){
-var s=VFS.readString(pStr(p));
+var pathS=pStr(p);
+var s=VFS.readString(pathS);
 if(s===null){var jb=jarResBytes(p);if(jb!==null){s=VFS.decodeUtf8(jb);}}
-var lines=s===null?[]:s.split(/\r?\n/);
+if(s===null){throw rt.makeException(_JN+"file/NoSuchFileException",pathS);}
+var lines=s.length===0?[]:s.split(/\r?\n/);
 return _O(_JU+"ArrayList",{_arr:lines});};
 filesStatics.write=function(p,bytes){
 VFS.writeBytes(pStr(p),bytes,false);
@@ -4539,6 +4750,175 @@ var base=pStr(p);
 var names=modJarList(base,false)||VFS.list(base),items=[];
 for(var i=0;i<names.length;i++){items.push(makePathObj(base+"/"+names[i]));}
 return _O(_JN+"file/DirectoryStream",{_arr:items});};
+var _tempFileSeq=1;
+filesStatics.createTempFile=function(a,b,c){
+var dir="/tmp",pref="tmp",suff=".tmp";
+if(a&&typeof a==="object"&&a._path!==undefined){
+dir=pStr(a);
+pref=(b!==undefined&&b!==null)?toJsStr(b):"tmp";
+suff=(c!==undefined&&c!==null)?toJsStr(c):".tmp";}else{
+pref=(a!==undefined&&a!==null)?toJsStr(a):"tmp";
+suff=(b!==undefined&&b!==null)?toJsStr(b):".tmp";}
+VFS.mkdirs(dir);
+var tp=VFS.normalize(dir+"/"+pref+(_tempFileSeq++)+suff);
+VFS.writeBytes(tp,new Uint8Array(0),false);
+return makePathObj(tp);};
+filesStatics.createTempDirectory=function(a,b){
+var dir="/tmp",pref="tmp";
+if(a&&typeof a==="object"&&a._path!==undefined){
+dir=pStr(a);
+pref=(b!==undefined&&b!==null)?toJsStr(b):"tmp";}else{
+pref=(a!==undefined&&a!==null)?toJsStr(a):"tmp";}
+var tp=VFS.normalize(dir+"/"+pref+(_tempFileSeq++));
+VFS.mkdirs(tp);
+return makePathObj(tp);};
+_R(_JN+"file/attribute/FileTime",{
+methods:{
+toMillis(){return makeLong(ctx,this._ms||0);},
+toInstant(){return _O("java/time/Instant",{_ms:this._ms||0});},
+compareTo(o){var a=this._ms||0,b=(o&&o._ms)||0;return a<b?-1:(a>b?1:0);},
+equals:_B(function(o){return!!(o&&(o._ms||0)===(this._ms||0));}),
+hashCode(){return(this._ms|0);},
+toString(){return new Date(this._ms||0).toISOString();}},
+staticMethods:{
+fromMillis(ms){return _O(_JN+"file/attribute/FileTime",{_ms:toNum(ms)});},
+from(val){return _O(_JN+"file/attribute/FileTime",{_ms:(val&&val._ms)?val._ms:toNum(val)});}}});
+_R(_JN+"file/attribute/BasicFileAttributes",{
+isInterface:true,
+methods:{
+isDirectory:_B(function(){return!!this._isDir;}),
+isRegularFile:_B(function(){return!this._isDir;}),
+isSymbolicLink:RET_FALSE,
+isOther:RET_FALSE,
+size(){return makeLong(ctx,this._size||0);},
+lastModifiedTime(){return _O(_JN+"file/attribute/FileTime",{_ms:this._ms||Date.now()});},
+lastAccessTime(){return _O(_JN+"file/attribute/FileTime",{_ms:this._ms||Date.now()});},
+creationTime(){return _O(_JN+"file/attribute/FileTime",{_ms:this._ms||Date.now()});},
+fileKey(){return this._path||"/";}}});
+_R(_JN+"file/attribute/FileAttributeView",{isInterface:true,methods:{name(){return this._name||"basic";}}});
+_R(_JN+"file/attribute/BasicFileAttributeView",{isInterface:true,interfaces:[_JN+"file/attribute/FileAttributeView"],methods:{readAttributes(){return _O(_JN+"file/attribute/BasicFileAttributes",{_path:this._path||"/",_isDir:VFS.isDirectory(this._path||"/"),_size:0,_ms:Date.now()});},setTimes:NOOP_FN}});
+_R(_JN+"file/attribute/DosFileAttributes",{isInterface:true,interfaces:[_JN+"file/attribute/BasicFileAttributes"],methods:{isReadOnly:RET_FALSE,isHidden:RET_FALSE,isArchive:RET_FALSE,isSystem:RET_FALSE}});
+_R(_JN+"file/attribute/DosFileAttributeView",{isInterface:true,interfaces:[_JN+"file/attribute/BasicFileAttributeView",_JN+"file/attribute/FileAttributeView"],methods:{readAttributes(){return _O(_JN+"file/attribute/DosFileAttributes",{_path:this._path||"/",_isDir:VFS.isDirectory(this._path||"/"),_size:0,_ms:Date.now()});},setReadOnly:NOOP_FN,setHidden:NOOP_FN,setSystem:NOOP_FN,setArchive:NOOP_FN}});
+filesStatics.getLastModifiedTime=function(p){
+var ps=pStr(p);
+if(!VFS.exists(ps)&&!jarResBytes(p)&&!jarResHasDir(p)){throw rt.makeException(_JN+"file/NoSuchFileException",ps);}
+return _O(_JN+"file/attribute/FileTime",{_ms:Date.now()});};
+filesStatics.setLastModifiedTime=function(p){return p&&p._path?p:makePathObj(pStr(p));};
+filesStatics.readAttributes=function(p){
+var ps=pStr(p);
+var isDir=VFS.isDirectory(ps)||jarResHasDir(p);
+var b=isDir?null:(VFS.readBytes(ps)||jarResBytes(p));
+if(!isDir&&b===null&&!VFS.exists(ps)){throw rt.makeException(_JN+"file/NoSuchFileException",ps);}
+return _O(_JN+"file/attribute/BasicFileAttributes",{_path:ps,_isDir:isDir,_size:b?b.length:0,_ms:Date.now()});};
+filesStatics.getFileAttributeView=function(p,cls){
+var cn=cls&&(cls._name||cls.name||"");
+if(String(cn).indexOf("BasicFileAttributeView")>=0){
+return _O(_JN+"file/attribute/BasicFileAttributeView",{_path:pStr(p),_name:"basic"});}
+return null;};
+_R("java/security/MessageDigest",{
+methods:{
+update(a,off,len){
+if(!this._buf){this._buf=[];}
+if(typeof a==="number"){this._buf.push(a&0xff);return;}
+var arr=unwrapArray(a);
+if(arr&&typeof arr.length==="number"){
+var s=arguments.length>=3?Math.max(0,toInt(off)):0;
+var e=arguments.length>=3?Math.min(arr.length,s+Math.max(0,toInt(len))):arr.length;
+for(var i=s;i<e;i++){this._buf.push(arr[i]&0xff);}}},
+digest(input){
+if(arguments.length>=1&&input!=null){this.update(input);}
+var buf=this._buf||[];
+var alg=String(this._alg||"SHA-256").toUpperCase();
+var outLen=alg.indexOf("512")>=0?64:(alg.indexOf("MD5")>=0?16:(alg.indexOf("SHA-1")>=0||alg==="SHA1"?20:32));
+var i8=new Int8Array(outLen);
+var h1=0x6a09e667|0,h2=0xbb67ae85|0,h3=0x3c6ef372|0,h4=0xa54ff53a|0;
+for(var i=0;i<buf.length;i++){
+var b=buf[i]&0xff;
+h1=(Math.imul(h1^b,0x01000193)+i)|0;
+h2=(Math.imul(h2^((b<<3)|i),0x85ebca6b)+h1)|0;
+h3=(Math.imul(h3^((h1>>>7)^b),0xc2b2ae35)+h2)|0;
+h4=(Math.imul(h4^((h2>>>11)^b),0x27d4eb2f)+h3)|0;}
+for(var j=0;j<outLen;j++){
+h1=(Math.imul(h1^j,0x01000193)^h2)|0;
+h2=(Math.imul(h2^(h1>>>13),0x85ebca6b)^h3)|0;
+h3=(Math.imul(h3^(h2>>>15),0xc2b2ae35)^h4)|0;
+h4=(Math.imul(h4^(h3>>>16),0x27d4eb2f)^h1)|0;
+i8[j]=(((h1^h2^h3^h4)>>>((j&3)*8))&0xff)<<24>>24;}
+this._buf=[];
+return makeByteArray(rt,i8);},
+reset(){this._buf=[];},
+getAlgorithm(){return this._alg||"SHA-256";},
+getDigestLength(){
+var alg=String(this._alg||"SHA-256").toUpperCase();
+return alg.indexOf("512")>=0?64:(alg.indexOf("MD5")>=0?16:(alg.indexOf("SHA-1")>=0||alg==="SHA1"?20:32));}},
+staticMethods:{
+getInstance(alg){return _O("java/security/MessageDigest",{_alg:toJsStr(alg)||"SHA-256",_buf:[]});},
+isEqual:_B(function(a,b){
+var ua=unwrapArray(a),ub=unwrapArray(b);
+if(!ua||!ub||ua.length!==ub.length){return false;}
+for(var i=0;i<ua.length;i++){if((ua[i]&0xff)!==(ub[i]&0xff)){return false;}}
+return true;})}});
+function makeTypedCopyArr(arr,clsHint){
+var out=arr.slice();
+if(clsHint){out.__cls=clsHint;out.$cls=clsHint;}
+return out;}
+_R("org/apache/commons/lang3/ArrayUtils",{
+statics:{
+EMPTY_OBJECT_ARRAY:makeTypedCopyArr([],"[Ljava/lang/Object;"),
+EMPTY_STRING_ARRAY:makeTypedCopyArr([],"[Ljava/lang/String;"),
+EMPTY_INT_ARRAY:new Int32Array(0),
+EMPTY_BYTE_ARRAY:new Int8Array(0),
+EMPTY_LONG_ARRAY:[],
+EMPTY_DOUBLE_ARRAY:new Float64Array(0),
+EMPTY_FLOAT_ARRAY:new Float32Array(0),
+EMPTY_BOOLEAN_ARRAY:new Uint8Array(0)},
+staticMethods:{
+addAll(a1,a2){
+if(a1==null&&a2==null){return null;}
+if(a1==null){return makeTypedCopyArr(unwrapArray(a2)||[],(a2&&(a2.__cls||a2.$cls))||null);}
+if(a2==null){return makeTypedCopyArr(unwrapArray(a1)||[],(a1&&(a1.__cls||a1.$cls))||null);}
+var u1=unwrapArray(a1)||[],u2=unwrapArray(a2)||[];
+var cls=(a1&&(a1.__cls||a1.$cls))||(a2&&(a2.__cls||a2.$cls))||null;
+var out=new Array(u1.length+u2.length);
+for(var i=0;i<u1.length;i++){out[i]=u1[i];}
+for(var j=0;j<u2.length;j++){out[u1.length+j]=u2[j];}
+if(cls){out.__cls=cls;out.$cls=cls;}
+return out;},
+add(a,el){
+var u=unwrapArray(a)||[];
+var cls=(a&&(a.__cls||a.$cls))||(el&&el.__cls?"[L"+el.__cls+";":null);
+var out=u.slice();
+out.push(el);
+if(cls){out.__cls=cls;out.$cls=cls;}
+return out;},
+addFirst(a,el){
+var u=unwrapArray(a)||[];
+var cls=(a&&(a.__cls||a.$cls))||(el&&el.__cls?"[L"+el.__cls+";":null);
+var out=[el].concat(u);
+if(cls){out.__cls=cls;out.$cls=cls;}
+return out;},
+remove(a,idx){
+var u=unwrapArray(a)||[],i=toInt(idx);
+var out=u.slice();
+if(i>=0&&i<out.length){out.splice(i,1);}
+var c0=a&&(a.__cls||a.$cls);if(c0){out.__cls=c0;out.$cls=c0;}
+return out;},
+removeElement(a,el){
+var u=unwrapArray(a)||[],idx=u.indexOf(el);
+if(idx<0){return a;}
+var out=u.slice();
+out.splice(idx,1);
+var c0=a&&(a.__cls||a.$cls);if(c0){out.__cls=c0;out.$cls=c0;}
+return out;},
+contains:_B(function(a,el){var u=unwrapArray(a);if(!u){return false;}for(var i=0;i<u.length;i++){if(u[i]===el||javaEquals(rt,u[i],el)){return true;}}return false;}),
+indexOf(a,el,start){var u=unwrapArray(a);if(!u){return-1;}for(var i=Math.max(0,toInt(start||0));i<u.length;i++){if(u[i]===el||javaEquals(rt,u[i],el)){return i;}}return-1;},
+lastIndexOf(a,el){var u=unwrapArray(a);if(!u){return-1;}for(var i=u.length-1;i>=0;i--){if(u[i]===el||javaEquals(rt,u[i],el)){return i;}}return-1;},
+isEmpty:_B(function(a){var u=unwrapArray(a);return!u||u.length===0;}),
+isNotEmpty:_B(function(a){var u=unwrapArray(a);return!!(u&&u.length>0);}),
+getLength(a){var u=unwrapArray(a);return u?(u.length|0):0;},
+clone(a){if(a==null){return null;}var u=unwrapArray(a);return u?makeTypedCopyArr(u,(a.__cls||a.$cls)||null):a;},
+reverse(a){var u=unwrapArray(a);if(u&&typeof u.reverse==="function"){u.reverse();}},
+subarray(a,s,e){if(a==null){return null;}var u=unwrapArray(a)||[];return makeTypedCopyArr(u.slice(Math.max(0,toInt(s)),Math.min(u.length,toInt(e))),(a.__cls||a.$cls)||null);}}});
 addOverloads(filesStatics,RET_TRUE,["isWritable","isReadable","isExecutable"]);
 addOverloads(filesStatics,RET_FALSE,["isSymbolicLink","isHidden"]);
 filesStatics.isSameFile=_B(function(a,b){return pStr(a)===pStr(b);});
@@ -4664,7 +5044,7 @@ lo=dv.getUint32(off,true);
 hi=dv.getInt32(off+4,true);}else{
 hi=dv.getInt32(off,false);
 lo=dv.getUint32(off+4,false);}
-if(ctx.longMode==="bigint"){
+if(HAS_BIGINT&&(!ctx||!ctx.longMode||ctx.longMode.useBigInt||ctx.longMode==="bigint")){
 return(BigInt(hi)<<BigInt(32))|BigInt(lo>>>0);}
 return{lo:lo|0,hi:hi|0};}
 function dvSetLong(dv,off,v,le){
@@ -5073,6 +5453,20 @@ superName:_JN+"Buffer",
 interfaces:[_JL+"Comparable"],
 methods:bbMethods,
 staticMethods:bbStatics});
+function checksumUpdateByteBuffer(bb){
+if(!bb){return;}
+var pos=bb._pos|0,lim=bb._limit|0,rem=lim-pos;
+if(rem<=0){return;}
+var u8=bb._u8?bb._u8.subarray(pos,lim):(bb._ab?new Uint8Array(bb._ab,(bb._byteOffset|0)+pos,rem):null);
+bb._pos=lim;
+if(!u8){return;}
+var def=_ND[this.__cls];
+var upd=def&&def.methods&&def.methods["update([BII)V"];
+if(typeof upd==="function"){upd.call(this,u8,0,rem);}}
+[_JU+"zip/Checksum",_JU+"zip/CRC32",_JU+"zip/Adler32"].forEach(function(cn){
+var def=_ND[cn];
+if(def&&def.methods){def.methods["update(Ljava/nio/ByteBuffer;)V"]=checksumUpdateByteBuffer;}
+else{_R(cn,{methods:{"update(Ljava/nio/ByteBuffer;)V":checksumUpdateByteBuffer}});}});
 _R("org/lwjgl/BufferUtils",{
 staticMethods:{
 createByteBuffer(c){return makeTypedBufObj(_JN+"ByteBuffer",new ArrayBuffer(Math.max(0,toInt(c))),0,Math.max(0,toInt(c)),1,HOST_LE,true,null,0,null);},
@@ -5248,6 +5642,7 @@ return toInt(invokeJavaCallback(rt,fn,"applyAsInt","(Ljava/lang/Object;)I",[a]))
 toInt(invokeJavaCallback(rt,fn,"applyAsInt","(Ljava/lang/Object;)I",[b]));}});}}});
 function extractIterableItems(coll){
 if(!coll){return[];}
+if(coll._subParent){return coll._subParent.slice(coll._subOff,coll._subOff+coll._subLen);}
 if(coll._backingMap){
 var ks=rt.invokeInterface(coll._backingMap,_JU+"Map","keySet","()Ljava/util/Set;",[]);
 return extractIterableItems(ks);}
@@ -5278,6 +5673,7 @@ var c=self.__cls;
 if(!c||c===_JU+"ArrayList"||c===_JU+"LinkedList"||c===_JU+"Vector"||c===_JU+"Stack"||c===_MO+"NonNullList"){return false;}
 return!!(rt&&rt.definedClasses&&rt.definedClasses.has(c));}
 function readListElements(self){
+if(self._subParent){return self._subParent.slice(self._subOff,self._subOff+self._subLen);}
 if(self.__cls!==_JU+"ArrayList"&&isCustomListSubclass(self)){
 var n=toInt(rt.invokeVirtual(self,"size","()I",[]));
 var out=new Array(n>0?n:0);
@@ -5443,7 +5839,12 @@ var a=arrOf(this),n=a.length;
 if(n===0){return;}
 var fn=compileFastCallbackInvoker(rt,op,"apply",_DOO,1);
 for(var i=0;i<n;i++){a[i]=fn(a[i]);}};
-listMethods.subList=function(from,to){return makeListObj(readListElements(this).slice(toInt(from),toInt(to)));};
+listMethods.subList=function(from,to){
+var f=Math.max(0,toInt(from)),t=Math.max(f,toInt(to));
+if(this._subParent){
+return _O(_JU+"SubList",{_subParent:this._subParent,_subOff:this._subOff+f,_subLen:Math.min(t-f,Math.max(0,this._subLen-f))});}
+var pa=arrOf(this);
+return _O(_JU+"SubList",{_subParent:pa,_subOff:f,_subLen:Math.min(t-f,Math.max(0,pa.length-f))});};
 listMethods.toArray=function(target){
 var a=readListElements(this);
 if(target){
@@ -5469,8 +5870,8 @@ for(var i=0;i<a.length;i++){parts.push(javaToString(rt,a[i]));}
 return "["+parts.join(", ")+"]";};
 listMethods.equals=_B(function(o){
 if(this===o){return true;}
-if(!o||!Array.isArray(o._arr)){return false;}
-var a=arrOf(this),b=o._arr;
+if(!o||(!Array.isArray(o._arr)&&!o._subParent)){return false;}
+var a=readListElements(this),b=readListElements(o);
 if(a.length!==b.length){return false;}
 for(var i=0;i<a.length;i++){if(!javaEquals(rt,a[i],b[i])){return false;}}
 return true;});
@@ -5503,6 +5904,38 @@ _R(_JU+"List",{isInterface:true,interfaces:[_JU+"Collection"],methods:listMethod
 _R(_JU+"AbstractCollection",{interfaces:[_JU+"Collection"],methods:listMethods});
 _R(_JU+"AbstractList",{superName:_JU+"AbstractCollection",interfaces:[_JU+"List"],methods:listMethods});
 _R(_JU+"ArrayList",{superName:_JU+"AbstractList",interfaces:[_JU+"List"],methods:listMethods});
+var subListMethods=Object.assign({},listMethods,{
+size(){return this._subLen|0;},
+isEmpty:_B(function(){return(this._subLen|0)<=0;}),
+get(idx){return this._subParent[this._subOff+toInt(idx)];},
+set(idx,v){var p=this._subOff+toInt(idx);var old=this._subParent[p];this._subParent[p]=v;return old;},
+"add(Ljava/lang/Object;)Z"(v){this._subParent.splice(this._subOff+this._subLen,0,v);this._subLen++;return true;},
+"add(ILjava/lang/Object;)V"(idx,v){this._subParent.splice(this._subOff+toInt(idx),0,v);this._subLen++;},
+add(a,b){if(arguments.length>=2){this._subParent.splice(this._subOff+toInt(a),0,b);this._subLen++;return;}this._subParent.splice(this._subOff+this._subLen,0,a);this._subLen++;return true;},
+"addAll(Ljava/util/Collection;)Z"(c){var items=extractIterableItems(c);if(!items.length){return false;}Array.prototype.splice.apply(this._subParent,[this._subOff+this._subLen,0].concat(items));this._subLen+=items.length;return true;},
+"addAll(ILjava/util/Collection;)Z"(idx,c){var items=extractIterableItems(c);if(!items.length){return false;}Array.prototype.splice.apply(this._subParent,[this._subOff+toInt(idx),0].concat(items));this._subLen+=items.length;return true;},
+addAll(a,b){if(arguments.length>=2){return subListMethods["addAll(ILjava/util/Collection;)Z"].call(this,a,b);}return subListMethods["addAll(Ljava/util/Collection;)Z"].call(this,a);},
+"remove(I)Ljava/lang/Object;"(idx){var i=toInt(idx);this._subLen--;return this._subParent.splice(this._subOff+i,1)[0];},
+"remove(Ljava/lang/Object;)Z"(o){for(var i=0;i<this._subLen;i++){if(javaEquals(rt,this._subParent[this._subOff+i],o)){this._subParent.splice(this._subOff+i,1);this._subLen--;return true;}}return false;},
+remove(x){if(typeof x==="number"){return subListMethods["remove(I)Ljava/lang/Object;"].call(this,x);}return subListMethods["remove(Ljava/lang/Object;)Z"].call(this,x);},
+clear(){if(this._subLen>0){this._subParent.splice(this._subOff,this._subLen);this._subLen=0;}},
+removeIf:_B(function(pred){
+if(this._subLen<=0){return false;}
+var fn=compileFastCallbackInvoker(rt,pred,"test",_DOZ,1);
+var removed=0;
+for(var i=this._subLen-1;i>=0;i--){
+if(toBool(fn(this._subParent[this._subOff+i]))){
+this._subParent.splice(this._subOff+i,1);
+this._subLen--;
+removed++;}}
+return removed>0;}),
+sort(cmp){
+var slice=this._subParent.slice(this._subOff,this._subOff+this._subLen);
+if(slice.length<=1){return;}
+if(!cmp){slice.sort(function(x,y){return javaCompare(rt,x,y);});}
+else{var fn=compileFastCallbackInvoker(rt,cmp,"compare","(Ljava/lang/Object;Ljava/lang/Object;)I",2);slice.sort(function(x,y){return toInt(fn(x,y));});}
+for(var i=0;i<slice.length;i++){this._subParent[this._subOff+i]=slice[i];}}});
+_R(_JU+"SubList",{superName:_JU+"AbstractList",interfaces:[_JU+"List"],methods:subListMethods});
 _R(_JU+"Vector",{superName:_JU+"AbstractList",interfaces:[_JU+"List"],methods:listMethods});
 var dequeExtras={
 addFirst(e){arrOf(this).unshift(e);},
@@ -5620,6 +6053,8 @@ break;}
 if(ok&&cur===_JL+"Object"){res=1;}}
 _idEqCache[c]=res;
 return res===1;}
+function normMapKey(k,isId){
+return(!isId&&k!==null&&typeof k==="object"&&k.__cls===_JL+"String")?toJsStr(k):k;}
 function mapEnsureIdx(self){
 var es=self._entries||mapEntries(self);
 var curEp=rt?(rt._cacheEpoch|0):0;
@@ -5630,7 +6065,7 @@ var buckets=isId?null:new Map();
 for(var i=0,n=es.length;i<n;i++){
 var e=es[i];
 if(e._key===undefined){e[2]=i;}
-var k=e._key===undefined?e[0]:e._key;
+var k=normMapKey(e._key===undefined?e[0]:e._key,isId);
 if(isId||isIdentityEqKey(k)){
 idx.set(k,e);}else{
 var h=javaHashCode(rt,k);
@@ -5648,30 +6083,28 @@ if(!es){return null;}
 var len=es.length;
 if(len===0){return null;}
 var isId=self._isId!==undefined?self._isId:isIdentityMapObj(self);
+var nk=normMapKey(key,isId);
 if(len<=6&&!self._idx){
 for(var i0=0;i0<len;i0++){
 var e0=es[i0];
-if((e0._key===undefined?e0[0]:e0._key)===key){return e0;}}
-if(isId||isIdentityEqKey(key)){return null;}
+if(normMapKey(e0._key===undefined?e0[0]:e0._key,isId)===nk){return e0;}}
+if(isId||isIdentityEqKey(nk)){return null;}
 for(var i=0;i<len;i++){
 var ei=es[i];
-if(javaEquals(rt,ei._key===undefined?ei[0]:ei._key,key)){return ei;}}
+if(javaEquals(rt,ei._key===undefined?ei[0]:ei._key,nk)){return ei;}}
 return null;}
 var idx=mapEnsureIdx(self);
-var hit=idx.get(key);
+var hit=idx.get(nk);
 if(hit!==undefined){return hit;}
 if(isId){return null;}
-if(key!==null&&typeof key==="object"&&key.__cls===_JL+"String"){
-var sh=idx.get(toJsStr(key));
-if(sh!==undefined){return sh;}}
 var buckets=self._buckets;
-if(!buckets||buckets.size===0||isIdentityEqKey(key)){return null;}
-var b=buckets.get(javaHashCode(rt,key));
+if(!buckets||buckets.size===0||isIdentityEqKey(nk)){return null;}
+var b=buckets.get(javaHashCode(rt,nk));
 if(!b){return null;}
 for(var j=0,bl=b.length;j<bl;j++){
 var bj=b[j];
 var bjk=bj._key===undefined?bj[0]:bj._key;
-if(bjk===key||javaEquals(rt,bjk,key)){return bj;}}
+if(bjk===nk||javaEquals(rt,bjk,nk)){return bj;}}
 return null;}
 function mapInsertEntry(self,k,v){
 var es=self._entries||mapEntries(self);
@@ -5680,9 +6113,10 @@ es.push(pair);
 var curEp=rt?(rt._cacheEpoch|0):0;
 if(self._idx&&self._idxCount===es.length-1&&self._idxEpoch===curEp){
 var isId=self._isId!==undefined?self._isId:isIdentityMapObj(self);
-if(isId||isIdentityEqKey(k)){
-self._idx.set(k,pair);}else{
-var h=javaHashCode(rt,k);
+var nk=normMapKey(k,isId);
+if(isId||isIdentityEqKey(nk)){
+self._idx.set(nk,pair);}else{
+var h=javaHashCode(rt,nk);
 var b=self._buckets.get(h);
 if(!b){self._buckets.set(h,[pair]);}
 else{b.push(pair);}}
@@ -5708,7 +6142,8 @@ if(self._idx){
 var curEp=rt?(rt._cacheEpoch|0):0;
 if(self._idxEpoch!==curEp){
 mapResetIdx(self);}else{
-var ek=entry._key===undefined?entry[0]:entry._key;
+var isIdD=self._isId!==undefined?self._isId:isIdentityMapObj(self);
+var ek=normMapKey(entry._key===undefined?entry[0]:entry._key,isIdD);
 if(!self._idx.delete(ek)&&self._buckets&&self._buckets.size>0){
 var h=javaHashCode(rt,ek);
 var b=self._buckets.get(h);
@@ -5906,10 +6341,19 @@ mapStatics.copyOf=function(other){
 var m=_O(_JU+"LinkedHashMap",{_entries:[]});
 mapMethods.putAll.call(m,other);
 return m;};
+_R(_JU+"SequencedCollection",{isInterface:true,interfaces:[_JU+"Collection"]});
+_R(_JU+"SequencedSet",{isInterface:true,interfaces:[_JU+"Set",_JU+"SequencedCollection"]});
+_R(_JU+"SequencedMap",{isInterface:true,interfaces:[_JU+"Map"],methods:mapMethods});
+mapMethods.sequencedValues=function(){return mapMethods.values.call(this);};
+mapMethods.sequencedKeySet=function(){return mapMethods.keySet.call(this);};
+mapMethods.sequencedEntrySet=function(){return mapMethods.entrySet.call(this);};
+mapMethods.reversed=function(){
+var m=_O(_JU+"LinkedHashMap",{_entries:(this._entries||[]).slice().reverse()});
+return m;};
 _R(_JU+"Map",{isInterface:true,methods:mapMethods,staticMethods:mapStatics});
 _R(_JU+"AbstractMap",{interfaces:[_JU+"Map"],methods:mapMethods});
-_R(_JU+"HashMap",{superName:_JU+"AbstractMap",interfaces:[_JU+"Map"],methods:mapMethods});
-_R(_JU+"LinkedHashMap",{superName:_JU+"HashMap",interfaces:[_JU+"Map"],methods:mapMethods});
+_R(_JU+"HashMap",{superName:_JU+"AbstractMap",interfaces:[_JU+"Map"],methods:mapMethods,staticMethods:{newHashMap(){return _O(_JU+"HashMap",{_entries:[]});}}});
+_R(_JU+"LinkedHashMap",{superName:_JU+"HashMap",interfaces:[_JU+"Map",_JU+"SequencedMap"],methods:mapMethods,staticMethods:{newLinkedHashMap(){return _O(_JU+"LinkedHashMap",{_entries:[]});}}});
 _R(_JU+"TreeMap",{superName:_JU+"AbstractMap",interfaces:[_JU+"Map"],methods:mapMethods});
 _R(_JU+"EnumMap",{superName:_JU+"AbstractMap",interfaces:[_JU+"Map"],methods:mapMethods});
 var idMapMethods=Object.assign({},mapMethods);
@@ -6058,19 +6502,20 @@ weakMapMethods.clear=function(){
 if(typeof WeakMap==="function"){this._wm=new WeakMap();}
 mapEntries(this).length=0;
 mapResetIdx(this);};
-_R(_JU+"WeakHashMap",{superName:_JU+"AbstractMap",interfaces:[_JU+"Map"],methods:weakMapMethods});
+_R(_JU+"WeakHashMap",{superName:_JU+"AbstractMap",interfaces:[_JU+"Map"],methods:weakMapMethods,staticMethods:{newWeakHashMap(){return _O(_JU+"WeakHashMap",{_entries:[]});}}});
 _R(_JUC+"ConcurrentMap",{isInterface:true,interfaces:[_JU+"Map"]});
 var chmStatics={};
 chmStatics.newKeySet=function(){
 return _O(_JUC+"ConcurrentHashMap$KeySetView",{_arr:[]});};
 _R(_JUC+"ConcurrentHashMap",{superName:_JU+"HashMap",interfaces:[_JUC+"ConcurrentMap"],methods:mapMethods,staticMethods:chmStatics});
+function normSetKey(e){return(e!==null&&typeof e==="object"&&e.__cls===_JL+"String")?toJsStr(e):e;}
 function setEnsureIdx(self){
 var a=arrOf(self);
 if(self._setIdx&&self._setIdxCount===a.length){return self._setIdx;}
 var idx=new Map();
 var buckets=new Map();
 for(var i=0;i<a.length;i++){
-var el=a[i];
+var el=normSetKey(a[i]);
 if(el===null||el===undefined||typeof el!=="object"){idx.set(el,i);}
 else{
 var h=javaHashCode(rt,el);
@@ -6084,14 +6529,15 @@ return idx;}
 function setHasEl(self,e){
 var a=arrOf(self);
 if(a.length===0){return false;}
+var ne=normSetKey(e);
 if(a.length<=6&&!self._setIdx){
-for(var i=0;i<a.length;i++){if(javaEquals(rt,a[i],e)){return true;}}
+for(var i=0;i<a.length;i++){if(javaEquals(rt,a[i],ne)){return true;}}
 return false;}
 var idx=setEnsureIdx(self);
-if(e===null||e===undefined||typeof e!=="object"){return idx.has(e);}
-var b=self._setBuckets.get(javaHashCode(rt,e));
+if(ne===null||ne===undefined||typeof ne!=="object"){return idx.has(ne);}
+var b=self._setBuckets.get(javaHashCode(rt,ne));
 if(!b){return false;}
-for(var j=0;j<b.length;j++){if(javaEquals(rt,b[j][0],e)){return true;}}
+for(var j=0;j<b.length;j++){if(javaEquals(rt,b[j][0],ne)){return true;}}
 return false;}
 function setResetIdx(self){self._setIdx=null;self._setBuckets=null;self._setIdxCount=-1;}
 var setMethods=Object.assign({},listMethods);
@@ -6113,12 +6559,13 @@ var a=arrOf(this);
 var pos=a.length;
 a.push(e);
 if(this._setIdx&&this._setIdxCount===pos){
-if(e===null||e===undefined||typeof e!=="object"){this._setIdx.set(e,pos);}
+var neA=normSetKey(e);
+if(neA===null||neA===undefined||typeof neA!=="object"){this._setIdx.set(neA,pos);}
 else{
-var h=javaHashCode(rt,e);
+var h=javaHashCode(rt,neA);
 var b=this._setBuckets.get(h);
-if(!b){this._setBuckets.set(h,[[e,pos]]);}
-else{b.push([e,pos]);}}
+if(!b){this._setBuckets.set(h,[[neA,pos]]);}
+else{b.push([neA,pos]);}}
 this._setIdxCount=a.length;}
 return true;};
 setMethods["add"]=setMethods["add(Ljava/lang/Object;)Z"];
@@ -6127,7 +6574,8 @@ var a=arrOf(this);
 var prevLen=a.length;
 if(prevLen===0){return false;}
 var pos=-1;
-var isPrim=(e===null||e===undefined||typeof e!=="object");
+var neR=normSetKey(e);
+var isPrim=(neR===null||neR===undefined||typeof neR!=="object");
 var h=0,b=null,bIdx=-1;
 if(prevLen<=6&&!this._setIdx){
 for(var si=0;si<prevLen;si++){
@@ -6135,23 +6583,23 @@ if(javaEquals(rt,a[si],e)){pos=si;break;}}
 if(pos<0){return false;}}else{
 var idx=setEnsureIdx(this);
 if(isPrim){
-var p=idx.get(e);
+var p=idx.get(neR);
 if(p===undefined){return false;}
-if(p<prevLen&&(a[p]===e||(e!==e&&a[p]!==a[p]))){
+if(p<prevLen&&(normSetKey(a[p])===neR||(neR!==neR&&a[p]!==a[p]))){
 pos=p;}else{
 for(var pi=0;pi<prevLen;pi++){
-if(a[pi]===e||(e!==e&&a[pi]!==a[pi])){pos=pi;break;}}}}else{
-h=javaHashCode(rt,e);
+if(normSetKey(a[pi])===neR||(neR!==neR&&a[pi]!==a[pi])){pos=pi;break;}}}}else{
+h=javaHashCode(rt,neR);
 b=this._setBuckets.get(h);
 if(!b){return false;}
 for(var bi=0;bi<b.length;bi++){
-if(javaEquals(rt,b[bi][0],e)){
+if(javaEquals(rt,b[bi][0],neR)){
 bIdx=bi;
 var bp=b[bi][1];
-if(bp<prevLen&&javaEquals(rt,a[bp],e)){
+if(bp<prevLen&&javaEquals(rt,a[bp],neR)){
 pos=bp;}else{
 for(var oi=0;oi<prevLen;oi++){
-if(javaEquals(rt,a[oi],e)){pos=oi;break;}}}
+if(javaEquals(rt,a[oi],neR)){pos=oi;break;}}}
 break;}}
 if(bIdx<0){return false;}}
 if(pos<0){return false;}}
@@ -6166,16 +6614,17 @@ a.pop();}else{
 a.splice(pos,1);}
 if(this._setIdx&&this._setIdxCount===prevLen){
 if(isPrim){
-this._setIdx.delete(e);}else if(b&&bIdx>=0){
+this._setIdx.delete(neR);}else if(b&&bIdx>=0){
 if(b.length===1){this._setBuckets.delete(h);}
 else{b[bIdx]=b[b.length-1];b.pop();}}
 if(isUnordered&&pos!==last){
-if(moved===null||moved===undefined||typeof moved!=="object"){
-this._setIdx.set(moved,pos);}else if(this._setBuckets){
-var mb=this._setBuckets.get(javaHashCode(rt,moved));
+var nmMoved=normSetKey(moved);
+if(nmMoved===null||nmMoved===undefined||typeof nmMoved!=="object"){
+this._setIdx.set(nmMoved,pos);}else if(this._setBuckets){
+var mb=this._setBuckets.get(javaHashCode(rt,nmMoved));
 if(mb){
 for(var mi=0;mi<mb.length;mi++){
-if(mb[mi][0]===moved){mb[mi][1]=pos;break;}}}}}
+if(mb[mi][0]===nmMoved){mb[mi][1]=pos;break;}}}}}
 this._setIdxCount=a.length;}else{
 setResetIdx(this);}
 return true;};
@@ -6280,28 +6729,108 @@ var s=_O(_JU+"LinkedHashSet",{_arr:[]});
 setMethods["addAll(Ljava/util/Collection;)Z"].call(s,c);
 return s;};
 _R(_JU+"Set",{isInterface:true,interfaces:[_JU+"Collection"],methods:setMethods,staticMethods:setStatics});
-_R(_JU+"HashSet",{superName:_JU+"AbstractCollection",interfaces:[_JU+"Set"],methods:setMethods});
-_R(_JU+"LinkedHashSet",{superName:_JU+"HashSet",interfaces:[_JU+"Set"],methods:setMethods});
+_R(_JU+"HashSet",{superName:_JU+"AbstractCollection",interfaces:[_JU+"Set"],methods:setMethods,staticMethods:{newHashSet(){return _O(_JU+"HashSet",{_arr:[]});}}});
+_R(_JU+"LinkedHashSet",{superName:_JU+"HashSet",interfaces:[_JU+"Set"],methods:setMethods,staticMethods:{newLinkedHashSet(){return _O(_JU+"LinkedHashSet",{_arr:[]});}}});
 _R(_JU+"TreeSet",{superName:_JU+"HashSet",interfaces:[_JU+"Set"],methods:setMethods});
 _R(_JUC+"ConcurrentHashMap$KeySetView",{superName:_JU+"HashSet",interfaces:[_JU+"Set"],methods:setMethods});
 _R(_JUC+"CopyOnWriteArraySet",{superName:_JU+"HashSet",interfaces:[_JU+"Set"],methods:setMethods});
 var bitSetMethods={};
 function bsBits(o){return o._bits||(o._bits=[]);}
 bitSetMethods["<init>"]=function(){this._bits=[];};
-bitSetMethods.set=function(idx,val){
-var b=bsBits(this),i=toInt(idx);
-if(i>=0){b[i]=arguments.length>=2?toBool(val):true;}};
-bitSetMethods.clear=function(idx){
-var b=bsBits(this);
-if(arguments.length===0){b.length=0;return;}
-var i=toInt(idx);
-if(i>=0&&i<b.length){b[i]=false;}};
-bitSetMethods.get=_B(function(idx){var i=toInt(idx);return i>=0&&!!bsBits(this)[i];});
-bitSetMethods.flip=function(idx){var b=bsBits(this),i=toInt(idx);if(i>=0){b[i]=!b[i];}};
+bitSetMethods["set(I)V"]=function(idx){var b=bsBits(this),i=toInt(idx);if(i>=0){b[i]=true;}};
+bitSetMethods["set(IZ)V"]=function(idx,val){var b=bsBits(this),i=toInt(idx);if(i>=0){b[i]=toBool(val);}};
+bitSetMethods["set(II)V"]=function(from,to){var b=bsBits(this),f=toInt(from),t=toInt(to);for(var i=Math.max(0,f);i<t;i++){b[i]=true;}};
+bitSetMethods["set(IIZ)V"]=function(from,to,val){var b=bsBits(this),f=toInt(from),t=toInt(to),v=toBool(val);for(var i=Math.max(0,f);i<t;i++){b[i]=v;}};
+bitSetMethods.set=function(a,b2,c){
+if(arguments.length>=3){bitSetMethods["set(IIZ)V"].call(this,a,b2,c);}
+else if(arguments.length===2&&typeof b2==="boolean"){bitSetMethods["set(IZ)V"].call(this,a,b2);}
+else if(arguments.length===2){bitSetMethods["set(IZ)V"].call(this,a,b2);}
+else{bitSetMethods["set(I)V"].call(this,a);}};
+bitSetMethods["clear()V"]=function(){bsBits(this).length=0;};
+bitSetMethods["clear(I)V"]=function(idx){var b=bsBits(this),i=toInt(idx);if(i>=0&&i<b.length){b[i]=false;}};
+bitSetMethods["clear(II)V"]=function(from,to){var b=bsBits(this),f=Math.max(0,toInt(from)),t=Math.min(b.length,toInt(to));for(var i=f;i<t;i++){b[i]=false;}};
+bitSetMethods.clear=function(a,b2){
+if(arguments.length===0){bsBits(this).length=0;}
+else if(arguments.length>=2){bitSetMethods["clear(II)V"].call(this,a,b2);}
+else{bitSetMethods["clear(I)V"].call(this,a);}};
+bitSetMethods["get(I)Z"]=_B(function(idx){var i=toInt(idx);return i>=0&&!!bsBits(this)[i];});
+bitSetMethods["get(II)Ljava/util/BitSet;"]=function(from,to){
+var b=bsBits(this),f=Math.max(0,toInt(from)),t=Math.min(b.length,toInt(to)),nb=[];
+for(var i=f;i<t;i++){if(b[i]){nb[i-f]=true;}}
+return _O(_JU+"BitSet",{_bits:nb});};
+bitSetMethods.get=function(a,b2){
+if(arguments.length>=2){return bitSetMethods["get(II)Ljava/util/BitSet;"].call(this,a,b2);}
+return bitSetMethods["get(I)Z"].call(this,a);};
+bitSetMethods["flip(I)V"]=function(idx){var b=bsBits(this),i=toInt(idx);if(i>=0){b[i]=!b[i];}};
+bitSetMethods["flip(II)V"]=function(from,to){var b=bsBits(this),f=Math.max(0,toInt(from)),t=toInt(to);for(var i=f;i<t;i++){b[i]=!b[i];}};
+bitSetMethods.flip=function(a,b2){
+if(arguments.length>=2){bitSetMethods["flip(II)V"].call(this,a,b2);}
+else{bitSetMethods["flip(I)V"].call(this,a);}};
+bitSetMethods.nextSetBit=function(from){
+var b=bsBits(this),i=toInt(from);
+if(i<0){return-1;}
+for(;i<b.length;i++){if(b[i]){return i;}}
+return-1;};
+bitSetMethods.nextClearBit=function(from){
+var b=bsBits(this),i=Math.max(0,toInt(from));
+while(i<b.length&&b[i]){i++;}
+return i;};
+bitSetMethods.previousSetBit=function(from){
+var b=bsBits(this),i=toInt(from);
+if(i<0){return-1;}
+if(i>=b.length){i=b.length-1;}
+for(;i>=0;i--){if(b[i]){return i;}}
+return-1;};
+bitSetMethods.previousClearBit=function(from){
+var b=bsBits(this),i=toInt(from);
+if(i<0){return-1;}
+while(i>=0&&b[i]){i--;}
+return i;};
+bitSetMethods.and=function(other){
+var b=bsBits(this),o=other?bsBits(other):[];
+var n=Math.min(b.length,o.length);
+for(var i=0;i<n;i++){b[i]=!!(b[i]&&o[i]);}
+b.length=n;};
+bitSetMethods.or=function(other){
+if(!other){return;}
+var b=bsBits(this),o=bsBits(other);
+for(var i=0;i<o.length;i++){if(o[i]){b[i]=true;}}};
+bitSetMethods.xor=function(other){
+if(!other){return;}
+var b=bsBits(this),o=bsBits(other),n=Math.max(b.length,o.length);
+for(var i=0;i<n;i++){b[i]=!!b[i]!==!!o[i];}};
+bitSetMethods.andNot=function(other){
+if(!other){return;}
+var b=bsBits(this),o=bsBits(other),n=Math.min(b.length,o.length);
+for(var i=0;i<n;i++){if(o[i]){b[i]=false;}}};
+bitSetMethods.intersects=_B(function(other){
+if(!other){return false;}
+var b=bsBits(this),o=bsBits(other),n=Math.min(b.length,o.length);
+for(var i=0;i<n;i++){if(b[i]&&o[i]){return true;}}
+return false;});
 bitSetMethods.cardinality=function(){var b=bsBits(this),c=0;for(var i=0;i<b.length;i++){if(b[i]){c++;}}return c;};
 bitSetMethods.isEmpty=_B(function(){var b=bsBits(this);for(var i=0;i<b.length;i++){if(b[i]){return false;}}return true;});
 bitSetMethods.length=function(){var b=bsBits(this);for(var i=b.length-1;i>=0;i--){if(b[i]){return i+1;}}return 0;};
-bitSetMethods.size=function(){return Math.max(64,bsBits(this).length);};
+bitSetMethods.size=function(){return((bitSetMethods.length.call(this)+63)>>6)<<6||64;};
+bitSetMethods.clone=function(){return _O(_JU+"BitSet",{_bits:bsBits(this).slice()});};
+bitSetMethods.equals=_B(function(o){
+if(o===this){return true;}
+if(!o||o.__cls!==_JU+"BitSet"){return false;}
+var a=bsBits(this),b=bsBits(o),n=Math.max(a.length,b.length);
+for(var i=0;i<n;i++){if(!!a[i]!==!!b[i]){return false;}}
+return true;});
+bitSetMethods.hashCode=function(){
+var b=bsBits(this),h=1234;
+for(var i=0;i<b.length;i++){if(b[i]){h=((h*31)+i)|0;}}
+return h|0;};
+bitSetMethods.toString=function(){
+var b=bsBits(this),out=[];
+for(var i=0;i<b.length;i++){if(b[i]){out.push(i);}}
+return "{"+out.join(", ")+"}";};
+bitSetMethods.stream=function(){
+var b=bsBits(this),out=[];
+for(var i=0;i<b.length;i++){if(b[i]){out.push(i);}}
+return _O(_JU+"stream/IntStream",{_nums:out});};
 _R(_JU+"BitSet",{methods:bitSetMethods});
 var pqMethods=Object.assign({},listMethods);
 function pqCmp(q,x,y){
@@ -6464,19 +6993,67 @@ var val=arguments.length>=4?c:a;
 if(start<0){start=0;}
 if(end>dst.length){end=dst.length;}
 if(start<end){dst.fill(val,start,end);}};
-arraysStatics.sort=function(arr,cmp){
+arraysStatics.sort=function(arr,b,c,d){
 var dst=unwrapArray(arr);
 if(!dst){return;}
+var isRange=(arguments.length>=3&&typeof b==="number"&&typeof c==="number");
+var start=isRange?Math.max(0,toInt(b)):0;
+var end=isRange?Math.min(dst.length,toInt(c)):dst.length;
+var cmp=isRange?(arguments.length>=4?d:null):(arguments.length>=2?b:null);
+if(isRange){
+if(start>=end){return;}
+if(ArrayBuffer.isView(dst)){
+dst.subarray(start,end).sort();return;}
+var slice=dst.slice(start,end);
+if(cmp&&(typeof cmp==="object"||typeof cmp==="function")){
+slice.sort(function(x,y){return toInt(invokeJavaCallback(rt,cmp,"compare","(Ljava/lang/Object;Ljava/lang/Object;)I",[x,y]));});}else{
+slice.sort(function(x,y){return javaCompare(rt,x,y);});}
+for(var si=0;si<slice.length;si++){dst[start+si]=slice[si];}
+return;}
 if(ArrayBuffer.isView(dst)){dst.sort();return;}
-if(cmp&&typeof cmp==="object"||typeof cmp==="function"){
+if(cmp&&(typeof cmp==="object"||typeof cmp==="function")){
 dst.sort(function(x,y){return toInt(invokeJavaCallback(rt,cmp,"compare","(Ljava/lang/Object;Ljava/lang/Object;)I",[x,y]));});}else{
 dst.sort(function(x,y){return javaCompare(rt,x,y);});}};
-arraysStatics.equals=_B(function(a,b){
+arraysStatics.equals=_B(function(a,b,c,d,e,f){
+if(arguments.length>=6){
+var xa=unwrapArray(a),yb=unwrapArray(d);
+var af=toInt(b),at=toInt(c),bf=toInt(e),bt=toInt(f);
+var la=at-af,lb=bt-bf;
+if(la!==lb){return false;}
+if(!xa||!yb){return xa===yb;}
+for(var ri=0;ri<la;ri++){if(!javaEquals(rt,xa[af+ri],yb[bf+ri])){return false;}}
+return true;}
 var x=unwrapArray(a),y=unwrapArray(b);
 if(x===y){return true;}
 if(!x||!y||x.length!==y.length){return false;}
 for(var i=0;i<x.length;i++){if(!javaEquals(rt,x[i],y[i])){return false;}}
 return true;});
+arraysStatics.compare=function(a,b,c,d,e,f){
+var xa,yb,af,at,bf,bt;
+if(arguments.length>=6){xa=unwrapArray(a);af=toInt(b);at=toInt(c);yb=unwrapArray(d);bf=toInt(e);bt=toInt(f);}
+else{xa=unwrapArray(a);yb=unwrapArray(b);if(xa===yb){return 0;}if(!xa){return-1;}if(!yb){return 1;}af=0;at=xa.length;bf=0;bt=yb.length;}
+var la=at-af,lb=bt-bf,n=Math.min(la,lb);
+for(var i=0;i<n;i++){var cv=javaCompare(rt,xa[af+i],yb[bf+i]);if(cv!==0){return cv;}}
+return la<lb?-1:(la>lb?1:0);};
+arraysStatics.compareUnsigned=function(a,b,c,d,e,f){
+var xa,yb,af,at,bf,bt;
+if(arguments.length>=6){xa=unwrapArray(a);af=toInt(b);at=toInt(c);yb=unwrapArray(d);bf=toInt(e);bt=toInt(f);}
+else{xa=unwrapArray(a);yb=unwrapArray(b);if(xa===yb){return 0;}if(!xa){return-1;}if(!yb){return 1;}af=0;at=xa.length;bf=0;bt=yb.length;}
+var la=at-af,lb=bt-bf,n=Math.min(la,lb);
+var isByte=xa instanceof Int8Array||xa instanceof Uint8Array;
+var isShort=xa instanceof Int16Array;
+for(var i=0;i<n;i++){
+var va=isByte?(xa[af+i]&0xff):(isShort?(xa[af+i]&0xffff):(xa[af+i]>>>0));
+var vb=isByte?(yb[bf+i]&0xff):(isShort?(yb[bf+i]&0xffff):(yb[bf+i]>>>0));
+if(va!==vb){return va<vb?-1:1;}}
+return la<lb?-1:(la>lb?1:0);};
+arraysStatics.mismatch=function(a,b,c,d,e,f){
+var xa,yb,af,at,bf,bt;
+if(arguments.length>=6){xa=unwrapArray(a);af=toInt(b);at=toInt(c);yb=unwrapArray(d);bf=toInt(e);bt=toInt(f);}
+else{xa=unwrapArray(a);yb=unwrapArray(b);if(xa===yb){return-1;}af=0;at=xa?xa.length:0;bf=0;bt=yb?yb.length:0;}
+var la=at-af,lb=bt-bf,n=Math.min(la,lb);
+for(var i=0;i<n;i++){if(!javaEquals(rt,xa[af+i],yb[bf+i])){return i;}}
+return la===lb?-1:n;};
 addOverloads(arraysStatics,function(arr){
 var a=unwrapArray(arr);
 if(!a){return "null";}
@@ -6589,6 +7166,10 @@ _R(_JU+"Collections$SetFromMap",{superName:_JU+"AbstractSet",interfaces:[_JU+"Se
 colStatics.newSetFromMap=function(m){
 var backing=m||_O(_JU+"HashMap",{_entries:[]});
 return _O(_JU+"Collections$SetFromMap",{_backingMap:backing});};
+colStatics.nCopies=function(n,o){
+var cnt=Math.max(0,toInt(n)),arr=new Array(cnt);
+for(var i=0;i<cnt;i++){arr[i]=o;}
+return makeListObj(arr);};
 var colEmptyList=makeListObj([]);
 var colEmptySet=_O(_JU+"HashSet",{_arr:[]});
 var colEmptyMap=_O(_JU+"HashMap",{_entries:[]});
@@ -7021,6 +7602,20 @@ if(n>0){
 var fn=compileFastCallbackInvoker(rt,cons,"accept",_DOV,1);
 for(var i=0;i<n;i++){fn(a[i]);}}
 return this;};
+streamMethods.mapMulti=function(mapper){
+var a=sArr(this),n=a.length,out=[];
+if(n>0&&mapper){
+var fn=compileFastCallbackInvoker(rt,mapper,"accept","(Ljava/lang/Object;Ljava/lang/Object;)V",2);
+var sink=_O(_JUF+"Consumer",{accept(v){out.push(v);}});
+for(var i=0;i<n;i++){fn(a[i],sink);}}
+return _O(_JU+"stream/Stream",{_arr:out});};
+streamMethods.mapMultiToInt=function(mapper){
+var a=sArr(this),n=a.length,out=[];
+if(n>0&&mapper){
+var fn=compileFastCallbackInvoker(rt,mapper,"accept","(Ljava/lang/Object;Ljava/lang/Object;)V",2);
+var sink=_O(_JUF+"IntConsumer",{accept(v){out.push(toInt(v));}});
+for(var i=0;i<n;i++){fn(a[i],sink);}}
+return _O(_JU+"stream/IntStream",{_arr:out});};
 addOverloads(streamMethods,function(cons){
 var a=sArr(this),n=a.length;
 if(n>0){
@@ -7561,6 +8156,33 @@ whenComplete(fn){if(fn){invokeJavaCallback(rt,fn,"accept","(Ljava/lang/Object;Lj
 exceptionally:RET_THIS,
 handle(fn){var v=fn?invokeJavaCallback(rt,fn,"apply",_DOOO,[this._val,this._err||null]):null;return _O(_JUC+"CompletableFuture",{_val:v,_done:true});}};
 _R(_JUC+"Future",{isInterface:true,methods:{get:cfMethods.get,isDone:cfMethods.isDone,isCancelled:cfMethods.isCancelled,cancel:cfMethods.cancel}});
+_R(_JUC+"RunnableFuture",{isInterface:true,interfaces:[_JL+"Runnable",_JUC+"Future"]});
+_R(_JUC+"FutureTask",{
+interfaces:[_JUC+"RunnableFuture",_JL+"Runnable",_JUC+"Future"],
+methods:{
+"<init>"(task,res){
+this._done=false;this._cancelled=false;this._val=null;this._err=null;
+if(arguments.length>=2){this._runnable=task;this._callable=null;this._res=res;}
+else{this._callable=task;this._runnable=null;this._res=null;}},
+run(){
+if(this._done||this._cancelled){return;}
+try{
+if(this._callable){this._val=invokeJavaCallback(rt,this._callable,"call","()Ljava/lang/Object;",[]);}
+else if(this._runnable){invokeJavaCallback(rt,this._runnable,"run","()V",[]);this._val=this._res;}}catch(eFt){
+this._err=eFt;}
+this._done=true;
+if(typeof this.done==="function"&&this.done!==NOOP_FN){try{this.done();}catch(_eFtd){}}},
+runAndReset:_B(function(){if(this._cancelled){return false;}this.run();this._done=false;return true;}),
+get(){
+if(!this._done&&!this._cancelled){this.run();}
+if(this._err){throw this._err;}
+return this._val!==undefined?this._val:null;},
+set(v){this._val=v;this._done=true;},
+setException(e){this._err=e;this._done=true;},
+done:NOOP_FN,
+isDone:_B(function(){return!!(this._done||this._cancelled);}),
+isCancelled:_B(function(){return!!this._cancelled;}),
+cancel:_B(function(){if(this._done){return false;}this._cancelled=true;this._done=true;return true;})}});
 _R(_JUC+"ScheduledFuture",{isInterface:true,interfaces:[_JUC+"Future"]});
 _R(_JUC+"CompletionStage",{isInterface:true,methods:cfMethods});
 _R(_JUC+"CompletableFuture",{
@@ -8158,13 +8780,60 @@ setIndent(s){this._indent=toJsStr(s||"");},
 setLenient:NOOP_FN,setSerializeNulls:NOOP_FN,setHtmlSafe:NOOP_FN,
 flush(){if(this._writer&&typeof this._writer.flush==="function"){this._writer.flush();}},
 close(){if(this._writer&&typeof this._writer.close==="function"){this._writer.close();}}}});
+var qJsonTokNames=["BEGIN_ARRAY","END_ARRAY","BEGIN_OBJECT","END_OBJECT","NAME","STRING","NUMBER","BOOLEAN","NULL","END_DOCUMENT"];
+var gsonStrictStatics=ctx.regEnum(_GJ+"Strictness",["LENIENT","LEGACY_STRICT","STRICT"]);
+var gsonTokStatics=ctx.regEnum(_GJ+"stream/JsonToken",qJsonTokNames);
+function initGsonReaderStack(self,r){
+self._reader=r;
+self._strictness=gsonStrictStatics.LEGACY_STRICT;
+var raw=readAllReaderText(r);
+var trimmed=String(raw||"").trim();
+if(!trimmed){self._stack=[];return;}
+var parsed;
+try{parsed=JSON.parse(trimmed);}
+catch(_eG1){
+try{parsed=JSON.parse(sanitizeLenientJson(trimmed));}
+catch(_eG2){self._parseError=true;self._stack=[];return;}}
+self._stack=[{kind:"root",val:parsed,done:false}];}
 _R(_GJ+"stream/JsonReader",{
 interfaces:[_JI+"Closeable"],
 methods:{
-"<init>"(r){this._reader=r;},
-setLenient:NOOP_FN,
+"<init>"(r){initGsonReaderStack(this,r);},
+setLenient(v){this._strictness=toBool(v)?gsonStrictStatics.LENIENT:gsonStrictStatics.LEGACY_STRICT;},
+isLenient:_B(function(){return this._strictness===gsonStrictStatics.LENIENT;}),
+setStrictness(s){if(s){this._strictness=s;}},
+getStrictness(){return this._strictness||gsonStrictStatics.LEGACY_STRICT;},
+peek(){
+if(this._parseError){throw rt.makeException(_GJ+"stream/MalformedJsonException","Malformed JSON");}
+return gsonTokStatics[qJsonPeek(this).tok]||gsonTokStatics.END_DOCUMENT;},
+hasNext:_B(function(){
+var st=this._stack;
+if(!st||st.length===0){return false;}
+var f=st[st.length-1];
+if(f.kind==="arr"){return f.idx<f.arr.length;}
+if(f.kind==="obj"){return f.idx<f.keys.length;}
+return false;}),
+beginObject(){
+var v=qJsonConsume(this);
+var o=(v&&typeof v==="object"&&!Array.isArray(v))?v:{};
+this._stack.push({kind:"obj",obj:o,keys:Object.keys(o),idx:0,inVal:false});},
+endObject(){var st=this._stack;if(st&&st.length>1&&st[st.length-1].kind==="obj"){st.pop();}},
+beginArray(){var v=qJsonConsume(this);this._stack.push({kind:"arr",arr:Array.isArray(v)?v:[],idx:0});},
+endArray(){var st=this._stack;if(st&&st.length>1&&st[st.length-1].kind==="arr"){st.pop();}},
+nextName(){
+var st=this._stack,f=st&&st.length?st[st.length-1]:null;
+if(!f||f.kind!=="obj"||f.idx>=f.keys.length){return "";}
+f.inVal=true;return f.keys[f.idx];},
+nextString(){var v=qJsonConsume(this);return v===null||v===undefined?"":String(v);},
+nextBoolean:_B(function(){return!!qJsonConsume(this);}),
+nextDouble(){return Number(qJsonConsume(this))||0;},
+nextInt(){return(Number(qJsonConsume(this))|0);},
+nextLong(){return makeLong(ctx,Math.trunc(Number(qJsonConsume(this))||0));},
+nextNull(){qJsonConsume(this);},
+skipValue(){qJsonConsume(this);},
+getPath(){return "$";},
 close(){if(this._reader&&typeof this._reader.close==="function"){this._reader.close();}}}});
-var qJsonTokNames=["BEGIN_ARRAY","END_ARRAY","BEGIN_OBJECT","END_OBJECT","NAME","STRING","NUMBER","BOOLEAN","NULL","END_DOCUMENT"];
+_R(_GJ+"stream/MalformedJsonException",{superName:_JI+"IOException",methods:{"<init>":NOOP_FN}});
 var qJsonTokStatics=ctx.regEnum("org/quiltmc/parsers/json/JsonToken",qJsonTokNames,{fallbackOnly:true});
 function qJsonValTok(v){
 if(v===null||v===undefined){return "NULL";}
@@ -9187,15 +9856,21 @@ repeat(s,n){return s==null?null:toJsStr(s).repeat(Math.max(0,toInt(n)));}}});
 var fastMapClasses=[
 _FU+"objects/Object2ObjectMap",
 _FU+"objects/Object2ObjectOpenHashMap",
+_FU+"objects/Object2ObjectArrayMap",
 _FU+"objects/Object2ObjectLinkedOpenHashMap",
 _FU+"objects/Reference2ReferenceMap",
 _FU+"objects/Reference2ReferenceOpenHashMap",
+_FU+"objects/Reference2ReferenceArrayMap",
+_FU+"objects/Reference2ObjectMap",
 _FU+"objects/Reference2ObjectOpenHashMap",
+_FU+"objects/Reference2ObjectArrayMap",
 _FU+"objects/Object2IntMap",
 _FU+"objects/Object2IntOpenHashMap",
+_FU+"objects/Object2IntArrayMap",
 _FU+"objects/Reference2IntOpenHashMap",
 _FU+"objects/Object2BooleanMap",
 _FU+"objects/Object2BooleanOpenHashMap",
+_FU+"objects/Object2BooleanArrayMap",
 _FU+"objects/Object2FloatOpenHashMap",
 _FU+"objects/Object2DoubleOpenHashMap",
 _FU+"ints/Int2ObjectMap",
@@ -9211,6 +9886,13 @@ _FU+"doubles/Double2ObjectMap",
 _FU+"doubles/Double2ObjectOpenHashMap",
 _FU+"longs/Long2LongOpenHashMap"];
 var fuMapExtra={
+"<init>"(a){
+this._entries=[];
+if(a&&typeof a==="object"&&(Array.isArray(a._entries)||typeof a.entrySet==="function")){
+_ND[_JU+"HashMap"].methods.putAll.call(this,a);}},
+"<init>(Ljava/util/Map;)V"(m){
+this._entries=[];
+if(m){_ND[_JU+"HashMap"].methods.putAll.call(this,m);}},
 defaultReturnValue(v){if(arguments.length>=1){this._defRet=v;}return this._defRet!==undefined?this._defRet:0;},
 getInt(k){var v=_ND[_JU+"HashMap"].methods.get.call(this,k);return v!=null?toInt(v):(this._defRet!==undefined?toInt(this._defRet):0);},
 removeInt(k){var v=_ND[_JU+"HashMap"].methods.remove.call(this,k);return v!=null?toInt(v):(this._defRet!==undefined?toInt(this._defRet):0);},
@@ -9314,7 +9996,48 @@ removeInt(i){var r=_ND[_JU+"ArrayList"].methods.remove.call(this,toInt(i));retur
 "add(I)Z"(v){return _ND[_JU+"ArrayList"].methods.add.call(this,toInt(v))?1:0;},
 "addAll(Lit/unimi/dsi/fastutil/ints/IntList;)Z"(other){return _ND[_JU+"ArrayList"].methods.addAll.call(this,other)?1:0;}},
 staticMethods:{
-of(){return makeGuavaList(flc,Array.prototype.slice.call(arguments));}}});})(fastListClasses[fli]);}
+of(){
+if(arguments.length===1&&arguments[0]&&typeof arguments[0]==="object"){
+var u=unwrapArray(arguments[0]);
+if(u){var cp=[];for(var ui=0;ui<u.length;ui++){cp.push(u[ui]);}return _O(flc,{_arr:cp});}}
+return makeGuavaList(flc,Array.prototype.slice.call(arguments));}}});})(fastListClasses[fli]);}
+var fastListIfaceSpecs=[
+[_FU+"ints/IntList",_FU+"ints/IntArrayList"],
+[_FU+"longs/LongList",_FU+"longs/LongArrayList"],
+[_FU+"floats/FloatList",_FU+"floats/FloatArrayList"],
+[_FU+"doubles/DoubleList",_FU+"doubles/DoubleArrayList"],
+[_FU+"objects/ObjectList",_FU+"objects/ObjectArrayList"]];
+for(var flii=0;flii<fastListIfaceSpecs.length;flii++){
+(function(ifaceCls,implCls){
+_R(ifaceCls,{
+isInterface:true,
+interfaces:[_JU+"List"],
+staticMethods:{
+of(){
+if(arguments.length===1&&arguments[0]&&typeof arguments[0]==="object"){
+var u=unwrapArray(arguments[0]);
+if(u){var cp=[];for(var ui=0;ui<u.length;ui++){cp.push(u[ui]);}return _O(implCls,{_arr:cp});}}
+var a=[];
+for(var ai=0;ai<arguments.length;ai++){a.push(arguments[ai]);}
+return _O(implCls,{_arr:a});}}});})(fastListIfaceSpecs[flii][0],fastListIfaceSpecs[flii][1]);}
+var emptyIntList=_O(_FU+"ints/IntArrayList",{_arr:[]});
+_R(_FU+"ints/IntLists",{
+statics:{EMPTY_LIST:emptyIntList},
+staticMethods:{
+emptyList(){return emptyIntList;},
+singleton(v){return _O(_FU+"ints/IntArrayList",{_arr:[toInt(v)]});},
+unmodifiable(l){return l||emptyIntList;},
+synchronize(l){return l||emptyIntList;}}});
+_SF(_FU+"ints/IntLists","EMPTY_LIST",emptyIntList);
+_R(_FU+"ints/IntSet",{isInterface:true,interfaces:[_JU+"Set"]});
+var emptyIntSet=_O(_FU+"ints/IntOpenHashSet",{_arr:[]});
+_R(_FU+"ints/IntSets",{
+statics:{EMPTY_SET:emptyIntSet},
+staticMethods:{
+emptySet(){return emptyIntSet;},
+singleton(v){return _O(_FU+"ints/IntOpenHashSet",{_arr:[toInt(v)]});},
+unmodifiable(s){return s||emptyIntSet;}}});
+_SF(_FU+"ints/IntSets","EMPTY_SET",emptyIntSet);
 var stableLifecycle=null,expLifecycle=null;
 _R(_CS+"Lifecycle",{
 methods:{
@@ -10833,6 +11556,22 @@ var ch=(ev&&ev.chunk)||(lvl&&typeof lvl.getChunkNow==="function"?lvl.getChunkNow
 inv(lvl,ch);});});
 _R(_FC+"event/lifecycle/v1/ClientChunkEvents",{
 statics:{CHUNK_LOAD:clientChunkLoadEv,CHUNK_UNLOAD:clientChunkUnloadEv}});
+var clientRecipeSyncEv=createFabricEvent(function(l){
+if(l){
+var ownerId=(rt&&rt.currentModId)||"__fabric_recipes__";
+var inv=compileFastCallbackInvoker(rt,l,["onRecipesSynchronized","accept"],null,2);
+registerHookOn(ctx,ownerId,"recipesUpdated",function(ev){
+var sr=(ev&&ev.synchronizedRecipes)||_O(_FA+"recipe/v1/sync/SynchronizedRecipes",{});
+inv(getMinecraftInstance(ctx),sr);});}});
+_R(_FA+"recipe/v1/sync/SynchronizedRecipes",{
+isInterface:true,
+methods:{
+recipes(){return makeJavaList(ctx,this._recipes||[]);},
+getAllOfType(){return makeJavaList(ctx,[]);},
+get(){return null;}}});
+_R(_FC+"recipe/v1/sync/ClientRecipeSynchronizedEvent",{
+isInterface:true,
+statics:{EVENT:clientRecipeSyncEv}});
 _R(_FC+"item/v1/ItemTooltipCallback",{
 isInterface:true,
 statics:{EVENT:itemTooltipEv}});
@@ -11076,6 +11815,33 @@ staticMethods:{
 blank(){return blankFluidVar;},
 of(f){return(f&&f._id!=="minecraft:empty")?_O(_FA+"transfer/v1/fluid/FluidVariant",{_obj:f,_blank:false}):blankFluidVar;}}});
 blankFluidVar=_O(_FA+"transfer/v1/fluid/FluidVariant",{_obj:null,_blank:true});
+_R(_FA+"transfer/v1/fluid/FluidVariantAttributes",{
+staticMethods:{
+getName(fv){
+var f=fv&&fv._obj;
+var nm=(f&&(f._name||f._id))?String(f._name||f._id):"Water";
+if(nm.indexOf("minecraft:")===0){nm=nm.slice(10);}
+return makeComponentLiteral(ctx,nm);},
+getTemperature(fv){return(fv&&fv._obj&&String(fv._obj._id||"").indexOf("lava")>=0)?1300:300;},
+getViscosity(fv){return(fv&&fv._obj&&String(fv._obj._id||"").indexOf("lava")>=0)?6000:1000;},
+getLuminance(fv){return(fv&&fv._obj&&String(fv._obj._id||"").indexOf("lava")>=0)?15:0;},
+isLighterThanAir:RET_FALSE}});
+_R(_FA+"transfer/v1/client/fluid/FluidVariantRendering",{
+staticMethods:{
+getColor(fv){return(fv&&fv._obj&&String(fv._obj._id||"").indexOf("lava")>=0)?(0xFFFF6600|0):(0xFF3F76E4|0);},
+getTooltip(fv){return makeJavaList(ctx,[_ND[_FA+"transfer/v1/fluid/FluidVariantAttributes"].staticMethods.getName(fv)]);},
+getSprite(fv){
+var isLava=!!(fv&&fv._obj&&String(fv._obj._id||"").indexOf("lava")>=0);
+var key=isLava?"_lavaStillSpr":"_waterStillSpr";
+if(!ctx[key]){
+ctx[key]=_O(_MR+"texture/TextureAtlasSprite",{
+_atlas:parseIdentifier("minecraft:textures/atlas/blocks.png"),
+_name:parseIdentifier(isLava?"minecraft:block/lava_still":"minecraft:block/water_still"),
+_u0:0,_u1:1,_v0:0,_v1:1,_w:16,_h:16});}
+return ctx[key];},
+getSprites(fv){
+var sp=_ND[_FA+"transfer/v1/client/fluid/FluidVariantRendering"].staticMethods.getSprite(fv);
+return makeObjectArray(rt,"Lnet/minecraft/client/renderer/texture/TextureAtlasSprite;",[sp,sp]);}}});
 var txMethods={
 commit:NOOP_FN,abort:NOOP_FN,close:NOOP_FN,
 openNested(){return _O(_FA+"transfer/v1/transaction/Transaction",{_depth:((this._depth|0)+1)});},
@@ -11445,36 +12211,55 @@ var evObj=createFabricEvent(function(l){
 if(!l||!hookName){return;}
 var ownerId=(rt&&rt.currentModId)||"__fabric_scr__";
 var inv=compileFastCallbackInvoker(rt,l,methodNames,null,-1);
-registerHookOn(ctx,ownerId,hookName,function(ev){
-if(hookName==="key"){inv(scr,ev?ev.key:0,ev?ev.scancode:0,ev?ev.modifiers:0);}
-else if(hookName==="mouse"){inv(scr,ctx._modScreenMouseX|0,ctx._modScreenMouseY|0,ev?ev.button:0);}
-else if(hookName==="scroll"){inv(scr,ctx._modScreenMouseX|0,ctx._modScreenMouseY|0,ev?ev.horizontal:0,ev?ev.vertical:0);}
-else if(hookName==="hudRender"){inv(scr,(ev&&ev.guiGraphics)||getGuiGraphicsInstance(ctx),ctx._modScreenMouseX|0,ctx._modScreenMouseY|0,(ev&&ev.tickDelta)||0);}
-else{inv(scr);}});});
+var isAllow=key.charAt(0)==="a";
+var unreg=registerHookOn(ctx,ownerId,hookName,function(ev){
+if(ev&&ev.screen&&ev.screen!==scr){return;}
+var res;
+if(hookName==="screenOverlayKey"){
+if(ev&&(ev.subType!==key)){return;}
+res=inv(scr,ev?ev.keyEvent:null,ev?ev.key:0,ev?ev.scancode:0,ev?ev.modifiers:0);}
+else if(hookName==="screenOverlayChar"){
+if(ev&&(ev.subType!==key)){return;}
+res=inv(scr,ev?ev.charEvent:null,ev?ev.codePoint:0,ev?ev.modifiers:0);}
+else if(hookName==="screenOverlayMouse"){
+if(ev&&(ev.subType!==key)){return;}
+if(key==="ams"||key==="bms"||key==="fms"){
+res=inv(scr,ev?ev.x:0,ev?ev.y:0,ev?ev.dx:0,ev?ev.dy:0);}else{
+res=inv(scr,ev?ev.mouseEvent:null,ev?ev.x:0,ev?ev.y:0,ev?ev.button:0);}}
+else if(hookName==="screenBeforeRender"||hookName==="screenAfterRender"){
+res=inv(scr,(ev&&ev.guiGraphics)||getGuiGraphicsInstance(ctx),(ev&&ev.mouseX!==undefined?ev.mouseX:ctx._modScreenMouseX)|0,(ev&&ev.mouseY!==undefined?ev.mouseY:ctx._modScreenMouseY)|0,(ev&&ev.tickDelta)||0);}
+else if(hookName==="screenRemove"){res=inv(scr);}
+else{res=inv(scr);}
+if(isAllow&&(res===false||res===0)&&ev){ev.cancelled=true;}});
+if(!scr._screenUnregs){scr._screenUnregs=[];}
+scr._screenUnregs.push(unreg);});
 scr._screenEvs[key]=evObj;
 return evObj;}
 _R(_FC+"screen/v1/ScreenKeyboardEvents",{
 staticMethods:{
-allowKeyPress(s){return makeScreenSubEv(s,"akp","key",["allowKeyPress","test"]);},
-beforeKeyPress(s){return makeScreenSubEv(s,"bkp","key",["beforeKeyPress","accept"]);},
-afterKeyPress(s){return makeScreenSubEv(s,"fkp","key",["afterKeyPress","accept"]);},
-allowKeyRelease(s){return makeScreenSubEv(s,"akr",null,["allowKeyRelease"]);},
-beforeKeyRelease(s){return makeScreenSubEv(s,"bkr",null,["beforeKeyRelease"]);},
-afterKeyRelease(s){return makeScreenSubEv(s,"fkr",null,["afterKeyRelease"]);},
-allowCharType(s){return makeScreenSubEv(s,"act",null,["allowCharType"]);},
-beforeCharType(s){return makeScreenSubEv(s,"bct",null,["beforeCharType"]);},
-afterCharType(s){return makeScreenSubEv(s,"fct",null,["afterCharType"]);}}});
+allowKeyPress(s){return makeScreenSubEv(s,"akp","screenOverlayKey",["allowKeyPress","test"]);},
+beforeKeyPress(s){return makeScreenSubEv(s,"bkp","screenOverlayKey",["beforeKeyPress","accept"]);},
+afterKeyPress(s){return makeScreenSubEv(s,"fkp","screenOverlayKey",["afterKeyPress","accept"]);},
+allowKeyRelease(s){return makeScreenSubEv(s,"akr","screenOverlayKey",["allowKeyRelease","test"]);},
+beforeKeyRelease(s){return makeScreenSubEv(s,"bkr","screenOverlayKey",["beforeKeyRelease","accept"]);},
+afterKeyRelease(s){return makeScreenSubEv(s,"fkr","screenOverlayKey",["afterKeyRelease","accept"]);},
+allowCharType(s){return makeScreenSubEv(s,"act","screenOverlayChar",["allowCharType","test"]);},
+beforeCharType(s){return makeScreenSubEv(s,"bct","screenOverlayChar",["beforeCharType","accept"]);},
+afterCharType(s){return makeScreenSubEv(s,"fct","screenOverlayChar",["afterCharType","accept"]);}}});
 _R(_FC+"screen/v1/ScreenMouseEvents",{
 staticMethods:{
-allowMouseClick(s){return makeScreenSubEv(s,"amc","mouse",["allowMouseClick","test"]);},
-beforeMouseClick(s){return makeScreenSubEv(s,"bmc","mouse",["beforeMouseClick","accept"]);},
-afterMouseClick(s){return makeScreenSubEv(s,"fmc","mouse",["afterMouseClick","accept"]);},
-allowMouseRelease(s){return makeScreenSubEv(s,"amr",null,["allowMouseRelease"]);},
-beforeMouseRelease(s){return makeScreenSubEv(s,"bmr",null,["beforeMouseRelease"]);},
-afterMouseRelease(s){return makeScreenSubEv(s,"fmr",null,["afterMouseRelease"]);},
-allowMouseScroll(s){return makeScreenSubEv(s,"ams","scroll",["allowMouseScroll","test"]);},
-beforeMouseScroll(s){return makeScreenSubEv(s,"bms","scroll",["beforeMouseScroll","accept"]);},
-afterMouseScroll(s){return makeScreenSubEv(s,"fms","scroll",["afterMouseScroll","accept"]);}}});
+allowMouseClick(s){return makeScreenSubEv(s,"amc","screenOverlayMouse",["allowMouseClick","test"]);},
+beforeMouseClick(s){return makeScreenSubEv(s,"bmc","screenOverlayMouse",["beforeMouseClick","accept"]);},
+afterMouseClick(s){return makeScreenSubEv(s,"fmc","screenOverlayMouse",["afterMouseClick","accept"]);},
+allowMouseRelease(s){return makeScreenSubEv(s,"amr","screenOverlayMouse",["allowMouseRelease","test"]);},
+beforeMouseRelease(s){return makeScreenSubEv(s,"bmr","screenOverlayMouse",["beforeMouseRelease","accept"]);},
+afterMouseRelease(s){return makeScreenSubEv(s,"fmr","screenOverlayMouse",["afterMouseRelease","accept"]);},
+allowMouseScroll(s){return makeScreenSubEv(s,"ams","screenOverlayMouse",["allowMouseScroll","test"]);},
+beforeMouseScroll(s){return makeScreenSubEv(s,"bms","screenOverlayMouse",["beforeMouseScroll","accept"]);},
+afterMouseScroll(s){return makeScreenSubEv(s,"fms","screenOverlayMouse",["afterMouseScroll","accept"]);},
+allowMouseDrag(s){return makeScreenSubEv(s,"amd","screenOverlayMouse",["allowMouseDrag","test"]);},
+beforeMouseDrag(s){return makeScreenSubEv(s,"bmd","screenOverlayMouse",["beforeMouseDrag","accept"]);},
+afterMouseDrag(s){return makeScreenSubEv(s,"fmd","screenOverlayMouse",["afterMouseDrag","accept"]);}}});
 function netPayloadKey(idOrPayload){
 if(!idOrPayload){return "";}
 if(typeof idOrPayload==="string"){return idOrPayload;}
@@ -11695,11 +12480,13 @@ inv(getMinecraftInstance(ctx),(ev&&ev.screenObj)||makeScreenObj(ctx,ev&&ev.scree
 _R(_FC+"screen/v1/ScreenEvents",{
 statics:{BEFORE_INIT:scrBefore,AFTER_INIT:scrAfter},
 staticMethods:{
-beforeRender(s){return makeScreenSubEv(s,"brend","hudRender",["beforeRender","accept"]);},
-afterRender(s){return makeScreenSubEv(s,"arend","hudRender",["afterRender","accept"]);},
+beforeRender(s){return makeScreenSubEv(s,"brend","screenBeforeRender",["beforeRender","beforeExtract","accept"]);},
+afterRender(s){return makeScreenSubEv(s,"arend","screenAfterRender",["afterRender","afterExtract","accept"]);},
+beforeExtract(s){return makeScreenSubEv(s,"brend","screenBeforeRender",["beforeExtract","beforeRender","accept"]);},
+afterExtract(s){return makeScreenSubEv(s,"arend","screenAfterRender",["afterExtract","afterRender","accept"]);},
 beforeTick(s){return makeScreenSubEv(s,"btick","tickStart",["beforeTick","accept"]);},
 afterTick(s){return makeScreenSubEv(s,"atick","tickEnd",["afterTick","accept"]);},
-remove(s){return makeScreenSubEv(s,"rem","containerClose",["onRemove","accept"]);}}});
+remove(s){return makeScreenSubEv(s,"rem","screenRemove",["onRemove","accept"]);}}});
 var noopScreenEvt=createFabricEvent(function(){});
 ctx._noopScreenEvt=noopScreenEvt;
 ctx._screenExtMethods=makeScreenExtensionMethods(ctx,noopScreenEvt);
@@ -13072,6 +13859,7 @@ var NSCR_POSE_SCALE=12;
 var NSCR_TOOLTIP=13;
 var NSCR_MENU_LIST_BG=14;
 var NSCR_ITEM=15;
+var NSCR_ITEM_DECORATIONS=16;
 function normOpaqueArgb(col){
 var c=toInt(col)|0;
 if(((c>>>24)&0xff)===0&&(c&0xffffff)!==0){return(0xff000000|c)|0;}
@@ -14127,7 +14915,11 @@ ctx._modScreenDraggingBtn=-1;
 var ru=invokeModScreenMethodSafe(ctx,scr,["mouseReleased"],
 ["(Lnet/minecraft/client/input/MouseButtonEvent;)Z","(DDI)Z"],
 [[mbe],[gx,gy,btn|0]]);
-consumed=!!(ru.called&&toBool(ru.value));}else if(type==="wheel"){
+consumed=!!(ru.called&&toBool(ru.value));}else if(type==="drag"){
+ev.subType="amd";fireHooks(ctx0,"screenOverlayMouse",ev);
+if(ev.cancelled){return true;}
+ev.subType="bmd";fireHooks(ctx0,"screenOverlayMouse",ev);
+ev.subType="fmd";fireHooks(ctx0,"screenOverlayMouse",ev);}else if(type==="wheel"){
 var rw=invokeModScreenMethodSafe(ctx,scr,["mouseScrolled"],
 ["(DDDD)Z","(DDD)Z"],
 [[gx,gy,dx||0,dy||0],[gx,gy,dy||0]]);
@@ -14200,7 +14992,7 @@ Object.defineProperties(ctx.minecraftSingleton,{
 player:{enumerable:true,configurable:true,get(){return getPlayerInstance(ctx);}},
 level:{enumerable:true,configurable:true,get(){return getLevelInstance(ctx);}},
 options:{enumerable:true,configurable:true,get(){return getOptionsInstance(ctx);}},
-screen:{enumerable:true,configurable:true,get(){if(ctx._activeModScreen){return ctx._activeModScreen;}var s=ctx.getGameState(false);return(s&&s.screen?makeScreenObj(ctx,s.screen,s.screenTitle):null)||ctx._cachedScreenObj||null;}},
+screen:{enumerable:true,configurable:true,get(){if(ctx._activeModScreen){return ctx._activeModScreen;}if(ctx._overlayScreenObj){return ctx._overlayScreenObj;}var s=ctx.getGameState(false);return(s&&s.screen?makeScreenObj(ctx,s.screen,s.screenTitle):null)||ctx._cachedScreenObj||null;}},
 gui:{enumerable:true,configurable:true,get(){return getGuiInstance(ctx);}},
 font:{enumerable:true,configurable:true,get(){return getFontInstance(ctx);}},
 window:{enumerable:true,configurable:true,get(){return getWindowInstance(ctx);}},
@@ -14294,7 +15086,7 @@ return ctx._serverPlayerSingleton;}
 function getLevelInstance(ctx){
 if(ctx&&ctx._clientStartingPreWorld){return null;}
 var st=ctx.getGameState(false);
-if(!st||!st.inWorld||!st.world){return null;}
+if(!st||!st.inWorld){return null;}
 if(!ctx.levelSingleton){
 ctx.levelSingleton=ctx.makeObj(_MCM+"ClientLevel",{isClientSide:true});}
 return ctx.levelSingleton;}
@@ -15481,6 +16273,10 @@ return rt.invokeStatic(_CM+"datafixers/util/Either","left","(Ljava/lang/Object;)
 return rt.invokeStatic(_CM+"datafixers/util/Either","right","(Ljava/lang/Object;)Lcom/mojang/datafixers/util/Either;",[this._val!==undefined?this._val:null]);},
 key(){return this._key||makeResourceKey("minecraft:root",this._id||"minecraft:unknown");},
 getRegisteredName(){return this._key?this._key.identifier().toString():(this._id?javaToString(rt,this._id):"minecraft:unknown");},
+components(){
+if(this._val&&typeof this._val.components==="function"){return this._val.components();}
+var dcmDef=_ND[_MOC+"DataComponentMap"];
+return(dcmDef&&dcmDef.statics&&dcmDef.statics.EMPTY)||_O(_MOC+"DataComponentMap",{_map:Object.create(null)});},
 tags(){return _O(_JU+"stream/Stream",{_arr:[]});}};
 _R(_MO+"Holder",{
 isInterface:true,
@@ -15536,6 +16332,28 @@ function regKeyOf(self){
 if(self&&self._key){return self._key;}
 var nm=(self&&self._regName)?String(self._regName).toLowerCase():"unknown";
 return makeResourceKey("minecraft:root",nm.indexOf(":")>=0?nm:("minecraft:"+nm));}
+function syncBuiltInItemRegistry(reg){
+if(!reg||reg._itemsSynced){return;}
+var rn=String(reg._regName||reg._name||"").toLowerCase();
+if(rn!=="item"&&rn!=="minecraft:item"){return;}
+var em=ctx.eagler();
+if(!em||typeof em.getRegisteredItemIds!=="function"){return;}
+var rawIds=null;
+try{rawIds=em.getRegisteredItemIds();}catch(_eRi){return;}
+if(!rawIds){return;}
+var list=Array.isArray(rawIds)?rawIds:(typeof rawIds==="string"?rawIds.split(/[\r\n,]+/):[]);
+if(!list||list.length===0){return;}
+reg._itemsSynced=true;
+var m=reg._map||(reg._map=_O(_JU+"LinkedHashMap",{_entries:[]}));
+var putFn=_ND[_JU+"LinkedHashMap"].methods.put;
+var hasFn=_ND[_JU+"LinkedHashMap"].methods.containsKey;
+for(var i=0;i<list.length;i++){
+var s=String(list[i]||"").trim();
+if(!s){continue;}
+var idObj=parseIdentifier(s);
+if(!hasFn.call(m,idObj)){
+var it=_O(_MI+"Item",{_id:s,_name:s,_key:makeResourceKey("minecraft:item",idObj)});
+putFn.call(m,idObj,it);}}}
 var mcRegMethods={
 key(){return regKeyOf(this);},
 getMap(){return this._map||(this._map=_O(_JU+"LinkedHashMap",{_entries:[]}));},
@@ -15603,9 +16421,11 @@ if(this._allowAllKeys){return true;}
 var m=this._map;
 return!!(m&&_ND[_JU+"LinkedHashMap"].methods.containsKey.call(m,id));},
 keySet(){
+syncBuiltInItemRegistry(this);
 var m=this._map||(this._map=_O(_JU+"LinkedHashMap",{_entries:[]}));
 return _ND[_JU+"LinkedHashMap"].methods.keySet.call(m);},
 registryKeySet(){
+syncBuiltInItemRegistry(this);
 var m=this._map||(this._map=_O(_JU+"LinkedHashMap",{_entries:[]}));
 var rk=regKeyOf(this);
 var entries=m._entries||[];
@@ -15615,6 +16435,7 @@ var k=Array.isArray(entries[i])?entries[i][0]:entries[i]._key;
 out[i]=(k&&k.__cls===_MRES+"ResourceKey")?k:makeResourceKey(rk,k);}
 return _O(_JU+"LinkedHashSet",{_arr:out,_items:out});},
 entrySet(){
+syncBuiltInItemRegistry(this);
 var m=this._map||(this._map=_O(_JU+"LinkedHashMap",{_entries:[]}));
 var rk=regKeyOf(this);
 var entries=m._entries||[];
@@ -15626,16 +16447,27 @@ var rKey=(ek&&ek.__cls===_MRES+"ResourceKey")?ek:makeResourceKey(rk,ek);
 out[i]=_O(_JU+"AbstractMap$SimpleEntry",{_key:rKey,_val:ev});}
 return _O(_JU+"LinkedHashSet",{_arr:out,_items:out});},
 iterator(){
+syncBuiltInItemRegistry(this);
 var m=this._map||(this._map=_O(_JU+"LinkedHashMap",{_entries:[]}));
 return _ND[_JU+"LinkedHashMap"].methods.values.call(m).iterator();},
 stream(){
+syncBuiltInItemRegistry(this);
 var m=this._map||(this._map=_O(_JU+"LinkedHashMap",{_entries:[]}));
 return _O(_JU+"stream/Stream",{_arr:_ND[_JU+"LinkedHashMap"].methods.values.call(m)._arr||[]});},
-size(){return(this._map&&this._map._entries)?this._map._entries.length:0;},
+size(){syncBuiltInItemRegistry(this);return(this._map&&this._map._entries)?this._map._entries.length:0;},
 wrapAsHolder(v){return _O(_MO+"Holder$Reference",{_val:v,_key:makeResourceKey(regKeyOf(this),(v&&v._id)||"minecraft:unknown")});},
 getHolder(k){return optOfVal(ctx,_O(_MO+"Holder$Reference",{_key:k&&k.__cls===_MRES+"ResourceKey"?k:makeResourceKey(regKeyOf(this),k),_val:mcRegMethods.getValue.call(this,k)}));},
 createIntrusiveHolder(v){return mcRegMethods.wrapAsHolder.call(this,v);},
-listElements(){return _O(_JU+"stream/Stream",{_arr:[]});},
+listElements(){
+syncBuiltInItemRegistry(this);
+var m=this._map||(this._map=_O(_JU+"LinkedHashMap",{_entries:[]}));
+var rk=regKeyOf(this),entries=m._entries||[],out=new Array(entries.length);
+for(var i=0;i<entries.length;i++){
+var ek=Array.isArray(entries[i])?entries[i][0]:entries[i]._key;
+var ev=Array.isArray(entries[i])?entries[i][1]:entries[i]._val;
+var rKey=(ek&&ek.__cls===_MRES+"ResourceKey")?ek:makeResourceKey(rk,ek);
+out[i]=_O(_MO+"Holder$Reference",{_key:rKey,_val:ev});}
+return _O(_JU+"stream/Stream",{_arr:out});},
 getOrCreateTag(tag){return _O(_MO+"HolderSet$Named",{_tag:tag,_arr:[]});},
 getOrThrow(k){
 if(k&&k.__cls===_M+"tags/TagKey"){return _O(_MO+"HolderSet$Named",{_tag:k,_arr:[]});}
@@ -15765,6 +16597,23 @@ var meName=vanillaMobEffects[mei];
 var meId=parseIdentifier("minecraft:"+meName);
 var meObj=_O(_MW+"effect/MobEffect",{_id:"minecraft:"+meName,_name:meName,_beneficial:true,_color:0xffffff});
 lhmPut.call(mobEffReg._map,meId,meObj);}}
+var rtSeed={};
+var recipeTypeReg=builtInSeed.RECIPE_TYPE;
+["crafting","smelting","blasting","smoking","campfire_cooking","stonecutting","smithing"].forEach(function(rtn){
+var rtId=parseIdentifier("minecraft:"+rtn);
+var rtObj=_O(_MI+"crafting/RecipeType",{_id:"minecraft:"+rtn,_name:rtn});
+rtSeed[rtn.toUpperCase()]=rtObj;
+if(recipeTypeReg&&recipeTypeReg._map){lhmPut.call(recipeTypeReg._map,rtId,rtObj);}});
+_R(_MI+"crafting/RecipeType",{isInterface:true,statics:rtSeed,methods:{toString(){return this._name||this._id||"recipe_type";}}});
+var menuSeed={};
+var menuReg=builtInSeed.MENU;
+["generic_9x1","generic_9x2","generic_9x3","generic_9x4","generic_9x5","generic_9x6","generic_3x3","crafter_3x3","anvil","beacon","blast_furnace","brewing_stand","crafting","enchantment","furnace","grindstone","hopper","lectern","loom","merchant","shulker_box","smithing","smoker","cartography_table","stonecutter"].forEach(function(mn){
+var mId=parseIdentifier("minecraft:"+mn);
+var mObj=_O(_MW+"inventory/MenuType",{_id:"minecraft:"+mn,_name:mn});
+menuSeed[mn.toUpperCase()]=mObj;
+if(menuReg&&menuReg._map){lhmPut.call(menuReg._map,mId,mObj);}});
+if(_ND[_MW+"inventory/MenuType"]){
+_ND[_MW+"inventory/MenuType"].statics=Object.assign(_ND[_MW+"inventory/MenuType"].statics||{},menuSeed);}
 builtInSeed.REGISTRY=rootReg;
 builtInSeed.LOADERS=loadersMap;
 function ensureBuiltInRegByProp(prop){
@@ -16614,12 +17463,38 @@ pushPose(){return mat3x2StackMethods.pushMatrix.call(this);},
 "pushPose()V"(){mat3x2StackMethods.pushMatrix.call(this);},
 popPose(){return mat3x2StackMethods.popMatrix.call(this);},
 "popPose()V"(){mat3x2StackMethods.popMatrix.call(this);},
-clear(){if(this._stack){this._stack.length=0;}return mat3x2Methods.identity.call(this);}});
+clear(){if(this._stack){this._stack.length=0;}return mat3x2Methods.identity.call(this);},
+setTranslation(x,y){
+var nx=Math.fround(toNum(x)),ny=Math.fround(toNum(y));
+var dx=nx-(this.m20||0),dy=ny-(this.m21||0);
+this.m20=nx;this.m21=ny;
+if(this._gg&&this._gg._nativeScreen&&(dx!==0||dy!==0)){pushNativeScreenCmd(this._ctx,NSCR_POSE_TRANSLATE,dx,dy,0,0,0,0,0,0,0,0,0,null);}
+return this;}});
 _R(_OJ+"Matrix3x2fStack",{
 superName:_OJ+"Matrix3x2f",
 interfaces:[_OJ+"Matrix3x2fc"],
 fields:mat3x2Fields,
 methods:mat3x2StackMethods});
+_R(_MR+"Rect2i",{
+methods:{
+"<init>"(x,y,w,h){this._x=toInt(x);this._y=toInt(y);this._w=toInt(w);this._h=toInt(h);},
+getX(){return this._x|0;},
+getY(){return this._y|0;},
+getWidth(){return this._w|0;},
+getHeight(){return this._h|0;},
+setX(v){this._x=toInt(v);},
+setY(v){this._y=toInt(v);},
+setWidth(v){this._w=toInt(v);},
+setHeight(v){this._h=toInt(v);},
+setPosition(x,y){this._x=toInt(x);this._y=toInt(y);},
+contains:_B(function(x,y){var ix=toInt(x),iy=toInt(y);return ix>=this._x&&ix<=this._x+this._w&&iy>=this._y&&iy<=this._y+this._h;}),
+intersect(o){
+if(!o){return this;}
+var x0=this._x|0,y0=this._y|0,x1=x0+(this._w|0),y1=y0+(this._h|0);
+var ox0=o._x|0,oy0=o._y|0,ox1=ox0+(o._w|0),oy1=oy0+(o._h|0);
+this._x=Math.max(x0,ox0);this._y=Math.max(y0,oy0);
+this._w=Math.max(0,Math.min(x1,ox1)-this._x);this._h=Math.max(0,Math.min(y1,oy1)-this._y);
+return this;}}});
 _R(_OJ+"Matrix4fc",{isInterface:true});
 function mat4Identity(m){
 m.m00=1;m.m01=0;m.m02=0;m.m03=0;
@@ -17107,16 +17982,25 @@ _R(_M+"util/Mth",{
 statics:{PI:Math.PI,HALF_PI:Math.PI/2,TWO_PI:Math.PI*2,DEG_TO_RAD:Math.PI/180,RAD_TO_DEG:180/Math.PI,EPSILON:1e-5},
 staticMethods:mthStatics});
 var icTypeStatics={};
+var _icKeyCache=Object.create(null);
+function getOrCreateIcKey(typeName,code){
+var tn=typeName||"KEYBOARD";
+var c=toInt(code);
+var ck=tn+":"+c;
+var cached=_icKeyCache[ck];
+if(cached){return cached;}
+var kObj=_O(_B3+"platform/InputConstants$Key",{_type:tn,_code:c});
+_icKeyCache[ck]=kObj;
+return kObj;}
 _R(_B3+"platform/InputConstants$Type",{
 superName:_JL+"Enum",
 statics:icTypeStatics,
+staticMethods:{
+values(){return makeObjectArray(rt,"Lcom/mojang/blaze3d/platform/InputConstants$Type;",[icTypeStatics.KEYBOARD,icTypeStatics.MOUSE,icTypeStatics.KEYSYM,icTypeStatics.SCANCODE]);},
+valueOf(name){return icTypeStatics[toJsStr(name||"")]||icTypeStatics.KEYSYM;}},
 methods:{
-getOrCreate(code){
-return _O(_B3+"platform/InputConstants$Key",{
-_type:this._enumName||"KEYBOARD",_code:toInt(code)});},
-method_1447(code){
-return _O(_B3+"platform/InputConstants$Key",{
-_type:this._enumName||"KEYBOARD",_code:toInt(code)});}}});
+getOrCreate(code){return getOrCreateIcKey(this._enumName||"KEYBOARD",code);},
+method_1447(code){return getOrCreateIcKey(this._enumName||"KEYBOARD",code);}}});
 icTypeStatics.KEYBOARD=_O(_B3+"platform/InputConstants$Type",{_enumName:"KEYBOARD",_ordinal:0});
 icTypeStatics.MOUSE=_O(_B3+"platform/InputConstants$Type",{_enumName:"MOUSE",_ordinal:1});
 icTypeStatics.KEYSYM=_O(_B3+"platform/InputConstants$Type",{_enumName:"KEYSYM",_ordinal:2});
@@ -17189,13 +18073,26 @@ return checkInputKeyDown(toInt(a),true);},
 "isKeyDown(JI)Z"(_w,key){return checkInputKeyDown(toInt(key),false);},
 "isKeyDown(Lcom/mojang/blaze3d/platform/Window;I)Z"(_w,key){return checkInputKeyDown(toInt(key),true);},
 getKey(a,b){
-if(isJavaString(a)){return _O(_B3+"platform/InputConstants$Key",{_type:"KEYBOARD",_code:-1,_name:toJsStr(a)});}
+if(isJavaString(a)){
+var ks=toJsStr(a);
+if(ks==="key.mouse.left"){return getOrCreateIcKey("MOUSE",1);}
+if(ks==="key.mouse.middle"){return getOrCreateIcKey("MOUSE",2);}
+if(ks==="key.mouse.right"){return getOrCreateIcKey("MOUSE",3);}
+if(ks.indexOf("key.mouse.")===0){
+var mn=parseInt(ks.slice(10),10);
+if(!isNaN(mn)){return getOrCreateIcKey("MOUSE",mn);}}
+if(ks.indexOf("key.keyboard.")===0){
+var kn=ks.slice(13).toUpperCase().replace(/\./g,"_");
+if(kn.length===1&&kn>="A"&&kn<="Z"){return getOrCreateIcKey("KEYSYM",kn.charCodeAt(0));}
+if(kn.length===1&&kn>="0"&&kn<="9"){return getOrCreateIcKey("KEYSYM",kn.charCodeAt(0));}
+if(GLFW_KEYS["KEY_"+kn]!==undefined){return getOrCreateIcKey("KEYSYM",GLFW_KEYS["KEY_"+kn]);}}
+return _O(_B3+"platform/InputConstants$Key",{_type:"KEYBOARD",_code:-1,_name:ks});}
 if(a&&typeof a==="object"&&a.key!==undefined){
-return _O(_B3+"platform/InputConstants$Key",{_type:"KEYBOARD",_code:toInt(a.key)});}
-return _O(_B3+"platform/InputConstants$Key",{_type:"KEYSYM",_code:toInt(a)});},
+return getOrCreateIcKey("KEYBOARD",toInt(a.key));}
+return getOrCreateIcKey("KEYSYM",toInt(a));},
 "getKey(Lnet/minecraft/client/input/KeyEvent;)Lcom/mojang/blaze3d/platform/InputConstants$Key;"(ke){
-return _O(_B3+"platform/InputConstants$Key",{_type:"KEYBOARD",_code:ke?toInt(ke.key):-1});},
-"getKey(II)Lcom/mojang/blaze3d/platform/InputConstants$Key;"(k){return _O(_B3+"platform/InputConstants$Key",{_type:"KEYSYM",_code:toInt(k)});}}});
+return getOrCreateIcKey("KEYBOARD",ke?toInt(ke.key):-1);},
+"getKey(II)Lcom/mojang/blaze3d/platform/InputConstants$Key;"(k){return getOrCreateIcKey("KEYSYM",toInt(k));}}});
 _R("org/lwjgl/glfw/GLFW",{
 statics:GLFW_KEYS,
 staticMethods:{
@@ -17332,10 +18229,14 @@ getRealtimeDeltaTicks(){return Math.fround(this._ticks||1);},
 valueOf(){return Math.fround(this._partial||0);}}});
 _R(_MC+"DeltaTracker$Timer",{superName:_MC+"DeltaTracker"});
 _R(_MW+"food/FoodData",{
+fields:{
+foodLevel:{get(){var p=ctx.getGameState(false).player;return p?(p.food|0):20;},set:NOOP_FN},
+saturationLevel:{get(){var p=ctx.getGameState(false).player;return Math.fround(p&&typeof p.saturation==="number"?p.saturation:5.0);},set:NOOP_FN},
+exhaustionLevel:{get(){var p=ctx.getGameState(false).player;return Math.fround(p&&typeof p.exhaustion==="number"?p.exhaustion:0);},set:NOOP_FN}},
 methods:{
 getFoodLevel(){var p=ctx.getGameState(false).player;return p?(p.food|0):20;},
 getSaturationLevel(){var p=ctx.getGameState(false).player;return Math.fround(p&&typeof p.saturation==="number"?p.saturation:5.0);},
-getExhaustionLevel:RET_ZERO,
+getExhaustionLevel(){var p=ctx.getGameState(false).player;return Math.fround(p&&typeof p.exhaustion==="number"?p.exhaustion:0);},
 needsFood(){return this.getFoodLevel()<20;}}});
 _R(_MI+"TooltipFlag",{
 isInterface:true,
@@ -17345,21 +18246,37 @@ isCreative:RET_FALSE}});
 _R(_MI+"TooltipFlag$Default",{
 interfaces:[_MI+"TooltipFlag"],
 methods:{
+"<init>"(adv,creative){this._adv=toBool(adv);this._creative=toBool(creative);},
 isAdvanced:_B(function(){return!!this._adv;}),
-isCreative:_B(function(){return!!this._creative;})}});
-ctx._defaultTooltipFlag=_O(_MI+"TooltipFlag$Default",{_adv:false,_creative:false});
+isCreative:_B(function(){return!!this._creative;}),
+asCreative(){return _O(_MI+"TooltipFlag$Default",{_adv:!!this._adv,_creative:true});}}});
+var ttNormalFlag=_O(_MI+"TooltipFlag$Default",{_adv:false,_creative:false});
+var ttAdvFlag=_O(_MI+"TooltipFlag$Default",{_adv:true,_creative:false});
+_ND[_MI+"TooltipFlag"].statics=Object.assign(_ND[_MI+"TooltipFlag"].statics||{},{NORMAL:ttNormalFlag,ADVANCED:ttAdvFlag});
+_SF(_MI+"TooltipFlag","NORMAL",ttNormalFlag);
+_SF(_MI+"TooltipFlag","ADVANCED",ttAdvFlag);
+ctx._defaultTooltipFlag=ttNormalFlag;
+var itemUseAnimStatics=ctx.regEnum(_MI+"ItemUseAnimation",["NONE","EAT","DRINK","BLOCK","BOW","TRIDENT","CROSSBOW","SPYGLASS","TOOT_HORN","BRUSH","BUNDLE","SPEAR"]);
 _R(_MI+"Item",{
 interfaces:[_ML+"ItemLike"],
 methods:{
 "<init>"(p){this._props=p;},
 asItem:RET_THIS,
+getUseAnimation(){return itemUseAnimStatics.NONE;},
+getUseDuration(){return 0;},
 components(){
 if(!this._defaultComps){
 var dcmDefI=_ND[_MOC+"DataComponentMap"];
 this._defaultComps=(dcmDefI&&dcmDefI.statics&&dcmDefI.statics.EMPTY)||_O(_MOC+"DataComponentMap",{_map:Object.create(null)});}
 return this._defaultComps;},
+getName(){return makeComponentLiteral(ctx,formatItemDisplayName(this._name||this._id||"Air"));},
+getDescription(){return makeComponentLiteral(ctx,formatItemDisplayName(this._name||this._id||"Air"));},
+getDescriptionId(){
+var id=String(this._id||"minecraft:air");
+var ci=id.indexOf(":");
+return "item."+(ci>=0?id.slice(0,ci):"minecraft")+"."+(ci>=0?id.slice(ci+1):id);},
 getDefaultInstance(){
-return _O(_MI+"ItemStack",{_id:this._id||"minecraft:air",_name:this._name||this._id||"Air",_count:this._id==="minecraft:air"?0:1,_maxStack:64,_damage:0,_maxDamage:0,_item:this});},
+return _O(_MI+"ItemStack",{_id:this._id||"minecraft:air",_name:formatItemDisplayName(this._name||this._id||"Air"),_count:this._id==="minecraft:air"?0:1,_maxStack:64,_damage:0,_maxDamage:0,_item:this});},
 builtInRegistryHolder(){
 return _O(_MO+"Holder$Reference",{
 _key:this._key||makeResourceKey("minecraft:item",this._id||"minecraft:air"),
@@ -17390,6 +18307,31 @@ _slotData:sd,
 _item:itemObj,
 _components:null});}
 ctx._makeItemStackFromSlot=makeItemStackFromSlot;
+var VANILLA_FOOD_TABLE={
+apple:[4,2.4,0],baked_potato:[5,6.0,0],beef:[3,1.8,0],beetroot:[1,1.2,0],beetroot_soup:[6,7.2,0],
+bread:[5,6.0,0],carrot:[3,3.6,0],chicken:[2,1.2,0],chorus_fruit:[4,2.4,1],cod:[2,0.4,0],
+cooked_beef:[8,12.8,0],cooked_chicken:[6,7.2,0],cooked_cod:[5,6.0,0],cooked_mutton:[6,9.6,0],
+cooked_porkchop:[8,12.8,0],cooked_rabbit:[5,6.0,0],cooked_salmon:[6,9.6,0],cookie:[2,0.4,0],
+dried_kelp:[1,0.6,0],enchanted_golden_apple:[4,9.6,1],glow_berries:[2,0.4,0],golden_apple:[4,9.6,1],
+golden_carrot:[6,14.4,0],honey_bottle:[6,1.2,1],melon_slice:[2,1.2,0],mushroom_stew:[6,7.2,0],
+mutton:[2,1.2,0],poisonous_potato:[2,1.2,0],porkchop:[3,1.8,0],potato:[1,0.6,0],pufferfish:[1,0.2,0],
+pumpkin_pie:[8,4.8,0],rabbit:[3,1.8,0],rabbit_stew:[10,12.0,0],rotten_flesh:[4,0.8,0],salmon:[2,0.4,0],
+spider_eye:[2,3.2,0],suspicious_stew:[6,7.2,1],sweet_berries:[2,0.4,0],tropical_fish:[1,0.2,0]};
+function lookupFoodPropsForId(idStr){
+if(!idStr){return null;}
+var em=ctx.eagler();
+if(em&&typeof em.getFoodProperties==="function"){
+try{
+var fp=em.getFoodProperties(idStr);
+if(fp&&typeof fp==="object"&&(fp.nutrition>0||fp.canAlwaysEat)){return fp;}}catch(_eFp){}}
+var p=idStr.indexOf("minecraft:")===0?idStr.slice(10):idStr;
+var row=VANILLA_FOOD_TABLE[p];
+if(row){return{nutrition:row[0],saturation:row[1],canAlwaysEat:!!row[2]};}
+return null;}
+function getDefaultFoodConsumable(){
+var csDef=_ND[_MI+"component/Consumables"];
+if(csDef&&csDef.statics&&csDef.statics.DEFAULT_FOOD){return csDef.statics.DEFAULT_FOOD;}
+return _O(_MI+"component/Consumable",{_secs:1.6,_effects:[]});}
 function buildComponentsForItemStack(stack){
 if(!stack||stack.isEmpty()){
 var dcmDef0=_ND[_MOC+"DataComponentMap"];
@@ -17404,7 +18346,17 @@ m.max_damage=intBox(stack._maxDamage|0);
 m.damage=intBox(stack._damage|0);}
 var tdDef=_ND[_MI+"component/TooltipDisplay"];
 if(tdDef&&tdDef.statics&&tdDef.statics.DEFAULT){m.tooltip_display=tdDef.statics.DEFAULT;}
+var foodSrc=(sd&&sd.food)?(typeof sd.food==="object"?sd.food:sd):lookupFoodPropsForId(stack._id);
+if(foodSrc){
+var fn=(foodSrc.nutrition!==undefined?foodSrc.nutrition:(sd?sd.nutrition:0))|0;
+var fs=Math.fround(toNum(foodSrc.saturation!==undefined?foodSrc.saturation:(sd?sd.saturation:0)));
+var fa=foodSrc.canAlwaysEat!==undefined?!!foodSrc.canAlwaysEat:!!(sd&&sd.canAlwaysEat);
+m.food=_O(_MW+"food/FoodProperties",{
+nutrition:fn,saturation:fs,canAlwaysEat:fa?1:0,
+_nutrition:fn,_saturation:fs,_canAlwaysEat:fa});
+m.consumable=getDefaultFoodConsumable();}
 if(sd){
+if(sd.consumable&&!m.consumable){m.consumable=getDefaultFoodConsumable();}
 if(Array.isArray(sd.containerItems)&&sd.containerItems.length>0){
 var cItems=[];
 for(var ci=0;ci<sd.containerItems.length;ci++){
@@ -17437,15 +18389,6 @@ if(Array.isArray(sd.lore)&&sd.lore.length>0){
 var lComps=[];
 for(var li=0;li<sd.lore.length;li++){lComps.push(makeComponentLiteral(ctx,sd.lore[li]));}
 m.lore=_O(_MI+"component/ItemLore",{_lines:lComps});}
-if(sd.food){
-var fdObj=typeof sd.food==="object"?sd.food:sd;
-m.food=_O(_MW+"food/FoodProperties",{
-nutrition:(fdObj.nutrition!==undefined?fdObj.nutrition:sd.nutrition)|0,
-saturation:Math.fround(toNum(fdObj.saturation!==undefined?fdObj.saturation:(sd.saturation||0))),
-canAlwaysEat:(fdObj.canAlwaysEat!==undefined?!!fdObj.canAlwaysEat:!!sd.canAlwaysEat)?1:0,
-_nutrition:(fdObj.nutrition!==undefined?fdObj.nutrition:sd.nutrition)|0,
-_saturation:Math.fround(toNum(fdObj.saturation!==undefined?fdObj.saturation:(sd.saturation||0))),
-_canAlwaysEat:fdObj.canAlwaysEat!==undefined?!!fdObj.canAlwaysEat:!!sd.canAlwaysEat});}
 if(sd.customName){
 m.custom_name=makeComponentLiteral(ctx,sd.customName);}
 if(sd.name&&sd.name!==sd.id){
@@ -17453,7 +18396,24 @@ m.item_name=makeComponentLiteral(ctx,sd.name);}}
 var dcm=_O(_MOC+"DataComponentMap",{_map:m});
 stack._components=dcm;
 return dcm;}
+function formatItemDisplayName(idOrName){
+var s=String(idOrName||"");
+if(!s){return "Air";}
+var colon=s.indexOf(":");
+if(colon>=0){s=s.slice(colon+1);}
+if(s.indexOf("_")>=0||s===s.toLowerCase()){
+return s.replace(/_/g," ").replace(/\b[a-z]/g,function(c){return c.toUpperCase();});}
+return s;}
 var itemStackMethods={
+"<init>"(itemOrHolder,cnt,patch){
+var it=(itemOrHolder&&itemOrHolder._val)?itemOrHolder._val:itemOrHolder;
+var idStr=(it&&it._id)||(itemOrHolder&&itemOrHolder._key&&itemOrHolder._key._id&&javaToString(rt,itemOrHolder._key._id))||"minecraft:air";
+this._id=String(idStr);
+this._name=formatItemDisplayName((it&&it._name)||this._id);
+this._count=arguments.length>=2?toInt(cnt):(this._id==="minecraft:air"?0:1);
+this._maxStack=64;this._damage=0;this._maxDamage=0;this._enchanted=false;
+this._item=(it&&it.__cls===_MI+"Item")?it:_O(_MI+"Item",{_id:this._id,_name:this._name});
+this._patch=patch||null;this._components=null;},
 isEmpty:_B(function(){return!this._count||this._count<=0||this._id==="minecraft:air";}),
 getCount(){return this._count|0;},
 getMaxStackSize(){return(this._maxStack||64)|0;},
@@ -17469,6 +18429,22 @@ if(e){return e;}
 var ieDef=_ND[_MI+"enchantment/ItemEnchantments"];
 return(ieDef&&ieDef.statics&&ieDef.statics.EMPTY)||_O(_MI+"enchantment/ItemEnchantments",{_list:[]});},
 getComponents(){return buildComponentsForItemStack(this);},
+getPrototype(){var it=this._item||airItem;return(it&&typeof it.components==="function")?it.components():buildComponentsForItemStack(this);},
+getUseAnimation(){
+var id=String(this._id||(this._item&&this._item._id)||"");
+if(id.indexOf("bow")>=0&&id.indexOf("crossbow")<0){return itemUseAnimStatics.BOW;}
+if(id.indexOf("crossbow")>=0){return itemUseAnimStatics.CROSSBOW;}
+if(id.indexOf("shield")>=0){return itemUseAnimStatics.BLOCK;}
+if(id.indexOf("trident")>=0){return itemUseAnimStatics.TRIDENT;}
+if(id.indexOf("spyglass")>=0){return itemUseAnimStatics.SPYGLASS;}
+if(id.indexOf("potion")>=0||id.indexOf("milk")>=0||id.indexOf("honey_bottle")>=0){return itemUseAnimStatics.DRINK;}
+if(lookupFoodPropsForId(id)){return itemUseAnimStatics.EAT;}
+return itemUseAnimStatics.NONE;},
+getUseDuration(){return 0;},
+getComponentsPatch(){
+if(this._patch){return this._patch;}
+var dcpDef=_ND[_MOC+"DataComponentPatch"];
+return(dcpDef&&dcpDef.statics&&dcpDef.statics.EMPTY)||_O(_MOC+"DataComponentPatch",{_entries:Object.create(null)});},
 has:_B(function(type){
 var dcm=buildComponentsForItemStack(this);
 var k=compTypeKey(type);
@@ -17491,7 +18467,7 @@ return prev;}
 return null;},
 addToTooltip:NOOP_FN,
 getTooltipLines(){return makeJavaList(ctx,[itemStackMethods.getHoverName.call(this)]);},
-getHoverName(){return makeComponentLiteral(ctx,this._name||"Air");},
+getHoverName(){return makeComponentLiteral(ctx,formatItemDisplayName(this._name||this._id||"Air"));},
 getRarity(){
 var rDef=_ND[_MI+"Rarity"];
 if(rDef&&rDef.statics){
@@ -17539,25 +18515,38 @@ staticMethods:{
 of(t){return _O(_MI+"component/CustomData",{tag:t||_O(_M+"nbt/CompoundTag",{_tags:Object.create(null)})});}}});
 _SF(_MI+"component/CustomData","EMPTY",_O(_MI+"component/CustomData",{tag:_O(_M+"nbt/CompoundTag",{_tags:Object.create(null)})}));
 function getLiveInventoryData(){
-var tick=ctx.getGameState(false).tick|0;
-if(ctx._invCache&&ctx._invCacheTick===tick){return ctx._invCache;}
+var st=ctx.getGameState(false);
+var tick=st?(st.tick|0):0;
+var invEpoch=ctx._frameRenderSeq|0;
+if(ctx._invCache&&ctx._invCacheTick===tick&&ctx._invCacheEpoch===invEpoch){return ctx._invCache;}
 var em=ctx.eagler();
-var raw=(em&&typeof em.getInventorySlots==="function")?em.getInventorySlots():null;
+var raw=null;
+if(em&&typeof em.getInventory==="function"){try{raw=em.getInventory();}catch(_eGi){raw=null;}}
+if(!raw&&em&&typeof em.getInventorySlots==="function"){try{raw=em.getInventorySlots();}catch(_eGs){raw=null;}}
 var slots=new Array(41);
 for(var i=0;i<41;i++){slots[i]=ctx.emptyItemStack;}
 var sel=0;
 var carried=ctx.emptyItemStack;
-if(raw){
+if(Array.isArray(raw)){
+for(var k=0;k<raw.length&&k<41;k++){
+if(raw[k]){slots[k]=makeItemStackFromSlot(raw[k]);}}}else if(raw&&typeof raw==="object"){
 if(typeof raw.selectedSlot==="number"){sel=Math.max(0,Math.min(8,raw.selectedSlot|0));}
 if(raw.carried){carried=makeItemStackFromSlot(raw.carried);}
-if(Array.isArray(raw.items)){
-for(var j=0;j<raw.items.length;j++){
-var it=raw.items[j];
+var arrItems=Array.isArray(raw.items)?raw.items:(Array.isArray(raw.slots)?raw.slots:null);
+if(arrItems){
+for(var j=0;j<arrItems.length;j++){
+var it=arrItems[j];
 if(!it){continue;}
 var idx=it.slot!==undefined?(it.slot|0):j;
 if(idx>=0&&idx<41){slots[idx]=makeItemStackFromSlot(it);}}}}
+var p=st&&st.player;
+if(p){
+if(typeof p.selectedSlot==="number"){sel=Math.max(0,Math.min(8,p.selectedSlot|0));}
+if(p.mainHand&&(!slots[sel]||slots[sel].isEmpty())){slots[sel]=makeItemStackFromSlot(p.mainHand);}
+if(p.offHand&&(!slots[40]||slots[40].isEmpty())){slots[40]=makeItemStackFromSlot(p.offHand);}}
 ctx._invCache={selected:sel,carried:carried,slots:slots,raw:raw};
 ctx._invCacheTick=tick;
+ctx._invCacheEpoch=invEpoch;
 return ctx._invCache;}
 ctx._getLiveInventoryData=getLiveInventoryData;
 function getLiveActiveEffects(){
@@ -17819,7 +18808,12 @@ if(em&&typeof em.chat==="function"){em.chat(txt);}else{console.log("[chat] "+txt
 level(){return getLevelInstance(ctx);},
 isAlive(){
 if(this._entData){return this._entData.isAlive!==false;}
-var p=playerState();return!p||toNum(p.health)>0;}};
+var p=playerState();return!p||toNum(p.health)>0;},
+isCrouching:_B(function(){if(this._entData){return false;}var p=playerState();return!!(p&&(p.isCrouching||p.crouching||p.sneaking));}),
+isShiftKeyDown:_B(function(){if(this._entData){return false;}var p=playerState();return!!(p&&(p.isCrouching||p.crouching||p.sneaking));}),
+isSprinting:_B(function(){if(this._entData){return false;}var p=playerState();return!!(p&&(p.isSprinting||p.sprinting));}),
+getAirSupply(){if(this._entData){return 300;}var p=playerState();return(p&&typeof p.airSupply==="number")?(p.airSupply|0):300;},
+getMaxAirSupply(){if(this._entData){return 300;}var p=playerState();return(p&&typeof p.maxAirSupply==="number")?(p.maxAirSupply|0):300;}};
 var livingMethods={
 getHealth(){
 if(this._entData){return Math.fround(this._entData.health!=null?toNum(this._entData.health):20);}
@@ -17830,7 +18824,11 @@ var p=playerState();return Math.fround(p?toNum(p.maxHealth):20);},
 getAbsorptionAmount(){
 if(this._entData){return 0;}
 var p=playerState();return Math.fround(p&&typeof p.absorption==="number"?p.absorption:0);},
-isFallFlying:_B(function(){if(this._entData){return false;}var p=playerState();return!!(p&&p.fallFlying);}),
+isFallFlying:_B(function(){if(this._entData){return false;}var p=playerState();return!!(p&&(p.isFallFlying||p.fallFlying));}),
+isUsingItem:_B(function(){if(this._entData){return false;}var p=playerState();return!!(p&&p.isUsingItem);}),
+getUsedItemHand(){var ih=_ND[_MW+"InteractionHand"];return(ih&&ih.statics&&ih.statics.MAIN_HAND)||null;},
+getUseItemRemainingTicks(){if(this._entData){return 0;}var p=playerState();return(p&&typeof p.useItemRemainingTicks==="number")?(p.useItemRemainingTicks|0):0;},
+isBlocking:_B(function(){if(this._entData){return false;}var p=playerState();return!!(p&&p.isBlocking);}),
 getArmorValue(){if(this._entData){return 0;}var p=playerState();return p&&typeof p.armor==="number"?(p.armor|0):0;},
 getMainHandItem(){
 if(this._entData){return ctx.emptyItemStack;}
@@ -17853,7 +18851,13 @@ return ctx.emptyItemStack;},
 getItemInHand(hand){
 if(hand&&hand._enumName==="OFF_HAND"){return livingMethods.getOffhandItem.call(this);}
 return livingMethods.getMainHandItem.call(this);},
-getUseItem(){return livingMethods.getMainHandItem.call(this);},
+getUseItem(){
+var p=playerState();
+if(p&&p.isBlocking){
+var off=livingMethods.getOffhandItem.call(this);
+if(off&&!off.isEmpty()){return off;}}
+return livingMethods.getMainHandItem.call(this);},
+getActiveItem(){return livingMethods.getUseItem.call(this);},
 getActiveEffects(){
 if(this._entData){return makeJavaList(ctx,[]);}
 return makeJavaList(ctx,getLiveActiveEffects().list.slice());},
@@ -17885,8 +18889,14 @@ var em=ctx.eagler(),txt=componentToText(comp);
 if(toBool(actionBar)){
 if(em&&typeof em.actionBar==="function"){em.actionBar(txt);}else{console.log("[actionBar] "+txt);}}else{
 if(em&&typeof em.chat==="function"){em.chat(txt);}else{console.log("[chat] "+txt);}}},
-isCreative(){var p=playerState();return!!(p&&p.gameMode==="creative");},
-isSpectator(){var p=playerState();return!!(p&&p.gameMode==="spectator");},
+isCreative:_B(function(){var p=playerState();return!!(p&&(p.gameMode==="creative"||p.gameMode===1));}),
+isSpectator:_B(function(){var p=playerState();return!!(p&&(p.gameMode==="spectator"||p.gameMode===3));}),
+getAttackStrengthScale(){var p=playerState();return Math.fround(p&&typeof p.attackStrengthScale==="number"?p.attackStrengthScale:1.0);},
+getCurrentItemAttackStrengthDelay(){return Math.fround(20.0);},
+canEat:_B(function(alwaysEat){var p=playerState();return!!toBool(alwaysEat)||((p?p.food:20)|0)<20;}),
+getCooldowns(){
+if(!ctx._itemCooldownsObj){ctx._itemCooldownsObj=_O(_MI+"ItemCooldowns",{});}
+return ctx._itemCooldownsObj;},
 permissions(){
 if(!ctx._permSetSingleton){ctx._permSetSingleton=_O(_MS+"permissions/PermissionSet",{});}
 return ctx._permSetSingleton;}};
@@ -18022,8 +19032,92 @@ players(){
 var p=getPlayerInstance(ctx);
 return _O(_JU+"ArrayList",{_arr:p?[p]:[]});},
 getGameRules(){return ctx._gameRulesObj||(ctx._gameRulesObj=_O(_ML+"gamerules/GameRules",{}));},
+getDifficulty(){var d=_ND[_MW+"Difficulty"];return(d&&d.statics&&d.statics.NORMAL)||null;},
+getLevelData(){return ctx._worldDataObj||(ctx._worldDataObj=_O(_ML+"storage/WorldData",{}));},
+registryAccess(){return ctx._regAccessObj||(ctx._regAccessObj=_O(_MO+"RegistryAccess$Frozen",{}));},
+fuelValues(){return ctx._fuelValuesObj||(ctx._fuelValuesObj=_O(_MB+"entity/FuelValues",{}));},
 isDay(){var t=toNum(levelMethods.getDayTime.call(this))%24000;return t<12000;},
 isNight(){return!levelMethods.isDay.call(this);}};
+var VANILLA_FUEL_TICKS={
+coal:1600,charcoal:1600,coal_block:16000,blaze_rod:2400,lava_bucket:20000,
+oak_planks:300,spruce_planks:300,birch_planks:300,jungle_planks:300,acacia_planks:300,dark_oak_planks:300,
+oak_log:300,stick:100,crafting_table:300,chest:300,dried_kelp_block:4000,bamboo:50};
+function fuelDurationForStack(stk){
+if(!stk){return 0;}
+var id=String(stk._id||(stk._item&&stk._item._id)||"");
+if(id.indexOf("minecraft:")===0){id=id.slice(10);}
+return(VANILLA_FUEL_TICKS[id]|0)||0;}
+_R(_MB+"entity/FuelValues",{
+methods:{
+isFuel:_B(function(stk){return fuelDurationForStack(stk)>0;}),
+burnDuration(stk){return fuelDurationForStack(stk)|0;},
+fuelItems(){
+var out=[],bir=_ND[_MO+"registries/BuiltInRegistries"]&&_ND[_MO+"registries/BuiltInRegistries"].statics;
+var itemReg=bir&&bir.ITEM;
+var ks=Object.keys(VANILLA_FUEL_TICKS);
+for(var i=0;i<ks.length;i++){
+var idObj=parseIdentifier("minecraft:"+ks[i]);
+var it=(itemReg&&typeof itemReg.getValue==="function")?itemReg.getValue(idObj):null;
+if(!it||it===airItem){it=_O(_MI+"Item",{_id:"minecraft:"+ks[i],_name:ks[i]});}
+out.push(it);}
+return _O(_JU+"LinkedHashSet",{_arr:out});}}});
+_R(_ML+"storage/loot/providers/number/ints/ResolvableInt",{
+isInterface:true,
+staticMethods:{
+getFromItem(stack,compType,getter,lootCtx,defVal){
+var ck=compTypeKey(compType);
+if(ck==="cooking_fuel"){var dur=fuelDurationForStack(stack);return dur>0?(dur|0):toInt(defVal||0);}
+return toInt(defVal||0);}}});
+_R(_ML+"storage/loot/providers/number/floats/ResolvableFloat",{
+isInterface:true,
+staticMethods:{
+getFromItem(stack,compType,getter,lootCtx,defVal){
+return Math.fround(toNum(defVal!==undefined?defVal:1));}}});
+var emptyContextMapObj=_O(_M+"util/context/ContextMap",{_map:new Map()});
+_R(_M+"util/context/ContextKey",{
+methods:{
+"<init>"(id){this._id=id;},
+name(){return this._id||parseIdentifier("minecraft:unknown");},
+toString(){return"<parameter "+javaToString(rt,this._id)+">";}}});
+_R(_M+"util/context/ContextMap$Builder",{
+methods:{
+"<init>"(){this._map=new Map();},
+withParameter(k,v){if(k){this._map.set(k,v);}return this;},
+withOptionalParameter(k,v){if(k&&v!=null){this._map.set(k,v);}return this;},
+set(k,v){if(k){this._map.set(k,v);}return this;},
+create(){return _O(_M+"util/context/ContextMap",{_map:new Map(this._map)});},
+build(){return _O(_M+"util/context/ContextMap",{_map:new Map(this._map)});}}});
+_R(_M+"util/context/ContextMap",{
+statics:{EMPTY:emptyContextMapObj},
+staticMethods:{builder(){return _O(_M+"util/context/ContextMap$Builder",{_map:new Map()});}},
+methods:{
+has:_B(function(k){return!!(this._map&&this._map.has(k));}),
+get(k){return(this._map&&this._map.has(k))?this._map.get(k):null;},
+getOrDefault(k,d){return(this._map&&this._map.has(k))?this._map.get(k):d;},
+getOrThrow(k){return(this._map&&this._map.has(k))?this._map.get(k):null;}}});
+var sdcFuelKey=_O(_M+"util/context/ContextKey",{_id:parseIdentifier("minecraft:fuel_values")});
+var sdcRegKey=_O(_M+"util/context/ContextKey",{_id:parseIdentifier("minecraft:registries")});
+_R(_MI+"crafting/display/SlotDisplayContext",{
+statics:{FUEL_VALUES:sdcFuelKey,REGISTRIES:sdcRegKey},
+staticMethods:{
+fromLevel(lvl){
+var m=new Map();
+m.set(sdcFuelKey,(lvl&&typeof lvl.fuelValues==="function")?lvl.fuelValues():_O(_MB+"entity/FuelValues",{}));
+m.set(sdcRegKey,(lvl&&typeof lvl.registryAccess==="function")?lvl.registryAccess():(ctx._regAccessObj||(ctx._regAccessObj=_O(_MO+"RegistryAccess$Frozen",{}))));
+return _O(_M+"util/context/ContextMap",{_map:m});}}});
+_R(_MI+"ItemCooldowns",{
+methods:{
+isOnCooldown:RET_FALSE,
+getCooldownPercent:RET_ZERO,
+addCooldown:NOOP_FN,
+removeCooldown:NOOP_FN,
+tick:NOOP_FN}});
+_R(_MO+"RegistrySetBuilder",{
+methods:{
+"<init>"(){this._bootstraps=[];},
+add(rk,bs){if(rk){this._bootstraps.push({rk:rk,bs:bs});}return this;},
+build(base){return base||ctx._regAccessObj||(ctx._regAccessObj=_O(_MO+"RegistryAccess$Frozen",{}));},
+buildPatch(base){return _O(_MO+"RegistrySetBuilder$PatchedRegistries",{_full:base||ctx._regAccessObj||(ctx._regAccessObj=_O(_MO+"RegistryAccess$Frozen",{}))});}}});
 _R(_ML+"Level",{fields:{isClientSide:1},methods:levelMethods});
 _R(_MCM+"ClientLevel",{superName:_ML+"Level",fields:{isClientSide:1},methods:levelMethods});
 _R("org/lwjgl/sdl/SDLInit",{
@@ -18282,6 +19376,9 @@ toggleCrouch(){return boolFalseOpt;},
 toggleSprint(){return boolFalseOpt;},
 invertMouseX(){return boolFalseOpt;},
 invertMouseY(){return boolFalseOpt;},
+operatorItemsTab(){return boolFalseOpt;},
+showSubtitles(){return boolFalseOpt;},
+autoJump(){return boolFalseOpt;},
 discreteMouseScroll(){return boolFalseOpt;},
 particles(){
 if(!ctx._particlesOpt){
@@ -18705,6 +19802,7 @@ var ci=idObj.indexOf(":");
 if(ci>=0){ns=idObj.slice(0,ci);p=idObj.slice(ci+1);}
 else{p=idObj;}}else if(idObj&&typeof idObj==="object"){
 if(idObj._id&&typeof idObj._id==="object"){return parseIdNsPath(idObj._id);}
+if(idObj._name&&typeof idObj._name==="object"){return parseIdNsPath(idObj._name);}
 if(idObj._ns!==undefined){ns=String(idObj._ns||"minecraft");p=String(idObj._path||"");}
 else if(idObj._path!==undefined){p=String(idObj._path);}
 else{return parseIdNsPath(toJsStr(idObj));}}
@@ -18747,20 +19845,26 @@ if(self._ctx2d){
 drawGpuTextureToC2d(self._ctx2d,tex,sx,sy,sw,sh,dx,dy,dw,dh,col);}}
 ctx._resolveTexForBlit=resolveTexForBlit;
 ctx._ggEmitBlit=ggEmitBlit;
+function isDynamicRegisteredTex(ctx0,idArg){
+if(!ctx0||!idArg){return false;}
+var tm=ctx0._textureManagerSingleton;
+if(tm&&typeof tm.getTexture==="function"){
+try{
+var absTex=tm.getTexture(idArg);
+if(absTex&&(absTex._dynamic||absTex.__cls===_MR+"texture/DynamicTexture")){return true;}}catch(_eDt){}}
+return false;}
 function tryEmitNativeTextureBlit(self,idArg,dx,dy,dw,dh,u,v,rw,rh,tw,th,col){
 if(!self._nativeScreen||!idArg){return false;}
 if(idArg._rgba&&typeof idArg._width==="number"){return false;}
 if(idArg._texture||typeof idArg.texture==="function"){return false;}
 var np=parseIdNsPath(idArg);
 if(!np.path){return false;}
-if(np.ns==="minecraft"||!np.ns){
+if(isDynamicRegisteredTex(self._ctx,idArg)){return false;}
 var texId=(np.ns||"minecraft")+":"+np.path;
-pushNativeScreenCmd(self._ctx,NSCR_TEXTURE,dx,dy,dw,dh,u,v,rw,rh,tw||256,th||256,col,texId);
+if(np.path.indexOf(".png")<0&&np.path.indexOf("textures/")<0){
+pushNativeScreenCmd(self._ctx,NSCR_SPRITE,dx,dy,dw,dh,col,0,0,0,0,0,0,texId);
 return true;}
-var resolved=resolveTexForBlit(self._ctx,idArg,false);
-if(resolved){return false;}
-var modTexId=np.ns+":"+np.path;
-pushNativeScreenCmd(self._ctx,NSCR_TEXTURE,dx,dy,dw,dh,u,v,rw,rh,tw||256,th||256,col,modTexId);
+pushNativeScreenCmd(self._ctx,NSCR_TEXTURE,dx,dy,dw,dh,u,v,rw,rh,tw||256,th||256,col,texId);
 return true;}
 function ggBlitImpl(){
 var args=arguments,n=args.length;
@@ -18902,7 +20006,8 @@ if(!stack||(typeof stack.isEmpty==="function"&&stack.isEmpty())||!stack._count||
 var ix=toInt(x),iy=toInt(y);
 var idStr=String(stack._id||(stack._item&&stack._item._id)||"minecraft:stone");
 if(this._nativeScreen){
-pushNativeScreenCmd(this._ctx,NSCR_ITEM,ix,iy,stack._count|0,0,0,0,0,0,0,0,0,idStr);
+var flags=(typeof stack.isEnchanted==="function"&&stack.isEnchanted())?1:0;
+pushNativeScreenCmd(this._ctx,NSCR_ITEM,ix,iy,stack._count|0,stack._damage|0,stack._maxDamage|0,flags,0,0,0,0,0,idStr);
 return;}
 var np=parseIdNsPath(idStr);
 var p=np.path||"stone";
@@ -18916,6 +20021,13 @@ ggEmitBlit(this,tex,0,0,tex._width,tex._height,ix,iy,16,16,-1);}}
 function ggRenderItemDecorationsImpl(font,stack,x,y,countOverride){
 if(!stack||(typeof stack.isEmpty==="function"&&stack.isEmpty())||!stack._count||stack._id==="minecraft:air"){return;}
 var ix=toInt(x),iy=toInt(y);
+if(this._nativeScreen){
+var idStrD=String(stack._id||(stack._item&&stack._item._id)||"minecraft:stone");
+var lbl=(countOverride!==undefined&&countOverride!==null)?toJsStr(countOverride):"";
+var strArg=lbl?(idStrD+"\t"+lbl):idStrD;
+var flagsD=((typeof stack.isEnchanted==="function"&&stack.isEnchanted())?1:0)|2;
+pushNativeScreenCmd(this._ctx,NSCR_ITEM_DECORATIONS,ix,iy,stack._count|0,stack._damage|0,stack._maxDamage|0,flagsD,0,0,0,0,0,strArg);
+return;}
 var maxD=stack._maxDamage|0,dmg=stack._damage|0;
 if(maxD>0&&dmg>0){
 var frac=Math.max(0,Math.min(1,(maxD-dmg)/maxD));
@@ -18928,6 +20040,10 @@ var label=(countOverride!==undefined&&countOverride!==null)?toJsStr(countOverrid
 if(label){
 var w=measureMcWidth(label);
 ggDrawStringImpl.call(this,font||getFontInstance(ctx),label,ix+17-w,iy+9,-1,true);}}
+function ggRenderItemDispatch(a,b,c,d){
+if(a&&typeof a==="object"&&a.__cls!==_MI+"ItemStack"&&b&&b.__cls===_MI+"ItemStack"){
+ggRenderItemImpl.call(this,b,c,d);}else{
+ggRenderItemImpl.call(this,a,b,c);}}
 var ggMethods={
 drawString:ggDrawStringImpl,
 "drawString(Lnet/minecraft/client/gui/Font;Ljava/lang/String;III)I"(f,s,x,y,c){return ggDrawStringImpl.call(this,f,s,x,y,c,true);},
@@ -19027,7 +20143,8 @@ ggEmitBlit(this,tex,fu0*tex._width,fv0*tex._height,(fu1-fu0)*tex._width,(fv1-fv0
 blitSprite(){
 var a=arguments,n=a.length;
 var idOrSprite=null,dx=0,dy=0,dw=0,dh=0,sx=0,sy=0,sw=0,sh=0,col=-1,subRegion=false,tw=0,th=0;
-var firstIsRp=!!(a[0]&&typeof a[0]==="object"&&(a[0].__cls===_RP+"pipeline/RenderPipeline"||a[0]._vf!==undefined||a[0]._name!==undefined));
+var firstIsRp=!!((a[0]&&typeof a[0]==="object"&&(a[0].__cls===_RP+"pipeline/RenderPipeline"||a[0]._vf!==undefined||a[0]._name!==undefined))||
+(n>=6&&a[1]&&typeof a[1]==="object"&&(a[1]._ns!==undefined||a[1].__cls===_MRES+"Identifier"||a[1].__cls===_MR+"texture/TextureAtlasSprite")));
 if(firstIsRp&&n>=10){
 idOrSprite=a[1];tw=toNum(a[2]);th=toNum(a[3]);sx=toNum(a[4]);sy=toNum(a[5]);
 dx=toNum(a[6]);dy=toNum(a[7]);dw=toNum(a[8]);dh=toNum(a[9]);
@@ -19042,18 +20159,9 @@ if(!(dw>0&&dh>0)){return;}
 var ctx0=this._ctx||ctx;
 if(this._nativeScreen&&idOrSprite){
 var npN=parseIdNsPath(idOrSprite);
-if(npN.path){
+if(npN.path&&!isDynamicRegisteredTex(ctx0,idOrSprite)){
 var spId=(npN.ns||"minecraft")+":"+npN.path;
-if(npN.ns==="minecraft"||!npN.ns){
 pushNativeScreenCmd(ctx0,NSCR_SPRITE,dx,dy,dw,dh,col,subRegion?tw:0,subRegion?th:0,subRegion?sx:0,subRegion?sy:0,0,0,spId);
-return;}
-var modTex=resolveTexForBlit(ctx0,idOrSprite,true);
-if(!modTex){
-pushNativeScreenCmd(ctx0,NSCR_SPRITE,dx,dy,dw,dh,col,subRegion?tw:0,subRegion?th:0,subRegion?sx:0,subRegion?sy:0,0,0,spId);
-return;}
-if(subRegion&&tw>0&&th>0){
-ggEmitBlit(this,modTex,(sx/tw)*modTex._width,(sy/th)*modTex._height,(sw/tw)*modTex._width,(sh/th)*modTex._height,dx,dy,dw,dh,col);}else{
-ggEmitBlit(this,modTex,0,0,modTex._width,modTex._height,dx,dy,dw,dh,col);}
 return;}}
 var tex=resolveTexForBlit(ctx0,idOrSprite,true);
 if(!tex&&idOrSprite){
@@ -19063,16 +20171,27 @@ if(!tex){return;}
 if(subRegion&&tw>0&&th>0){
 ggEmitBlit(this,tex,(sx/tw)*tex._width,(sy/th)*tex._height,(sw/tw)*tex._width,(sh/th)*tex._height,dx,dy,dw,dh,col);}else{
 ggEmitBlit(this,tex,0,0,tex._width,tex._height,dx,dy,dw,dh,col);}},
-renderItem(a,b,c,d){
-if(a&&typeof a==="object"&&a.__cls!==_MI+"ItemStack"&&b&&b.__cls===_MI+"ItemStack"){
-ggRenderItemImpl.call(this,b,c,d);}else{
-ggRenderItemImpl.call(this,a,b,c);}},
+blitTiledSprite(){
+var a=arguments,n=a.length;
+var spr=null,dx=0,dy=0,dw=0,dh=0,col=-1;
+if(n>=13){spr=a[1];dx=toNum(a[2]);dy=toNum(a[3]);dw=toNum(a[4]);dh=toNum(a[5]);col=toInt(a[12]);}
+else if(n>=9){spr=a[1];dx=toNum(a[3]);dy=toNum(a[4]);dw=toNum(a[5]);dh=toNum(a[6]);col=toInt(a[7]);}
+else if(n>=8){spr=a[1];dx=toNum(a[3]);dy=toNum(a[4]);dw=toNum(a[5]);dh=toNum(a[6]);col=toInt(a[7]);}
+else if(n>=6){spr=a[1];dx=toNum(a[2]);dy=toNum(a[3]);dw=toNum(a[4]);dh=toNum(a[5]);if(n>=7){col=toInt(a[6]);}}
+if(!spr||!(dw>0&&dh>0)){return;}
+_ND[_MG+"GuiGraphics"].methods.blitSprite.call(this,a[0],spr,dx,dy,dw,dh,col);},
+blitNineSlicedSprite(){
+var a=arguments,n=a.length;
+if(n>=7){
+var col=n>=8?toInt(a[7]):-1;
+_ND[_MG+"GuiGraphics"].methods.blitSprite.call(this,a[0],a[1],toNum(a[3]),toNum(a[4]),toNum(a[5]),toNum(a[6]),col);}},
+renderItem:ggRenderItemDispatch,
 "renderItem(Lnet/minecraft/world/item/ItemStack;II)V":ggRenderItemImpl,
 "renderItem(Lnet/minecraft/world/item/ItemStack;III)V":ggRenderItemImpl,
 "renderItem(Lnet/minecraft/world/item/ItemStack;IIII)V":ggRenderItemImpl,
-item:ggRenderItemImpl,
-renderFakeItem:ggRenderItemImpl,
-fakeItem:ggRenderItemImpl,
+item:ggRenderItemDispatch,
+renderFakeItem:ggRenderItemDispatch,
+fakeItem:ggRenderItemDispatch,
 renderItemDecorations:ggRenderItemDecorationsImpl,
 itemDecorations:ggRenderItemDecorationsImpl,
 enableScissor(x1,y1,x2,y2){
@@ -19184,7 +20303,7 @@ _R(_MG+"Gui",{
 fields:{
 minecraft:{get(){return getMinecraftInstance(ctx);}},
 hud:{get:RET_THIS},
-screen:{get(){if(ctx._activeModScreen){return ctx._activeModScreen;}var s=ctx.getGameState(false);return(s&&s.screen?makeScreenObj(ctx,s.screen,s.screenTitle):null)||ctx._cachedScreenObj||null;}},
+screen:{get(){if(ctx._activeModScreen){return ctx._activeModScreen;}if(ctx._overlayScreenObj){return ctx._overlayScreenObj;}var s=ctx.getGameState(false);return(s&&s.screen?makeScreenObj(ctx,s.screen,s.screenTitle):null)||ctx._cachedScreenObj||null;}},
 toolHighlightTimer:{
 get(){
 var st0=ctx.getGameState(false);
@@ -19204,7 +20323,7 @@ if(em&&typeof em.actionBar==="function"){em.actionBar(txt);}else{console.log("[a
 chatListener(){
 if(!ctx._chatListenerSingleton){ctx._chatListenerSingleton=_O(_MCM+"chat/ChatListener");}
 return ctx._chatListenerSingleton;},
-screen(){if(ctx._activeModScreen){return ctx._activeModScreen;}var s=ctx.getGameState(false);return(s&&s.screen?makeScreenObj(ctx,s.screen,s.screenTitle):null)||ctx._cachedScreenObj||null;},
+screen(){if(ctx._activeModScreen){return ctx._activeModScreen;}if(ctx._overlayScreenObj){return ctx._overlayScreenObj;}var s=ctx.getGameState(false);return(s&&s.screen?makeScreenObj(ctx,s.screen,s.screenTitle):null)||ctx._cachedScreenObj||null;},
 setScreen(scr){openModScreen(ctx,scr);},
 overlay:RET_NULL,
 getChat(){
@@ -19223,6 +20342,18 @@ getBossOverlay(){
 if(!ctx._bossOverlaySingleton){ctx._bossOverlaySingleton=_O(_MGC+"BossHealthOverlay",{});}
 return ctx._bossOverlaySingleton;},
 getGuiTicks(){return ctx.getGameState(false).tick|0;},
+toastManager(){
+if(!ctx._toastManagerSingleton){ctx._toastManagerSingleton=_O(_MGC+"toasts/ToastManager",{});}
+return ctx._toastManagerSingleton;},
+getToastManager(){return this.toastManager();},
+extractSlot(gg,x,y,dt,player,stack,seed){
+if(!gg||!stack||(typeof stack.isEmpty==="function"&&stack.isEmpty())){return;}
+ggRenderItemDispatch.call(gg,player||stack,player?stack:x,player?x:y,player?y:0);
+ggRenderItemDecorationsImpl.call(gg,getFontInstance(ctx),stack,x,y,null);},
+renderSlot(gg,x,y,dt,player,stack,seed){
+if(!gg||!stack||(typeof stack.isEmpty==="function"&&stack.isEmpty())){return;}
+ggRenderItemDispatch.call(gg,player||stack,player?stack:x,player?x:y,player?y:0);
+ggRenderItemDecorationsImpl.call(gg,getFontInstance(ctx),stack,x,y,null);},
 render:NOOP_FN}});
 ctx.regAlias(_MG+"Hud",_MG+"Gui");
 function screenGetChildren(self){
@@ -19553,18 +20684,39 @@ ctx._defaultTooltipPositioner=defaultTooltipPosSingleton;
 ctx.regSubs(_MGS+"Screen",[_MGS+"TitleScreen",_MGS+"PauseScreen",_MGS+"ChatScreen"]);
 _R(_MGS+"inventory/AbstractContainerScreen",{
 superName:_MGS+"Screen",
+fields:{
+leftPos:{get(){return this._leftPos!==undefined?(this._leftPos|0):0;},set(v){this._leftPos=toInt(v);}},
+topPos:{get(){return this._topPos!==undefined?(this._topPos|0):0;},set(v){this._topPos=toInt(v);}},
+imageWidth:{get(){return this._imageWidth!==undefined?(this._imageWidth|0):176;},set(v){this._imageWidth=toInt(v);}},
+imageHeight:{get(){return this._imageHeight!==undefined?(this._imageHeight|0):166;},set(v){this._imageHeight=toInt(v);}},
+hoveredSlot:{get(){return this._hoveredSlot||null;},set(v){this._hoveredSlot=v||null;}}},
 methods:{
 getMenu(){
 if(!this._menu){this._menu=_O(_MW+"inventory/AbstractContainerMenu",{slots:makeJavaList(ctx,[])});}
 return this._menu;},
 extractContents:NOOP_FN,
-extractLabels:NOOP_FN}});
-_R(_MGS+"inventory/CraftingScreen",{
-superName:_MGS+"inventory/AbstractContainerScreen"});
-_R(_MGS+"inventory/InventoryScreen",{
-superName:_MGS+"inventory/AbstractContainerScreen"});
-_R(_MGS+"inventory/CreativeModeInventoryScreen",{
-superName:_MGS+"inventory/AbstractContainerScreen"});
+extractLabels:NOOP_FN,
+showsActiveEffects:RET_FALSE}});
+_R(_MGS+"inventory/EffectsInInventory",{
+fields:{
+screen:{get(){return this._screen||ctx._overlayScreenObj||null;},set(v){this._screen=v;}}},
+methods:{canSeeEffects:RET_FALSE,extractEffects:NOOP_FN}});
+_R(_MGS+"recipebook/RecipeBookComponent",{
+methods:{isVisible:RET_FALSE,getXOrigin:RET_ZERO,getYOrigin:RET_ZERO}});
+_R(_MGS+"inventory/AbstractRecipeBookScreen",{
+superName:_MGS+"inventory/AbstractContainerScreen",
+fields:{
+recipeBookComponent:{
+get(){return this._recipeBookComponent||(this._recipeBookComponent=_O(_MGS+"recipebook/RecipeBookComponent",{}));},
+set(v){this._recipeBookComponent=v;}}},
+methods:{"<init>":NOOP_FN}});
+_R(_MGS+"inventory/AbstractFurnaceScreen",{superName:_MGS+"inventory/AbstractRecipeBookScreen",methods:{"<init>":NOOP_FN}});
+["CraftingScreen","InventoryScreen"].forEach(function(sn){
+_R(_MGS+"inventory/"+sn,{superName:_MGS+"inventory/AbstractRecipeBookScreen"});});
+["FurnaceScreen","BlastFurnaceScreen","SmokerScreen"].forEach(function(sn){
+_R(_MGS+"inventory/"+sn,{superName:_MGS+"inventory/AbstractFurnaceScreen"});});
+["CreativeModeInventoryScreen","BrewingStandScreen","AnvilScreen","GrindstoneScreen","SmithingScreen","CrafterScreen","ContainerScreen","DispenserScreen","HopperScreen","ShulkerBoxScreen","StonecutterScreen","LoomScreen","CartographyTableScreen","EnchantmentScreen","BeaconScreen","MerchantScreen"].forEach(function(sn){
+_R(_MGS+"inventory/"+sn,{superName:_MGS+"inventory/AbstractContainerScreen"});});
 _R(_MGS+"MenuScreens$ScreenConstructor",{
 isInterface:true,
 methods:{create:RET_NULL}});
@@ -19675,18 +20827,35 @@ var waterTintSource=_O(_MC+"color/block/BlockTintSource",{_kind:"water"});
 var grassTintSource=_O(_MC+"color/block/BlockTintSource",{_kind:"grass"});
 var foliageTintSource=_O(_MC+"color/block/BlockTintSource",{_kind:"foliage"});
 ctx._tintSources={water:waterTintSource,grass:grassTintSource,foliage:foliageTintSource};
+_R(_MCR+"model/sprite/Material$Baked",{
+methods:{
+"<init>"(spr,translucent){this._sprite=spr;this._translucent=!!translucent;},
+sprite(){return this._sprite||getDefaultParticleMaterial().sprite();},
+forceTranslucent(){return!!this._translucent;}}});
+function makeBakedFluidMat(spriteName,translucent){
+var atlasId=parseIdentifier("minecraft:textures/atlas/blocks.png");
+var spr=_O(_MR+"texture/TextureAtlasSprite",{
+_atlas:atlasId,_name:parseIdentifier(spriteName),_u0:0,_u1:1,_v0:0,_v1:1,_w:16,_h:16});
+return _O(_MCR+"model/sprite/Material$Baked",{_sprite:spr,_translucent:!!translucent});}
+var waterStillMat=makeBakedFluidMat("minecraft:block/water_still",true);
+var waterFlowMat=makeBakedFluidMat("minecraft:block/water_flow",true);
+var lavaStillMat=makeBakedFluidMat("minecraft:block/lava_still",false);
+var lavaFlowMat=makeBakedFluidMat("minecraft:block/lava_flow",false);
 _R(_MR+"block/FluidModel",{
 methods:{
-stillMaterial:RET_NULL,
-flowingMaterial:RET_NULL,
-overlayMaterial:RET_NULL,
+stillMaterial(){return this._stillMat||waterStillMat;},
+flowingMaterial(){return this._flowMat||waterFlowMat;},
+overlayMaterial(){return this._overlayMat||null;},
 tintSource(){return this._tint||null;}}});
-var waterFluidModel=_O(_MR+"block/FluidModel",{_tint:waterTintSource});
-var plainFluidModel=_O(_MR+"block/FluidModel",{_tint:null});
+var waterFluidModel=_O(_MR+"block/FluidModel",{_stillMat:waterStillMat,_flowMat:waterFlowMat,_tint:waterTintSource});
+var lavaFluidModel=_O(_MR+"block/FluidModel",{_stillMat:lavaStillMat,_flowMat:lavaFlowMat,_tint:null});
+var plainFluidModel=_O(_MR+"block/FluidModel",{_stillMat:waterStillMat,_flowMat:waterFlowMat,_tint:null});
 _R(_MR+"block/FluidStateModelSet",{
 methods:{
 get(fs){
-if(fs&&fs._fluid&&String(fs._fluid._id||"").indexOf("water")>=0){return waterFluidModel;}
+var fid=fs&&fs._fluid?String(fs._fluid._id||""):"";
+if(fid.indexOf("water")>=0){return waterFluidModel;}
+if(fid.indexOf("lava")>=0){return lavaFluidModel;}
 return plainFluidModel;}}});
 var fallbackFluidStateModelSet=_O(_MR+"block/FluidStateModelSet",{});
 _R(_MCLM+"geom/EntityModelSet",{
@@ -19753,8 +20922,15 @@ var ptr=ctx.allocMemArena(rgba);
 return _O(_B3+"platform/NativeImage",{_width:fw,_height:fh,_rgba:rgba,_version:1,_closed:false,_ptr:ptr,pixels:ptr});}}});
 _R(_MCR+"model/sprite/AtlasManager",{
 methods:{
-getAtlasOrThrow:RET_NULL,
-get:RET_NULL}});
+getAtlasOrThrow(id){
+this._atlases=this._atlases||Object.create(null);
+var k=id?javaToString(rt,id):"minecraft:gui";
+if(!this._atlases[k]){this._atlases[k]=_O(_MR+"texture/TextureAtlas",{_id:id||parseIdentifier("minecraft:gui")});}
+return this._atlases[k];},
+get(id){return this.getAtlasOrThrow(id);},
+getSprite(mat){
+var sid=(mat&&mat._texture)||mat||parseIdentifier("minecraft:missingno");
+return _O(_MR+"texture/TextureAtlasSprite",{_id:sid,_atlas:this.getAtlasOrThrow(parseIdentifier("minecraft:gui"))});}}});
 _R(_MR+"EndFlashState",{
 methods:{
 tick:NOOP_FN,
@@ -19960,11 +21136,11 @@ _R(_MC+"KeyboardHandler",{
 fields:{minecraft:{get(){return getMinecraftInstance(ctx);}}}});
 function getMouseHandlerX(self){
 var m=computeWindowMetrics(ctx);
-if(ctx._activeModScreen&&ctx._modScreenMouseX!==undefined){return ctx._modScreenMouseX*m.scaleX;}
+if((ctx._activeModScreen||ctx._overlayScreenObj)&&ctx._modScreenMouseX!==undefined){return ctx._modScreenMouseX*m.scaleX;}
 return(self&&typeof self.xpos==="number")?self.xpos:(m.fbW*0.5);}
 function getMouseHandlerY(self){
 var m=computeWindowMetrics(ctx);
-if(ctx._activeModScreen&&ctx._modScreenMouseY!==undefined){return ctx._modScreenMouseY*m.scaleY;}
+if((ctx._activeModScreen||ctx._overlayScreenObj)&&ctx._modScreenMouseY!==undefined){return ctx._modScreenMouseY*m.scaleY;}
 return(self&&typeof self.ypos==="number")?self.ypos:(m.fbH*0.5);}
 _R(_MC+"MouseHandler",{
 fields:{minecraft:{get(){return getMinecraftInstance(ctx);}}},
@@ -19972,28 +21148,57 @@ methods:{
 isMouseGrabbed:_B(function(){return typeof document!=="undefined"&&!!document.pointerLockElement;}),
 xpos(){return getMouseHandlerX(this);},
 ypos(){return getMouseHandlerY(this);}}});
-_R(_MC+"input/KeyEvent",{
+_R(_MC+"input/InputWithModifiers",{
+isInterface:true,
 methods:{
+input(){return(this.key!==undefined?this.key:(this.button!==undefined?this.button:0))|0;},
+modifiers(){return this.modifiers|0;},
+hasShiftDown(){return!!(this.modifiers&1);},
+hasControlDown(){return!!(this.modifiers&2);},
+hasAltDown(){return!!(this.modifiers&4);}}});
+_R(_MC+"input/KeyEvent",{
+interfaces:[_MC+"input/InputWithModifiers"],
+methods:{
+"<init>"(k,sc,mods){this.key=toInt(k);this.scancode=toInt(sc);this.modifiers=toInt(mods);},
+input(){return this.key|0;},
 key(){return this.key|0;},
 scancode(){return this.scancode|0;},
-modifiers(){return this.modifiers|0;}}});
+modifiers(){return this.modifiers|0;},
+hasShiftDown(){return!!(this.modifiers&1);},
+hasControlDown(){return!!(this.modifiers&2);},
+hasAltDown(){return!!(this.modifiers&4);},
+isEscape(){return(this.key|0)===256;},
+isConfirmation(){var k=this.key|0;return k===257||k===335;}}});
 _R(_MC+"input/MouseButtonInfo",{
+interfaces:[_MC+"input/InputWithModifiers"],
 methods:{
-button(){return this.button|0;},
-modifiers(){return this.modifiers|0;}}});
-_R(_MC+"input/MouseButtonEvent",{
-methods:{
-x(){return toNum(this.x);},
-y(){return toNum(this.y);},
+"<init>"(btn,mods){this.button=toInt(btn);this.modifiers=toInt(mods);},
+input(){return this.button|0;},
 button(){return this.button|0;},
 modifiers(){return this.modifiers|0;},
+hasShiftDown(){return!!(this.modifiers&1);},
+hasControlDown(){return!!(this.modifiers&2);},
+hasAltDown(){return!!(this.modifiers&4);}}});
+_R(_MC+"input/MouseButtonEvent",{
+interfaces:[_MC+"input/InputWithModifiers"],
+methods:{
+"<init>"(x,y,info){this.x=toNum(x);this.y=toNum(y);this._info=info||null;this.button=info?(info.button|0):0;this.modifiers=info?(info.modifiers|0):0;},
+x(){return toNum(this.x);},
+y(){return toNum(this.y);},
+input(){return this.button|0;},
+button(){return this.button|0;},
+modifiers(){return this.modifiers|0;},
+hasShiftDown(){return!!(this.modifiers&1);},
+hasControlDown(){return!!(this.modifiers&2);},
+hasAltDown(){return!!(this.modifiers&4);},
 buttonInfo(){return this._info||_O(_MC+"input/MouseButtonInfo",{button:this.button|0,modifiers:this.modifiers|0});}}});
 _R(_MC+"input/CharacterEvent",{
 methods:{
 "<init>"(cp,mods){this.codepoint=toInt(cp);this.modifiers=toInt(mods);},
 codepoint(){return this.codepoint|0;},
 codepointAsString(){return String.fromCodePoint?String.fromCodePoint(this.codepoint||0):String.fromCharCode(this.codepoint&0xffff);},
-modifiers(){return this.modifiers|0;}}});
+modifiers(){return this.modifiers|0;},
+isAllowedChatCharacter(){var c=this.codepoint|0;return c>=32&&c!==127&&c!==167;}}});
 _R(_ML+"biome/Biome$ClimateSettings",{
 methods:{
 hasPrecipitation(){return!!this.hasPrecipitation;},
@@ -20581,10 +21786,24 @@ _R(vanillaEntityPairs[vepi][0],{superName:vanillaEntityPairs[vepi][1],methods:{"
 _R(_ME+"projectile/Projectile",{superName:_ME+"Entity",methods:{"<init>":NOOP_FN}});
 _R(_ME+"projectile/throwableitemprojectile/ThrowableItemProjectile",{superName:_ME+"projectile/Projectile",methods:{"<init>":NOOP_FN}});
 _R(_MW+"inventory/RecipeBookMenu",{superName:_MW+"inventory/AbstractContainerMenu",methods:{"<init>":NOOP_FN}});
-_R(_MGS+"inventory/AbstractRecipeBookScreen",{superName:_MGS+"inventory/AbstractContainerScreen",methods:{"<init>":NOOP_FN}});
+_R(_MW+"inventory/AbstractFurnaceMenu",{superName:_MW+"inventory/RecipeBookMenu",methods:{"<init>":NOOP_FN}});
+["CraftingMenu"].forEach(function(mn){_R(_MW+"inventory/"+mn,{superName:_MW+"inventory/RecipeBookMenu",methods:{"<init>":NOOP_FN}});});
+["FurnaceMenu","BlastFurnaceMenu","SmokerMenu"].forEach(function(mn){_R(_MW+"inventory/"+mn,{superName:_MW+"inventory/AbstractFurnaceMenu",methods:{"<init>":NOOP_FN}});});
+["BrewingStandMenu","AnvilMenu","GrindstoneMenu","SmithingMenu","CrafterMenu","ChestMenu","DispenserMenu","HopperMenu","ShulkerBoxMenu","StonecutterMenu","LoomMenu","CartographyTableMenu","EnchantmentMenu","BeaconMenu","MerchantMenu"].forEach(function(mn){_R(_MW+"inventory/"+mn,{superName:_MW+"inventory/AbstractContainerMenu",methods:{"<init>":NOOP_FN}});});
 _R(_MGS+"ConfirmScreen",{superName:_MGS+"Screen",methods:{"<init>":NOOP_FN}});
 _R(_MI+"crafting/Recipe",{isInterface:true});
-_R(_MI+"crafting/CustomRecipe",{interfaces:[_MI+"crafting/Recipe"],methods:{"<init>":NOOP_FN}});
+_R(_MI+"crafting/CraftingRecipe",{isInterface:true,interfaces:[_MI+"crafting/Recipe"]});
+["CustomRecipe","ShapedRecipe","ShapelessRecipe","TransmuteRecipe","FireworkRocketRecipe","FireworkStarRecipe","FireworkStarFadeRecipe","ImbueRecipe","ShieldDecorationRecipe","ArmorDyeRecipe","BannerDuplicateRecipe","BookCloningRecipe","DecoratedPotRecipe","MapCloningRecipe","MapExtendingRecipe","RepairItemRecipe","TippedArrowRecipe"].forEach(function(rn){
+_R(_MI+"crafting/"+rn,{interfaces:[_MI+"crafting/CraftingRecipe",_MI+"crafting/Recipe"],methods:{"<init>":NOOP_FN}});});
+_R(_MI+"crafting/SingleItemRecipe",{interfaces:[_MI+"crafting/Recipe"],methods:{"<init>":NOOP_FN}});
+_R(_MI+"crafting/AbstractCookingRecipe",{superName:_MI+"crafting/SingleItemRecipe",interfaces:[_MI+"crafting/Recipe"],methods:{"<init>":NOOP_FN}});
+["SmeltingRecipe","BlastingRecipe","SmokingRecipe","CampfireCookingRecipe"].forEach(function(rn){
+_R(_MI+"crafting/"+rn,{superName:_MI+"crafting/AbstractCookingRecipe",interfaces:[_MI+"crafting/Recipe"],methods:{"<init>":NOOP_FN}});});
+_R(_MI+"crafting/StonecutterRecipe",{superName:_MI+"crafting/SingleItemRecipe",interfaces:[_MI+"crafting/Recipe"],methods:{"<init>":NOOP_FN}});
+_R(_MI+"crafting/SmithingRecipe",{isInterface:true,interfaces:[_MI+"crafting/Recipe"]});
+["SmithingTransformRecipe","SmithingTrimRecipe"].forEach(function(rn){
+_R(_MI+"crafting/"+rn,{interfaces:[_MI+"crafting/SmithingRecipe",_MI+"crafting/Recipe"],methods:{"<init>":NOOP_FN}});});
+_R(_MI+"crafting/BrewingRecipe",{interfaces:[_MI+"crafting/Recipe"],methods:{"<init>":NOOP_FN}});
 ctx.regIfaces([_MI+"crafting/RecipeSerializer",_ML+"storage/loot/functions/LootItemFunction"]);
 _R(_ML+"storage/loot/functions/LootItemConditionalFunction",{interfaces:[_ML+"storage/loot/functions/LootItemFunction"],methods:{"<init>":NOOP_FN}});
 _R(_MO+"dispenser/DispenseItemBehavior",{isInterface:true});
@@ -21375,9 +22594,22 @@ var out=[];
 for(var i=0;i<ks.length;i++){out.push(_O(_MOC+"DataComponentType",{_name:ks[i]}));}
 return makeJavaSet(ctx,out);},
 size(){return this._map?Object.keys(this._map).length:0;},
-isEmpty(){return!this._map||Object.keys(this._map).length===0;}};
+isEmpty(){return!this._map||Object.keys(this._map).length===0;},
+iterator(){
+var out=[];
+if(this._map){
+var ks=Object.keys(this._map);
+for(var i=0;i<ks.length;i++){
+out.push(_O(_MOC+"TypedDataComponent",{_type:_O(_MOC+"DataComponentType",{_name:ks[i]}),_value:this._map[ks[i]]}));}}
+return makeJavaList(ctx,out).iterator();},
+stream(){return _O(_JU+"stream/Stream",{_arr:[]});}};
+_R(_MOC+"TypedDataComponent",{
+methods:{
+type(){return this._type||null;},
+value(){return this._value!==undefined?this._value:null;}}});
 _R(_MOC+"DataComponentMap",{
 isInterface:true,
+interfaces:[_JL+"Iterable"],
 statics:{EMPTY:_O(_MOC+"DataComponentMap",{_map:Object.create(null)})},
 methods:dcMapMethods});
 _R(_MOC+"PatchedDataComponentMap",{
@@ -21458,6 +22690,105 @@ var romans=["","I","II","III","IV","V","VI","VII","VIII","IX","X"];
 var n=toInt(lvl);
 return makeComponentLiteral(ctx,n>0?(nice+" "+(romans[n]||String(n))):nice);}}});
 _SF(_MI+"enchantment/ItemEnchantments","EMPTY",emptyEnchantments);
+_R(_MI+"enchantment/EnchantmentHelper",{
+staticMethods:{
+getEnchantmentsForCrafting(stk){
+if(!stk||typeof stk.get!=="function"){return emptyEnchantments;}
+var se=stk.get("stored_enchantments");
+if(se&&se.__cls===_MI+"enchantment/ItemEnchantments"){return se;}
+var en=stk.get("enchantments");
+if(en&&en.__cls===_MI+"enchantment/ItemEnchantments"){return en;}
+return emptyEnchantments;},
+getItemEnchantmentLevel(holder,stk){
+var e=_ND[_MI+"enchantment/EnchantmentHelper"].staticMethods.getEnchantmentsForCrafting(stk);
+return(e&&typeof e.getLevel==="function")?e.getLevel(holder):0;},
+hasAnyEnchantments:_B(function(stk){
+var e=_ND[_MI+"enchantment/EnchantmentHelper"].staticMethods.getEnchantmentsForCrafting(stk);
+return!!(e&&typeof e.isEmpty==="function"&&!e.isEmpty());}),
+hasTag:RET_FALSE,
+setEnchantments(stk,enchs){if(stk&&typeof stk.set==="function"){stk.set("enchantments",enchs||emptyEnchantments);}}}});
+var fwShapeSpec=[
+["SMALL_BALL",0,"small_ball"],["LARGE_BALL",1,"large_ball"],
+["STAR",2,"star"],["CREEPER",3,"creeper"],["BURST",4,"burst"]];
+var fwShapeStatics={},fwShapeList=[];
+_R(_MI+"component/FireworkExplosion$Shape",{
+superName:_JL+"Enum",
+interfaces:[_M+"util/StringRepresentable"],
+statics:fwShapeStatics,
+methods:{
+getId(){return this._id|0;},
+getSerializedName(){return this._serName||"small_ball";},
+getName(){return makeComponentLiteral(ctx,this._serName||"small_ball");}},
+staticMethods:{
+values(){return makeObjectArray(rt,"Lnet/minecraft/world/item/component/FireworkExplosion$Shape;",fwShapeList);},
+byId(i){return fwShapeList[toInt(i)]||fwShapeList[0];}}});
+for(var fsi=0;fsi<fwShapeSpec.length;fsi++){
+var fso=_O(_MI+"component/FireworkExplosion$Shape",{
+_enumName:fwShapeSpec[fsi][0],_ordinal:fsi,_id:fwShapeSpec[fsi][1],_serName:fwShapeSpec[fsi][2]});
+fwShapeStatics[fwShapeSpec[fsi][0]]=fso;
+_SF(_MI+"component/FireworkExplosion$Shape",fwShapeSpec[fsi][0],fso);
+fwShapeList.push(fso);}
+var defaultFwExplosion=_O(_MI+"component/FireworkExplosion",{
+_shape:fwShapeStatics.SMALL_BALL,
+_colors:_O(_FU+"ints/IntArrayList",{_arr:[]}),
+_fadeColors:_O(_FU+"ints/IntArrayList",{_arr:[]}),
+_trail:false,_twinkle:false});
+_R(_MI+"component/FireworkExplosion",{
+statics:{DEFAULT:defaultFwExplosion},
+methods:{
+"<init>"(shape,colors,fadeColors,hasTrail,hasTwinkle){
+this._shape=shape||fwShapeStatics.SMALL_BALL;
+this._colors=colors||_O(_FU+"ints/IntArrayList",{_arr:[]});
+this._fadeColors=fadeColors||_O(_FU+"ints/IntArrayList",{_arr:[]});
+this._trail=toBool(hasTrail);this._twinkle=toBool(hasTwinkle);},
+shape(){return this._shape||fwShapeStatics.SMALL_BALL;},
+colors(){return this._colors||(this._colors=_O(_FU+"ints/IntArrayList",{_arr:[]}));},
+fadeColors(){return this._fadeColors||(this._fadeColors=_O(_FU+"ints/IntArrayList",{_arr:[]}));},
+hasTrail:_B(function(){return!!this._trail;}),
+hasTwinkle:_B(function(){return!!this._twinkle;}),
+withFadeColors(fc){return _O(_MI+"component/FireworkExplosion",{_shape:this._shape,_colors:this._colors,_fadeColors:fc||_O(_FU+"ints/IntArrayList",{_arr:[]}),_trail:this._trail,_twinkle:this._twinkle});},
+equals:_B(function(o){
+if(this===o){return true;}
+if(!o||o.__cls!==_MI+"component/FireworkExplosion"){return false;}
+return this._shape===o._shape&&this._trail===o._trail&&this._twinkle===o._twinkle&&javaEquals(rt,this._colors,o._colors)&&javaEquals(rt,this._fadeColors,o._fadeColors);}),
+hashCode(){return((this._shape?this._shape._id:0)*31+(this._trail?1:0)*7+(this._twinkle?1:0)*3+javaHashCode(rt,this._colors))|0;}}});
+_SF(_MI+"component/FireworkExplosion","DEFAULT",defaultFwExplosion);
+_R(_MI+"component/Fireworks",{
+methods:{
+"<init>"(dur,exps){this._dur=toInt(dur);this._exps=exps||makeJavaList(ctx,[]);},
+flightDuration(){return this._dur|0;},
+explosions(){return this._exps||(this._exps=makeJavaList(ctx,[]));},
+equals:_B(function(o){
+if(this===o){return true;}
+if(!o||o.__cls!==_MI+"component/Fireworks"){return false;}
+return(this._dur|0)===(o._dur|0)&&javaEquals(rt,this._exps,o._exps);}),
+hashCode(){return((this._dur|0)*31+javaHashCode(rt,this._exps))|0;}}});
+var fwDurations=new Int8Array([1,2,3]);
+_R(_MI+"FireworkRocketItem",{
+superName:_MI+"Item",
+statics:{CRAFTABLE_DURATIONS:fwDurations}});
+_SF(_MI+"FireworkRocketItem","CRAFTABLE_DURATIONS",fwDurations);
+var emptyBlockItemStateProps=_O(_MI+"component/BlockItemStateProperties",{_map:Object.create(null)});
+_R(_MI+"component/BlockItemStateProperties",{
+statics:{EMPTY:emptyBlockItemStateProps},
+methods:{
+"<init>"(m){this._map=Object.create(null);},
+properties(){return _O(_JU+"HashMap",{_entries:[]});},
+get(prop){
+var nm=prop&&prop._name?String(prop._name):"";
+return(this._map&&nm&&this._map[nm]!==undefined)?this._map[nm]:null;},
+with(prop,val){
+var nm=prop&&prop._name?String(prop._name):"";
+var cp=Object.assign(Object.create(null),this._map||null);
+if(nm){cp[nm]=val;}
+return _O(_MI+"component/BlockItemStateProperties",{_map:cp});},
+isEmpty:_B(function(){return!this._map||Object.keys(this._map).length===0;})}});
+_SF(_MI+"component/BlockItemStateProperties","EMPTY",emptyBlockItemStateProps);
+var lightLevelProp=_O(_MB+"state/properties/IntegerProperty",{_name:"level",_min:0,_max:15});
+_R(_MB+"LightBlock",{
+superName:_MB+"Block",
+statics:{LEVEL:lightLevelProp}});
+_SF(_MB+"LightBlock","LEVEL",lightLevelProp);
 var emptyLore=_O(_MI+"component/ItemLore",{_lines:[]});
 _R(_MI+"component/ItemLore",{
 statics:{EMPTY:emptyLore},
@@ -21528,6 +22859,13 @@ staticMethods:{of(){return _O(_MBE+"BlockEntityType$Builder",{});}}});
 ctx.regSubs(_JL+"Object",[_MBE+"BlockEntityType",_MBE+"BlockEntityTypes"]);
 ctx.setDynamicStaticFields(_MBE+"BlockEntityTypes",function(prop){
 return _O(_MBE+"BlockEntityType",{_name:String(prop).toLowerCase()});});
+var cmtTypeStatics=ctx.regEnum(_MI+"CreativeModeTab$Type",["CATEGORY","INVENTORY","HOTBAR","SEARCH"]);
+_R(_MI+"CreativeModeTab$ItemDisplayParameters",{
+methods:{
+"<init>"(flags,hasPerm,holders){this._flags=flags;this._hasPerm=!!toBool(hasPerm);this._holders=holders;},
+enabledFeatures(){return this._flags||vanillaFeatureSet;},
+hasPermissions:_B(function(){return!!this._hasPerm;}),
+holders(){return this._holders||(ctx._regAccessObj||(ctx._regAccessObj=_O(_MO+"RegistryAccess$Frozen",{})));}}});
 _R(_MI+"CreativeModeTab$Output",{isInterface:true,methods:{accept:NOOP_FN,acceptAll:NOOP_FN}});
 _R(_MI+"CreativeModeTab$DisplayItemsGenerator",{isInterface:true});
 _R(_MI+"CreativeModeTab$Builder",{
@@ -21535,11 +22873,52 @@ methods:{
 title:RET_THIS,icon:RET_THIS,displayItems:RET_THIS,
 alignedRight:RET_THIS,hideTitle:RET_THIS,noScrollBar:RET_THIS,
 backgroundTexture:RET_THIS,
-build(){return _O(_MI+"CreativeModeTab",{});}}});
+build(){return _O(_MI+"CreativeModeTab",{_type:cmtTypeStatics.CATEGORY,_items:[]});}}});
+function collectSyncedItemStacksForTab(){
+var itemReg=_ND[_MO+"registries/BuiltInRegistries"]&&_ND[_MO+"registries/BuiltInRegistries"].statics&&_ND[_MO+"registries/BuiltInRegistries"].statics.ITEM;
+if(itemReg){syncBuiltInItemRegistry(itemReg);}
+var out=[];
+var entries=itemReg&&itemReg._map&&itemReg._map._entries;
+if(Array.isArray(entries)&&entries.length>0){
+for(var i=0;i<entries.length;i++){
+var it=entries[i]&&entries[i][1];
+if(!it||it._id==="minecraft:air"){continue;}
+var st=it.getDefaultInstance?it.getDefaultInstance():_O(_MI+"ItemStack",{_id:it._id||"minecraft:stone",_name:it._name||it._id||"Stone",_count:1,_maxStack:64,_damage:0,_maxDamage:0,_item:it});
+if(st&&!st.isEmpty()){out.push(st);}}}
+return out;}
+var cmtMethods={
+getType(){return this._type||cmtTypeStatics.CATEGORY;},
+getDisplayName(){return makeComponentLiteral(ctx,this._id||"Items");},
+getIconItem(){return ctx.emptyItemStack;},
+hasAnyItems:_B(function(){return cmtMethods.getDisplayItems.call(this).size()>0;}),
+shouldDisplay:RET_TRUE,
+buildContents(params){if(this._synced){this._items=collectSyncedItemStacksForTab();}},
+getDisplayItems(){
+if(this._synced&&(!this._items||this._items.length===0)){this._items=collectSyncedItemStacksForTab();}
+return makeJavaList(ctx,(this._items||[]).slice());},
+getSearchTabDisplayItems(){return cmtMethods.getDisplayItems.call(this);}};
 _R(_MI+"CreativeModeTab",{
+methods:cmtMethods,
 staticMethods:{builder(){return _O(_MI+"CreativeModeTab$Builder",{});}}});
+var defaultAllItemsTab=_O(_MI+"CreativeModeTab",{_id:"minecraft:building_blocks",_type:cmtTypeStatics.CATEGORY,_synced:true});
+var defaultSearchTab=_O(_MI+"CreativeModeTab",{_id:"minecraft:search",_type:cmtTypeStatics.SEARCH,_synced:true});
+var cmtBir=_ND[_MO+"registries/BuiltInRegistries"]&&_ND[_MO+"registries/BuiltInRegistries"].statics&&_ND[_MO+"registries/BuiltInRegistries"].statics.CREATIVE_MODE_TAB;
+if(cmtBir&&cmtBir._map){
+_ND[_JU+"LinkedHashMap"].methods.put.call(cmtBir._map,parseIdentifier("minecraft:building_blocks"),defaultAllItemsTab);
+_ND[_JU+"LinkedHashMap"].methods.put.call(cmtBir._map,parseIdentifier("minecraft:search"),defaultSearchTab);}
+_R(_MI+"CreativeModeTabs",{
+staticMethods:{
+allTabs(){return makeJavaList(ctx,[defaultAllItemsTab,defaultSearchTab]);},
+tabs(){return makeJavaList(ctx,[defaultAllItemsTab,defaultSearchTab]);},
+searchTab(){return defaultSearchTab;},
+getDefaultTab(){return defaultAllItemsTab;},
+tryRebuildTabContents:_B(function(flags,hasPerm,holders){defaultAllItemsTab._items=collectSyncedItemStacksForTab();defaultSearchTab._items=defaultAllItemsTab._items;return true;}),
+streamForDisplay(){return _O(_JU+"stream/Stream",{_arr:[defaultAllItemsTab,defaultSearchTab]});}}});
 ctx.setDynamicStaticFields(_MI+"CreativeModeTabs",function(prop){
 return makeResourceKey("minecraft:creative_mode_tab","minecraft:"+String(prop).toLowerCase());});
+_R(_MI+"ItemStackLinkedSet",{
+staticMethods:{
+createTypeAndComponentsSet(){return _O(_JU+"LinkedHashSet",{_arr:[]});}}});
 _R(_ML+"gamerules/GameRuleCategory",{
 methods:{"<init>":NOOP_FN},
 staticMethods:{register(id){return _O(_ML+"gamerules/GameRuleCategory",{_id:id});}}});
@@ -22079,7 +23458,7 @@ getRectangle(){return makeScreenRect(widgetGetX(this),widgetGetY(this),widgetGet
 visitWidgets(cons){if(cons){try{invokeJavaCallback(rt,cons,"accept",_DOV,[this]);}catch(_eVw){}}},
 isValidClickButton(info){
 var btn=(info&&typeof info==="object")?(info.button|0):toInt(info);
-return btn===0;},
+return btn===1||btn===0;},
 isMouseOver(mx,my){
 var x=widgetGetX(this),y=widgetGetY(this),w=widgetGetW(this),h=widgetGetH(this);
 var nx=toNum(mx),ny=toNum(my);
@@ -22101,7 +23480,7 @@ mouseClicked(a,b,c){
 var mx=(a&&typeof a==="object")?toNum(a.x):toNum(a);
 var my=(a&&typeof a==="object")?toNum(a.y):toNum(b);
 var btn=(a&&typeof a==="object")?(a.button|0):toInt(c);
-if(btn!==0||this.active===0||this.visible===0){return false;}
+if((btn!==1&&btn!==0)||this.active===0||this.visible===0){return false;}
 var x=widgetGetX(this),y=widgetGetY(this),w=widgetGetW(this),h=widgetGetH(this);
 if(mx>=x&&my>=y&&mx<x+w&&my<y+h){
 playUiClickSound(ctx);
@@ -22121,7 +23500,7 @@ if(this.active===0||this.visible===0){return false;}
 var mx,my,btn,dx,dy,mbe;
 if(a&&typeof a==="object"){mx=toNum(a.x);my=toNum(a.y);btn=a.button|0;dx=toNum(b);dy=toNum(c);mbe=a;}
 else{mx=toNum(a);my=toNum(b);btn=toInt(c);dx=toNum(d);dy=toNum(e);mbe=_O(_MC+"input/MouseButtonEvent",{x:mx,y:my,button:btn,modifiers:0});}
-if(btn!==0){return false;}
+if(btn!==1&&btn!==0){return false;}
 var od=invokeModScreenMethodSafe(ctx,this,["onDrag"],
 ["(Lnet/minecraft/client/input/MouseButtonEvent;DD)V","(DDDD)V"],
 [[mbe,dx,dy],[mx,my,dx,dy]],false);
@@ -22225,6 +23604,7 @@ staticMethods:{
 builder(msg,onPress,iconOnly){
 return _O(_MGC+"SpriteIconButton$Builder",{_msg:msg,_onPress:onPress,_iconOnly:toBool(iconOnly),_w:20,_h:20});}}});
 _R(_MGC+"SpriteIconButton$CenteredIcon",{superName:_MGC+"SpriteIconButton"});
+_R(_MGC+"EditBox$TextFormatter",{isInterface:true,methods:{format(s){return makeComponentLiteral(ctx,toJsStr(s||""));}}});
 _R(_MGC+"EditBox",{
 superName:_MGC+"AbstractWidget",
 methods:{
@@ -22241,9 +23621,11 @@ try{
 var ok=invokeJavaCallback(rt,this._filter,"test","(Ljava/lang/Object;)Z",[nv]);
 if(!toBool(ok)){return;}}catch(_eEf){}}
 this._value=nv;
-if(this._responder){try{invokeJavaCallback(rt,this._responder,"accept","(Ljava/lang/String;)V",[nv]);}catch(_eEr){}}
+if(this._responder){try{invokeJavaCallback(rt,this._responder,"accept","(Ljava/lang/Object;)V",[nv]);}catch(_eEr){}}
 if(typeof this._jsOnChange==="function"){try{this._jsOnChange(nv);}catch(_eEj){}}},
 insertText(s){_ND[_MGC+"EditBox"].methods.setValue.call(this,(this._value||"")+toJsStr(s));},
+canConsumeInput(){return this.visible!==0&&this._focused!==0&&this._editable!==false;},
+"canConsumeInput()Z"(){return(this.visible!==0&&this._focused!==0&&this._editable!==false)?1:0;},
 setMaxLength(n){this._maxLen=Math.max(1,toInt(n));},
 getMaxLength(){return this._maxLen||64;},
 setResponder(r){this._responder=r||null;},
@@ -22256,6 +23638,9 @@ setSuggestion(s){this._suggestion=s==null?null:toJsStr(s);},
 setTextColor(c){this._textColor=toInt(c);},
 setTextColorUneditable(c){this._textColorUneditable=toInt(c);},
 setFilter(p){this._filter=p||null;},
+addFormatter(f){this._formatters=this._formatters||[];if(f){this._formatters.push(f);}},
+setFormatter(f){this._formatters=f?[f]:[];},
+setCanLoseFocus(b){this._canLoseFocus=toBool(b);},
 setFocused(f){this._focused=toBool(f)?1:0;},
 isFocused(){return!!this._focused;},
 isVisible(){return this.visible!==0;},
@@ -22267,7 +23652,7 @@ mouseClicked(a,b,c){
 var mx=(a&&typeof a==="object")?toNum(a.x):toNum(a);
 var my=(a&&typeof a==="object")?toNum(a.y):toNum(b);
 var btn=(a&&typeof a==="object")?(a.button|0):toInt(c);
-if(this.visible===0||this.active===0||btn!==0){return false;}
+if(this.visible===0||this.active===0||(btn!==1&&btn!==0)){return false;}
 var x=widgetGetX(this),y=widgetGetY(this),w=widgetGetW(this),h=widgetGetH(this);
 var inside=(mx>=x&&my>=y&&mx<x+w&&my<y+h);
 this._focused=inside?1:0;
@@ -22732,20 +24117,59 @@ nutrition(n){this._nut=toInt(n);return this;},
 saturationModifier(s){this._sat=toNum(s);return this;},
 alwaysEdible(){this._always=true;return this;},
 build(){return _O(_MW+"food/FoodProperties",{_nutrition:this._nut|0,_saturation:Math.fround(this._sat||0),_canAlwaysEat:!!this._always});}}});
+_R(_MI+"component/Consumable",{
+methods:{
+consumeSeconds(){return Math.fround(this._secs!==undefined?this._secs:1.6);},
+consumeTicks(){return Math.max(1,Math.round((this._secs!==undefined?this._secs:1.6)*20))|0;},
+animation(){return null;},
+sound(){return null;},
+hasConsumeParticles:RET_TRUE,
+onConsumeEffects(){return makeJavaList(ctx,this._effects||[]);}}});
 _R(_MI+"component/Consumables",{
 statics:{
-DEFAULT_FOOD:_O(_MI+"component/Consumable",{}),
-DEFAULT_DRINK:_O(_MI+"component/Consumable",{})}});
+DEFAULT_FOOD:_O(_MI+"component/Consumable",{_secs:1.6,_effects:[]}),
+DEFAULT_DRINK:_O(_MI+"component/Consumable",{_secs:1.6,_effects:[]})}});
 _R(_MW+"inventory/AbstractContainerMenu",{
 methods:{getItems(){return makeJavaList(ctx,[]);}}});
+var invSlotIdsArr=[eqStatics.HEAD,eqStatics.CHEST,eqStatics.LEGS,eqStatics.FEET];
+invSlotIdsArr.__cls="[Lnet/minecraft/world/entity/EquipmentSlot;";
+invSlotIdsArr.$cls="[Lnet/minecraft/world/entity/EquipmentSlot;";
+var invEmptySlotsMap=_O(_JU+"LinkedHashMap",{_entries:[
+[eqStatics.HEAD,parseIdentifier("minecraft:container/slot/helmet")],
+[eqStatics.CHEST,parseIdentifier("minecraft:container/slot/chestplate")],
+[eqStatics.LEGS,parseIdentifier("minecraft:container/slot/leggings")],
+[eqStatics.FEET,parseIdentifier("minecraft:container/slot/boots")]]});
+_R(_MW+"inventory/InventoryMenu",{
+superName:_MW+"inventory/AbstractContainerMenu",
+statics:{
+SLOT_IDS:invSlotIdsArr,
+TEXTURE_EMPTY_SLOTS:invEmptySlotsMap,
+EMPTY_ARMOR_SLOT_HELMET:parseIdentifier("minecraft:container/slot/helmet"),
+EMPTY_ARMOR_SLOT_CHESTPLATE:parseIdentifier("minecraft:container/slot/chestplate"),
+EMPTY_ARMOR_SLOT_LEGGINGS:parseIdentifier("minecraft:container/slot/leggings"),
+EMPTY_ARMOR_SLOT_BOOTS:parseIdentifier("minecraft:container/slot/boots"),
+EMPTY_ARMOR_SLOT_SHIELD:parseIdentifier("minecraft:container/slot/shield"),
+RESULT_SLOT:0,CRAFT_SLOT_START:1,CRAFT_SLOT_COUNT:4,CRAFT_SLOT_END:5,
+ARMOR_SLOT_START:5,ARMOR_SLOT_COUNT:4,ARMOR_SLOT_END:9,
+INV_SLOT_START:9,INV_SLOT_END:36,USE_ROW_SLOT_START:36,USE_ROW_SLOT_END:45,SHIELD_SLOT:45}});
 _R(_MW+"inventory/Slot",{
-methods:{getItem(){return ctx.emptyItemStack;}}});
+fields:{
+index:{get(){return this._index|0;},set(v){this._index=toInt(v);}},
+x:{get(){return this._x|0;},set(v){this._x=toInt(v);}},
+y:{get(){return this._y|0;},set(v){this._y=toInt(v);}}},
+methods:{
+getItem(){return this._item||ctx.emptyItemStack;},
+hasItem:_B(function(){var it=this._item;return!!(it&&typeof it.isEmpty==="function"&&!it.isEmpty());}),
+isActive:RET_TRUE,
+isHighlightable:RET_TRUE}});
 ctx.regSubs(_MW+"inventory/Slot",[_MW+"inventory/ResultSlot",_MW+"inventory/FurnaceResultSlot"]);
 _R(_MW+"Container",{isInterface:true});
 _R(_MW+"inventory/CraftingContainer",{isInterface:true,interfaces:[_MW+"Container"]});
 _R(_MW+"MenuProvider",{isInterface:true});
 _R(_MGC+"toasts/ToastManager",{
-methods:{addToast:NOOP_FN}});
+fields:{
+visibleToasts:{get(){return this._visibleToasts||(this._visibleToasts=makeJavaList(ctx,[]));},set(v){this._visibleToasts=v;}}},
+methods:{addToast:NOOP_FN,clear:NOOP_FN,getToast:RET_NULL}});
 _R(_MGC+"toasts/RecipeToast",{
 staticMethods:{
 addOrUpdate(tm,display){
@@ -22754,7 +24178,30 @@ var ev={toastManager:tm,recipeDisplay:display,cancelled:false};
 fireHooks(ctx,"recipeToast",ev);
 if(ev.cancelled){return;}}}}});
 _R(_MI+"crafting/RecipeAccess",{isInterface:true});
-_R(_MI+"crafting/RecipeMap",{interfaces:[_MI+"crafting/RecipeAccess"]});
+_R(_MI+"crafting/RecipeHolder",{
+methods:{
+"<init>"(id,val){this._id=id;this._val=val;},
+id(){return this._id||makeResourceKey("minecraft:recipe","minecraft:oak_planks");},
+value(){return this._val||_O(_MI+"crafting/CustomRecipe",{});}}});
+function defaultVanillaRecipeHolders(){
+if(!ctx._defaultRecipeHolders){
+ctx._defaultRecipeHolders=[_O(_MI+"crafting/RecipeHolder",{
+_id:makeResourceKey("minecraft:recipe","minecraft:oak_planks"),
+_val:_O(_MI+"crafting/CustomRecipe",{})})];}
+return ctx._defaultRecipeHolders;}
+var emptyRecipeMapObj=_O(_MI+"crafting/RecipeMap",{_values:null});
+_R(_MI+"crafting/RecipeMap",{
+interfaces:[_MI+"crafting/RecipeAccess"],
+statics:{EMPTY:emptyRecipeMapObj},
+staticMethods:{
+create(arg){
+var arr=arg?collectIterable(arg,rt):[];
+return _O(_MI+"crafting/RecipeMap",{_values:arr.length>0?arr:defaultVanillaRecipeHolders()});}},
+methods:{
+values(){return makeJavaList(ctx,(this._values&&this._values.length>0)?this._values:defaultVanillaRecipeHolders());},
+isEmpty:RET_FALSE,
+byKey:RET_NULL,
+byType(){return makeJavaList(ctx,[]);}}});
 function resolveRegistryForAccess(rk){
 var p=(rk&&rk._id&&rk._id._path)?String(rk._id._path):"";
 if(p==="dimension_type"){
@@ -22788,6 +24235,15 @@ _R(_MCM+"ClientRegistryLayer",{
 superName:_JL+"Enum",
 staticMethods:{
 createRegistryAccess(){return _O(_MO+"LayeredRegistryAccess",{});}}});
+_R(_MRES+"RegistryDataLoader",{
+statics:{
+RELOADABLE_REGISTRIES:makeJavaList(ctx,[]),
+WORLD_REGISTRIES:makeJavaList(ctx,[]),
+SYNCHRONIZED_REGISTRIES:makeJavaList(ctx,[])},
+staticMethods:{
+load(){
+var ra=ctx._regAccessObj||(ctx._regAccessObj=_O(_MO+"RegistryAccess$Frozen",{}));
+return _ND[_JUC+"CompletableFuture"].staticMethods.completedFuture(ra);}}});
 _R(_M+"data/registries/VanillaRegistries",{
 staticMethods:{
 createLookup(){return ctx._regAccessObj||(ctx._regAccessObj=_O(_MO+"RegistryAccess$Frozen",{}));},
@@ -23387,7 +24843,7 @@ mouseClicked(a,b,c){
 var mx=(a&&typeof a==="object")?toNum(a.x):toNum(a);
 var my=(a&&typeof a==="object")?toNum(a.y):toNum(b);
 var btn=(a&&typeof a==="object")?(a.button|0):toInt(c);
-if(btn!==0){return false;}
+if(btn!==1&&btn!==0){return false;}
 var tabs=this._tabs||[];
 var btns=(this._immBtns&&this._immBtns._arr)||[];
 var count=Math.max(tabs.length,btns.length);
@@ -23847,11 +25303,12 @@ var cr=invokeModScreenMethodSafe(ctx,w,["mouseClicked"],
 ["(Lnet/minecraft/client/input/MouseButtonEvent;Z)Z","(DDI)Z"],[[mbe,dbl?1:0],[mx,my,btn]],false);
 if(cr.called&&toBool(cr.value)){
 cehMethods.setFocused.call(this,w);
-if(btn===0){this._dragging=true;}
+if(btn===1||btn===0){this._dragging=true;}
 return true;}}catch(_eCm){}}
 return false;},
 mouseReleased(a,b,c){
-if(this._dragging&&((a&&typeof a==="object")?(a.button|0):toInt(c))===0){this._dragging=false;}
+var rbtn=(a&&typeof a==="object")?(a.button|0):toInt(c);
+if(this._dragging&&(rbtn===1||rbtn===0)){this._dragging=false;}
 var f=this._focused;
 if(f){
 var mx=(a&&typeof a==="object")?toNum(a.x):toNum(a);
@@ -23921,9 +25378,21 @@ _R(_M+"CrashReport",{
 methods:{"<init>"(t,e){this._title=toJsStr(t||"");this._ex=e||null;},getTitle(){return this._title||"";},getException(){return this._ex||null;},addCategory(n){return _O(_M+"CrashReportCategory",{_name:toJsStr(n||"")});},getFriendlyReport(){return this._title||"CrashReport";}},
 staticMethods:{forThrowable(e,t){return _O(_M+"CrashReport",{_title:toJsStr(t||""),_ex:e||null});}}});
 _R(_M+"ReportedException",{superName:_JL+"RuntimeException",methods:{"<init>"(r){this._report=r||null;},getReport(){return this._report||null;}}});
+var emptyPotionContents=_O(_MI+"alchemy/PotionContents",{_effects:[],_potion:null});
 _R(_MI+"alchemy/PotionContents",{
-statics:{EMPTY:_O(_MI+"alchemy/PotionContents",{_effects:[]})},
-methods:{getColor(){return 0x385dc6;},getAllEffects(){return makeJavaList(ctx,this._effects||[]);},potion(){return optEmptyOf(ctx);}}});
+statics:{EMPTY:emptyPotionContents},
+staticMethods:{
+createItemStack(item,potionHolder){
+var id=(item&&item._id)?String(item._id):"minecraft:potion";
+var stk=makeItemStackFromSlot({id:id,name:id,count:1,maxStack:1});
+if(item&&typeof item==="object"){stk._item=item;}
+stk._potionContents=_O(_MI+"alchemy/PotionContents",{_effects:[],_potion:potionHolder||null});
+return stk;}},
+methods:{
+"<init>"(potionHolder){this._potion=potionHolder||null;this._effects=[];},
+getColor(){return 0x385dc6;},
+getAllEffects(){return makeJavaList(ctx,this._effects||[]);},
+potion(){return this._potion?optOfVal(ctx,this._potion):optEmptyOf(ctx);}}});
 ctx.setDynamicStaticFields(_MI+"alchemy/Potions",function(prop){
 return _O(_MO+"Holder$Direct",{_val:parseIdentifier("minecraft:"+String(prop||"water").toLowerCase())});});
 var cfgDisposable=_O("org/spongepowered/configurate/reactive/Disposable",{});
@@ -24572,7 +26041,7 @@ get(){return ctx._cameraEntityOverride||getPlayerInstance(ctx);},
 set(v){setCameraEntityLive(ctx,v);}},
 level:{get(){return getLevelInstance(ctx);}},
 options:{get(){return getOptionsInstance(ctx);}},
-screen:{get(){if(ctx._activeModScreen){return ctx._activeModScreen;}var s=ctx.getGameState(false);return(s&&s.screen?makeScreenObj(ctx,s.screen,s.screenTitle):null)||ctx._cachedScreenObj||null;}},
+screen:{get(){if(ctx._activeModScreen){return ctx._activeModScreen;}if(ctx._overlayScreenObj){return ctx._overlayScreenObj;}var s=ctx.getGameState(false);return(s&&s.screen?makeScreenObj(ctx,s.screen,s.screenTitle):null)||ctx._cachedScreenObj||null;}},
 gui:{get(){return getGuiInstance(ctx);}},
 font:{get(){return getFontInstance(ctx);}},
 window:{get(){return getWindowInstance(ctx);}},
@@ -24581,6 +26050,7 @@ keyboardHandler:{get(){return resolveTargetLiveObject(ctx,_MC+"KeyboardHandler")
 gameRenderer:{get(){return ctx._gameRendererSingleton||(ctx._gameRendererSingleton=_O(_MR+"GameRenderer"));}},
 debugEntries:{get(){return ctx._debugEntriesSingleton||(ctx._debugEntriesSingleton=_O(_MGC+"debug/DebugScreenEntryList",{}));}},
 hitResult:{get(){return ctx._hitResultOverride||getLiveHitResult();},set(v){ctx._hitResultOverride=v||null;}},
+crosshairPickEntity:{get(){var hr=ctx._hitResultOverride||getLiveHitResult();return(hr&&hr._entity)||null;},set(v){this._crosshairPickEntity=v||null;}},
 gameDirectory:{get(){return ctx._gameDirFile||(ctx._gameDirFile=_O(_JI+"File",{_path:"/"}));}},
 profileKeyPairManager:{get(){return ctx._profileKeyPairMgr||(ctx._profileKeyPairMgr=_O(_MCM+"ProfileKeyPairManager",{}));}},
 resourcePackRepository:{get(){return ctx._packRepoSingleton||(ctx._packRepoSingleton=_O(_MS+"packs/repository/PackRepository",{sources:_O(_JU+"LinkedHashSet",{_arr:[]})}));}}},
@@ -24664,6 +26134,13 @@ return ctx._mainRenderTargetSingleton;},
 getModelManager(){
 if(!ctx._modelManagerSingleton){ctx._modelManagerSingleton=_O(_MCR+"model/ModelManager",{});}
 return ctx._modelManagerSingleton;},
+getAtlasManager(){
+if(!ctx._atlasManagerSingleton){ctx._atlasManagerSingleton=_O(_MCR+"model/sprite/AtlasManager",{});}
+return ctx._atlasManagerSingleton;},
+getToastManager(){
+if(!ctx._toastManagerSingleton){ctx._toastManagerSingleton=_O(_MGC+"toasts/ToastManager",{});}
+return ctx._toastManagerSingleton;},
+getToastComponent(){return this.getToastManager();},
 getBlockColors(){
 if(!ctx._blockColorsSingleton){ctx._blockColorsSingleton=_O(_MC+"color/block/BlockColors",{});}
 return ctx._blockColorsSingleton;},
@@ -27427,7 +28904,9 @@ _R(_MR+"texture/TextureAtlasSprite",{
 methods:{
 getU0:RET_ZERO,getU1:RET_ONE,getV0:RET_ZERO,getV1:RET_ONE,
 getU(f){return Math.fround(toNum(f));},getV(f){return Math.fround(toNum(f));},
-atlasLocation(){return this._atlas&&this._atlas._id?this._atlas._id:parseIdLocal("minecraft:textures/atlas/gui.png");},
+atlasLocation(){
+if(this._atlas){return this._atlas._ns!==undefined?this._atlas:(this._atlas._id||parseIdLocal("minecraft:textures/atlas/gui.png"));}
+return parseIdLocal("minecraft:textures/atlas/gui.png");},
 contents(){
 if(!this._contents){
 this._contents=_O(_MR+"texture/SpriteContents",{
@@ -27766,7 +29245,7 @@ if(rx1<rx0){var tx=rx0;rx0=rx1;rx1=tx;}
 if(ry1<ry0){var ty=ry0;ry0=ry1;ry1=ty;}
 if(rx1>rx0&&ry1>ry0){
 if((c1|0)===(c2|0)){pushNativeScreenCmd(ctx,NSCR_FILL,rx0,ry0,rx1-rx0,ry1-ry0,c1|0,0,0,0,0,0,0,null);}
-else{pushNativeScreenCmd(ctx,NSCR_FILL_GRADIENT,rx0,ry0,rx1-rx0,ry1-ry0,c1|0,c2|0,0,0,0,0,0,null);}}
+else{pushNativeScreenCmd(ctx,NSCR_FILL_GRAD,rx0,ry0,rx1-rx0,ry1-ry0,c1|0,c2|0,0,0,0,0,0,null);}}
 return;}}
 if(elem.__cls===_MRS+"gui/BlitRenderState"||(typeof elem.x0==="number"&&typeof elem.x1==="number"&&typeof elem.buildVertices!=="function")){
 emitGuiBlitState(this,elem);
@@ -27776,10 +29255,18 @@ try{if(typeof elem.textureSetup==="function"){ts=elem.textureSetup();}else if(el
 var tex=ts?resolveTexForBlit(ctx,ts._tex0||(typeof ts.texure0==="function"?ts.texure0():null)):null;
 var bb=_O(_B3+"vertex/BufferBuilder",{_verts:[],_cur:null,_building:true,_format:dvfStatics.POSITION_TEX_COLOR,_topo:primTopoStatics.QUADS});
 try{
-if(typeof elem.buildVertices==="function"){
-invokeJavaCallback(rt,elem,"buildVertices","(Lcom/mojang/blaze3d/vertex/VertexConsumer;)V",[bb]);}}catch(e1){}
+invokeJavaCallback(rt,elem,"buildVertices","(Lcom/mojang/blaze3d/vertex/VertexConsumer;)V",[bb]);}catch(e1){}
 if(bb._cur){bb._verts.push(bb._cur);bb._cur=null;}
 if(bb._verts.length>=3){
+if(gg._nativeScreen&&!tex&&bb._verts.length>=4){
+for(var qi=0;qi+3<bb._verts.length;qi+=4){
+var v0=bb._verts[qi],v1=bb._verts[qi+1],v2=bb._verts[qi+2],v3=bb._verts[qi+3];
+var qx0=Math.min(v0.x,v1.x,v2.x,v3.x),qx1=Math.max(v0.x,v1.x,v2.x,v3.x);
+var qy0=Math.min(v0.y,v1.y,v2.y,v3.y),qy1=Math.max(v0.y,v1.y,v2.y,v3.y);
+if(qx1>qx0&&qy1>qy0){
+var qc=(v0.color!==undefined?v0.color:-1)|0;
+pushNativeScreenCmd(ctx,NSCR_FILL,qx0,qy0,qx1-qx0,qy1-qy0,qc,0,0,0,0,0,0,null);}}
+return;}
 rasterizeRenderPassVerts({_vbuf:{_verts:bb._verts},_boundTex:tex,_targetTex:null,_useModelView:false},0,bb._verts.length);}},
 submitGuiElement(elem){grsMethods.addGuiElement.call(this,elem);},
 addText:NOOP_FN,
@@ -30215,7 +31702,7 @@ var x=widgetGetX(this),y=widgetGetY(this),w=widgetGetW(this),h=widgetGetH(this);
 if(this.visible===0||mx<x||my<y||mx>=x+w||my>=y+h){return false;}
 var maxSc=selListMaxScroll(this);
 var sbX=selListScrollbarX(this);
-if(btn===0&&maxSc>0&&mx>=sbX&&mx<=sbX+8){
+if((btn===1||btn===0)&&maxSc>0&&mx>=sbX&&mx<=sbX+8){
 this._scrolling=true;
 var frac=Math.max(0,Math.min(1,(my-y)/Math.max(1,h)));
 this._scroll=frac*maxSc;
@@ -30234,7 +31721,7 @@ mouseDragged(a,b,c,d,e){
 var mx,my,btn,dx,dy,mbe;
 if(a&&typeof a==="object"){mx=toNum(a.x);my=toNum(a.y);btn=a.button|0;dx=toNum(b);dy=toNum(c);mbe=a;}
 else{mx=toNum(a);my=toNum(b);btn=toInt(c);dx=toNum(d);dy=toNum(e);mbe=_O(_MC+"input/MouseButtonEvent",{x:mx,y:my,button:btn,modifiers:0});}
-if(this._scrolling&&btn===0){
+if(this._scrolling&&(btn===1||btn===0)){
 var y=widgetGetY(this),h=Math.max(1,widgetGetH(this)),maxSc=selListMaxScroll(this);
 this._scroll=Math.max(0,Math.min(maxSc,((my-y)/h)*maxSc));
 return true;}
@@ -30478,25 +31965,29 @@ args:["webcraft.lang.probe","probe"],
 entryKey:"webcraft.lang.probe",
 entryVal:ctx0.makeObj(_GJ+"JsonPrimitive",{_val:"probe"})});}}
 ctx._runResourceReloadListeners=runResourceReloadListeners;
-var emptyComponentPatch=_O(_MOC+"DataComponentPatch",{_entries:Object.create(null)});
 _R(_MOC+"DataComponentPatch$Builder",{
 methods:{
 set(type,val){if(!this._map){this._map=Object.create(null);}this._map[String((type&&type._id)||type)]=val;return this;},
 remove(type){if(this._map){delete this._map[String((type&&type._id)||type)];}return this;},
 build(){return _O(_MOC+"DataComponentPatch",{_entries:this._map||Object.create(null)});}}});
 _R(_MOC+"DataComponentPatch",{
-statics:{EMPTY:emptyComponentPatch},
+statics:{EMPTY:null},
 methods:{
-isEmpty(){return!this._entries||Object.keys(this._entries).length===0;},
+isEmpty:_B(function(){return!this._entries||Object.keys(this._entries).length===0;}),
 get(type){
 var k=String((type&&type._id)||type);
 if(this._entries&&_HOP.call(this._entries,k)){
 return optNullVal(ctx,this._entries[k]);}
 return null;},
 entrySet(){return _O(_JU+"HashSet",{_arr:[]});},
+forget(){return this;},
+equals:_B(function(o){return!!(o&&o.__cls===_MOC+"DataComponentPatch"&&(!this._entries||Object.keys(this._entries).length===0)&&(!o._entries||Object.keys(o._entries).length===0));}),
+hashCode(){return 0;},
 size(){return this._entries?Object.keys(this._entries).length:0;}},
 staticMethods:{
 builder(){return _O(_MOC+"DataComponentPatch$Builder",{_map:Object.create(null)});}}});
+var emptyComponentPatch=_O(_MOC+"DataComponentPatch",{_entries:Object.create(null)});
+_ND[_MOC+"DataComponentPatch"].statics.EMPTY=emptyComponentPatch;
 _SF(_MOC+"DataComponentPatch","EMPTY",emptyComponentPatch);
 _R(_ML+"storage/DataVersion",{
 methods:{
@@ -31228,14 +32719,14 @@ _MGS+"PauseScreen",_MGS+"worldselection/CreateWorldScreen",
 _MGS+"options/OptionsScreen",_MGS+"options/VideoSettingsScreen",
 _MGS+"inventory/BookViewScreen",_MGS+"inventory/EffectsInInventory"],Object.assign(
 mapAll(["init","rebuildWidgets","repositionElements","createPauseMenu","addOptions","method_25426","method_41843"],"screenInit"),
-mapAll(["render","extractRenderState","extractRenderStateWithTooltipAndSubtitles","method_25394"],"hudRender"),
+mapAll(["render","extractRenderState","extractRenderStateWithTooltipAndSubtitles","extractBackground","method_25394"],"screenRender"),
 mapAll(["tick","method_25393"],"tickEnd"),
 {onClose:"containerClose"}));
 add([
 _MGS+"inventory/AbstractContainerScreen",
 _MGS+"inventory/InventoryScreen",
 _MGS+"inventory/CreativeModeInventoryScreen"],Object.assign(
-mapAll(["extractContents","extractRenderState","render","renderBg","renderLabels","method_25394"],"containerRender"),
+mapAll(["extractContents","extractCarriedItem","extractBackground","extractLabels","extractRenderState","render","renderBg","renderLabels","method_25394"],"containerRender"),
 mapAll(["extractTooltip","getTooltipFromContainerItem"],"tooltipRender"),
 {onClose:"containerClose",init:"screenInit",rebuildWidgets:"screenInit"}));
 add(_MGC+"toasts/RecipeToast",mapAll(["addOrUpdate","add"],"recipeToast"));
@@ -31406,6 +32897,11 @@ var argIdx=unwrapAnnoNumber(annoVal(activeAnn,"index"),-1);
 if(argIdx===2||argIdx<0){
 return{hookName:"cameraSetRoll",ordinal:atOrd};}}}
 if((canonicalTarget===_MG+"Gui"||canonicalTarget===_MG+"Hud")&&
+m==="extractCrosshair"&&annKind==="WrapOperation"&&atVal==="INVOKE"&&atTarget&&
+(atTarget.owner===_MG+"GuiGraphicsExtractor"||atTarget.owner===_MG+"GuiGraphics")&&
+atTarget.name==="blitSprite"){
+return{hookName:"hudCrosshairWrap",ordinal:atOrd};}
+if((canonicalTarget===_MG+"Gui"||canonicalTarget===_MG+"Hud")&&
 m==="extractCrosshair"&&annKind==="ModifyArgs"&&atVal==="INVOKE"&&atTarget&&
 (atTarget.owner===_MG+"GuiGraphicsExtractor"||atTarget.owner===_MG+"GuiGraphics")){
 return{hookName:"hudCrosshairMove",ordinal:atOrd};}
@@ -31575,7 +33071,7 @@ if(canonicalTarget===_MGS+"Screen"||
 canonicalTarget===_MGS+"TitleScreen"||
 canonicalTarget===_MGS+"PauseScreen"||
 canonicalTarget===_MGS+"inventory/AbstractContainerScreen"){
-return ctx._cachedScreenObj||makeScreenObj(ctx,canonicalTarget===_MGS+"inventory/AbstractContainerScreen"?"InventoryScreen":"Screen","Screen");}
+return ctx._overlayScreenObj||ctx._cachedScreenObj||makeScreenObj(ctx,canonicalTarget===_MGS+"inventory/AbstractContainerScreen"?"InventoryScreen":"Screen","Screen");}
 if(canonicalTarget===_M+"tags/TagLoader"){
 if(!ctx._tagLoaderObj){ctx._tagLoaderObj=ctx.makeObj(_M+"tags/TagLoader",{directory:"tags"});}
 return ctx._tagLoaderObj;}
@@ -31757,7 +33253,8 @@ MP_HUD_FOOD_Y=104,MP_HUD_FOOD_RIGHT=105,MP_HUD_HEART_LEFT=106,MP_HUD_HEART_TOP=1
 MP_HUD_HEART_LINE=108,MP_HUD_HEART_REGEN=109,MP_HUD_HEART_MAX=110,MP_HUD_HEART_CUR=111,
 MP_HUD_HEART_ABS=112,MP_HUD_TEXT_X=113,MP_HUD_TEXT_Y=114,MP_HUD_TEXT_COL=115,
 MP_RENDER_PIPELINE=116,MP_IDENTIFIER=117,MP_GUI_MSG_LINE=118,MP_CHAT_GRAPHICS_ACCESS=119,
-MP_MAP_ENTRY=120,MP_COLLECTION=121,MP_PACKET_SET_SPAWN=122;
+MP_MAP_ENTRY=120,MP_COLLECTION=121,MP_PACKET_SET_SPAWN=122,
+MP_CH_X=123,MP_CH_Y=124,MP_CH_W=125,MP_CH_H=126;
 function compileMixinParamPlan(desc,hookName,kind,paramMeta){
 var params=parseJvmParamTypes(desc);
 var codes=new Uint8Array(params.length);
@@ -31891,7 +33388,9 @@ var tps=numSeen++;
 codes[i]=tps===0?MP_TURN_DX:(tps===1?MP_TURN_DY:MP_TIME_DELTA);}else if(hookName==="mouseMovement"&&(p==="D"||p==="F")){
 codes[i]=MP_TIME_DELTA;}else if(hookName==="cameraAlignSetRotation"&&(p==="F"||p==="D")){
 var cas=numSeen++;
-codes[i]=cas===0?MP_CAM_YAW:(cas===1?MP_CAM_PITCH:MP_HUD_DELTA);}else if(hookName==="hudRender"&&hudHasPlayer&&(p==="I"||p==="F")){
+codes[i]=cas===0?MP_CAM_YAW:(cas===1?MP_CAM_PITCH:MP_HUD_DELTA);}else if(hookName==="hudCrosshairWrap"&&p==="I"){
+var chs=numSeen++;
+codes[i]=chs===0?MP_CH_X:(chs===1?MP_CH_Y:(chs===2?MP_CH_W:MP_CH_H));}else if(hookName==="hudRender"&&hudHasPlayer&&(p==="I"||p==="F")){
 if(hudIntCount===2&&p==="I"){
 var fIdx=numSeen++;
 codes[i]=fIdx===0?MP_HUD_FOOD_Y:MP_HUD_FOOD_RIGHT;}else if(hudIntCount>=4){
@@ -31907,11 +33406,11 @@ else if(hIdx===6){codes[i]=MP_HUD_HEART_ABS;}
 else{codes[i]=MP_ZERO;}}}else{
 codes[i]=p==="F"?MP_HUD_DELTA:MP_ZERO;}}else if(hookName==="hudRender"&&hudHasFont&&hudIntCount>=3&&p==="I"){
 var tIdx=numSeen++;
-codes[i]=tIdx===0?MP_HUD_TEXT_X:(tIdx===1?MP_HUD_TEXT_Y:MP_HUD_TEXT_COL);}else if((hookName==="hudRender"||hookName==="debugHudRender"||hookName==="containerRender"||
+codes[i]=tIdx===0?MP_HUD_TEXT_X:(tIdx===1?MP_HUD_TEXT_Y:MP_HUD_TEXT_COL);}else if((hookName==="hudRender"||hookName==="debugHudRender"||hookName==="containerRender"||hookName==="screenRender"||
 hookName==="frameStart"||hookName==="frameEnd"||hookName==="worldRenderStart"||
 hookName==="worldRenderEnd"||hookName==="levelExtract"||
 hookName==="cameraAlignHead"||hookName==="cameraAlignTail")&&p==="F"){
-codes[i]=MP_HUD_DELTA;}else if(hookName==="tooltipRender"&&p==="I"){
+codes[i]=MP_HUD_DELTA;}else if((hookName==="tooltipRender"||hookName==="screenRender"||hookName==="containerRender")&&p==="I"){
 var tts=numSeen++;
 codes[i]=tts===0?MP_TOOLTIP_X:(tts===1?MP_TOOLTIP_Y:MP_ZERO);}else if(hookName==="mouseTurn"&&(p==="D"||p==="F")){
 codes[i]=MP_TURN_VAL;}else if(hookName==="fovModifier"&&(p==="F"||p==="D")){
@@ -32124,6 +33623,13 @@ case MP_HUD_TEXT_Y:
 val=((getWindowInstance(ctx).getGuiScaledHeight()|0)-59)|0;break;
 case MP_HUD_TEXT_COL:
 val=0xFFFFFFFF|0;break;
+case MP_CH_X:
+val=(((ev&&ev.guiWidth?ev.guiWidth:getWindowInstance(ctx).getGuiScaledWidth())-15)>>1)|0;break;
+case MP_CH_Y:
+val=(((ev&&ev.guiHeight?ev.guiHeight:getWindowInstance(ctx).getGuiScaledHeight())-15)>>1)|0;break;
+case MP_CH_W:
+case MP_CH_H:
+val=15;break;
 case MP_IS_KEY:
 val=ev?(ev.key|0):0;break;
 case MP_PACKET_RECIPES:
@@ -32182,7 +33688,23 @@ case MP_LOCAL_LONG_REF:
 val=acquireSharedRef(ctx,ev,sKey,"com/llamalad7/mixinextras/sugar/ref/LocalLongRef",makeLong(ctx,0));break;
 case MP_OPERATION:
 val=ctx.makeObj("com/llamalad7/mixinextras/injector/wrapoperation/Operation",{
-_orig(){
+_orig(opArgs){
+if(hkName==="hudCrosshairWrap"){
+var arr=Array.isArray(opArgs)?opArgs:[];
+var ggA=arr[0]||((ev&&ev.guiGraphics)||getGuiGraphicsInstance(ctx));
+var rpA=arr[1],idA=arr[2];
+var ax=arr.length>3?toInt(arr[3]):(((ev&&ev.guiWidth?ev.guiWidth:427)-15)>>1);
+var ay=arr.length>4?toInt(arr[4]):(((ev&&ev.guiHeight?ev.guiHeight:240)-15)>>1);
+var aw=arr.length>5?toInt(arr[5]):15;
+var ah=arr.length>6?toInt(arr[6]):15;
+var cx0=(((ev&&ev.guiWidth?ev.guiWidth:427)-15)>>1)|0;
+var cy0=(((ev&&ev.guiHeight?ev.guiHeight:240)-15)>>1)|0;
+var npC=idA?parseIdNsPath(idA):{ns:"minecraft",path:"hud/crosshair"};
+var isVanillaCh=(npC.ns==="minecraft"&&npC.path==="hud/crosshair"&&ax===cx0&&ay===cy0&&aw===15&&ah===15);
+if(isVanillaCh){
+if(ev){ev._vanillaCrosshairKept=true;}}else if(ggA&&typeof ggA.blitSprite==="function"){
+ggA.blitSprite(rpA,idA,ax,ay,aw,ah);}
+return null;}
 var rd=plan.retDesc;
 var rt0=ctx.rt;
 var raw=(ev&&ev.value!==undefined)?ev.value:
@@ -32288,9 +33810,9 @@ val=(ev&&ev.value!==undefined)?toNum(ev.value):(ctx.getGameState(false).fov||70)
 case MP_GAMMA_NUM:
 val=(ev&&ev.value!==undefined)?toNum(ev.value):(ctx.getGameState(false).gamma||0.5);break;
 case MP_TOOLTIP_X:
-val=ev?(ev.x|0):0;break;
+val=ev?((ev.mouseX!==undefined?ev.mouseX:ev.x)|0):0;break;
 case MP_TOOLTIP_Y:
-val=ev?(ev.y|0):0;break;
+val=ev?((ev.mouseY!==undefined?ev.mouseY:ev.y)|0):0;break;
 case MP_TURN_VAL:
 val=(ev&&ev.value!==undefined)?toNum(ev.value):1.0;break;
 case MP_TURN_DX:
@@ -33541,7 +35063,8 @@ var explicitVal=mapRefmapEntry(rmMap,unwrapAnnoStrings(annoVal(accAnn||invAnn,"v
 var strippedPrefix=mName.replace(/^[a-z0-9_]+\$/i,"");
 var isCtorInv=!!invAnn&&(explicitVal==="<init>"||/^(create|new|init)[A-Z_]/.test(strippedPrefix));
 var memberName=explicitVal||(isCtorInv?"<init>":strippedPrefix.replace(/^(get|set|is|invoke|call)/,""));
-if(!explicitVal&&memberName&&memberName!=="<init>"){memberName=memberName.charAt(0).toLowerCase()+memberName.slice(1);}
+if(!explicitVal&&memberName&&memberName!=="<init>"&&!/^[A-Z0-9_]+$/.test(memberName)&&!(memberName.length>=2&&/[A-Z_]/.test(memberName.charAt(1)))){
+memberName=memberName.charAt(0).toLowerCase()+memberName.slice(1);}
 var accParams=parseJvmParamTypes(mDesc);
 var accRet=mDesc.slice(mDesc.lastIndexOf(")")+1);
 var isSetter=!!accAnn&&(accParams.length===1&&accRet==="V");
@@ -33854,7 +35377,7 @@ receiver=resolveSharedMixinTargetObject(ctx,cTarget)||createMixinReceiver(ctx,mx
 reusableCompiledArgs[0]=receiver;}
 var thisObj=receiver;
 if(!mxStatic&&hkName==="keyDisplayName"&&ev&&ev.keyObj){
-thisObj=ev.keyObj;}else if(!mxStatic&&hkName==="screenInit"&&ev&&(ev.screenObj||(ev.screen&&typeof ev.screen==="object"))){
+thisObj=ev.keyObj;}else if(!mxStatic&&(hkName==="screenInit"||hkName==="screenRender"||hkName==="containerRender"||hkName==="screenBeforeRender"||hkName==="screenAfterRender")&&cTarget!==_MGS+"inventory/EffectsInInventory"&&ev&&(ev.screenObj||(ev.screen&&typeof ev.screen==="object"))){
 thisObj=ev.screenObj||ev.screen;}else if(!mxStatic&&cTarget===_MI+"ItemStack"&&ev&&ev.itemStack){
 thisObj=ev.itemStack;}
 var ciObj=null;
@@ -34107,9 +35630,361 @@ gg._ctx2d.fillStyle=argbToCss(dt.color,true);
 gg._ctx2d.fillText(dt.text,dt.x,dt.y+8);}}
 activePip.deferredTexts.length=0;}}}finally{
 if(rt){rt.currentModId=prevMod;}}}
+function cleanupOverlayScreenObj(ctx0){
+var prev=ctx0&&ctx0._overlayScreenObj;
+if(!prev){return;}
+try{
+if(hasRegisteredHooks(ctx0,"screenRemove")){
+fireHooks(ctx0,"screenRemove",{screen:prev,screenObj:prev});}}catch(_eSr){}
+if(Array.isArray(prev._screenUnregs)){
+for(var i=0;i<prev._screenUnregs.length;i++){
+try{if(typeof prev._screenUnregs[i]==="function"){prev._screenUnregs[i]();}}catch(_eSu){}}
+prev._screenUnregs.length=0;}
+ctx0._overlayScreenObj=null;
+ctx0._overlayScreenClass="";}
+function resolveOverlayScreenClsName(screenClass){
+var s=String(screenClass||"").replace(/\./g,"/");
+var simple=s.indexOf("/")>=0?s.slice(s.lastIndexOf("/")+1):s;
+if(simple==="TitleScreen"){return _MGS+"TitleScreen";}
+if(simple==="PauseScreen"){return _MGS+"PauseScreen";}
+if(simple==="ChatScreen"){return _MGS+"ChatScreen";}
+if(simple==="InventoryScreen"){return _MGS+"inventory/InventoryScreen";}
+if(simple==="CreativeModeInventoryScreen"){return _MGS+"inventory/CreativeModeInventoryScreen";}
+if(simple==="CraftingScreen"){return _MGS+"inventory/CraftingScreen";}
+if(/(Inventory|Crafting|Container|Furnace|Smoker|Brewing|Enchantment|Anvil|Grindstone|Loom|Cartography|Stonecutter|Smithing|Merchant|Shulker|Hopper|Dispenser|Beacon|Crafter|BlastFurnace|HorseInventory|Lectern)Screen$/.test(simple)){
+return _MGS+"inventory/AbstractContainerScreen";}
+return _MGS+"Screen";}
+function hasNativeHudOverlaysImpl(ctx0){
+if(!ctx0){return false;}
+return!!((ctx0._hudRenderFns&&ctx0._hudRenderFns.length>0)||
+hasRegisteredHooks(ctx0,"hudRender")||
+hasRegisteredHooks(ctx0,"hudCrosshairWrap")||
+hasRegisteredHooks(ctx0,"hudCrosshairMove")||
+hasRegisteredHooks(ctx0,"hudHotbarBlit")||
+hasRegisteredHooks(ctx0,"debugHudRender"));}
+function hasNativeScreenOverlaysImpl(ctx0){
+if(!ctx0){return false;}
+return!!(hasRegisteredHooks(ctx0,"screenInit")||
+hasRegisteredHooks(ctx0,"screenBeforeRender")||
+hasRegisteredHooks(ctx0,"screenRender")||
+hasRegisteredHooks(ctx0,"screenAfterRender")||
+hasRegisteredHooks(ctx0,"containerRender")||
+hasRegisteredHooks(ctx0,"tooltipRender"));}
+function beginNativeCmdFrame(ctx0,gw,gh,guiScale){
+ctx0._nscrCount=0;
+ctx0._nscrScissorDepth=0;
+ctx0._nscrPoseDepth=0;
+ctx0._nscrHasCustomOverlay=false;
+ctx0._cmdCurCount=0;
+ctx0._cmdCurHash=0x811c9dc5|0;
+ctx0._cmdCurMinX=1e9;ctx0._cmdCurMinY=1e9;ctx0._cmdCurMaxX=-1e9;ctx0._cmdCurMaxY=-1e9;
+ctx0._cmdCurFullDirty=false;
+ctx0._cmdTx=0;ctx0._cmdTy=0;ctx0._cmdSx=1;ctx0._cmdSy=1;ctx0._cmdBboxDepth=0;
+if(ctx0._pose2DSingleton){
+var p2=ctx0._pose2DSingleton;
+p2.m00=1;p2.m01=0;p2.m10=0;p2.m11=1;p2.m20=0;p2.m21=0;
+if(p2._stack){p2._stack.length=0;}}
+var gg=getGuiGraphicsInstance(ctx0);
+if(gg._scissorStack&&gg._scissorStack._stack){gg._scissorStack._stack.length=0;}
+gg._ctx=ctx0;
+gg._guiWidth=gw;
+gg._guiHeight=gh;
+gg._guiScale=guiScale||2;
+gg._nativeScreen=true;
+gg._recording=true;
+gg._ctx2d=null;
+return gg;}
+function finishNativeCmdFrame(ctx0,gg,gw,gh,isHud){
+unwindNativeScreenState(ctx0,0,0);
+gg._nativeScreen=false;
+gg._recording=false;
+Bridge._modScreenCmdNum=ctx0._nscrNum;
+Bridge._modScreenCmdStr=ctx0._nscrStr;
+Bridge._modScreenHasCustomOverlay=!!ctx0._nscrHasCustomOverlay;
+if(isHud){Bridge._modHudHasCustomOverlay=!!ctx0._nscrHasCustomOverlay;}
+if(ctx0._nscrHasCustomOverlay&&ctx0._cmdCurCount>0){
+var ov=ensureOverlayCanvas(ctx0,{guiWidth:gw,guiHeight:gh});
+if(ov&&ov.ctx2d){
+if(ov.canvas&&ov.canvas.style){
+ov.canvas.style.pointerEvents="none";
+if(!ctx0._overlayVisible){ov.canvas.style.display="block";ctx0._overlayVisible=true;}}
+var c2d=ov.ctx2d;
+var cw=ov.canvas.width|0,ch=ov.canvas.height|0;
+c2d.clearRect(0,0,cw,ch);
+c2d.save();
+c2d.scale(cw/Math.max(1,gw),ch/Math.max(1,gh));
+c2d.imageSmoothingEnabled=false;
+try{replayHudCmds(ctx0,c2d);}catch(_eRo){}finally{c2d.restore();}
+ctx0._overlayDirty=true;ctx0._cmdPrevCount=-1;}}else if(!ctx0._activeModScreen&&(ctx0._overlayVisible||ctx0._overlayDirty)){
+clearHudOverlayForCtx(ctx0);}
+return ctx0._nscrCount|0;}
+function renderModHudNativeImpl(ctx0,guiW,guiH,tickDelta){
+if(!ctx0){return 0;}
+ctx0._nativeHudActive=true;
+ctx0._frameRenderSeq=((ctx0._frameRenderSeq|0)+1)|0;
+Bridge._modHudSuppressCrosshair=false;
+Bridge._modHudHasCustomOverlay=false;
+if(typeof ctx0._drainClientStarted==="function"){ctx0._drainClientStarted();}
+var st=ctx0.refreshStateCache(null,-1);
+if(ctx0.hideGuiLocal||(ctx0.optionsSingleton&&ctx0.optionsSingleton.hideGui)){
+Bridge._modScreenCmdNum=ctx0._nscrNum;
+Bridge._modScreenCmdStr=ctx0._nscrStr;
+Bridge._modScreenHasCustomOverlay=false;
+return 0;}
+var gw=Math.max(1,toInt(guiW)||computeWindowMetrics(ctx0).guiWidth);
+var gh=Math.max(1,toInt(guiH)||computeWindowMetrics(ctx0).guiHeight);
+var m=computeWindowMetrics(ctx0,{guiWidth:gw,guiHeight:gh});
+var td=(typeof tickDelta==="number"&&isFinite(tickDelta))?tickDelta:0;
+var gg=beginNativeCmdFrame(ctx0,gw,gh,m.guiScale||2);
+var dt=getDeltaTrackerInstance(ctx0,td);
+ctx0.dispatchDepth++;
+try{
+var ev=ctx0._hudEv;
+ev.guiGraphics=gg;ev.deltaTracker=dt;ev.tickDelta=td;
+ev.guiWidth=gw;ev.guiHeight=gh;ev.guiScale=m.guiScale||2;ev.state=st;
+if(ev._shares){ev._shares=null;}
+if(hasRegisteredHooks(ctx0,"hudRender")){
+fireHooks(ctx0,"hudRender",ev);}else if(ctx0._hudRenderFns&&ctx0._hudRenderFns.length>0){
+var hRt=ctx0.rt,hPrev=hRt?hRt.currentModId:null;
+try{
+for(var hi=0;hi<ctx0._hudRenderFns.length;hi++){
+var mid0=(ctx0._hudRenderModIds&&ctx0._hudRenderModIds[hi])||"";
+if(hRt){hRt.currentModId=mid0||hPrev;}
+try{ctx0._hudRenderFns[hi](gg,dt);}catch(eHf){logHookErrorOnce(ctx0,"hudRender",mid0,eHf);}}}finally{
+if(hRt){hRt.currentModId=hPrev;}}}
+if(hasRegisteredHooks(ctx0,"hudCrosshairWrap")){
+ev.renderPipeline=(ctx0.nativeDefs[_MR+"RenderPipelines"]&&ctx0.nativeDefs[_MR+"RenderPipelines"].statics&&ctx0.nativeDefs[_MR+"RenderPipelines"].statics.CROSSHAIR)||null;
+ev.pipeline=ev.renderPipeline;
+ev.id=ctx0._crosshairIdObj||(ctx0._crosshairIdObj=ctx0.makeObj(_MRES+"Identifier",{_ns:"minecraft",_path:"hud/crosshair"}));
+ev._vanillaCrosshairKept=false;
+fireHooks(ctx0,"hudCrosshairWrap",ev);
+if(!ev._vanillaCrosshairKept){Bridge._modHudSuppressCrosshair=true;}}
+if(hasRegisteredHooks(ctx0,"hudCrosshairMove")){
+var chArgs=ctx0._crosshairArgs||(ctx0._crosshairArgs=new Array(6));
+chArgs[0]=(ctx0.nativeDefs[_MR+"RenderPipelines"]&&ctx0.nativeDefs[_MR+"RenderPipelines"].statics&&ctx0.nativeDefs[_MR+"RenderPipelines"].statics.CROSSHAIR)||null;
+chArgs[1]=ctx0._crosshairIdObj||(ctx0._crosshairIdObj=ctx0.makeObj(_MRES+"Identifier",{_ns:"minecraft",_path:"hud/crosshair"}));
+chArgs[2]=ctx0._boxInt((gw-15)>>1);
+chArgs[3]=ctx0._boxInt((gh-15)>>1);
+chArgs[4]=ctx0._boxInt(15);
+chArgs[5]=ctx0._boxInt(15);
+ev.args=chArgs;
+fireHooks(ctx0,"hudCrosshairMove",ev);}
+if(hasRegisteredHooks(ctx0,"hudHotbarBlit")){
+ev.id=ctx0._hotbarSelIdObj||(ctx0._hotbarSelIdObj=ctx0.makeObj(_MRES+"Identifier",{_ns:"minecraft",_path:"hud/hotbar_selection"}));
+ev.value=23;
+fireHooks(ctx0,"hudHotbarBlit",ev);}
+if(hasRegisteredHooks(ctx0,"debugHudRender")&&st&&st.debugOverlay){
+fireHooks(ctx0,"debugHudRender",ev);}
+flushPipRenderStates(ctx0,gg,m);}catch(eHudN){
+logHookErrorOnce(ctx0,"hudRender","",eHudN);}finally{
+ctx0.dispatchDepth--;}
+return finishNativeCmdFrame(ctx0,gg,gw,gh,true);}
+function renderModScreenOverlayNativeImpl(ctx0,screenClass,guiW,guiH,mouseX,mouseY,tickDelta,leftPos,topPos,imageW,imageH,hoveredSlotIdx,hoveredItemId,hoveredItemCount,hoveredItemDamage,hoveredItemMaxDamage,hoveredFoodNut,hoveredFoodSat,hoveredFoodAlways,hoveredConsumable){
+if(!ctx0){return 0;}
+if(!screenClass){
+cleanupOverlayScreenObj(ctx0);
+return 0;}
+if(typeof ctx0._drainClientStarted==="function"){ctx0._drainClientStarted();}
+var gw=Math.max(1,toInt(guiW)||computeWindowMetrics(ctx0).guiWidth);
+var gh=Math.max(1,toInt(guiH)||computeWindowMetrics(ctx0).guiHeight);
+var m=computeWindowMetrics(ctx0,{guiWidth:gw,guiHeight:gh});
+var mx=toInt(mouseX),my=toInt(mouseY);
+ctx0._modScreenMouseX=mx;
+ctx0._modScreenMouseY=my;
+var td=(typeof tickDelta==="number"&&isFinite(tickDelta))?tickDelta:0;
+var scrClsStr=String(screenClass);
+var needInit=false;
+var scr=ctx0._overlayScreenObj;
+if(!scr||ctx0._overlayScreenClass!==scrClsStr){
+cleanupOverlayScreenObj(ctx0);
+var canonCls=resolveOverlayScreenClsName(scrClsStr);
+var simpleName=scrClsStr.indexOf(".")>=0?scrClsStr.slice(scrClsStr.lastIndexOf(".")+1):(scrClsStr.indexOf("/")>=0?scrClsStr.slice(scrClsStr.lastIndexOf("/")+1):scrClsStr);
+var isCont=canonCls.indexOf("inventory/")>=0;
+scr=ctx0.makeObj(canonCls,{
+_screenName:simpleName,
+_isVanillaScreen:true,
+_title:makeComponentLiteral(ctx0,simpleName),
+minecraft:getMinecraftInstance(ctx0),
+width:gw,height:gh,
+_leftPos:toInt(leftPos),_topPos:toInt(topPos),
+_imageWidth:toInt(imageW)||176,_imageHeight:toInt(imageH)||166,
+_isContainer:isCont,
+__interfaces:[_F+"fabric/impl/client/screen/ScreenExtensions"]});
+attachScreenExtensions(scr,ctx0);
+ctx0._overlayScreenObj=scr;
+ctx0._overlayScreenClass=scrClsStr;
+needInit=true;}else{
+if((scr.width|0)!==gw||(scr.height|0)!==gh){
+scr.width=gw;scr.height=gh;needInit=true;}
+scr._leftPos=toInt(leftPos);
+scr._topPos=toInt(topPos);
+scr._imageWidth=toInt(imageW)||176;
+scr._imageHeight=toInt(imageH)||166;}
+var hovStack=ctx0.emptyItemStack;
+if(hoveredItemId&&String(hoveredItemId)!=="minecraft:air"){
+var hIdStr=String(hoveredItemId);
+var hSlotData={
+id:hIdStr,name:hIdStr,
+count:Math.max(1,toInt(hoveredItemCount)||1),
+damage:toInt(hoveredItemDamage),
+maxDamage:toInt(hoveredItemMaxDamage),
+consumable:!!hoveredConsumable};
+if((toInt(hoveredFoodNut)>0)||hoveredFoodAlways){
+hSlotData.food={nutrition:toInt(hoveredFoodNut),saturation:toNum(hoveredFoodSat),canAlwaysEat:!!hoveredFoodAlways};}
+hovStack=ctx0._makeItemStackFromSlot(hSlotData);
+if(!scr._hoveredSlotObj){scr._hoveredSlotObj=ctx0.makeObj(_MW+"inventory/Slot",{});}
+scr._hoveredSlotObj._index=toInt(hoveredSlotIdx);
+scr._hoveredSlotObj._item=hovStack;
+scr._hoveredSlot=scr._hoveredSlotObj;}else{
+scr._hoveredSlot=null;}
+if(needInit&&hasRegisteredHooks(ctx0,"screenInit")){
+var initEv={screen:scr._screenName,title:scr._screenName,screenObj:scr,width:gw,height:gh};
+var rtSiBucket=(ctx0.rt&&ctx0.rt.hooks)?(typeof ctx0.rt.hooks.get==="function"?ctx0.rt.hooks.get("screenInit"):ctx0.rt.hooks.screenInit):null;
+var prevRtSiLen=Array.isArray(rtSiBucket)?rtSiBucket.length:0;
+var prevLocSiLen=(ctx0.localHooks&&ctx0.localHooks.screenInit)?ctx0.localHooks.screenInit.length:0;
+try{fireHooks(ctx0,"screenInit",initEv);}catch(eSi){
+logHookErrorOnce(ctx0,"screenInit",scrClsStr,eSi);}
+rtSiBucket=(ctx0.rt&&ctx0.rt.hooks)?(typeof ctx0.rt.hooks.get==="function"?ctx0.rt.hooks.get("screenInit"):ctx0.rt.hooks.screenInit):null;
+if(Array.isArray(rtSiBucket)&&rtSiBucket.length>prevRtSiLen){
+var addedRtSi=rtSiBucket.slice(prevRtSiLen);
+for(var ari=0;ari<addedRtSi.length;ari++){
+var rRec=addedRtSi[ari];
+var rFn=typeof rRec==="function"?rRec:(rRec&&typeof rRec.fn==="function"?rRec.fn:null);
+if(!rFn){continue;}
+try{rFn(initEv,ctx0.rt);}catch(eSiR){logHookErrorOnce(ctx0,"screenInit",(rRec&&rRec.modId)||scrClsStr,eSiR);}}}
+var postLocSiLen=(ctx0.localHooks&&ctx0.localHooks.screenInit)?ctx0.localHooks.screenInit.length:0;
+if(postLocSiLen>prevLocSiLen){
+var addedSi=ctx0.localHooks.screenInit.slice(prevLocSiLen,postLocSiLen);
+for(var asi=0;asi<addedSi.length;asi++){
+var aRec=addedSi[asi];
+if(!aRec||typeof aRec.fn!=="function"){continue;}
+try{aRec.fn(initEv);}catch(eSi2){logHookErrorOnce(ctx0,"screenInit",aRec.modId||scrClsStr,eSi2);}}}}
+var gg=beginNativeCmdFrame(ctx0,gw,gh,m.guiScale||2);
+var dt=getDeltaTrackerInstance(ctx0,td);
+ctx0.dispatchDepth++;
+try{
+var ovEv={
+screen:scr,screenObj:scr,guiGraphics:gg,deltaTracker:dt,tickDelta:td,
+mouseX:mx,mouseY:my,guiWidth:gw,guiHeight:gh,guiScale:m.guiScale||2,
+state:ctx0.getGameState(false)};
+if(hasRegisteredHooks(ctx0,"screenBeforeRender")){
+fireHooks(ctx0,"screenBeforeRender",ovEv);}
+if(hasRegisteredHooks(ctx0,"screenRender")){
+fireHooks(ctx0,"screenRender",ovEv);}
+if(scr._isContainer&&hasRegisteredHooks(ctx0,"containerRender")){
+fireHooks(ctx0,"containerRender",ovEv);}
+if(hasRegisteredHooks(ctx0,"screenAfterRender")){
+fireHooks(ctx0,"screenAfterRender",ovEv);}
+if(hovStack&&!hovStack.isEmpty()&&hasRegisteredHooks(ctx0,"tooltipRender")){
+var ttList=makeJavaList(ctx0,[hovStack.getHoverName()]);
+var ttEv={itemStack:hovStack,list:ttList,guiGraphics:gg,x:mx,y:my,screen:scr,screenObj:scr};
+fireHooks(ctx0,"tooltipRender",ttEv);
+var ttArr=ttList&&ttList._arr;
+if(Array.isArray(ttArr)&&ttArr.length>1){
+var font0=getFontInstance(ctx0);
+var baseY=Math.min(gh-24,Math.max(4,my+16));
+var baseX=Math.min(gw-96,Math.max(4,mx+12));
+for(var ti=1;ti<ttArr.length;ti++){
+var itemC=ttArr[ti];
+if(!itemC||typeof itemC!=="object"){continue;}
+var compObj=(itemC.foodOverlay&&typeof itemC.foodOverlay==="object")?itemC.foodOverlay:itemC;
+var cCls=compObj.__cls;
+if(cCls&&ctx0.rt&&typeof ctx0.rt.invokeVirtual==="function"){
+var drew=false;
+try{
+var hVal=0,wVal=0;
+try{hVal=toInt(ctx0.rt.invokeVirtual(compObj,"getHeight","(Lnet/minecraft/client/gui/Font;)I",[font0]));}catch(_eH){hVal=18;}
+try{wVal=toInt(ctx0.rt.invokeVirtual(compObj,"getWidth","(Lnet/minecraft/client/gui/Font;)I",[font0]));}catch(_eW){wVal=80;}
+if(hVal>0){
+pushNativeScreenCmd(ctx0,NSCR_FILL,baseX-3,baseY-3,Math.max(20,wVal)+6,hVal+6,0xf0100010|0,0,0,0,0,0,0,null);
+pushNativeScreenCmd(ctx0,NSCR_OUTLINE,baseX-3,baseY-3,Math.max(20,wVal)+6,hVal+6,0xff5000ff|0,0,0,0,0,0,0,null);
+ctx0.rt.invokeVirtual(compObj,"extractImage","(Lnet/minecraft/client/gui/Font;IIIILnet/minecraft/client/gui/GuiGraphicsExtractor;)V",[font0,baseX,baseY,wVal,hVal,gg]);
+baseY+=hVal+6;drew=true;}}catch(_eEi){
+if(!drew){try{
+ctx0.rt.invokeVirtual(compObj,"renderImage","(Lnet/minecraft/client/gui/Font;IIIILnet/minecraft/client/gui/GuiGraphics;)V",[font0,baseX,baseY,80,18,gg]);
+baseY+=24;}catch(_eRi2){}}}}}}}}catch(eSov){
+logHookErrorOnce(ctx0,"screenOverlayRender",scrClsStr,eSov);}finally{
+ctx0.dispatchDepth--;}
+return finishNativeCmdFrame(ctx0,gg,gw,gh,false);}
+function dispatchModOverlayMouseImpl(ctx0,type,gx,gy,btn,dx,dy){
+var scr=ctx0&&ctx0._overlayScreenObj;
+if(!scr){return false;}
+ctx0._modScreenMouseX=gx;
+ctx0._modScreenMouseY=gy;
+if(!hasRegisteredHooks(ctx0,"screenOverlayMouse")){return false;}
+var mbe=ctx0.makeObj(_MC+"input/MouseButtonEvent",{x:gx,y:gy,button:btn|0,modifiers:0});
+var ev={screen:scr,screenObj:scr,mouseEvent:mbe,x:gx,y:gy,button:btn|0,dx:dx||0,dy:dy||0,cancelled:false,subType:""};
+if(type==="down"||type==="click"){
+ev.subType="amc";fireHooks(ctx0,"screenOverlayMouse",ev);
+if(ev.cancelled){return true;}
+ev.subType="bmc";fireHooks(ctx0,"screenOverlayMouse",ev);
+ev.subType="fmc";fireHooks(ctx0,"screenOverlayMouse",ev);}else if(type==="up"){
+ev.subType="amr";fireHooks(ctx0,"screenOverlayMouse",ev);
+if(ev.cancelled){return true;}
+ev.subType="bmr";fireHooks(ctx0,"screenOverlayMouse",ev);
+ev.subType="fmr";fireHooks(ctx0,"screenOverlayMouse",ev);}else if(type==="drag"){
+ev.subType="amd";fireHooks(ctx0,"screenOverlayMouse",ev);
+if(ev.cancelled){return true;}
+ev.subType="bmd";fireHooks(ctx0,"screenOverlayMouse",ev);
+ev.subType="fmd";fireHooks(ctx0,"screenOverlayMouse",ev);}else if(type==="wheel"){
+ev.subType="ams";fireHooks(ctx0,"screenOverlayMouse",ev);
+if(ev.cancelled){return true;}
+ev.subType="bms";fireHooks(ctx0,"screenOverlayMouse",ev);
+ev.subType="fms";fireHooks(ctx0,"screenOverlayMouse",ev);}
+return!!ev.cancelled;}
+function dispatchModOverlayKeyImpl(ctx0,type,keyCode,scancode,mods,ch,isSdlPrimary){
+var scr=ctx0&&ctx0._overlayScreenObj;
+if(!scr){return false;}
+var resolvedKey=keyCode|0;
+if(isSdlPrimary&&resolvedKey>=0&&resolvedKey<512&&SDL_TO_GLFW[resolvedKey]!==undefined){
+resolvedKey=SDL_TO_GLFW[resolvedKey]|0;}
+if(type==="char"&&ch){
+var cp=String(ch).codePointAt(0)|0;
+var ce=ctx0.makeObj(_MC+"input/CharacterEvent",{codepoint:cp,modifiers:mods|0});
+var evC={screen:scr,screenObj:scr,charEvent:ce,codePoint:cp,modifiers:mods|0,cancelled:false,subType:"act"};
+if(hasRegisteredHooks(ctx0,"screenOverlayChar")){
+fireHooks(ctx0,"screenOverlayChar",evC);
+if(evC.cancelled){return true;}
+evC.subType="bct";fireHooks(ctx0,"screenOverlayChar",evC);}
+if(scr._focused&&scr._focused.__cls&&ctx0.rt&&ctx0.rt.definedClasses&&ctx0.rt.definedClasses.has(scr._focused.__cls)){
+try{
+var crF=invokeModScreenMethodSafe(ctx0,scr._focused,["charTyped"],
+["(Lnet/minecraft/client/input/CharacterEvent;)Z","(CI)Z"],[[ce],[cp&0xffff,mods|0]]);
+if(crF.called&&toBool(crF.value)){evC.cancelled=true;}}catch(_eFc){}}
+if(hasRegisteredHooks(ctx0,"screenOverlayChar")){
+evC.subType="fct";fireHooks(ctx0,"screenOverlayChar",evC);}
+return!!evC.cancelled;}
+var ke=ctx0.makeObj(_MC+"input/KeyEvent",{key:resolvedKey,scancode:scancode|0,modifiers:mods|0});
+var evK={screen:scr,screenObj:scr,keyEvent:ke,key:resolvedKey,scancode:scancode|0,modifiers:mods|0,cancelled:false,subType:""};
+var hasKeyHook=hasRegisteredHooks(ctx0,"screenOverlayKey");
+var hasModFocus=!!(scr._focused&&scr._focused.__cls&&ctx0.rt&&ctx0.rt.definedClasses&&ctx0.rt.definedClasses.has(scr._focused.__cls));
+if(!hasKeyHook&&!hasModFocus){return false;}
+if(type==="down"){
+if(hasKeyHook){
+evK.subType="akp";fireHooks(ctx0,"screenOverlayKey",evK);
+if(evK.cancelled){return true;}
+evK.subType="bkp";fireHooks(ctx0,"screenOverlayKey",evK);}
+if(hasModFocus){
+try{
+var krF=invokeModScreenMethodSafe(ctx0,scr._focused,["keyPressed"],
+["(Lnet/minecraft/client/input/KeyEvent;)Z","(III)Z"],[[ke],[resolvedKey,scancode|0,mods|0]]);
+if(krF.called&&toBool(krF.value)){evK.cancelled=true;}}catch(_eFk){}}
+if(hasKeyHook){evK.subType="fkp";fireHooks(ctx0,"screenOverlayKey",evK);}}else if(type==="up"){
+if(hasKeyHook){
+evK.subType="akr";fireHooks(ctx0,"screenOverlayKey",evK);
+if(evK.cancelled){return true;}
+evK.subType="bkr";fireHooks(ctx0,"screenOverlayKey",evK);}
+if(hasModFocus){
+try{
+var krU=invokeModScreenMethodSafe(ctx0,scr._focused,["keyReleased"],
+["(Lnet/minecraft/client/input/KeyEvent;)Z","(III)Z"],[[ke],[resolvedKey,scancode|0,mods|0]]);
+if(krU.called&&toBool(krU.value)){evK.cancelled=true;}}catch(_eFku){}}
+if(hasKeyHook){evK.subType="fkr";fireHooks(ctx0,"screenOverlayKey",evK);}}
+return!!evK.cancelled;}
 function renderHudOverlayImpl(renderCtx){
 var ctx=(renderCtx&&renderCtx.rt&&renderCtx.rt.__bridgeCtx)||activeBridgeCtx;
 if(!ctx){return;}
+if(ctx._nativeHudActive&&!(renderCtx&&typeof renderCtx.callback==="function")&&!ctx._activeModScreen){return;}
 var hudFns=ctx._hudRenderFns;
 var hasFabricHud=hudFns.length>0;
 var hasHookHud=hasRegisteredHooks(ctx,"hudRender");
@@ -34376,6 +36251,11 @@ ctx.cameraSingleton._overrideRoll=NaN;
 ctx.cameraSingleton._overrideActive=false;
 ctx.cameraSingleton._detached=false;}
 closeModScreen(ctx,false);
+cleanupOverlayScreenObj(ctx);
+if(Bridge){
+Bridge._modHudSuppressCrosshair=false;
+Bridge._modHudHasCustomOverlay=false;
+Bridge._modScreenHasCustomOverlay=false;}
 if(ctx._selfBlitCanvas){
 try{ctx._selfBlitCanvas.width=0;ctx._selfBlitCanvas.height=0;}catch(_eSbR){}
 ctx._selfBlitCanvas=null;
@@ -35270,6 +37150,20 @@ return!!(activeBridgeCtx&&activeBridgeCtx._activeModScreen);},
 _modScreenCmdNum:null,
 _modScreenCmdStr:null,
 _modScreenHasCustomOverlay:false,
+_modHudSuppressCrosshair:false,
+_modHudHasCustomOverlay:false,
+hasNativeHudOverlays(){
+return activeBridgeCtx?hasNativeHudOverlaysImpl(activeBridgeCtx):false;},
+hasNativeScreenOverlays(){
+return activeBridgeCtx?hasNativeScreenOverlaysImpl(activeBridgeCtx):false;},
+renderModHudNative(guiW,guiH,tickDelta){
+return activeBridgeCtx?renderModHudNativeImpl(activeBridgeCtx,guiW,guiH,tickDelta):0;},
+renderModScreenOverlayNative(screenClass,guiW,guiH,mouseX,mouseY,tickDelta,leftPos,topPos,imageW,imageH,hoveredSlotIdx,hoveredItemId,hoveredItemCount,hoveredItemDamage,hoveredItemMaxDamage,hoveredFoodNut,hoveredFoodSat,hoveredFoodAlways,hoveredConsumable){
+return activeBridgeCtx?renderModScreenOverlayNativeImpl(activeBridgeCtx,screenClass,guiW,guiH,mouseX,mouseY,tickDelta,leftPos,topPos,imageW,imageH,hoveredSlotIdx,hoveredItemId,hoveredItemCount,hoveredItemDamage,hoveredItemMaxDamage,hoveredFoodNut,hoveredFoodSat,hoveredFoodAlways,hoveredConsumable):0;},
+dispatchModOverlayMouse(type,guiX,guiY,button,deltaX,deltaY){
+return activeBridgeCtx?dispatchModOverlayMouseImpl(activeBridgeCtx,type,toNum(guiX),toNum(guiY),toInt(button),toNum(deltaX||0),toNum(deltaY||0)):false;},
+dispatchModOverlayKey(type,glfwKey,scancode,mods,ch,isSdlPrimary){
+return activeBridgeCtx?dispatchModOverlayKeyImpl(activeBridgeCtx,type,toInt(glfwKey),toInt(scancode||0),toInt(mods||0),ch?String(ch):"",!!isSdlPrimary):false;},
 renderModScreenNative(guiW,guiH,mouseX,mouseY,partialTick){
 return activeBridgeCtx?renderModScreenNativeImpl(activeBridgeCtx,guiW,guiH,mouseX,mouseY,partialTick):0;},
 resizeModScreen(w,h){

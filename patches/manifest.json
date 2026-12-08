@@ -585,7 +585,7 @@
         {
           "path": "port263/java/net/minecraft/client/KeyboardHandler.java",
           "edits": "port263/net/minecraft/client/KeyboardHandler.json",
-          "sha256": "3bb35ef48b331701e7c44b101c785324d01ae8fa4c1c25c0d66657a6a83dcdcf"
+          "sha256": "2eb209608963ab1bf7a842d88c72200ba2174b13a9c4bb6d58c2beadab5cf0f3"
         }
       ]
     },
@@ -605,7 +605,7 @@
         {
           "path": "port263/java/net/minecraft/client/MouseHandler.java",
           "edits": "port263/net/minecraft/client/MouseHandler.json",
-          "sha256": "87abd12db79549eb743b3afc91c5534109bad304cdade81792464c840f11e97b"
+          "sha256": "ad7be58c1abf216754c979bad0fce2cdd42525f61c57c6eebb7a02114ba7d957"
         }
       ]
     },
@@ -676,7 +676,7 @@
         {
           "path": "port263/java/net/minecraft/client/gui/Gui.java",
           "edits": "port263/net/minecraft/client/gui/Gui.json",
-          "sha256": "e6211df4f81b2e2c42ead297537310cdfbb2e2ad71a1e447cf62df43c9e11f5a"
+          "sha256": "3beead38b8a5b42ec98bfebf380d4b1c353d475ff02807bcc072edfb4c03e6dd"
         }
       ]
     },
@@ -696,7 +696,7 @@
         {
           "path": "port263/java/net/minecraft/client/gui/Hud.java",
           "edits": "port263/net/minecraft/client/gui/Hud.json",
-          "sha256": "7023e4241795cf778d884a206bfc24f98a2c9765faf497eedfc327716cadc1dc"
+          "sha256": "5e6796a465abaa228065037d96028b91ab0d43a570ccac897e4f7d45ca9d800d"
         }
       ]
     },
@@ -870,7 +870,7 @@
         {
           "path": "port263/java/net/minecraft/client/gui/screens/PauseScreen.java",
           "edits": "port263/net/minecraft/client/gui/screens/PauseScreen.json",
-          "sha256": "a0f5f2a47c7bef0ae945fbb7407c4ae105b776492b89bf3b20f75a7ed9f237d5"
+          "sha256": "29f95c042618df8307508e47cb1c763b9110a52f8971a2abf3839bbaee7f8994"
         }
       ]
     },
