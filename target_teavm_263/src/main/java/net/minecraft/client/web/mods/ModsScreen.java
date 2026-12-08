@@ -1,8 +1,14 @@
 package net.minecraft.client.web.mods;
 
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import com.mojang.blaze3d.platform.InputConstants;
 import com.mojang.blaze3d.platform.NativeImage;
+import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
+import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -11,6 +17,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Consumer;
 import net.minecraft.ChatFormatting;
@@ -41,10 +48,17 @@ import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.client.renderer.texture.DynamicTexture;
+import net.minecraft.client.renderer.texture.MissingTextureAtlasSprite;
+import net.minecraft.client.renderer.texture.TextureAtlas;
+import net.minecraft.client.renderer.texture.TextureAtlasSprite;
+import net.minecraft.client.resources.metadata.gui.GuiMetadataSection;
+import net.minecraft.client.resources.metadata.gui.GuiSpriteScaling;
+import net.minecraft.client.resources.model.sprite.AtlasManager;
 import net.minecraft.client.resources.sounds.SimpleSoundInstance;
 import net.minecraft.client.web.WebSaves;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.data.AtlasIds;
 import net.minecraft.locale.Language;
 import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
@@ -52,6 +66,8 @@ import net.minecraft.network.chat.FormattedText;
 import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.network.chat.Style;
 import net.minecraft.resources.Identifier;
+import net.minecraft.server.packs.resources.Resource;
+import net.minecraft.server.packs.resources.ResourceManager;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.util.CommonColors;
 import net.minecraft.world.item.Item;
@@ -1430,8 +1446,11 @@ public class ModsScreen extends Screen {
 			return;
 		}
 		this.commitPendingChanges();
-		if (!WebMods.openModConfigScreen(mod)) {
-			this.transientStatus = "Could not open config screen for " + mod.info.name;
+		if (!WebMods.openModConfigScreen(mod) || !WebMods.isBridgeModScreenActive()) {
+			String reason = WebMods.getLastConfigScreenError();
+			this.transientStatus = (reason != null && !reason.isEmpty())
+				? ("Config unavailable for " + mod.info.name + ": " + reason)
+				: ("Could not open config screen for " + mod.info.name + " (no screen returned)");
 			return;
 		}
 		// Ensure the opened mod config screen is hosted inside a real MC 26.3 Screen (never unhosted over TitleScreen)
@@ -2542,8 +2561,572 @@ public class ModsScreen extends Screen {
 		Identifier.withDefaultNamespace("textures/gui/menu_list_background.png");
 	private static final Identifier NATIVE_INWORLD_MENU_LIST_BG =
 		Identifier.withDefaultNamespace("textures/gui/inworld_menu_list_background.png");
-	private static final int MAX_NATIVE_ID_CACHE = 384;
+	private static final int MAX_NATIVE_ID_CACHE = 512;
+	private static final int MAX_RESOLVED_SPRITE_CACHE = 1024;
+	private static final int MAX_MISSING_SPRITES = 128;
 	private static final Map<String, Identifier> NATIVE_ID_CACHE = new HashMap<>();
+	private static final Map<Identifier, ResolvedSprite> RESOLVED_SPRITE_CACHE = new HashMap<>();
+	private static final Map<Identifier, Identifier> RESOLVED_TEX_CACHE = new HashMap<>();
+	private static final Set<String> MISSING_SPRITE_IDS = new LinkedHashSet<>();
+	private static @Nullable ResourceManager cachedSpriteRm;
+	private static @Nullable TextureAtlasSprite cachedGuiMissingRef;
+	private static boolean atlasJsonIndexed;
+	private static final Map<Identifier, Identifier> ATLAS_JSON_SINGLE = new HashMap<>();
+	private static final List<AtlasDirSource> ATLAS_JSON_DIRS = new ArrayList<>();
+
+	private static final int SPRITE_KIND_GUI_ATLAS = 0;
+	private static final int SPRITE_KIND_OTHER_ATLAS = 1;
+	private static final int SPRITE_KIND_DIRECT_STRETCH = 2;
+	private static final int SPRITE_KIND_DIRECT_TILE = 3;
+	private static final int SPRITE_KIND_DIRECT_NINE_SLICE = 4;
+	private static final int SPRITE_KIND_MISSING = 5;
+
+	private static final class AtlasDirSource {
+		final String source;
+		final String prefix;
+
+		AtlasDirSource(final String source, final String prefix) {
+			this.source = source;
+			this.prefix = prefix;
+		}
+	}
+
+	private static final class ResolvedSprite {
+		final int kind;
+		final @Nullable Identifier atlasId;
+		final Identifier targetId;
+		final int srcW;
+		final int srcH;
+		final int imgW;
+		final int imgH;
+		final int left;
+		final int top;
+		final int right;
+		final int bottom;
+		final boolean stretchInner;
+
+		ResolvedSprite(
+				final int kind, final @Nullable Identifier atlasId, final Identifier targetId,
+				final int srcW, final int srcH, final int imgW, final int imgH,
+				final int left, final int top, final int right, final int bottom, final boolean stretchInner) {
+			this.kind = kind;
+			this.atlasId = atlasId;
+			this.targetId = targetId;
+			this.srcW = srcW;
+			this.srcH = srcH;
+			this.imgW = imgW;
+			this.imgH = imgH;
+			this.left = left;
+			this.top = top;
+			this.right = right;
+			this.bottom = bottom;
+			this.stretchInner = stretchInner;
+		}
+	}
+
+	/** Invalidate cached multi-atlas &amp; ResourceManager sprite lookups (called on resource-pack reload). */
+	static void invalidateNativeSpriteCache() {
+		RESOLVED_SPRITE_CACHE.clear();
+		RESOLVED_TEX_CACHE.clear();
+		MISSING_SPRITE_IDS.clear();
+		ATLAS_JSON_SINGLE.clear();
+		ATLAS_JSON_DIRS.clear();
+		atlasJsonIndexed = false;
+		cachedSpriteRm = null;
+		cachedGuiMissingRef = null;
+	}
+
+	/** Snapshot of unresolved sprite/texture IDs seen during native replay for diagnostics. */
+	static List<String> getMissingNativeSpritesSnapshot() {
+		return new ArrayList<>(MISSING_SPRITE_IDS);
+	}
+
+	private static void ensureSpriteCacheCurrent(final Minecraft mc) {
+		ResourceManager rm = mc.getResourceManager();
+		TextureAtlasSprite guiMissing = null;
+		try {
+			AtlasManager am = mc.getAtlasManager();
+			if (am != null) {
+				TextureAtlas guiAtlas = am.getAtlasOrThrow(AtlasIds.GUI);
+				if (guiAtlas != null) {
+					guiMissing = guiAtlas.getSprite(MissingTextureAtlasSprite.getLocation());
+				}
+			}
+		} catch (Throwable ignored) {
+		}
+		if (rm != cachedSpriteRm || guiMissing != cachedGuiMissingRef) {
+			invalidateNativeSpriteCache();
+			cachedSpriteRm = rm;
+			cachedGuiMissingRef = guiMissing;
+		}
+	}
+
+	private static boolean isMissingAtlasSprite(final @Nullable TextureAtlasSprite spr) {
+		if (spr == null || spr.contents() == null) {
+			return true;
+		}
+		return MissingTextureAtlasSprite.getLocation().equals(spr.contents().name());
+	}
+
+	private static void indexAtlasJsonSources(final ResourceManager rm) {
+		if (atlasJsonIndexed) {
+			return;
+		}
+		atlasJsonIndexed = true;
+		try {
+			Map<Identifier, List<Resource>> stacks = rm.listResourceStacks("atlases", rid -> rid.getPath().endsWith(".json"));
+			Set<String> seenDirs = new HashSet<>();
+			for (List<Resource> stack : stacks.values()) {
+				for (Resource res : stack) {
+					try (BufferedReader reader = res.openAsReader()) {
+						JsonElement rootEl = JsonParser.parseReader(reader);
+						if (rootEl == null || !rootEl.isJsonObject()) {
+							continue;
+						}
+						JsonElement srcEl = rootEl.getAsJsonObject().get("sources");
+						if (srcEl == null || !srcEl.isJsonArray()) {
+							continue;
+						}
+						JsonArray arr = srcEl.getAsJsonArray();
+						for (JsonElement item : arr) {
+							if (item == null || !item.isJsonObject()) {
+								continue;
+							}
+							JsonObject o = item.getAsJsonObject();
+							String type = o.has("type") && o.get("type").isJsonPrimitive() ? o.get("type").getAsString() : "";
+							if ("directory".equals(type) || "minecraft:directory".equals(type)) {
+								String src = o.has("source") && o.get("source").isJsonPrimitive() ? o.get("source").getAsString() : "";
+								String pref = o.has("prefix") && o.get("prefix").isJsonPrimitive() ? o.get("prefix").getAsString() : "";
+								while (src.startsWith("/")) src = src.substring(1);
+								while (src.endsWith("/")) src = src.substring(0, src.length() - 1);
+								while (pref.startsWith("/")) pref = pref.substring(1);
+								if (!src.isEmpty() && seenDirs.add(src + "\t" + pref)) {
+									ATLAS_JSON_DIRS.add(new AtlasDirSource(src, pref));
+								}
+							} else if ("single".equals(type) || "minecraft:single".equals(type)) {
+								String rStr = o.has("resource") && o.get("resource").isJsonPrimitive() ? o.get("resource").getAsString() : "";
+								String sStr = o.has("sprite") && o.get("sprite").isJsonPrimitive() ? o.get("sprite").getAsString() : rStr;
+								Identifier rId = Identifier.tryParse(rStr);
+								Identifier sId = Identifier.tryParse(sStr);
+								if (rId != null && sId != null) {
+									ATLAS_JSON_SINGLE.put(sId, toTexturePngIdentifier(rId));
+								}
+							}
+						}
+					} catch (Throwable ignored) {
+					}
+				}
+			}
+		} catch (Throwable ignored) {
+		}
+	}
+
+	private static Identifier toTexturePngIdentifier(final Identifier raw) {
+		String p = raw.getPath();
+		if (!p.startsWith("textures/")) {
+			p = "textures/" + p;
+		}
+		if (!p.endsWith(".png")) {
+			p = p + ".png";
+		}
+		Identifier parsed = Identifier.tryBuild(raw.getNamespace(), p);
+		return parsed != null ? parsed : raw;
+	}
+
+	private static @Nullable Identifier stripTexturesAndPng(final Identifier id) {
+		String p = id.getPath();
+		boolean changed = false;
+		if (p.startsWith("textures/gui/sprites/")) {
+			p = p.substring("textures/gui/sprites/".length());
+			changed = true;
+		} else if (p.startsWith("textures/")) {
+			p = p.substring("textures/".length());
+			changed = true;
+		}
+		if (p.endsWith(".png")) {
+			p = p.substring(0, p.length() - 4);
+			changed = true;
+		}
+		return changed && !p.isEmpty() ? Identifier.tryBuild(id.getNamespace(), p) : null;
+	}
+
+	private static int[] readPngDimensions(final Resource res) {
+		try (InputStream in = res.open()) {
+			byte[] hdr = new byte[24];
+			int read = 0;
+			while (read < 24) {
+				int n = in.read(hdr, read, 24 - read);
+				if (n <= 0) {
+					break;
+				}
+				read += n;
+			}
+			if (read == 24
+					&& (hdr[0] & 0xFF) == 0x89 && hdr[1] == 'P' && hdr[2] == 'N' && hdr[3] == 'G'
+					&& hdr[12] == 'I' && hdr[13] == 'H' && hdr[14] == 'D' && hdr[15] == 'R') {
+				int pw = ((hdr[16] & 0xFF) << 24) | ((hdr[17] & 0xFF) << 16) | ((hdr[18] & 0xFF) << 8) | (hdr[19] & 0xFF);
+				int ph = ((hdr[20] & 0xFF) << 24) | ((hdr[21] & 0xFF) << 16) | ((hdr[22] & 0xFF) << 8) | (hdr[23] & 0xFF);
+				if (pw > 0 && ph > 0 && pw <= 16384 && ph <= 16384) {
+					return new int[]{pw, ph};
+				}
+			}
+		} catch (Throwable ignored) {
+		}
+		return new int[]{0, 0};
+	}
+
+	private static @Nullable ResolvedSprite tryLoadDirectResourceSprite(final ResourceManager rm, final @Nullable Identifier texId) {
+		if (texId == null) {
+			return null;
+		}
+		try {
+			Optional<Resource> opt = rm.getResource(texId);
+			if (opt.isEmpty()) {
+				return null;
+			}
+			Resource res = opt.get();
+			int[] dims = readPngDimensions(res);
+			int imgW = dims[0];
+			int imgH = dims[1];
+			GuiSpriteScaling scaling = null;
+			try {
+				Optional<GuiMetadataSection> meta = res.metadata().getSection(GuiMetadataSection.TYPE);
+				if (meta.isPresent()) {
+					scaling = meta.get().scaling();
+				}
+			} catch (Throwable ignored) {
+			}
+			if (scaling instanceof GuiSpriteScaling.NineSlice ns) {
+				GuiSpriteScaling.NineSlice.Border b = ns.border();
+				int sw = ns.width() > 0 ? ns.width() : (imgW > 0 ? imgW : 16);
+				int sh = ns.height() > 0 ? ns.height() : (imgH > 0 ? imgH : 16);
+				return new ResolvedSprite(
+					SPRITE_KIND_DIRECT_NINE_SLICE, null, texId,
+					sw, sh, imgW > 0 ? imgW : sw, imgH > 0 ? imgH : sh,
+					b.left(), b.top(), b.right(), b.bottom(), ns.stretchInner());
+			}
+			if (scaling instanceof GuiSpriteScaling.Tile tl) {
+				int tw = tl.width() > 0 ? tl.width() : (imgW > 0 ? imgW : 16);
+				int th = tl.height() > 0 ? tl.height() : (imgH > 0 ? imgH : 16);
+				return new ResolvedSprite(
+					SPRITE_KIND_DIRECT_TILE, null, texId,
+					tw, th, imgW > 0 ? imgW : tw, imgH > 0 ? imgH : th,
+					0, 0, 0, 0, false);
+			}
+			return new ResolvedSprite(
+				SPRITE_KIND_DIRECT_STRETCH, null, texId,
+				imgW, imgH, imgW, imgH,
+				0, 0, 0, 0, true);
+		} catch (Throwable ignored) {
+			return null;
+		}
+	}
+
+	private static ResolvedSprite resolveNativeSprite(final Minecraft mc, final Identifier id) {
+		ensureSpriteCacheCurrent(mc);
+		ResolvedSprite cached = RESOLVED_SPRITE_CACHE.get(id);
+		if (cached != null) {
+			return cached;
+		}
+		if (RESOLVED_SPRITE_CACHE.size() >= MAX_RESOLVED_SPRITE_CACHE) {
+			RESOLVED_SPRITE_CACHE.clear();
+		}
+		Identifier stripped = stripTexturesAndPng(id);
+		AtlasManager am = mc.getAtlasManager();
+		TextureAtlas guiAtlas = null;
+		// Tier 1: vanilla GUI atlas (native .mcmeta 9-slice/tile/stretch + animated UVs)
+		if (am != null) {
+			try {
+				guiAtlas = am.getAtlasOrThrow(AtlasIds.GUI);
+				if (guiAtlas != null) {
+					if (!isMissingAtlasSprite(guiAtlas.getSprite(id))) {
+						ResolvedSprite r = new ResolvedSprite(SPRITE_KIND_GUI_ATLAS, AtlasIds.GUI, id, 0, 0, 0, 0, 0, 0, 0, 0, false);
+						RESOLVED_SPRITE_CACHE.put(id, r);
+						return r;
+					}
+					if (stripped != null && !isMissingAtlasSprite(guiAtlas.getSprite(stripped))) {
+						ResolvedSprite r = new ResolvedSprite(SPRITE_KIND_GUI_ATLAS, AtlasIds.GUI, stripped, 0, 0, 0, 0, 0, 0, 0, 0, false);
+						RESOLVED_SPRITE_CACHE.put(id, r);
+						return r;
+					}
+				}
+			} catch (Throwable ignored) {
+			}
+			// Tier 2: ALL other loaded MC 26.3 atlases (BLOCKS, ITEMS, PARTICLES, MAP_DECORATIONS, PAINTINGS, custom mod atlases, etc.)
+			final Identifier[] foundAtlas = new Identifier[2];
+			try {
+				am.forEach((atlasId, atlas) -> {
+					if (foundAtlas[0] != null || atlas == null || AtlasIds.GUI.equals(atlasId)) {
+						return;
+					}
+					if (!isMissingAtlasSprite(atlas.getSprite(id))) {
+						foundAtlas[0] = atlasId;
+						foundAtlas[1] = id;
+					} else if (stripped != null && !isMissingAtlasSprite(atlas.getSprite(stripped))) {
+						foundAtlas[0] = atlasId;
+						foundAtlas[1] = stripped;
+					}
+				});
+			} catch (Throwable ignored) {
+			}
+			if (foundAtlas[0] != null) {
+				ResolvedSprite r = new ResolvedSprite(SPRITE_KIND_OTHER_ATLAS, foundAtlas[0], foundAtlas[1], 0, 0, 0, 0, 0, 0, 0, 0, false);
+				RESOLVED_SPRITE_CACHE.put(id, r);
+				return r;
+			}
+		}
+		// Tier 3: Universal assets/*/atlases/*.json + direct ResourceManager PNG + .png.mcmeta (nine_slice / tile / stretch)
+		ResourceManager rm = mc.getResourceManager();
+		if (rm != null) {
+			indexAtlasJsonSources(rm);
+			String ns = id.getNamespace();
+			String path = id.getPath();
+			List<Identifier> candidates = new ArrayList<>(8);
+			Identifier singleHit = ATLAS_JSON_SINGLE.get(id);
+			if (singleHit != null) {
+				candidates.add(singleHit);
+			}
+			for (int di = 0; di < ATLAS_JSON_DIRS.size(); di++) {
+				AtlasDirSource ds = ATLAS_JSON_DIRS.get(di);
+				if (ds.prefix.isEmpty() || path.startsWith(ds.prefix)) {
+					String rest = path.substring(ds.prefix.length());
+					if (!rest.isEmpty()) {
+						Identifier cand = Identifier.tryBuild(ns, "textures/" + ds.source + "/" + rest + (rest.endsWith(".png") ? "" : ".png"));
+						if (cand != null) {
+							candidates.add(cand);
+						}
+					}
+				}
+			}
+			if (path.startsWith("textures/") && path.endsWith(".png")) {
+				candidates.add(id);
+			}
+			String noPng = path.endsWith(".png") ? path.substring(0, path.length() - 4) : path;
+			Identifier c1 = Identifier.tryBuild(ns, "textures/gui/sprites/" + noPng + ".png");
+			Identifier c2 = Identifier.tryBuild(ns, "textures/" + noPng + ".png");
+			Identifier c3 = Identifier.tryBuild(ns, "textures/gui/" + noPng + ".png");
+			if (c1 != null) candidates.add(c1);
+			if (c2 != null) candidates.add(c2);
+			if (c3 != null) candidates.add(c3);
+			if (noPng.indexOf('/') < 0) {
+				// Also check GUI atlas icons/ prefix for mods referencing bare icon names from textures/gui/sprites/icons/
+				if (guiAtlas != null) {
+					Identifier iconSpriteId = Identifier.tryBuild(ns, "icons/" + noPng);
+					if (iconSpriteId != null && !isMissingAtlasSprite(guiAtlas.getSprite(iconSpriteId))) {
+						ResolvedSprite r = new ResolvedSprite(SPRITE_KIND_GUI_ATLAS, AtlasIds.GUI, iconSpriteId, 0, 0, 0, 0, 0, 0, 0, 0, false);
+						RESOLVED_SPRITE_CACHE.put(id, r);
+						return r;
+					}
+				}
+				Identifier c4 = Identifier.tryBuild(ns, "textures/gui/sprites/icons/" + noPng + ".png");
+				Identifier c5 = Identifier.tryBuild(ns, "textures/icons/" + noPng + ".png");
+				if (c4 != null) candidates.add(c4);
+				if (c5 != null) candidates.add(c5);
+			}
+			for (int ci = 0; ci < candidates.size(); ci++) {
+				ResolvedSprite direct = tryLoadDirectResourceSprite(rm, candidates.get(ci));
+				if (direct != null) {
+					RESOLVED_SPRITE_CACHE.put(id, direct);
+					return direct;
+				}
+			}
+		}
+		// Tier 4: Missing — record once for __webcraftModDiagnostics() (zero silent black-holes)
+		if (MISSING_SPRITE_IDS.size() < MAX_MISSING_SPRITES) {
+			MISSING_SPRITE_IDS.add(id.toString());
+		}
+		ResolvedSprite miss = new ResolvedSprite(SPRITE_KIND_MISSING, null, id, 0, 0, 0, 0, 0, 0, 0, 0, false);
+		RESOLVED_SPRITE_CACHE.put(id, miss);
+		return miss;
+	}
+
+	private static void drawTiledTextureRegion(
+			final GuiGraphicsExtractor graphics, final Identifier texId,
+			final int dstX, final int dstY, final int dstW, final int dstH,
+			final int srcU, final int srcV, final int tileW, final int tileH,
+			final int imgW, final int imgH, final int tint) {
+		if (dstW <= 0 || dstH <= 0 || tileW <= 0 || tileH <= 0) {
+			return;
+		}
+		for (int oy = 0; oy < dstH; oy += tileH) {
+			int ch = Math.min(tileH, dstH - oy);
+			for (int ox = 0; ox < dstW; ox += tileW) {
+				int cw = Math.min(tileW, dstW - ox);
+				graphics.blit(RenderPipelines.GUI_TEXTURED, texId, dstX + ox, dstY + oy, (float) srcU, (float) srcV, cw, ch, cw, ch, imgW, imgH, tint);
+			}
+		}
+	}
+
+	private static void drawDirectNineSlice(
+			final GuiGraphicsExtractor graphics, final ResolvedSprite rs,
+			final int x, final int y, final int w, final int h, final int tint) {
+		int sw = rs.srcW;
+		int sh = rs.srcH;
+		int iw = rs.imgW > 0 ? rs.imgW : sw;
+		int ih = rs.imgH > 0 ? rs.imgH : sh;
+		int bl = Math.min(rs.left, w / 2);
+		int br = Math.min(rs.right, w - bl);
+		int bt = Math.min(rs.top, h / 2);
+		int bb = Math.min(rs.bottom, h - bt);
+		int sMidW = Math.max(0, sw - rs.left - rs.right);
+		int sMidH = Math.max(0, sh - rs.top - rs.bottom);
+		int dMidW = Math.max(0, w - bl - br);
+		int dMidH = Math.max(0, h - bt - bb);
+		Identifier tex = rs.targetId;
+		// 4 corners
+		if (bl > 0 && bt > 0) {
+			graphics.blit(RenderPipelines.GUI_TEXTURED, tex, x, y, 0.0F, 0.0F, bl, bt, bl, bt, iw, ih, tint);
+		}
+		if (br > 0 && bt > 0) {
+			graphics.blit(RenderPipelines.GUI_TEXTURED, tex, x + w - br, y, (float) (sw - br), 0.0F, br, bt, br, bt, iw, ih, tint);
+		}
+		if (bl > 0 && bb > 0) {
+			graphics.blit(RenderPipelines.GUI_TEXTURED, tex, x, y + h - bb, 0.0F, (float) (sh - bb), bl, bb, bl, bb, iw, ih, tint);
+		}
+		if (br > 0 && bb > 0) {
+			graphics.blit(RenderPipelines.GUI_TEXTURED, tex, x + w - br, y + h - bb, (float) (sw - br), (float) (sh - bb), br, bb, br, bb, iw, ih, tint);
+		}
+		// Edges & center
+		if (rs.stretchInner) {
+			if (dMidW > 0 && bt > 0 && sMidW > 0) {
+				graphics.blit(RenderPipelines.GUI_TEXTURED, tex, x + bl, y, (float) rs.left, 0.0F, dMidW, bt, sMidW, bt, iw, ih, tint);
+			}
+			if (dMidW > 0 && bb > 0 && sMidW > 0) {
+				graphics.blit(RenderPipelines.GUI_TEXTURED, tex, x + bl, y + h - bb, (float) rs.left, (float) (sh - bb), dMidW, bb, sMidW, bb, iw, ih, tint);
+			}
+			if (bl > 0 && dMidH > 0 && sMidH > 0) {
+				graphics.blit(RenderPipelines.GUI_TEXTURED, tex, x, y + bt, 0.0F, (float) rs.top, bl, dMidH, bl, sMidH, iw, ih, tint);
+			}
+			if (br > 0 && dMidH > 0 && sMidH > 0) {
+				graphics.blit(RenderPipelines.GUI_TEXTURED, tex, x + w - br, y + bt, (float) (sw - br), (float) rs.top, br, dMidH, br, sMidH, iw, ih, tint);
+			}
+			if (dMidW > 0 && dMidH > 0 && sMidW > 0 && sMidH > 0) {
+				graphics.blit(RenderPipelines.GUI_TEXTURED, tex, x + bl, y + bt, (float) rs.left, (float) rs.top, dMidW, dMidH, sMidW, sMidH, iw, ih, tint);
+			}
+		} else {
+			if (dMidW > 0 && bt > 0 && sMidW > 0) {
+				drawTiledTextureRegion(graphics, tex, x + bl, y, dMidW, bt, rs.left, 0, sMidW, bt, iw, ih, tint);
+			}
+			if (dMidW > 0 && bb > 0 && sMidW > 0) {
+				drawTiledTextureRegion(graphics, tex, x + bl, y + h - bb, dMidW, bb, rs.left, sh - bb, sMidW, bb, iw, ih, tint);
+			}
+			if (bl > 0 && dMidH > 0 && sMidH > 0) {
+				drawTiledTextureRegion(graphics, tex, x, y + bt, bl, dMidH, 0, rs.top, bl, sMidH, iw, ih, tint);
+			}
+			if (br > 0 && dMidH > 0 && sMidH > 0) {
+				drawTiledTextureRegion(graphics, tex, x + w - br, y + bt, br, dMidH, sw - br, rs.top, br, sMidH, iw, ih, tint);
+			}
+			if (dMidW > 0 && dMidH > 0 && sMidW > 0 && sMidH > 0) {
+				drawTiledTextureRegion(graphics, tex, x + bl, y + bt, dMidW, dMidH, rs.left, rs.top, sMidW, sMidH, iw, ih, tint);
+			}
+		}
+	}
+
+	private static void drawResolvedNativeSprite(
+			final GuiGraphicsExtractor graphics, final Minecraft mc, final Identifier id,
+			final int x, final int y, final int w, final int h, final int tint,
+			final int texW, final int texH, final int u, final int v) {
+		ResolvedSprite rs = resolveNativeSprite(mc, id);
+		switch (rs.kind) {
+			case SPRITE_KIND_GUI_ATLAS -> {
+				if (texW > 0 && texH > 0) {
+					graphics.blitSprite(RenderPipelines.GUI_TEXTURED, rs.targetId, texW, texH, u, v, x, y, w, h, tint);
+				} else {
+					graphics.blitSprite(RenderPipelines.GUI_TEXTURED, rs.targetId, x, y, w, h, tint);
+				}
+			}
+			case SPRITE_KIND_OTHER_ATLAS -> {
+				AtlasManager am = mc.getAtlasManager();
+				TextureAtlasSprite spr = (am != null && rs.atlasId != null)
+					? am.getAtlasOrThrow(rs.atlasId).getSprite(rs.targetId) : null;
+				if (spr != null && !isMissingAtlasSprite(spr)) {
+					if (texW > 0 && texH > 0 && (u != 0 || v != 0 || w != texW || h != texH)) {
+						graphics.enableScissor(x, y, x + w, y + h);
+						try {
+							graphics.blitSprite(RenderPipelines.GUI_TEXTURED, spr, x - u, y - v, texW, texH, tint);
+						} finally {
+							graphics.disableScissor();
+						}
+					} else {
+						graphics.blitSprite(RenderPipelines.GUI_TEXTURED, spr, x, y, w, h, tint);
+					}
+				}
+			}
+			case SPRITE_KIND_DIRECT_NINE_SLICE -> {
+				if (texW > 0 && texH > 0 && (u != 0 || v != 0 || w != texW || h != texH)) {
+					graphics.enableScissor(x, y, x + w, y + h);
+					try {
+						drawDirectNineSlice(graphics, rs, x - u, y - v, texW, texH, tint);
+					} finally {
+						graphics.disableScissor();
+					}
+				} else {
+					drawDirectNineSlice(graphics, rs, x, y, w, h, tint);
+				}
+			}
+			case SPRITE_KIND_DIRECT_TILE -> {
+				drawTiledTextureRegion(graphics, rs.targetId, x, y, w, h, u, v, rs.srcW, rs.srcH, rs.imgW, rs.imgH, tint);
+			}
+			case SPRITE_KIND_DIRECT_STRETCH -> {
+				int iw = rs.imgW > 0 ? rs.imgW : (texW > 0 ? texW : w);
+				int ih = rs.imgH > 0 ? rs.imgH : (texH > 0 ? texH : h);
+				if (texW > 0 && texH > 0) {
+					graphics.blit(RenderPipelines.GUI_TEXTURED, rs.targetId, x, y, (float) u, (float) v, w, h, w, h, texW, texH, tint);
+				} else {
+					graphics.blit(RenderPipelines.GUI_TEXTURED, rs.targetId, x, y, 0.0F, 0.0F, w, h, iw, ih, iw, ih, tint);
+				}
+			}
+			default -> {
+				if (texW > 0 && texH > 0) {
+					graphics.blitSprite(RenderPipelines.GUI_TEXTURED, id, texW, texH, u, v, x, y, w, h, tint);
+				} else {
+					graphics.blitSprite(RenderPipelines.GUI_TEXTURED, id, x, y, w, h, tint);
+				}
+			}
+		}
+	}
+
+	private static Identifier resolveNativeTextureId(final Minecraft mc, final Identifier id) {
+		ensureSpriteCacheCurrent(mc);
+		Identifier cached = RESOLVED_TEX_CACHE.get(id);
+		if (cached != null) {
+			return cached;
+		}
+		if (RESOLVED_TEX_CACHE.size() >= MAX_RESOLVED_SPRITE_CACHE) {
+			RESOLVED_TEX_CACHE.clear();
+		}
+		String p = id.getPath();
+		// Skip ResourceManager check for dynamic/generated runtime textures and atlas textures
+		if (p.startsWith("dynamic/") || p.startsWith("textures/atlas/")) {
+			RESOLVED_TEX_CACHE.put(id, id);
+			return id;
+		}
+		ResourceManager rm = mc.getResourceManager();
+		if (rm != null) {
+			if (rm.getResource(id).isPresent()) {
+				RESOLVED_TEX_CACHE.put(id, id);
+				return id;
+			}
+			if (!p.endsWith(".png") || !p.startsWith("textures/")) {
+				String base = p.endsWith(".png") ? p.substring(0, p.length() - 4) : p;
+				Identifier t1 = Identifier.tryBuild(id.getNamespace(), "textures/" + base + ".png");
+				if (t1 != null && rm.getResource(t1).isPresent()) {
+					RESOLVED_TEX_CACHE.put(id, t1);
+					return t1;
+				}
+				Identifier t2 = Identifier.tryBuild(id.getNamespace(), "textures/gui/sprites/" + base + ".png");
+				if (t2 != null && rm.getResource(t2).isPresent()) {
+					RESOLVED_TEX_CACHE.put(id, t2);
+					return t2;
+				}
+			}
+			if (MISSING_SPRITE_IDS.size() < MAX_MISSING_SPRITES) {
+				MISSING_SPRITE_IDS.add("tex:" + id.toString());
+			}
+		}
+		RESOLVED_TEX_CACHE.put(id, id);
+		return id;
+	}
 
 	/**
 	 * Replay the JS bridge's flat stride-12 {@link Float64Array} draw command buffer onto a real
@@ -2633,7 +3216,10 @@ public class ModsScreen extends Screen {
 								int texH = nativeRoundInt(num.get(base + 7));
 								int u = nativeRoundInt(num.get(base + 8));
 								int v = nativeRoundInt(num.get(base + 9));
-								if (texW > 0 && texH > 0) {
+								Minecraft mc = Minecraft.getInstance();
+								if (mc != null) {
+									drawResolvedNativeSprite(graphics, mc, id, x, y, w, h, tint, texW, texH, u, v);
+								} else if (texW > 0 && texH > 0) {
 									graphics.blitSprite(RenderPipelines.GUI_TEXTURED, id, texW, texH, u, v, x, y, w, h, tint);
 								} else {
 									graphics.blitSprite(RenderPipelines.GUI_TEXTURED, id, x, y, w, h, tint);
@@ -2661,7 +3247,9 @@ public class ModsScreen extends Screen {
 								if (texW <= 0) texW = 256;
 								if (texH <= 0) texH = 256;
 								int tint = rawTint == 0.0 ? -1 : nativeToArgbInt(rawTint);
-								graphics.blit(RenderPipelines.GUI_TEXTURED, id, x, y, u, v, w, h, regW, regH, texW, texH, tint);
+								Minecraft mc = Minecraft.getInstance();
+								Identifier resolvedTex = mc != null ? resolveNativeTextureId(mc, id) : id;
+								graphics.blit(RenderPipelines.GUI_TEXTURED, resolvedTex, x, y, u, v, w, h, regW, regH, texW, texH, tint);
 							}
 						}
 					}

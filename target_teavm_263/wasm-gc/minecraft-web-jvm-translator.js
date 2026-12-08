@@ -1377,9 +1377,111 @@ function trackIC(rt,ic){
 if(!ic._inList){
 ic._inList=true;
 rt._ics.push(ic);}}
-function isBoolRetDesc(d){
-return!!d&&d.length>=2&&d.charCodeAt(d.length-1)===90&&d.charCodeAt(d.length-2)===41;}
-function makeStaticInvoker(found,nArgs,isBoolRet){
+function _unwrapPrimObj(v){
+if(v._boolValue!==undefined)return v._boolValue?1:0;
+if(v._charValue!==undefined)return v._charValue;
+const nv=v._numValue;
+if(typeof nv==="number"||typeof nv==="bigint")return nv;
+const vl=v.value;
+if(typeof vl==="number"||typeof vl==="bigint"||typeof vl==="boolean")return vl;
+return undefined;}
+function _toJ(v){
+if(typeof v==="bigint")return _I64(v);
+if(typeof v==="number")return f2l(v);
+if(v==null)return 0n;
+if(typeof v==="boolean")return v?1n:0n;
+if(typeof v==="object"){
+const u=_unwrapPrimObj(v);
+if(typeof u==="bigint")return _I64(u);
+if(typeof u==="number")return f2l(u);
+if(typeof u==="boolean")return u?1n:0n;
+return 0n;}
+if(typeof v==="string"){
+const s=v.trim();
+if(!s)return 0n;
+try{return _I64(BigInt(s));}catch(_e){return f2l(Number(s));}}
+return 0n;}
+function _toI(v){
+if(typeof v==="number")return v|0;
+if(typeof v==="bigint")return Number(BigInt.asIntN(32,v));
+if(v==null)return 0;
+if(typeof v==="boolean")return v?1:0;
+if(typeof v==="object"){
+const u=_unwrapPrimObj(v);
+if(typeof u==="number")return u|0;
+if(typeof u==="bigint")return Number(BigInt.asIntN(32,u));
+if(typeof u==="boolean")return u?1:0;
+return 0;}
+return typeof v==="symbol"?0:(Number(v)|0);}
+function _toZ(v){
+if(v&&typeof v==="object"){
+const u=_unwrapPrimObj(v);
+if(u!==undefined)return u?1:0;}
+return v?1:0;}
+function _toB(v){return(_toI(v)<<24)>>24;}
+function _toS(v){return(_toI(v)<<16)>>16;}
+function _toC(v){
+if(typeof v==="string")return v.length?v.charCodeAt(0):0;
+return _toI(v)&0xFFFF;}
+function _toF(v){
+if(typeof v==="number")return Math.fround(v);
+if(typeof v==="bigint")return Math.fround(Number(v));
+if(v==null)return 0;
+if(typeof v==="boolean")return v?1:0;
+if(typeof v==="object"){
+const u=_unwrapPrimObj(v);
+if(typeof u==="number")return Math.fround(u);
+if(typeof u==="bigint")return Math.fround(Number(u));
+if(typeof u==="boolean")return u?1:0;
+return 0;}
+return typeof v==="symbol"?0:Math.fround(Number(v));}
+function _toD(v){
+if(typeof v==="number")return v;
+if(typeof v==="bigint")return Number(v);
+if(v==null)return 0;
+if(typeof v==="boolean")return v?1:0;
+if(typeof v==="object"){
+const u=_unwrapPrimObj(v);
+if(typeof u==="number")return u;
+if(typeof u==="bigint")return Number(u);
+if(typeof u==="boolean")return u?1:0;
+return 0;}
+return typeof v==="symbol"?0:Number(v);}
+function _toRef(v){return v===undefined?null:v;}
+const _RET_COERCERS=[null,_toJ,_toI,_toZ,_toB,_toS,_toC,_toF,_toD,_toRef];
+function charToDescCode(ch){
+if(ch===74)return 1;
+if(ch===73)return 2;
+if(ch===90)return 3;
+if(ch===66)return 4;
+if(ch===83)return 5;
+if(ch===67)return 6;
+if(ch===70)return 7;
+if(ch===68)return 8;
+if(ch===76||ch===91)return 9;
+return 0;}
+function fieldDescCode(d){
+return d?charToDescCode(d.charCodeAt(0)):0;}
+function methodRetCode(d){
+if(!d)return 0;
+const rp=d.lastIndexOf(")");
+return(rp>=0&&rp+1<d.length)?charToDescCode(d.charCodeAt(rp+1)):0;}
+function isWrongJvmPrim(v,rc){
+if(rc===1)return typeof v!=="bigint";
+if(rc===3)return v!==0&&v!==1;
+if(rc>=2&&rc<=8)return typeof v!=="number";
+return false;}
+function coerceByCode(v,rc){
+const c=_RET_COERCERS[rc];
+return c?c(v):v;}
+function coerceRetDesc(v,desc,fn){
+const rc=methodRetCode(desc);
+if(rc===0||(fn&&((rc===3&&fn._jvmBool)||fn._jvmRetCode===rc)))return v;
+return _RET_COERCERS[rc](v);}
+function coerceFieldDesc(v,desc){
+const rc=fieldDescCode(desc);
+return rc?_RET_COERCERS[rc](v):v;}
+function makeStaticInvoker(found,nArgs,retDesc){
 const fn=found.fn;
 if(fn.__isCompiled){
 if(nArgs<=18&&fn.__direct)return fn.__direct;
@@ -1399,19 +1501,20 @@ default:inv=nArgs<=18?function(r,...a){return fn(r,a);}:function(r,arr){return f
 sc[cacheKey]=inv;
 return inv;}
 const owner=found.owner;
-const coerceBool=!!(isBoolRet&&!fn._jvmBool);
-const cacheKey=(nArgs<=4?nArgs:(nArgs<=18?50:99))+(coerceBool?100:0);
+const rc=typeof retDesc==="string"?methodRetCode(retDesc):(retDesc?3:0);
+const coercer=(rc===0||(rc===3&&fn._jvmBool)||fn._jvmRetCode===rc)?null:_RET_COERCERS[rc];
+const cacheKey=(nArgs<=4?nArgs:(nArgs<=18?50:99))+(coercer?rc*100:0);
 let nc=fn.__natStaticInv;
 if(nc&&nc.owner===owner&&nc[cacheKey])return nc[cacheKey];
 let inv;
-if(coerceBool){
+if(coercer){
 switch(nArgs){
-case 0:inv=function(_r){return fn.call(owner)?1:0;};break;
-case 1:inv=function(_r,a0){return fn.call(owner,a0)?1:0;};break;
-case 2:inv=function(_r,a0,a1){return fn.call(owner,a0,a1)?1:0;};break;
-case 3:inv=function(_r,a0,a1,a2){return fn.call(owner,a0,a1,a2)?1:0;};break;
-case 4:inv=function(_r,a0,a1,a2,a3){return fn.call(owner,a0,a1,a2,a3)?1:0;};break;
-default:inv=nArgs<=18?function(_r,...a){return fn.apply(owner,a)?1:0;}:function(_r,arr){return fn.apply(owner,arr)?1:0;};break;}
+case 0:inv=function(_r){return coercer(fn.call(owner));};break;
+case 1:inv=function(_r,a0){return coercer(fn.call(owner,a0));};break;
+case 2:inv=function(_r,a0,a1){return coercer(fn.call(owner,a0,a1));};break;
+case 3:inv=function(_r,a0,a1,a2){return coercer(fn.call(owner,a0,a1,a2));};break;
+case 4:inv=function(_r,a0,a1,a2,a3){return coercer(fn.call(owner,a0,a1,a2,a3));};break;
+default:inv=nArgs<=18?function(_r,...a){return coercer(fn.apply(owner,a));}:function(_r,arr){return coercer(fn.apply(owner,arr));};break;}
 }else{
 switch(nArgs){
 case 0:inv=function(_r){return fn.call(owner);};break;
@@ -1425,7 +1528,7 @@ nc={owner};
 fn.__natStaticInv=nc;}
 nc[cacheKey]=inv;
 return inv;}
-function makeInstanceInvoker(found,nArgs,isBoolRet){
+function makeInstanceInvoker(found,nArgs,retDesc){
 const fn=found.fn;
 if(fn.__isCompiled){
 if(nArgs<=17&&fn.__direct)return fn.__direct;
@@ -1444,20 +1547,21 @@ case 4:inv=function(r,obj,a0,a1,a2,a3){return fn(r,[obj,a0,a1,a2,a3]);};break;
 default:inv=nArgs<=17?function(r,obj,...a){return fn(r,[obj,...a]);}:function(r,ca){return fn(r,ca);};break;}
 cc[compKey]=inv;
 return inv;}
-const coerceBool=!!(isBoolRet&&!fn._jvmBool);
-const cacheKey=(nArgs<=4?nArgs:(nArgs<=17?50:99))+(coerceBool?100:0);
+const rc=typeof retDesc==="string"?methodRetCode(retDesc):(retDesc?3:0);
+const coercer=(rc===0||(rc===3&&fn._jvmBool)||fn._jvmRetCode===rc)?null:_RET_COERCERS[rc];
+const cacheKey=(nArgs<=4?nArgs:(nArgs<=17?50:99))+(coercer?rc*100:0);
 let ic=fn.__natInstInv;
 if(!ic){ic=Object.create(null);fn.__natInstInv=ic;}
 if(ic[cacheKey])return ic[cacheKey];
 let inv;
-if(coerceBool){
+if(coercer){
 switch(nArgs){
-case 0:inv=function(_r,o){return fn.call(o)?1:0;};break;
-case 1:inv=function(_r,o,a0){return fn.call(o,a0)?1:0;};break;
-case 2:inv=function(_r,o,a0,a1){return fn.call(o,a0,a1)?1:0;};break;
-case 3:inv=function(_r,o,a0,a1,a2){return fn.call(o,a0,a1,a2)?1:0;};break;
-case 4:inv=function(_r,o,a0,a1,a2,a3){return fn.call(o,a0,a1,a2,a3)?1:0;};break;
-default:inv=nArgs<=17?function(_r,o,...a){return fn.apply(o,a)?1:0;}:function(_r,ca){return fn.apply(ca[0],ca.slice(1))?1:0;};break;}
+case 0:inv=function(_r,o){return coercer(fn.call(o));};break;
+case 1:inv=function(_r,o,a0){return coercer(fn.call(o,a0));};break;
+case 2:inv=function(_r,o,a0,a1){return coercer(fn.call(o,a0,a1));};break;
+case 3:inv=function(_r,o,a0,a1,a2){return coercer(fn.call(o,a0,a1,a2));};break;
+case 4:inv=function(_r,o,a0,a1,a2,a3){return coercer(fn.call(o,a0,a1,a2,a3));};break;
+default:inv=nArgs<=17?function(_r,o,...a){return coercer(fn.apply(o,a));}:function(_r,ca){return coercer(fn.apply(ca[0],ca.slice(1)));};break;}
 }else{
 switch(nArgs){
 case 0:inv=function(_r,o){return fn.call(o);};break;
@@ -1610,27 +1714,27 @@ if(canonName==="isNull"&&desc===_DOZ)return"("+a0+" == null ? 1 : 0)";
 if(canonName==="nonNull"&&desc===_DOZ)return"("+a0+" != null ? 1 : 0)";
 return null;}
 if(canonOwner===_JL+"System"&&canonName==="currentTimeMillis"&&desc==="()J"){
-return"BigInt(Date.now() + (rt._sleepOffsetMs || 0))";}
+return"BigInt(Math.trunc(Date.now() + (rt._sleepOffsetMs || 0)))";}
 return null;}
 function matchUnboxIntrinsic(rt,canonOwner,name,desc){
 if(rt&&rt._patchedIntrinsicClasses&&rt._patchedIntrinsicClasses.has(canonOwner)){
 return null;}
 if(name==="intValue"&&desc==="()I"&&(canonOwner===_JL+"Integer"||canonOwner===_JL+"Number")){
-return{cls:_JL+"Integer",expr(o){return"("+o+".value | 0)";}};}
+return{cls:_JL+"Integer",expr(o){return"(typeof "+o+".value === 'number' ? ("+o+".value | 0) : H.toI("+o+".value))";}};}
 if(name==="longValue"&&desc==="()J"&&(canonOwner===_JL+"Long"||canonOwner===_JL+"Number")){
-return{cls:_JL+"Long",expr(o){return"(typeof "+o+".value === 'bigint' ? "+o+".value : BigInt(Math.trunc("+o+".value || 0)))";}};}
+return{cls:_JL+"Long",expr(o){return"(typeof "+o+".value === 'bigint' ? BigInt.asIntN(64, "+o+".value) : H.toJ("+o+".value))";}};}
 if(name==="byteValue"&&desc==="()B"&&(canonOwner===_JL+"Byte"||canonOwner===_JL+"Number")){
-return{cls:_JL+"Byte",expr(o){return"(("+o+".value << 24) >> 24)";}};}
+return{cls:_JL+"Byte",expr(o){return"(typeof "+o+".value === 'number' ? (("+o+".value << 24) >> 24) : H.toB("+o+".value))";}};}
 if(name==="shortValue"&&desc==="()S"&&(canonOwner===_JL+"Short"||canonOwner===_JL+"Number")){
-return{cls:_JL+"Short",expr(o){return"(("+o+".value << 16) >> 16)";}};}
+return{cls:_JL+"Short",expr(o){return"(typeof "+o+".value === 'number' ? (("+o+".value << 16) >> 16) : H.toS("+o+".value))";}};}
 if(name==="charValue"&&desc==="()C"&&canonOwner===_JL+"Character"){
-return{cls:_JL+"Character",expr(o){return"("+o+".value & 65535)";}};}
+return{cls:_JL+"Character",expr(o){return"(typeof "+o+".value === 'number' ? ("+o+".value & 65535) : H.toC("+o+".value))";}};}
 if(name==="floatValue"&&desc==="()F"&&(canonOwner===_JL+"Float"||canonOwner===_JL+"Number")){
-return{cls:_JL+"Float",expr(o){return"Math.fround("+o+".value)";}};}
+return{cls:_JL+"Float",expr(o){return"(typeof "+o+".value === 'number' ? Math.fround("+o+".value) : H.toF("+o+".value))";}};}
 if(name==="doubleValue"&&desc==="()D"&&(canonOwner===_JL+"Double"||canonOwner===_JL+"Number")){
-return{cls:_JL+"Double",expr(o){return"Number("+o+".value)";}};}
+return{cls:_JL+"Double",expr(o){return"(typeof "+o+".value === 'number' ? "+o+".value : H.toD("+o+".value))";}};}
 if(name==="booleanValue"&&desc==="()Z"&&canonOwner===_JL+"Boolean"){
-return{cls:_JL+"Boolean",expr(o){return"("+o+"._boolValue !== undefined ? ("+o+"._boolValue ? 1 : 0) : ("+o+".value ? 1 : 0))";}};}
+return{cls:_JL+"Boolean",expr(o){return"("+o+"._boolValue !== undefined ? ("+o+"._boolValue ? 1 : 0) : H.toZ("+o+".value))";}};}
 return null;}
 function matchVirtualIntrinsic(rt,canonOwner,name,desc,o,args,icExpr){
 if(rt&&rt._patchedIntrinsicClasses&&rt._patchedIntrinsicClasses.has(canonOwner)){
@@ -2006,14 +2110,14 @@ if(ic.mode===1||ic.mode===3){const v=a0[ic.fn];return v!==undefined?v:ic.def;}
 if(ic.mode===2)return ic.get.call(a0,rt);}
 return _CH.icGetField(rt,ic,a0);};}
 function coerceJvmArgVal(a,ch){
-if(ch===73)return a|0;
-if(ch===90)return a?1:0;
-if(ch===68)return a==null?0:+a;
-if(ch===70)return a==null?0:Math.fround(+a);
-if(ch===74)return typeof a==="bigint"?_I64(a):BigInt(Math.trunc(a||0));
-if(ch===66)return((a|0)<<24)>>24;
-if(ch===83)return((a|0)<<16)>>16;
-if(ch===67)return typeof a==="string"?a.charCodeAt(0):(a&65535);
+if(ch===73)return _toI(a);
+if(ch===90)return _toZ(a);
+if(ch===68)return _toD(a);
+if(ch===70)return _toF(a);
+if(ch===74)return _toJ(a);
+if(ch===66)return _toB(a);
+if(ch===83)return _toS(a);
+if(ch===67)return _toC(a);
 return a===undefined?null:a;}
 function makePutFieldIcObj(ref){
 return{
@@ -2437,28 +2541,28 @@ const ch=pd.charCodeAt(0);
 const expr=argExpr(argIdx);
 const dst=loc(slot);
 if(ch===74){
-outLines.push(dst+" = typeof "+expr+" === 'bigint' ? BigInt.asIntN(64, "+expr+") : BigInt(Math.trunc("+expr+" || 0));");
+outLines.push(dst+" = typeof "+expr+" === 'bigint' ? BigInt.asIntN(64, "+expr+") : H.toJ("+expr+");");
 slot+=2;
 }else if(ch===68){
-outLines.push(dst+" = ("+expr+" == null ? 0 : +"+expr+");");
+outLines.push(dst+" = typeof "+expr+" === 'number' ? "+expr+" : H.toD("+expr+");");
 slot+=2;
 }else if(ch===70){
-outLines.push(dst+" = ("+expr+" == null ? 0 : Math.fround(+"+expr+"));");
+outLines.push(dst+" = typeof "+expr+" === 'number' ? Math.fround("+expr+") : H.toF("+expr+");");
 slot+=1;
 }else if(ch===90){
-outLines.push(dst+" = "+expr+" ? 1 : 0;");
+outLines.push(dst+" = typeof "+expr+" === 'number' ? ("+expr+" ? 1 : 0) : H.toZ("+expr+");");
 slot+=1;
 }else if(ch===66){
-outLines.push(dst+" = (("+expr+" | 0) << 24) >> 24;");
+outLines.push(dst+" = typeof "+expr+" === 'number' ? (("+expr+" << 24) >> 24) : H.toB("+expr+");");
 slot+=1;
 }else if(ch===83){
-outLines.push(dst+" = (("+expr+" | 0) << 16) >> 16;");
+outLines.push(dst+" = typeof "+expr+" === 'number' ? (("+expr+" << 16) >> 16) : H.toS("+expr+");");
 slot+=1;
 }else if(ch===67){
-outLines.push(dst+" = typeof "+expr+" === 'string' ? "+expr+".charCodeAt(0) : ("+expr+" & 65535);");
+outLines.push(dst+" = typeof "+expr+" === 'number' ? ("+expr+" & 65535) : H.toC("+expr+");");
 slot+=1;
 }else if(ch===73){
-outLines.push(dst+" = "+expr+" | 0;");
+outLines.push(dst+" = typeof "+expr+" === 'number' ? ("+expr+" | 0) : H.toI("+expr+");");
 slot+=1;
 }else{
 outLines.push(dst+" = "+expr+" === undefined ? null : "+expr+";");
@@ -2715,7 +2819,9 @@ if(ti!==undefined)predCount[ti]++;}
 if(k+1<insns.length)predCount[k+1]++;}}
 suppressedLeaders=new Set();}
 function emitCancelCheck(){
-return"if (_mCtx.cancelled) { "+(usePooledStack?"H.sd = _sd; ":"")+"return _mCtx.returnValue; }";}
+const rc=fieldDescCode(mDesc.ret);
+const rvExpr=rc?("H.coerceRet(_mCtx.returnValue, "+rc+")"):"undefined";
+return"if (_mCtx.cancelled) { "+(usePooledStack?"H.sd = _sd; ":"")+"return "+rvExpr+"; }";}
 function bumpPeak(){
 if(curSp>peakSp)peakSp=curSp;}
 function pushAtomic1(expr,locIdx){
@@ -4564,13 +4670,13 @@ for(let i=0;i<mDesc.params.length;i++){
 const pd=mDesc.params[i];
 const v=callArgs[ai++];
 if(pd==="J"){
-locals[slot]=typeof v==="bigint"?v:BigInt(Math.trunc(Number(v||0)));
+locals[slot]=_toJ(v);
 slot+=2;
 }else if(pd==="D"){
-locals[slot]=Number(v||0);
+locals[slot]=_toD(v);
 slot+=2;
 }else{
-locals[slot++]=v===undefined?defaultValueForDesc(pd):v;}}
+locals[slot++]=coerceFieldDesc(v,pd);}}
 return{
 cls,
 method,
@@ -4586,23 +4692,11 @@ isStatic};}
 function bgPushRet(stack,retDesc,val){
 if(!retDesc||retDesc==="V")return;
 if(retDesc==="J"){
-stack.push(0,typeof val==="bigint"?val:BigInt(Math.trunc(Number(val||0))));
+stack.push(0,_toJ(val));
 }else if(retDesc==="D"){
-stack.push(0,Number(val||0));
-}else if(retDesc==="F"){
-stack.push(Math.fround(val||0));
-}else if(retDesc==="Z"){
-stack.push(val?1:0);
-}else if(retDesc==="B"){
-stack.push((val<<24)>>24);
-}else if(retDesc==="S"){
-stack.push((val<<16)>>16);
-}else if(retDesc==="C"){
-stack.push(val&0xFFFF);
-}else if(retDesc==="I"){
-stack.push(val|0);
+stack.push(0,_toD(val));
 }else{
-stack.push(val===undefined?null:val);}}
+stack.push(coerceFieldDesc(val,retDesc));}}
 function bgPopArgs(stack,params){
 const n=params.length;
 if(n===0)return _EA;
@@ -5000,6 +5094,8 @@ found=rt._lookupMethodHierarchy(rCls,rName,ref.descriptor,true)
 ||(rName!==ref.name?rt._lookupMethodHierarchy(rCls,ref.name,ref.descriptor,true):null);
 if(!found&&op===0xB9){
 found=rt._lookupMethodHierarchy(rt._resolveClassNoInit(ref.owner),rName,ref.descriptor,true);}
+if(found&&found.fn&&found.fn.name==="abstractMethodTrap"&&(rCls.isStub||rCls.isNative||rt._hasStubAncestor(rCls))){
+found=null;}
 if(!found){
 if(typeof recv==="object"&&typeof recv[rName]==="function"){
 frame.idx++;
@@ -5151,7 +5247,7 @@ _CON,_JUF+"BiConsumer",_JL+"Runnable",
 _PRD,_JUF+"BiPredicate",
 _FN,_JUF+"UnaryOperator",
 _JUF+"BiFunction",_JUF+"BinaryOperator",
-_SUP,_JUF+"BooleanSupplier",_JUF+"IntSupplier",
+_SUP,_JUF+"BooleanSupplier",_JUF+"IntSupplier",_JUF+"LongSupplier",_JUF+"DoubleSupplier",
 "kotlin/properties/ReadOnlyProperty","kotlin/properties/ReadWriteProperty","kotlin/properties/PropertyDelegateProvider"]);
 function makeCachedStubInvoker(rt,clsName,rName,desc,isStatic){
 if(rName==="<init>")return stubRetUndef;
@@ -5191,7 +5287,7 @@ const rName=rt.resolveMemberAlias(ic.o,ic.n);
 const found=rt._lookupMethodHierarchy(cls,rName,ic.d,false,rName===ic.n?ic.k:null)
 ||(rName!==ic.n?rt._lookupMethodHierarchy(cls,ic.n,ic.d,false,ic.k):null);
 if(found){
-const invoker=makeStaticInvoker(found,ic.nArgs,isBoolRetDesc(ic.d));
+const invoker=makeStaticInvoker(found,ic.nArgs,ic.d);
 if(cls.initState===2){
 ic.fn=invoker;
 trackIC(rt,ic);}
@@ -5217,7 +5313,7 @@ found=rt._getCompiledOrNativeMethod(cls,"<init>",ic.d,null,ic.n==="<init>"?ic.k:
 found=rt._lookupMethodHierarchy(cls,rName,ic.d,true,rName===ic.n?ic.k:null)
 ||(rName!==ic.n?rt._lookupMethodHierarchy(cls,ic.n,ic.d,true,ic.k):null);}
 if(found){
-const invoker=makeInstanceInvoker(found,ic.nArgs,isBoolRetDesc(ic.d));
+const invoker=makeInstanceInvoker(found,ic.nArgs,ic.d);
 ic.fn=invoker;
 trackIC(rt,ic);
 return invoker;}
@@ -5254,8 +5350,10 @@ found=rt._lookupMethodHierarchy(cls,rName,ic.d,true,rName===ic.n?ic.k:null)
 ||(rName!==ic.n?rt._lookupMethodHierarchy(cls,ic.n,ic.d,true,ic.k):null);
 if(!found&&ic.isIface){
 found=rt._lookupMethodHierarchy(rt._resolveClassNoInit(ic.o),rName,ic.d,true,rName===ic.n?ic.k:null);}}
+if(found&&found.fn&&found.fn.name==="abstractMethodTrap"&&(cls.isStub||cls.isNative||rt._hasStubAncestor(cls))){
+found=null;}
 if(found){
-const invoker=makeInstanceInvoker(found,ic.nArgs,isBoolRetDesc(ic.d));
+const invoker=makeInstanceInvoker(found,ic.nArgs,ic.d);
 if(typeof obj==="string"){
 if(ic.cls!==_STR){
 if(ic.c1===_STR){
@@ -5372,6 +5470,15 @@ SP:STACK_POOL,
 sd:0,
 f2i,
 f2l,
+toJ:_toJ,
+toI:_toI,
+toZ:_toZ,
+toB:_toB,
+toS:_toS,
+toC:_toC,
+toF:_toF,
+toD:_toD,
+coerceRet:coerceByCode,
 formatJavaFloat,
 stepLimitError(){
 const e=new Error("JVM step limit exceeded");
@@ -5390,34 +5497,34 @@ objEquals(rt,a,b){
 if(typeof a==="string"&&typeof b==="string")return a===b?1:0;
 return rt.invokeVirtual(a,"equals",_DOZ,[b])?1:0;},
 boxInt(v){
-const i=v|0;
+const i=_toI(v);
 return(i>=INT_BOX_MIN&&i<=INT_BOX_MAX)?INT_BOX_CACHE[i-INT_BOX_MIN]:{__cls:_JL+"Integer",_numValue:i,value:i};},
 boxByte(v){
-const b=(v<<24)>>24;
+const b=_toB(v);
 const idx=b+128;
 return BYTE_BOX_CACHE[idx]||(BYTE_BOX_CACHE[idx]={__cls:_JL+"Byte",_numValue:b,value:b});},
 boxShort(v){
-const s=(v<<16)>>16;
+const s=_toS(v);
 if(s>=-128&&s<=127){
 const idx=s+128;
 return SHORT_BOX_CACHE[idx]||(SHORT_BOX_CACHE[idx]={__cls:_JL+"Short",_numValue:s,value:s});}
 return{__cls:_JL+"Short",_numValue:s,value:s};},
 boxLong(v){
-const l=typeof v==="bigint"?_I64(v):_I64(BigInt(Math.trunc(v||0)));
+const l=_toJ(v);
 if(l>=-128n&&l<=256n){
 const idx=Number(l)-LONG_BOX_MIN;
 return LONG_BOX_CACHE[idx]||(LONG_BOX_CACHE[idx]={__cls:_JL+"Long",_numValue:l,value:l});}
 return{__cls:_JL+"Long",_numValue:l,value:l};},
 boxChar(v){
-const c=v&0xFFFF;
+const c=_toC(v);
 if(c<=127){
 return CHAR_BOX_CACHE[c]||(CHAR_BOX_CACHE[c]={__cls:_JL+"Character",_charValue:c,value:c});}
 return{__cls:_JL+"Character",_charValue:c,value:c};},
 boxFloat(v){
-const f=Math.fround(v);
+const f=_toF(v);
 return{__cls:_JL+"Float",_numValue:f,value:f};},
 boxDouble(v){
-const d=Number(v);
+const d=_toD(v);
 return{__cls:_JL+"Double",_numValue:d,value:d};},
 runPreWeaves(mCtx,weaves,pc,retVal){
 for(let i=0;i<weaves.length;i++){
@@ -5448,9 +5555,10 @@ return w.run(mCtx,r,a,prevOp,pc);};
 }else if(w.kind==="Redirect"){
 curOp=function(r,a){
 return w.run(mCtx,r,a,pc);};}}
-return curOp(curRecv,curArgs);},
+return(retDesc&&retDesc!=="V")?coerceFieldDesc(curOp(curRecv,curArgs),retDesc):curOp(curRecv,curArgs);},
 runPostWeaves(mCtx,weaves,pc,stackVal,storeSlot){
 let val=stackVal;
+const wasBig=typeof stackVal==="bigint";
 for(let i=0;i<weaves.length;i++){
 const w=weaves[i];
 if(w.kind==="ModifyExpressionValue"||w.kind==="ModifyConstant"){
@@ -5459,13 +5567,14 @@ val=w.run(mCtx,val,pc);
 w.run(mCtx,storeSlot,pc);
 }else{
 w.run(mCtx,val,pc);}
-if(mCtx.cancelled)return val;}
-return val;},
+if(mCtx.cancelled)break;}
+return(wasBig&&typeof val!=="bigint")?_toJ(val):val;},
 runReturnWeaves(mCtx,weaves,retVal){
 let val=retVal;
 for(let i=0;i<weaves.length;i++){
 val=weaves[i].run(mCtx,val);}
-return val;},
+const rd=mCtx&&mCtx.meta&&mCtx.meta.retDesc;
+return(rd&&rd!=="V")?coerceFieldDesc(val,rd):val;},
 icStatic0(rt,ic){
 const inv=resolveIcStatic(rt,ic);
 return inv?inv(rt):rt._stubReturn(null,rt.resolveClassName(ic.o),rt.resolveMemberAlias(ic.o,ic.n),ic.d,_EA);},
@@ -5509,13 +5618,13 @@ if(obj.__proxyHandler&&!isNonProxyObjectMethod(ic.n)){
 return rt._invokeReflectProxy(obj,ic.o,ic.n,ic.d,_EA);}
 if(obj.__samMethodMap){
 const lfn=lookupLambdaFn(rt,ic,obj);
-if(lfn)return lfn.call(obj);
+if(lfn)return coerceRetDesc(lfn.call(obj),ic.d,lfn);
 }else{
 const pfn=lookupPicFn(ic,obj);
 if(pfn)return pfn(rt,obj);}}
 const r=resolveIcVirt(rt,ic,obj);
 if(r.kind===1)return r.invoker(rt,obj);
-if(r.kind===2){const rv=r.jsFn.call(obj);return isBoolRetDesc(ic.d)?(rv?1:0):rv;}
+if(r.kind===2)return coerceRetDesc(r.jsFn.call(obj),ic.d,r.jsFn);
 return rt._stubReturn(obj,r.clsName,r.rName,ic.d,_EA);},
 icVirt1(rt,ic,obj,a0){
 if(obj!=null){
@@ -5523,13 +5632,13 @@ if(obj.__proxyHandler&&!isNonProxyObjectMethod(ic.n)){
 return rt._invokeReflectProxy(obj,ic.o,ic.n,ic.d,[a0]);}
 if(obj.__samMethodMap){
 const lfn=lookupLambdaFn(rt,ic,obj);
-if(lfn)return lfn.call(obj,a0);
+if(lfn)return coerceRetDesc(lfn.call(obj,a0),ic.d,lfn);
 }else{
 const pfn=lookupPicFn(ic,obj);
 if(pfn)return pfn(rt,obj,a0);}}
 const r=resolveIcVirt(rt,ic,obj);
 if(r.kind===1)return r.invoker(rt,obj,a0);
-if(r.kind===2){const rv=r.jsFn.call(obj,a0);return isBoolRetDesc(ic.d)?(rv?1:0):rv;}
+if(r.kind===2)return coerceRetDesc(r.jsFn.call(obj,a0),ic.d,r.jsFn);
 return rt._stubReturn(obj,r.clsName,r.rName,ic.d,[a0]);},
 icVirt2(rt,ic,obj,a0,a1){
 if(obj!=null){
@@ -5537,13 +5646,13 @@ if(obj.__proxyHandler&&!isNonProxyObjectMethod(ic.n)){
 return rt._invokeReflectProxy(obj,ic.o,ic.n,ic.d,[a0,a1]);}
 if(obj.__samMethodMap){
 const lfn=lookupLambdaFn(rt,ic,obj);
-if(lfn)return lfn.call(obj,a0,a1);
+if(lfn)return coerceRetDesc(lfn.call(obj,a0,a1),ic.d,lfn);
 }else{
 const pfn=lookupPicFn(ic,obj);
 if(pfn)return pfn(rt,obj,a0,a1);}}
 const r=resolveIcVirt(rt,ic,obj);
 if(r.kind===1)return r.invoker(rt,obj,a0,a1);
-if(r.kind===2){const rv=r.jsFn.call(obj,a0,a1);return isBoolRetDesc(ic.d)?(rv?1:0):rv;}
+if(r.kind===2)return coerceRetDesc(r.jsFn.call(obj,a0,a1),ic.d,r.jsFn);
 return rt._stubReturn(obj,r.clsName,r.rName,ic.d,[a0,a1]);},
 icVirt3(rt,ic,obj,a0,a1,a2){
 if(obj!=null){
@@ -5551,13 +5660,13 @@ if(obj.__proxyHandler&&!isNonProxyObjectMethod(ic.n)){
 return rt._invokeReflectProxy(obj,ic.o,ic.n,ic.d,[a0,a1,a2]);}
 if(obj.__samMethodMap){
 const lfn=lookupLambdaFn(rt,ic,obj);
-if(lfn)return lfn.call(obj,a0,a1,a2);
+if(lfn)return coerceRetDesc(lfn.call(obj,a0,a1,a2),ic.d,lfn);
 }else{
 const pfn=lookupPicFn(ic,obj);
 if(pfn)return pfn(rt,obj,a0,a1,a2);}}
 const r=resolveIcVirt(rt,ic,obj);
 if(r.kind===1)return r.invoker(rt,obj,a0,a1,a2);
-if(r.kind===2){const rv=r.jsFn.call(obj,a0,a1,a2);return isBoolRetDesc(ic.d)?(rv?1:0):rv;}
+if(r.kind===2)return coerceRetDesc(r.jsFn.call(obj,a0,a1,a2),ic.d,r.jsFn);
 return rt._stubReturn(obj,r.clsName,r.rName,ic.d,[a0,a1,a2]);},
 icVirt4(rt,ic,obj,a0,a1,a2,a3){
 if(obj!=null){
@@ -5565,13 +5674,13 @@ if(obj.__proxyHandler&&!isNonProxyObjectMethod(ic.n)){
 return rt._invokeReflectProxy(obj,ic.o,ic.n,ic.d,[a0,a1,a2,a3]);}
 if(obj.__samMethodMap){
 const lfn=lookupLambdaFn(rt,ic,obj);
-if(lfn)return lfn.call(obj,a0,a1,a2,a3);
+if(lfn)return coerceRetDesc(lfn.call(obj,a0,a1,a2,a3),ic.d,lfn);
 }else{
 const pfn=lookupPicFn(ic,obj);
 if(pfn)return pfn(rt,obj,a0,a1,a2,a3);}}
 const r=resolveIcVirt(rt,ic,obj);
 if(r.kind===1)return r.invoker(rt,obj,a0,a1,a2,a3);
-if(r.kind===2){const rv=r.jsFn.call(obj,a0,a1,a2,a3);return isBoolRetDesc(ic.d)?(rv?1:0):rv;}
+if(r.kind===2)return coerceRetDesc(r.jsFn.call(obj,a0,a1,a2,a3),ic.d,r.jsFn);
 return rt._stubReturn(obj,r.clsName,r.rName,ic.d,[a0,a1,a2,a3]);},
 icVirtN(rt,ic,ca){
 const obj=ca[0];
@@ -5580,20 +5689,22 @@ if(obj.__proxyHandler&&!isNonProxyObjectMethod(ic.n)){
 return rt._invokeReflectProxy(obj,ic.o,ic.n,ic.d,ca.slice(1));}
 if(obj.__samMethodMap){
 const lfn=lookupLambdaFn(rt,ic,obj);
-if(lfn)return lfn.apply(obj,ca.slice(1));
+if(lfn)return coerceRetDesc(lfn.apply(obj,ca.slice(1)),ic.d,lfn);
 }else{
 const pfn=lookupPicFn(ic,obj);
 if(pfn)return pfn(rt,ca);}}
 const r=resolveIcVirt(rt,ic,obj);
 if(r.kind===1)return r.invoker(rt,ca);
-if(r.kind===2){const rv=r.jsFn.apply(obj,ca.slice(1));return isBoolRetDesc(ic.d)?(rv?1:0):rv;}
+if(r.kind===2)return coerceRetDesc(r.jsFn.apply(obj,ca.slice(1)),ic.d,r.jsFn);
 return rt._stubReturn(obj,r.clsName,r.rName,ic.d,ca.slice(1));},
 icGetStatic(rt,ic){
-if(ic.af)return ic.af[ic.fn];
+if(ic.af){const av=ic.af[ic.fn];return ic.rc?_RET_COERCERS[ic.rc](av):av;}
 const cls=rt.loadClass(ic.o);
 const rName=rt.resolveMemberAlias(ic.o,ic.n);
+const rc=ic.rc!==undefined?ic.rc:(ic.rc=fieldDescCode(ic.d));
 const cacheStaticHit=function(ownerCls,sf,fieldKey){
-const val=sf[fieldKey];
+const rawVal=sf[fieldKey];
+const val=rc?_RET_COERCERS[rc](rawVal):rawVal;
 if(cls.initState===2&&ownerCls.initState===2){
 const rawDotOk=VALID_JS_IDENT_RE.test(ic.n)&&!isReservedFieldKey(ic.n);
 let isImmutable=!!(sf&&sf.__immutableStatic===true);
@@ -5609,7 +5720,7 @@ box[ic.n]=val;
 ic.sf=box;
 ic.af=null;
 ic.fn=ic.n;
-}else if(fieldKey===ic.n&&rawDotOk){
+}else if(fieldKey===ic.n&&rawDotOk&&!ownerCls.isNative&&!ownerCls.isStub&&!(rc>=1&&rc<=8&&isWrongJvmPrim(rawVal,rc))&&rawVal!==undefined){
 ic.sf=sf;
 ic.af=null;
 ic.fn=fieldKey;
@@ -5683,19 +5794,26 @@ if(oc){
 if(oc===ic.cls){
 if(ic.mode===1||ic.mode===3){const v=obj[ic.fn];return v!==undefined?v:ic.def;}
 if(ic.mode===2&&ic.get)return ic.get.call(obj,rt);
+if(ic.mode===4)return _RET_COERCERS[ic.rc](obj[ic.fn]);
 }else if(oc===ic.c1){
 if(ic.m1===1||ic.m1===3){const v=obj[ic.fn1];return v!==undefined?v:ic.def;}
 if(ic.m1===2&&ic.g1)return ic.g1.call(obj,rt);
+if(ic.m1===4)return _RET_COERCERS[ic.rc](obj[ic.fn1]);
 }else if(oc===ic.c2){
 if(ic.m2===1||ic.m2===3){const v=obj[ic.fn2];return v!==undefined?v:ic.def;}
 if(ic.m2===2&&ic.g2)return ic.g2.call(obj,rt);
+if(ic.m2===4)return _RET_COERCERS[ic.rc](obj[ic.fn2]);
 }else if(oc===ic.c3){
 if(ic.m3===1||ic.m3===3){const v=obj[ic.fn3];return v!==undefined?v:ic.def;}
-if(ic.m3===2&&ic.g3)return ic.g3.call(obj,rt);}}
+if(ic.m3===2&&ic.g3)return ic.g3.call(obj,rt);
+if(ic.m3===4)return _RET_COERCERS[ic.rc](obj[ic.fn3]);}}
 const clsName=rt._getClassName(obj);
 const rName=rt.resolveMemberAlias(ic.o||clsName,ic.n);
 const slotKey=rt._resolveFieldSlot(ic.o||clsName,rName,ic.d,clsName);
 const cls=rt._resolveClassNoInit(clsName);
+const ownerCls=(ic.o&&ic.o!==clsName)?rt._resolveClassNoInit(ic.o):cls;
+const rc=ic.rc!==undefined?ic.rc:(ic.rc=fieldDescCode(ic.d));
+const nativePrim=rc>=1&&rc<=8&&(cls.isNative||cls.isStub||ownerCls.isNative||ownerCls.isStub);
 const hasTraps=slotKey===rName&&rt._hasFieldTraps(cls);
 const pushFieldPic=function(clsKey,mode,fn,getter){
 if(ic.cls&&ic.cls!==clsKey){
@@ -5708,30 +5826,42 @@ ic.mode=mode;
 ic.get=getter;
 trackIC(rt,ic);};
 if(slotKey!==rName){
-if(typeof oc==="string"&&oc.length>0)pushFieldPic(oc,3,slotKey,null);
 const sv=(typeof obj==="object"&&slotKey in obj)?obj[slotKey]:undefined;
-return sv!==undefined?sv:ic.def;}
+const useC=rc>=1&&rc<=8&&(nativePrim||(sv!==undefined&&isWrongJvmPrim(sv,rc)));
+if(typeof oc==="string"&&oc.length>0)pushFieldPic(oc,useC?4:3,slotKey,null);
+if(sv===undefined)return ic.def;
+return useC?_RET_COERCERS[rc](sv):sv;}
 if(hasTraps){
 const nf=rt._findNativeFieldDef(cls,rName)||(rName!==ic.n?rt._findNativeFieldDef(cls,ic.n):null);
 if(nf&&typeof nf==="object"&&typeof nf.get==="function"){
+const rawGet=nf.get;
+const getFn=rc?function(r){return _RET_COERCERS[rc](rawGet.call(this,r));}:rawGet;
 if(typeof oc==="string"&&oc.length>0){
-pushFieldPic(oc,2,"",nf.get);}
-return nf.get.call(obj,rt);}}
+pushFieldPic(oc,2,"",getFn);}
+return getFn.call(obj,rt);}}
 if(obj.__fields&&_HOP.call(obj.__fields,rName)){
-return obj.__fields[rName];}
+const fv=obj.__fields[rName];
+return rc?_RET_COERCERS[rc](fv):fv;}
 if(!isReservedFieldKey(rName)&&typeof obj==="object"&&rName in obj&&typeof obj[rName]!=="function"){
+const rv=obj[rName];
+const useC=rc>=1&&rc<=8&&(nativePrim||(rv!==undefined&&isWrongJvmPrim(rv,rc)));
 if(typeof oc==="string"&&oc.length>0&&(!cls.isNative||!(rName in cls.methods))){
-const m=(rName===ic.n&&VALID_JS_IDENT_RE.test(rName))?1:3;
+const m=useC?4:((rName===ic.n&&VALID_JS_IDENT_RE.test(rName))?1:3);
 pushFieldPic(oc,m,rName,null);}
-return obj[rName];}
+if(rv===undefined)return ic.def;
+return useC?_RET_COERCERS[rc](rv):rv;}
 if(rName!==ic.n){
 if(obj.__fields&&_HOP.call(obj.__fields,ic.n)){
-return obj.__fields[ic.n];}
+const fv=obj.__fields[ic.n];
+return rc?_RET_COERCERS[rc](fv):fv;}
 if(!isReservedFieldKey(ic.n)&&typeof obj==="object"&&ic.n in obj&&typeof obj[ic.n]!=="function"){
+const rv=obj[ic.n];
+const useC=rc>=1&&rc<=8&&(nativePrim||(rv!==undefined&&isWrongJvmPrim(rv,rc)));
 if(typeof oc==="string"&&oc.length>0&&(!cls.isNative||!(ic.n in cls.methods))){
-const m=VALID_JS_IDENT_RE.test(ic.n)?1:3;
+const m=useC?4:(VALID_JS_IDENT_RE.test(ic.n)?1:3);
 pushFieldPic(oc,m,ic.n,null);}
-return obj[ic.n];}}
+if(rv===undefined)return ic.def;
+return useC?_RET_COERCERS[rc](rv):rv;}}
 return ic.def;},
 icPutField(rt,ic,obj,val){
 if(obj==null){
@@ -5852,23 +5982,20 @@ ic.cls=oc;
 ic.ok=res?1:-1;
 trackIC(rt,ic);}
 return res;},
-iaload(rt,arr,idx){return arr[checkArrayAccess(rt,arr,idx)]|0;},
-laload(rt,arr,idx){const v=arr[checkArrayAccess(rt,arr,idx)];return typeof v==="bigint"?v:BigInt(v||0);},
-faload(rt,arr,idx){return Math.fround(arr[checkArrayAccess(rt,arr,idx)]);},
-daload(rt,arr,idx){return Number(arr[checkArrayAccess(rt,arr,idx)]);},
+iaload(rt,arr,idx){return _toI(arr[checkArrayAccess(rt,arr,idx)]);},
+laload(rt,arr,idx){return _toJ(arr[checkArrayAccess(rt,arr,idx)]);},
+faload(rt,arr,idx){return _toF(arr[checkArrayAccess(rt,arr,idx)]);},
+daload(rt,arr,idx){return _toD(arr[checkArrayAccess(rt,arr,idx)]);},
 aaload(rt,arr,idx){const v=arr[checkArrayAccess(rt,arr,idx)];return v===undefined?null:v;},
 baload(rt,arr,idx){
 const v=arr[checkArrayAccess(rt,arr,idx)];
-if(typeof v==="boolean")return v?1:0;
-return arr.__cls==="[Z"?(v?1:0):((v<<24)>>24);},
-caload(rt,arr,idx){
-const v=arr[checkArrayAccess(rt,arr,idx)];
-return typeof v==="string"?v.charCodeAt(0):(v&0xFFFF);},
-saload(rt,arr,idx){return(arr[checkArrayAccess(rt,arr,idx)]<<16)>>16;},
-iastore(rt,arr,idx,val){arr[checkArrayAccess(rt,arr,idx)]=val|0;},
-lastore(rt,arr,idx,val){arr[checkArrayAccess(rt,arr,idx)]=_I64(val);},
-fastore(rt,arr,idx,val){arr[checkArrayAccess(rt,arr,idx)]=Math.fround(val);},
-dastore(rt,arr,idx,val){arr[checkArrayAccess(rt,arr,idx)]=Number(val);},
+return arr.__cls==="[Z"?_toZ(v):_toB(v);},
+caload(rt,arr,idx){return _toC(arr[checkArrayAccess(rt,arr,idx)]);},
+saload(rt,arr,idx){return _toS(arr[checkArrayAccess(rt,arr,idx)]);},
+iastore(rt,arr,idx,val){arr[checkArrayAccess(rt,arr,idx)]=_toI(val);},
+lastore(rt,arr,idx,val){arr[checkArrayAccess(rt,arr,idx)]=_toJ(val);},
+fastore(rt,arr,idx,val){arr[checkArrayAccess(rt,arr,idx)]=_toF(val);},
+dastore(rt,arr,idx,val){arr[checkArrayAccess(rt,arr,idx)]=_toD(val);},
 aastore(rt,arr,idx,val){
 const i=checkArrayAccess(rt,arr,idx);
 if(val!==null&&val!==undefined){
@@ -5887,9 +6014,9 @@ arr[i]=val;
 arr[i]=null;}},
 bastore(rt,arr,idx,val){
 const i=checkArrayAccess(rt,arr,idx);
-arr[i]=arr.__cls==="[Z"?(val&1):((val<<24)>>24);},
-castore(rt,arr,idx,val){arr[checkArrayAccess(rt,arr,idx)]=val&0xFFFF;},
-sastore(rt,arr,idx,val){arr[checkArrayAccess(rt,arr,idx)]=(val<<16)>>16;}};
+arr[i]=arr.__cls==="[Z"?(_toI(val)&1):_toB(val);},
+castore(rt,arr,idx,val){arr[checkArrayAccess(rt,arr,idx)]=_toC(val);},
+sastore(rt,arr,idx,val){arr[checkArrayAccess(rt,arr,idx)]=_toS(val);}};
 function icStaticRest(rt,ic,...args){
 const inv=resolveIcStatic(rt,ic);
 return inv?inv(rt,...args):rt._stubReturn(null,rt.resolveClassName(ic.o),rt.resolveMemberAlias(ic.o,ic.n),ic.d,args);}
@@ -5902,13 +6029,13 @@ if(obj.__proxyHandler&&!isNonProxyObjectMethod(ic.n)){
 return rt._invokeReflectProxy(obj,ic.o,ic.n,ic.d,args);}
 if(obj.__samMethodMap){
 const lfn=lookupLambdaFn(rt,ic,obj);
-if(lfn)return lfn.apply(obj,args);
+if(lfn)return coerceRetDesc(lfn.apply(obj,args),ic.d,lfn);
 }else{
 const pfn=lookupPicFn(ic,obj);
 if(pfn)return pfn(rt,obj,...args);}}
 const r=resolveIcVirt(rt,ic,obj);
 if(r.kind===1)return r.invoker(rt,obj,...args);
-if(r.kind===2){const rv=r.jsFn.apply(obj,args);return isBoolRetDesc(ic.d)?(rv?1:0):rv;}
+if(r.kind===2)return coerceRetDesc(r.jsFn.apply(obj,args),ic.d,r.jsFn);
 return rt._stubReturn(obj,r.clsName,r.rName,ic.d,args);}
 for(let _ia=5;_ia<=18;_ia++){
 _CH["icStatic"+_ia]=icStaticRest;
@@ -9758,17 +9885,7 @@ res=rt._invokeMethodHandle(mhObj._mh,all,null,null);}
 if(callRetDesc){
 if(callRetDesc==="V")return undefined;
 if(callRetDesc.length===1){
-if(res==null)return defaultValueForDesc(callRetDesc);
-if(typeof res==="object")return rt._adaptValue(res,_LO,callRetDesc);
-switch(callRetDesc){
-case"Z":return res?1:0;
-case"B":return(res<<24)>>24;
-case"S":return(res<<16)>>16;
-case"C":return res&0xFFFF;
-case"I":return res|0;
-case"J":return typeof res==="bigint"?res:BigInt(Math.trunc(res));
-case"F":return Math.fround(res);
-case"D":return Number(res);}
+return coerceFieldDesc(res,callRetDesc);
 }else if(res!=null&&typeof res!=="object"&&typeof res!=="string"){
 if(typeof res==="boolean")return res?rt._boolTrue:rt._boolFalse;
 if(typeof res==="bigint")return _CH.boxLong(res);
@@ -9824,7 +9941,7 @@ throw _mEx(_JL+"SecurityException","VarHandle access blocked for protected auth 
 if(vh._isStatic)return rt.getStatic(vh._owner,vh._name,vh._type||_LO);
 return rt.getField(args[0],vh._owner,vh._name,vh._type||_LO);}
 function vhSet(vh,args){
-if(vh._arrayType){if(args[0])args[0][args[1]|0]=args[2];return;}
+if(vh._arrayType){if(args[0]){const arr=args[0],i=args[1]|0;arr[i]=arr.__cls==="[J"?_toJ(args[2]):args[2];}return;}
 const recv=vh._isStatic?null:args[0];
 if(isAuthProtectedReceiverMember(recv,vh._owner,vh._name,rt)){
 const tgt=(recv&&recv.__cls&&isAuthProtectedMemberInHierarchy(recv.__cls,vh._name,rt)?recv.__cls:vh._owner)+"."+vh._name;
@@ -9837,10 +9954,10 @@ const prev=vhGet(vh,args);
 const mask=vh._arrayType?args[2]:(vh._isStatic?args[0]:args[1]);
 let next;
 if(typeof prev==="bigint"){
-const bm=_I64(BigInt(mask));
+const bm=_toJ(mask);
 next=_I64(op===0?(prev|bm):(op===1?(prev&bm):(prev^bm)));
 }else{
-const a=prev|0,b=mask|0;
+const a=_toI(prev),b=_toI(mask);
 next=(op===0?(a|b):(op===1?(a&b):(a^b)))|0;}
 if(vh._arrayType)vhSet(vh,[args[0],args[1],next]);
 else if(vh._isStatic)vhSet(vh,[next]);
@@ -9866,7 +9983,7 @@ return prev;}
 function vhGetAndAdd(){
 const prev=vhGet(this,arguments);
 const delta=this._arrayType?arguments[2]:(this._isStatic?arguments[0]:arguments[1]);
-const next=(typeof prev==="bigint")?_I64(prev+BigInt(delta)):(((prev|0)+(delta|0))|0);
+const next=(typeof prev==="bigint")?_I64(prev+_toJ(delta)):((_toI(prev)+_toI(delta))|0);
 if(this._arrayType)vhSet(this,[arguments[0],arguments[1],next]);
 else if(this._isStatic)vhSet(this,[next]);
 else vhSet(this,[arguments[0],next]);
@@ -17130,7 +17247,7 @@ return _is(_JUS+"Stream","of","([Ljava/lang/Object;)Ljava/util/stream/Stream;",[
 "count()J"(){return BigInt(numSrc(this).length);},
 "min()Ljava/util/OptionalLong;"(){const src=numSrc(this);if(!src.length)return optLong.emptyObj;let m=src[0];for(let i=1;i<src.length;i++)if(src[i]<m)m=src[i];return optLong.makeOpt(true,m);},
 "max()Ljava/util/OptionalLong;"(){const src=numSrc(this);if(!src.length)return optLong.emptyObj;let m=src[0];for(let i=1;i<src.length;i++)if(src[i]>m)m=src[i];return optLong.makeOpt(true,m);},
-"toArray()[J"(){const src=numSrc(this),out=rt._newPrimitiveArray(11,src.length);for(let i=0;i<src.length;i++)out[i]=src[i];return out;},
+"toArray()[J"(){const src=numSrc(this),out=rt._newPrimitiveArray(11,src.length);for(let i=0;i<src.length;i++)out[i]=_toJ(src[i]);return out;},
 "close()V":_NOOP}});}
 if(!rt.nativeClasses.has(_JUS+"DoubleStream")){
 _reg(_JUS+"DoubleStream",{
@@ -20697,6 +20814,52 @@ if(!(skipAbstract&&fn&&fn.name==="abstractMethodTrap")){
 return{fn,owner:cls};}}
 const d2=tryCompileMethodDef(this,cls,methods,methodDefs,k2,skipAbstract);
 if(d2)return d2;}}
+if(cd.indexOf("L")>=0){
+if(methodDefs){
+let cmd=cls._canonMethodDefs;
+if(!cmd||cls._canonEpoch!==cacheEpoch){
+cmd=Object.create(null);
+const mks=_OK(methodDefs);
+for(let i=0;i<mks.length;i++){
+const md=methodDefs[mks[i]];
+if(!md||md.descriptor.indexOf("L")<0)continue;
+const mcd=this.canonicalizeDescriptor(md.descriptor);
+if(mcd!==md.descriptor){
+const ck=md.name+mcd;
+if(!_HOP.call(cmd,ck))cmd[ck]=md;}
+const mrn=this.resolveMemberAlias(cls.name,md.name);
+if(mrn!==md.name){
+const ck2=mrn+mcd;
+if(!_HOP.call(cmd,ck2))cmd[ck2]=md;}}
+cls._canonMethodDefs=cmd;
+cls._canonEpoch=cacheEpoch;}
+const hitMd=cmd[rName+cd]||(rName!==name?cmd[name+cd]:null);
+if(hitMd){
+const rawKey=hitMd.name+hitMd.descriptor;
+if(methods&&_HOP.call(methods,rawKey)){
+const fn=methods[rawKey];
+if(!(skipAbstract&&fn&&fn.name==="abstractMethodTrap"))return{fn,owner:cls};}
+const dc=tryCompileMethodDef(this,cls,methods,methodDefs,rawKey,skipAbstract);
+if(dc)return dc;}}
+if(methods){
+let cm=cls._canonMethods;
+if(!cm||cls._canonMethodsEpoch!==cacheEpoch){
+cm=Object.create(null);
+const mks=_OK(methods);
+for(let i=0;i<mks.length;i++){
+const mk=mks[i];
+const lp=mk.indexOf("(");
+if(lp<=0||mk.indexOf("L",lp)<0)continue;
+const md=mk.slice(lp);
+const mcd=this.canonicalizeDescriptor(md);
+if(mcd!==md){
+const mn=mk.slice(0,lp);
+const ck=mn+mcd;
+if(!_HOP.call(cm,ck))cm[ck]=methods[mk];}}
+cls._canonMethods=cm;
+cls._canonMethodsEpoch=cacheEpoch;}
+const fnC=cm[rName+cd]||(rName!==name?cm[name+cd]:null);
+if(fnC&&!(skipAbstract&&fnC.name==="abstractMethodTrap"))return{fn:fnC,owner:cls};}}
 if(cls.isNative&&methods){
 if(_HOP.call(methods,rName)){
 return{fn:methods[rName],owner:cls};}
@@ -20713,7 +20876,7 @@ if(cached!==undefined)return cached;}
 }else if(startCls._scacheEpoch===cacheEpoch&&startCls._scache){
 const cached=startCls._scache[cacheKey];
 if(cached!==undefined)return cached;}
-let canonDesc=null;
+const canonDesc=desc.indexOf("L")>=0?this.canonicalizeDescriptor(desc):desc;
 let cur=startCls;
 let depth=0;
 let abstractFallback=null;
@@ -20760,8 +20923,19 @@ dominated=true;
 break;}}
 if(!dominated)return storeMethodLookupCache(startCls,cacheKey,searchInterfaces,cacheEpoch,defaultHits[i]);}
 return storeMethodLookupCache(startCls,cacheKey,searchInterfaces,cacheEpoch,defaultHits[0]);}
-if(abstractFallback){
-return storeMethodLookupCache(startCls,cacheKey,searchInterfaces,cacheEpoch,abstractFallback);}}
+}
+if(replacedFallbackNatives.size>0&&name!=="<init>"&&name!=="<clinit>"){
+let fbc=startCls,fbd=0;
+while(fbc&&fbd++<64){
+const fbNat=replacedFallbackNatives.get(fbc.name);
+if(fbNat&&!isAuthProtectedClassName(fbc.name,this)){
+const fbHit=this._getCompiledOrNativeMethod(fbNat,name,desc,canonDesc,cacheKey,true);
+if(fbHit)return storeMethodLookupCache(startCls,cacheKey,searchInterfaces,cacheEpoch,fbHit);}
+fbc=fbc.superName?this._resolveClassNoInit(fbc.superName):null;}}
+if(searchInterfaces&&abstractFallback){
+if(startCls.isStub||startCls.isNative||this._hasStubAncestor(startCls)){
+return storeMethodLookupCache(startCls,cacheKey,searchInterfaces,cacheEpoch,null);}
+return storeMethodLookupCache(startCls,cacheKey,searchInterfaces,cacheEpoch,abstractFallback);}
 return null;},
 _callFound(found,receiver,args,desc){
 const fn=found.fn;
@@ -20791,7 +20965,7 @@ for(let i=0;i<args.length;i++)callArgs[i+1]=args[i];
 return fn(this,callArgs);}
 return fn(this,args);}
 const res=fn.apply(receiver!==undefined?receiver:found.owner,args);
-return(isBoolRetDesc(desc)&&!fn._jvmBool)?(res?1:0):res;
+return coerceRetDesc(res,desc,fn);
 }catch(err){
 _CH.sd=savedSd;
 throw err;
@@ -20863,8 +21037,10 @@ if(retClsName===_JUF+"BiPredicate")return mk(retClsName,"test(Ljava/lang/Object;
 if(retClsName===_FN||retClsName===_JUF+"UnaryOperator")return mk(retClsName,"apply(Ljava/lang/Object;)Ljava/lang/Object;","apply",1,function(x){return x;});
 if(retClsName===_JUF+"BiFunction"||retClsName===_JUF+"BinaryOperator")return mk(retClsName,"apply(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;","apply",2,function(a){return a;});
 if(retClsName===_SUP)return mk(retClsName,"get()Ljava/lang/Object;","get",0,function(){return heldVal!==undefined?heldVal:null;});
-if(retClsName===_JUF+"BooleanSupplier")return mk(retClsName,"getAsBoolean()Z","getAsBoolean",0,function(){return heldVal?1:0;});
-if(retClsName===_JUF+"IntSupplier")return mk(retClsName,"getAsInt()I","getAsInt",0,function(){return heldVal|0;});
+if(retClsName===_JUF+"BooleanSupplier")return mk(retClsName,"getAsBoolean()Z","getAsBoolean",0,function(){return _toZ(heldVal);});
+if(retClsName===_JUF+"IntSupplier")return mk(retClsName,"getAsInt()I","getAsInt",0,function(){return _toI(heldVal);});
+if(retClsName===_JUF+"LongSupplier")return mk(retClsName,"getAsLong()J","getAsLong",0,function(){return _toJ(heldVal);});
+if(retClsName===_JUF+"DoubleSupplier")return mk(retClsName,"getAsDouble()D","getAsDouble",0,function(){return _toD(heldVal);});
 if(retClsName==="kotlin/properties/ReadOnlyProperty"||retClsName==="kotlin/properties/ReadWriteProperty"||retClsName==="kotlin/properties/PropertyDelegateProvider"){
 return{__cls:retClsName,__interfaces:[retClsName],_val:heldVal!==undefined?heldVal:null,_stubHeldValue:heldVal};}
 return null;},
@@ -21022,12 +21198,15 @@ ownNames.push(fk);
 if(fv&&typeof fv==="object"&&(typeof fv.get==="function"||typeof fv.set==="function")){
 continue;}
 const slotKey=seenFieldNames.has(fk)?(fk+"\0"+c.name):fk;
+const fDesc=c.fieldDescriptors&&c.fieldDescriptors[fk];
 if(typeof fv==="function"){
 dynFields.push([slotKey,fv,isReservedFieldKey(slotKey)]);
-}else if(isReservedFieldKey(slotKey)){
-reservedMap.set(slotKey,fv);
 }else{
-plainMap.set(slotKey,fv);}}}
+const initVal=fDesc?coerceFieldDesc(fv,fDesc):fv;
+if(isReservedFieldKey(slotKey)){
+reservedMap.set(slotKey,initVal);
+}else{
+plainMap.set(slotKey,initVal);}}}}
 for(let k=0;k<ownNames.length;k++)seenFieldNames.add(ownNames[k]);
 if(c._mixinFieldInits&&c._mixinFieldInits.length){
 for(let k=0;k<c._mixinFieldInits.length;k++){
@@ -21240,8 +21419,8 @@ const rName=this.resolveMemberAlias(owner,name);
 let cur=cls;
 let depth=0;
 while(cur&&depth++<64){
-if(_HOP.call(cur.staticFields,rName))return cur.staticFields[rName];
-if(rName!==name&&_HOP.call(cur.staticFields,name))return cur.staticFields[name];
+if(_HOP.call(cur.staticFields,rName))return coerceFieldDesc(cur.staticFields[rName],desc);
+if(rName!==name&&_HOP.call(cur.staticFields,name))return coerceFieldDesc(cur.staticFields[name],desc);
 if(cur.interfaces&&cur.interfaces.length>0){
 const iq=cur.interfaces.slice();
 const iseen=new Set();
@@ -21250,8 +21429,8 @@ const iname=iq[ii];
 if(!iname||iseen.has(iname))continue;
 iseen.add(iname);
 const icls=this.loadClass(iname);
-if(_HOP.call(icls.staticFields,rName))return icls.staticFields[rName];
-if(rName!==name&&_HOP.call(icls.staticFields,name))return icls.staticFields[name];
+if(_HOP.call(icls.staticFields,rName))return coerceFieldDesc(icls.staticFields[rName],desc);
+if(rName!==name&&_HOP.call(icls.staticFields,name))return coerceFieldDesc(icls.staticFields[name],desc);
 if(icls.interfaces&&icls.interfaces.length>0){
 for(let j=0;j<icls.interfaces.length;j++)iq.push(icls.interfaces[j]);}}}
 cur=cur.superName?this.loadClass(cur.superName):null;}
@@ -21262,6 +21441,7 @@ putStatic(owner,name,desc,val){
 if(arguments.length===3){
 val=desc;
 desc=null;}
+if(desc)val=coerceFieldDesc(val,desc);
 const cls=this.loadClass(owner);
 const rName=this.resolveMemberAlias(owner,name);
 let cur=cls;
@@ -21354,21 +21534,21 @@ const rName=this.resolveMemberAlias(owner||clsName,name);
 const slotKey=this._resolveFieldSlot(owner||clsName,rName,desc,clsName);
 if(slotKey!==rName){
 const sv=(typeof obj==="object"&&slotKey in obj)?obj[slotKey]:undefined;
-return sv!==undefined?sv:defaultValueForDesc(desc);}
+return sv!==undefined?coerceFieldDesc(sv,desc):defaultValueForDesc(desc);}
 const cls=this._resolveClassNoInit(clsName);
 if(this._hasFieldTraps(cls)){
 const nf=this._findNativeFieldDef(cls,rName)||(rName!==name?this._findNativeFieldDef(cls,name):null);
 if(nf&&typeof nf==="object"&&typeof nf.get==="function"){
-return nf.get.call(obj,this);}}
+return coerceFieldDesc(nf.get.call(obj,this),desc);}}
 if(obj.__fields&&_HOP.call(obj.__fields,rName)){
-return obj.__fields[rName];}
+return coerceFieldDesc(obj.__fields[rName],desc);}
 if(!isReservedFieldKey(rName)&&typeof obj==="object"&&rName in obj&&typeof obj[rName]!=="function"){
-return obj[rName];}
+return coerceFieldDesc(obj[rName],desc);}
 if(rName!==name){
 if(obj.__fields&&_HOP.call(obj.__fields,name)){
-return obj.__fields[name];}
+return coerceFieldDesc(obj.__fields[name],desc);}
 if(!isReservedFieldKey(name)&&typeof obj==="object"&&name in obj&&typeof obj[name]!=="function"){
-return obj[name];}}
+return coerceFieldDesc(obj[name],desc);}}
 return defaultValueForDesc(desc);},
 putField(obj,owner,name,desc,val){
 if(arguments.length===4){
@@ -21376,6 +21556,7 @@ val=desc;
 desc=null;}
 if(obj==null){
 throw this.makeException(_NPE,"Cannot write field "+name+" on null");}
+if(desc)val=coerceFieldDesc(val,desc);
 const clsName=this._getClassName(obj);
 const rName=this.resolveMemberAlias(owner||clsName,name);
 const slotKey=this._resolveFieldSlot(owner||clsName,rName,desc,clsName);
@@ -21413,7 +21594,7 @@ return null;}
 fn=bare;}}
 if(fn){
 if(fn===true)fn=obj.__jsCallable;
-return{hit:true,value:fn.apply(obj,args||_EA)};}
+return{hit:true,value:coerceRetDesc(fn.apply(obj,args||_EA),desc,fn)};}
 return null;},
 invokeVirtual(obj,name,desc,args,declaredOwner){
 if(obj==null){
@@ -21436,7 +21617,7 @@ if(found){
 return this._callFound(found,obj,a,desc);}
 if(typeof obj==="object"&&typeof obj[rName]==="function"){
 const rv=obj[rName].apply(obj,a);
-return isBoolRetDesc(desc)?(rv?1:0):rv;}
+return coerceRetDesc(rv,desc,obj[rName]);}
 if(cls.isStub||this._hasStubAncestor(cls)||(declaredOwner&&this._resolveClassNoInit(declaredOwner).isStub)){
 return this._stubReturn(obj,cls.name,rName,desc,a);}
 if(cls.isNative){
@@ -21488,14 +21669,16 @@ if(lr)return lr.value;}
 const clsName=this._getClassName(obj);
 const cls=this._resolveClassNoInit(clsName);
 const rName=this.resolveMemberAlias(owner,name);
-const found=this._lookupMethodHierarchy(cls,rName,desc,true)
+let found=this._lookupMethodHierarchy(cls,rName,desc,true)
 ||(rName!==name?this._lookupMethodHierarchy(cls,name,desc,true):null)
 ||this._lookupMethodHierarchy(this._resolveClassNoInit(owner),rName,desc,true);
+if(found&&found.fn&&found.fn.name==="abstractMethodTrap"&&(cls.isStub||cls.isNative||this._hasStubAncestor(cls))){
+found=null;}
 if(found){
 return this._callFound(found,obj,a,desc);}
 if(typeof obj==="object"&&typeof obj[rName]==="function"){
 const rv=obj[rName].apply(obj,a);
-return isBoolRetDesc(desc)?(rv?1:0):rv;}
+return coerceRetDesc(rv,desc,obj[rName]);}
 if(cls.isStub||cls.isNative||this._hasStubAncestor(cls)||this._resolveClassNoInit(owner).isStub){
 return this._stubReturn(obj,cls.name,rName,desc,a);}
 throw this.makeException(_JL+"AbstractMethodError",owner+"."+rName+desc);},
@@ -21762,11 +21945,11 @@ if(typeof v==="string")return v;
 if(typeof v==="object"&&v.__cls===_STR)return String(v.__value||"");
 return String(v);},
 jvmToString(val,desc){
-if(desc==="Z")return val?"true":"false";
-if(desc==="C")return typeof val==="string"?val:_FCC((val|0)&0xFFFF);
-if(desc==="I"||desc==="B"||desc==="S")return String(val|0);
-if(desc==="J")return String(val);
-if(desc==="F"||desc==="D")return formatJavaFloat(val);
+if(desc==="Z")return _toZ(val)?"true":"false";
+if(desc==="C")return typeof val==="string"?val:_FCC(_toC(val));
+if(desc==="I"||desc==="B"||desc==="S")return String(_toI(val));
+if(desc==="J")return String(_toJ(val));
+if(desc==="F"||desc==="D")return formatJavaFloat(_toD(val));
 if(val==null)return"null";
 if(typeof val==="string")return val;
 if(typeof val==="number")return String(val);
@@ -21779,50 +21962,37 @@ return s==null?"null":this.asJsString(s);
 }catch(_e){
 return String(val);}},
 _adaptValue(val,fromDesc,toDesc){
-if(!fromDesc||!toDesc||fromDesc===toDesc||toDesc==="V")return val;
-const fCh=fromDesc.charCodeAt(0);
+if(!toDesc||toDesc==="V")return val;
 const tCh=toDesc.charCodeAt(0);
-const fromPrim=fCh!==76&&fCh!==91;
 const toPrim=tCh!==76&&tCh!==91;
+if(!fromDesc||fromDesc===toDesc){
+return toPrim?coerceFieldDesc(val,toDesc):(val===undefined?null:val);}
+const fCh=fromDesc.charCodeAt(0);
+const fromPrim=fCh!==76&&fCh!==91;
 if(fromPrim&&!toPrim){
 if(val!=null&&typeof val==="object"&&val.__cls)return val;
 if(fromDesc==="I")return _CH.boxInt(val);
 if(fromDesc==="J")return _CH.boxLong(val);
-if(fromDesc==="Z")return val?this._boolTrue:this._boolFalse;
+if(fromDesc==="Z")return _toZ(val)?this._boolTrue:this._boolFalse;
 if(fromDesc==="B")return _CH.boxByte(val);
 if(fromDesc==="S")return _CH.boxShort(val);
 if(fromDesc==="C")return _CH.boxChar(val);
 if(fromDesc==="F")return _CH.boxFloat(val);
 if(fromDesc==="D")return _CH.boxDouble(val);
-return val;}
+return val===undefined?null:val;}
 if(!fromPrim&&toPrim){
-if(val==null)return defaultValueForDesc(toDesc);
-let v=val;
-if(typeof val==="object"){
-if(val._boolValue!==undefined)v=val._boolValue?1:0;
-else if(val._charValue!==undefined)v=val._charValue;
-else if("value"in val)v=val.value;
-else if("_numValue"in val)v=val._numValue;}
-if(toDesc==="J")return typeof v==="bigint"?_I64(v):f2l(Number(v));
-if(toDesc==="D")return Number(v);
-if(toDesc==="F")return Math.fround(Number(v));
-if(toDesc==="Z")return v?1:0;
-const iv=typeof v==="bigint"?Number(BigInt.asIntN(32,v)):(Number(v)|0);
-if(toDesc==="B")return(iv<<24)>>24;
-if(toDesc==="S")return(iv<<16)>>16;
-if(toDesc==="C")return iv&0xFFFF;
-return iv;}
+return coerceFieldDesc(val,toDesc);}
 if(fromPrim&&toPrim){
-if(toDesc==="J")return typeof val==="bigint"?_I64(val):((fromDesc==="F"||fromDesc==="D")?f2l(Number(val)):BigInt(val|0));
-if(toDesc==="D")return Number(val);
-if(toDesc==="F")return Math.fround(Number(val));
-if(toDesc==="Z")return val?1:0;
-const iv=typeof val==="bigint"?Number(BigInt.asIntN(32,val)):((fromDesc==="F"||fromDesc==="D")?f2i(Number(val)):(val|0));
+if(toDesc==="J")return _toJ(val);
+if(toDesc==="D")return _toD(val);
+if(toDesc==="F")return _toF(val);
+if(toDesc==="Z")return _toZ(val);
+const iv=(fromDesc==="F"||fromDesc==="D")?f2i(_toD(val)):_toI(val);
 if(toDesc==="B")return(iv<<24)>>24;
 if(toDesc==="S")return(iv<<16)>>16;
 if(toDesc==="C")return iv&0xFFFF;
 return iv;}
-return val;},
+return val===undefined?null:val;},
 _resolveMethodHandle(mhEntry){
 return{__cls:_JLI+"MethodHandle",_mh:mhEntry};},
 _resolveMethodType(desc){
@@ -21904,6 +22074,8 @@ try{
 val=this._invokeMethodHandle(bsm.methodRef,bsmCallArgs,null,entry.descriptor);
 }catch(_ce){
 val=defaultValueForDesc(entry.descriptor);}}}
+if(entry&&entry.descriptor&&entry.descriptor!=="V"){
+val=coerceFieldDesc(val,entry.descriptor);}
 if(entry){
 entry._condyResolved=true;
 entry._condyValue=val;}
@@ -22030,7 +22202,9 @@ canFast=false;}}
 const self=this;
 const capNPlan=capturedDescs.length;
 const samNPlan=samParsed.params.length;
+const samRetCode=fieldDescCode(samParsed.ret);
 const makeProxy=function(jsCallable){
+if(samRetCode)jsCallable._jvmRetCode=samRetCode;
 return{
 __cls:samIface,
 __interfaces:extraIfaces,
@@ -22068,7 +22242,7 @@ makeCap2:null,
 makeCap3:null,
 makeCap4:null};
 if(canFast&&samIface!==_JL+"Runnable"){
-const implBoolRet=isBoolRetDesc(implMh.descriptor);
+const implDescStr=implMh.descriptor;
 const bindFixedFast=function(getInv,checkRecvNull){
 if(capNPlan===0){
 if(samNPlan===0)plan.makeCap0=function(){return makeProxy(function lambdaF00(){const inv=getInv();if(!inv)return self._invokeMethodHandle(implMh,_EA,allCallDescs,samParsed.ret);const s=_CH.sd;try{return inv(self);}catch(e){_CH.sd=s;throw e;}});};
@@ -22095,7 +22269,7 @@ const rName=self.resolveMemberAlias(implMh.owner,implMh.name);
 const found=self._lookupMethodHierarchy(tCls,rName,implMh.descriptor,false)
 ||(rName!==implMh.name?self._lookupMethodHierarchy(tCls,implMh.name,implMh.descriptor,false):null);
 if(!found)return null;
-const inv=makeStaticInvoker(found,implN,implBoolRet);
+const inv=makeStaticInvoker(found,implN,implDescStr);
 if(tCls.initState===2){
 plan.inv=inv;
 plan.invEpoch=cacheEpoch;}
@@ -22109,7 +22283,7 @@ const rName=self.resolveMemberAlias(implMh.owner,implMh.name);
 const found=self._lookupMethodHierarchy(tCls,rName,implMh.descriptor,true)
 ||(rName!==implMh.name?self._lookupMethodHierarchy(tCls,implMh.name,implMh.descriptor,true):null);
 if(!found)return null;
-const inv=makeInstanceInvoker(found,implN,implBoolRet);
+const inv=makeInstanceInvoker(found,implN,implDescStr);
 plan.inv=inv;
 plan.invEpoch=cacheEpoch;
 return inv;};
@@ -22128,7 +22302,7 @@ let found=self._lookupMethodHierarchy(rCls,rName,implMh.descriptor,true)
 if(!found&&kind===9){
 found=self._lookupMethodHierarchy(self._resolveClassNoInit(implMh.owner),rName,implMh.descriptor,true);}
 if(!found)return null;
-const inv=makeInstanceInvoker(found,implN,implBoolRet);
+const inv=makeInstanceInvoker(found,implN,implDescStr);
 if(typeof recv==="string"){
 plan.vCls=_STR;
 plan.vIsStr=true;

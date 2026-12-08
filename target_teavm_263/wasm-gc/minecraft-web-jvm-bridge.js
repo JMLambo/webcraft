@@ -1234,14 +1234,19 @@ function optNullVal(ctx,v){return v==null?optEmptyOf(ctx):optOfVal(ctx,v);}
 function logHookErrorOnce(ctx,hookName,modId,e){
 var rt=ctx&&ctx.rt;
 var msg=formatHookError(e);
+var mid=String(modId||(rt&&rt.currentModId)||"");
+var hk=String(hookName||"");
 if(rt&&typeof rt._recordHookSkip==="function"){
-rt._recordHookSkip(modId||(rt.currentModId||""),hookName,msg);}
+rt._recordHookSkip(mid,hk,msg);}
 if(!ctx._loggedHookErrors){ctx._loggedHookErrors=Object.create(null);}
-var key=String(modId||"")+"|"+String(hookName||"")+"|"+msg;
+var key=mid+"|"+hk+"|"+msg;
 if(ctx._loggedHookErrors[key]){return;}
 ctx._loggedHookErrors[key]=true;
+if(!ctx._skippedHookLog){ctx._skippedHookLog=[];}
+if(ctx._skippedHookLog.length<256){
+ctx._skippedHookLog.push({modId:mid,hook:hk,message:msg});}
 if(typeof console!=="undefined"&&console.warn){
-console.warn("[jvm-bridge] hook skipped ("+(modId?modId+":":"")+hookName+"): "+msg);}}
+console.warn("[jvm-bridge] hook skipped ("+(mid?mid+":":"")+hk+"): "+msg);}}
 function ensureClientBootstrappedForServer(ctx){
 if(!ctx){return;}
 if(ctx._clientStartedFns&&ctx._clientStartedFns.length>0&&typeof ctx._drainClientStarted==="function"){
@@ -5617,9 +5622,33 @@ function iterArr(it){return it&&(it._arr||it._items)?(it._arr||it._items):[];}
 var iterMethods={
 hasNext:_B(function(){return(this._idx|0)<iterArr(this).length;}),
 next(){return iterArr(this)[this._idx++];},
+hasPrevious:_B(function(){return(this._idx|0)>0;}),
+previous(){return iterArr(this)[--this._idx];},
+nextIndex(){return this._idx|0;},
+previousIndex(){return((this._idx|0)-1)|0;},
+set(v){var a=this._arr||this._items,i=(this._idx|0)-1;if(a&&i>=0&&i<a.length){a[i]=v;}},
+add(v){var a=this._arr||this._items;if(a){a.splice(this._idx|0,0,v);this._idx=(this._idx|0)+1;}},
+skip(n){var a=iterArr(this),k=Math.max(0,toInt(n)),rem=Math.max(0,a.length-(this._idx|0)),s=k<rem?k:rem;this._idx=(this._idx|0)+s;return s|0;},
+back(n){var k=Math.max(0,toInt(n)),cur=this._idx|0,s=k<cur?k:cur;this._idx=cur-s;return s|0;},
+nextInt(){return toInt(iterArr(this)[this._idx++]);},
+nextLong(){return makeLong(ctx,iterArr(this)[this._idx++]);},
+nextFloat(){return Math.fround(toNum(iterArr(this)[this._idx++]));},
+nextDouble(){return toNum(iterArr(this)[this._idx++]);},
+nextByte(){return(toInt(iterArr(this)[this._idx++])<<24)>>24;},
+nextShort(){return(toInt(iterArr(this)[this._idx++])<<16)>>16;},
+nextChar(){return toInt(iterArr(this)[this._idx++])&0xffff;},
+nextBoolean:_B(function(){return toBool(iterArr(this)[this._idx++]);}),
+previousInt(){return toInt(iterArr(this)[--this._idx]);},
+previousLong(){return makeLong(ctx,iterArr(this)[--this._idx]);},
+previousFloat(){return Math.fround(toNum(iterArr(this)[--this._idx]));},
+previousDouble(){return toNum(iterArr(this)[--this._idx]);},
+previousByte(){return(toInt(iterArr(this)[--this._idx])<<24)>>24;},
+previousShort(){return(toInt(iterArr(this)[--this._idx])<<16)>>16;},
+previousChar(){return toInt(iterArr(this)[--this._idx])&0xffff;},
+previousBoolean:_B(function(){return toBool(iterArr(this)[--this._idx]);}),
 remove(){var a=this._arr||this._items;if(a&&this._idx>0){a.splice(--this._idx,1);}},
 forEachRemaining(consumer){
-while(iterMethods.hasNext.call(this)){invokeJavaCallback(rt,consumer,"accept",_DOV,[iterMethods.next.call(this)]);}}};
+while(iterMethods.hasNext.call(this)){invokeJavaCallback(rt,consumer,["accept"],null,[iterMethods.next.call(this)]);}}};
 _R(_JU+"Iterator",{isInterface:true,methods:iterMethods});
 _R(_JU+"ListIterator",{isInterface:true,superName:_JU+"Iterator",methods:iterMethods});
 _R(_JU+"Collection",{isInterface:true,interfaces:[_JL+"Iterable"]});
@@ -5965,6 +5994,30 @@ var old=this._backing?entryVal(this._backing):this._val;
 this._val=v;
 if(this._backing){setEntryVal(this._backing,v);}
 return old;},
+"setValue(I)I"(v){return toInt(entryMethods.setValue.call(this,toInt(v)));},
+"setValue(J)J"(v){return makeLong(ctx,entryMethods.setValue.call(this,makeLong(ctx,v)));},
+"setValue(F)F"(v){return Math.fround(toNum(entryMethods.setValue.call(this,Math.fround(toNum(v)))));},
+"setValue(D)D"(v){return toNum(entryMethods.setValue.call(this,toNum(v)));},
+"setValue(B)B"(v){return(toInt(entryMethods.setValue.call(this,(toInt(v)<<24)>>24))<<24)>>24;},
+"setValue(S)S"(v){return(toInt(entryMethods.setValue.call(this,(toInt(v)<<16)>>16))<<16)>>16;},
+"setValue(C)C"(v){return toInt(entryMethods.setValue.call(this,toInt(v)&0xffff))&0xffff;},
+"setValue(Z)Z":_B(function(v){return toBool(entryMethods.setValue.call(this,toBool(v)));}),
+getIntKey(){return toInt(this._key);},
+getLongKey(){return makeLong(ctx,this._key);},
+getFloatKey(){return Math.fround(toNum(this._key));},
+getDoubleKey(){return toNum(this._key);},
+getByteKey(){return(toInt(this._key)<<24)>>24;},
+getShortKey(){return(toInt(this._key)<<16)>>16;},
+getCharKey(){return toInt(this._key)&0xffff;},
+getBooleanKey:_B(function(){return toBool(this._key);}),
+getIntValue(){return this._iv!==undefined?(this._iv|0):toInt(this._backing?entryVal(this._backing):this._val);},
+getLongValue(){return makeLong(ctx,this._backing?entryVal(this._backing):this._val);},
+getFloatValue(){return Math.fround(toNum(this._backing?entryVal(this._backing):this._val));},
+getDoubleValue(){return toNum(this._backing?entryVal(this._backing):this._val);},
+getByteValue(){return(toInt(this._backing?entryVal(this._backing):this._val)<<24)>>24;},
+getShortValue(){return(toInt(this._backing?entryVal(this._backing):this._val)<<16)>>16;},
+getCharValue(){return toInt(this._backing?entryVal(this._backing):this._val)&0xffff;},
+getBooleanValue:_B(function(){return toBool(this._backing?entryVal(this._backing):this._val);}),
 toString(){var v=this._backing?entryVal(this._backing):this._val;return javaToString(rt,this._key)+"="+javaToString(rt,v);},
 equals(o){
 if(!o){return false;}
@@ -5995,7 +6048,9 @@ function entryKey(e){return e._key===undefined?e[0]:e._key;}
 function entryVal(e){return e._key===undefined?e[1]:e._val;}
 function setEntryVal(e,v){if(e._key===undefined){e[1]=v;}else{e._val=v;}}
 function isIdentityMapObj(self){
-return!!(self&&(self._identity||self.__cls===_JU+"IdentityHashMap"));}
+if(!self){return false;}
+if(self._identity||self.__cls===_JU+"IdentityHashMap"){return true;}
+return typeof self.__cls==="string"&&self.__cls.indexOf("/Reference")>=0;}
 var _objProtoRef=ctx.getProto(_JL+"Object");
 var _objEqualsFn=_objProtoRef?_objProtoRef.equals:undefined;
 var _objHashCodeFn=_objProtoRef?_objProtoRef.hashCode:undefined;
@@ -9659,12 +9714,6 @@ return{
 __cls:_GC+"collect/Interners$InternerBuilder",
 strong:RET_THIS,weak:RET_THIS,concurrencyLevel:RET_THIS,
 build(){return _O(_GC+"collect/Interner",{});}};}}});
-_R(_FU+"objects/Object2ObjectMaps",{
-staticMethods:{
-emptyMap(){return _O(_FU+"objects/Object2ObjectOpenHashMap",{_entries:[]});},
-singleton(k,v){return _O(_FU+"objects/Object2ObjectOpenHashMap",{_entries:[[k,v]]});},
-unmodifiable(m){return m||_O(_FU+"objects/Object2ObjectOpenHashMap",{_entries:[]});},
-synchronize(m){return m||_O(_FU+"objects/Object2ObjectOpenHashMap",{_entries:[]});}}});
 _R(_CM+"datafixers/util/Unit",{
 statics:{INSTANCE:null}});
 _SF(_CM+"datafixers/util/Unit","INSTANCE",_O(_CM+"datafixers/util/Unit",{}));
@@ -9853,191 +9902,492 @@ contains(a,b){return a!=null&&b!=null&&toJsStr(a).indexOf(toJsStr(b))>=0;},
 substringBefore(s,sep){if(s==null){return null;}var str=toJsStr(s),i=str.indexOf(toJsStr(sep));return i<0?str:str.slice(0,i);},
 substringAfter(s,sep){if(s==null){return null;}var str=toJsStr(s),sp=toJsStr(sep),i=str.indexOf(sp);return i<0?"":str.slice(i+sp.length);},
 repeat(s,n){return s==null?null:toJsStr(s).repeat(Math.max(0,toInt(n)));}}});
-var fastMapClasses=[
-_FU+"objects/Object2ObjectMap",
-_FU+"objects/Object2ObjectOpenHashMap",
-_FU+"objects/Object2ObjectArrayMap",
-_FU+"objects/Object2ObjectLinkedOpenHashMap",
-_FU+"objects/Reference2ReferenceMap",
-_FU+"objects/Reference2ReferenceOpenHashMap",
-_FU+"objects/Reference2ReferenceArrayMap",
-_FU+"objects/Reference2ObjectMap",
-_FU+"objects/Reference2ObjectOpenHashMap",
-_FU+"objects/Reference2ObjectArrayMap",
-_FU+"objects/Object2IntMap",
-_FU+"objects/Object2IntOpenHashMap",
-_FU+"objects/Object2IntArrayMap",
-_FU+"objects/Reference2IntOpenHashMap",
-_FU+"objects/Object2BooleanMap",
-_FU+"objects/Object2BooleanOpenHashMap",
-_FU+"objects/Object2BooleanArrayMap",
-_FU+"objects/Object2FloatOpenHashMap",
-_FU+"objects/Object2DoubleOpenHashMap",
-_FU+"ints/Int2ObjectMap",
-_FU+"ints/Int2ObjectOpenHashMap",
-_FU+"ints/Int2IntOpenHashMap",
-_FU+"ints/Int2BooleanOpenHashMap",
-_FU+"longs/Long2ObjectMap",
-_FU+"longs/Long2ObjectOpenHashMap",
-_FU+"longs/Long2IntOpenHashMap",
-_FU+"floats/Float2ObjectMap",
-_FU+"floats/Float2ObjectOpenHashMap",
-_FU+"doubles/Double2ObjectMap",
-_FU+"doubles/Double2ObjectOpenHashMap",
-_FU+"longs/Long2LongOpenHashMap"];
-var fuMapExtra={
-"<init>"(a){
-this._entries=[];
-if(a&&typeof a==="object"&&(Array.isArray(a._entries)||typeof a.entrySet==="function")){
-_ND[_JU+"HashMap"].methods.putAll.call(this,a);}},
-"<init>(Ljava/util/Map;)V"(m){
-this._entries=[];
-if(m){_ND[_JU+"HashMap"].methods.putAll.call(this,m);}},
-defaultReturnValue(v){if(arguments.length>=1){this._defRet=v;}return this._defRet!==undefined?this._defRet:0;},
-getInt(k){var v=_ND[_JU+"HashMap"].methods.get.call(this,k);return v!=null?toInt(v):(this._defRet!==undefined?toInt(this._defRet):0);},
-removeInt(k){var v=_ND[_JU+"HashMap"].methods.remove.call(this,k);return v!=null?toInt(v):(this._defRet!==undefined?toInt(this._defRet):0);},
-getOrDefault(k,d){var v=_ND[_JU+"HashMap"].methods.get.call(this,k);return v!=null?v:d;},
-getBoolean(k){var v=_ND[_JU+"HashMap"].methods.get.call(this,k);return v!=null?toBool(v):false;},
-getFloat(k){var v=_ND[_JU+"HashMap"].methods.get.call(this,k);return v!=null?Math.fround(toNum(v)):0;},
-getDouble(k){var v=_ND[_JU+"HashMap"].methods.get.call(this,k);return v!=null?toNum(v):0;},
-object2ObjectEntrySet(){return _ND[_JU+"HashMap"].methods.entrySet.call(this);},
-object2IntEntrySet(){return _ND[_JU+"HashMap"].methods.entrySet.call(this);},
-object2BooleanEntrySet(){return _ND[_JU+"HashMap"].methods.entrySet.call(this);},
-object2FloatEntrySet(){return _ND[_JU+"HashMap"].methods.entrySet.call(this);},
-object2DoubleEntrySet(){return _ND[_JU+"HashMap"].methods.entrySet.call(this);},
-int2ObjectEntrySet(){return _ND[_JU+"HashMap"].methods.entrySet.call(this);},
-int2IntEntrySet(){return _ND[_JU+"HashMap"].methods.entrySet.call(this);},
-int2BooleanEntrySet(){return _ND[_JU+"HashMap"].methods.entrySet.call(this);},
-long2ObjectEntrySet(){return _ND[_JU+"HashMap"].methods.entrySet.call(this);},
-long2IntEntrySet(){return _ND[_JU+"HashMap"].methods.entrySet.call(this);},
-long2LongEntrySet(){return _ND[_JU+"HashMap"].methods.entrySet.call(this);},
-reference2ReferenceEntrySet(){return _ND[_JU+"HashMap"].methods.entrySet.call(this);},
-reference2ObjectEntrySet(){return _ND[_JU+"HashMap"].methods.entrySet.call(this);},
-reference2IntEntrySet(){return _ND[_JU+"HashMap"].methods.entrySet.call(this);},
-fastEntrySet(){return _ND[_JU+"HashMap"].methods.entrySet.call(this);},
-computeIfAbsent(k,fn){
-var hm=_ND[_JU+"HashMap"].methods;
-if(hm.containsKey.call(this,k)){return hm.get.call(this,k);}
+(function installUniversalFastUtil(){
+var FU_TYPES=[
+["Int","ints","I"],["Long","longs","J"],["Float","floats","F"],["Double","doubles","D"],
+["Byte","bytes","B"],["Short","shorts","S"],["Char","chars","C"],["Boolean","booleans","Z"],
+["Object","objects","L"],["Reference","objects","L"]];
+function fuCoerce(d,v){
+if(d==="I"){return toInt(v);}
+if(d==="J"){return makeLong(ctx,v);}
+if(d==="F"){return Math.fround(toNum(v));}
+if(d==="D"){return toNum(v);}
+if(d==="B"){return(toInt(v)<<24)>>24;}
+if(d==="S"){return(toInt(v)<<16)>>16;}
+if(d==="C"){return toInt(v)&0xffff;}
+if(d==="Z"){return toBool(v)?1:0;}
+return v===undefined?null:v;}
+function fuDef(self,d){
+if(self&&self._defRet!==undefined){return fuCoerce(d,self._defRet);}
+if(d==="L"){return null;}
+return d==="J"?makeLong(ctx,0):0;}
+function fuEmptyArr(d){
+if(d==="I"){return new Int32Array(0);}
+if(d==="J"){return typeof BigInt64Array!=="undefined"?new BigInt64Array(0):[];}
+if(d==="F"){return new Float32Array(0);}
+if(d==="D"){return new Float64Array(0);}
+if(d==="B"){return new Int8Array(0);}
+if(d==="S"){return new Int16Array(0);}
+if(d==="C"){return new Uint16Array(0);}
+if(d==="Z"){return new Uint8Array(0);}
+return[];}
+function fuMakeTypedArr(d,src){
+var a=src||[],n=a.length,out,i;
+if(d==="I"){out=new Int32Array(n);for(i=0;i<n;i++){out[i]=toInt(a[i]);}return out;}
+if(d==="J"){if(typeof BigInt64Array!=="undefined"){out=new BigInt64Array(n);for(i=0;i<n;i++){out[i]=BigInt(makeLong(ctx,a[i]));}return out;}out=new Array(n);for(i=0;i<n;i++){out[i]=makeLong(ctx,a[i]);}return out;}
+if(d==="F"){out=new Float32Array(n);for(i=0;i<n;i++){out[i]=Math.fround(toNum(a[i]));}return out;}
+if(d==="D"){out=new Float64Array(n);for(i=0;i<n;i++){out[i]=toNum(a[i]);}return out;}
+if(d==="B"){out=new Int8Array(n);for(i=0;i<n;i++){out[i]=(toInt(a[i])<<24)>>24;}return out;}
+if(d==="S"){out=new Int16Array(n);for(i=0;i<n;i++){out[i]=(toInt(a[i])<<16)>>16;}return out;}
+if(d==="C"){out=new Uint16Array(n);for(i=0;i<n;i++){out[i]=toInt(a[i])&0xffff;}return out;}
+if(d==="Z"){out=new Uint8Array(n);for(i=0;i<n;i++){out[i]=toBool(a[i])?1:0;}return out;}
+out=new Array(n);for(i=0;i<n;i++){out[i]=a[i];}return out;}
+function fuCopyFromArgs(cls,args){
+if(args.length===1&&args[0]&&typeof args[0]==="object"){
+var u=unwrapArray(args[0]);
+if(u){var cp=new Array(u.length);for(var ui=0;ui<u.length;ui++){cp[ui]=u[ui];}return _O(cls,{_arr:cp});}}
+var a=new Array(args.length);
+for(var ai=0;ai<args.length;ai++){a[ai]=args[ai];}
+return _O(cls,{_arr:a});}
+function fuIsRefCls(self){
+var c=self&&self.__cls;
+return typeof c==="string"&&c.indexOf("/Reference")>=0;}
+var hmM=_ND[_JU+"HashMap"].methods;
+var alM=_ND[_JU+"ArrayList"].methods;
+var lsM=_ND[_JU+"LinkedHashSet"].methods;
+function fuInvokeFn(fn,k){
 if(!fn){return null;}
-var v=null;
-if(typeof fn.__jsCallable==="function"){
-v=fn.__jsCallable(k);}else if(rt&&typeof rt.invokeInterface==="function"){
-try{v=invokeJavaCallback(rt,fn,"apply","(I)Ljava/lang/Object;",[toInt(k)]);}
-catch(_e1){
-try{v=invokeJavaCallback(rt,fn,"get","(I)Ljava/lang/Object;",[toInt(k)]);}
-catch(_e2){v=invokeJavaCallback(rt,fn,"apply",_DOO,[k]);}}}
-if(v!=null){hm.put.call(this,k,v);}
-return v;}};
-for(var fmi=0;fmi<fastMapClasses.length;fmi++){
-var fmc=fastMapClasses[fmi];
-var isFuIface=/Map$/.test(fmc)&&fmc.indexOf("HashMap")<0;
-_R(fmc,{superName:isFuIface?"java/lang/Object":_JU+"LinkedHashMap",isInterface:isFuIface,interfaces:[_JU+"Map"],methods:fuMapExtra});}
-var intIntPairMethods={
-"<init>"(l,r){this.left=toInt(l);this.right=toInt(r);},
-leftInt(){return this.left|0;},rightInt(){return this.right|0;},
-firstInt(){return this.left|0;},secondInt(){return this.right|0;},
-keyInt(){return this.left|0;},valueInt(){return this.right|0;},
-left(){return boxJvmValueForDesc(ctx,rt,this.left|0,"I");},right(){return boxJvmValueForDesc(ctx,rt,this.right|0,"I");},
-first(){return boxJvmValueForDesc(ctx,rt,this.left|0,"I");},second(){return boxJvmValueForDesc(ctx,rt,this.right|0,"I");},
-key(){return boxJvmValueForDesc(ctx,rt,this.left|0,"I");},value(){return boxJvmValueForDesc(ctx,rt,this.right|0,"I");},
-equals(o){return!!(o&&(o.left|0)===(this.left|0)&&(o.right|0)===(this.right|0));},
-hashCode(){return(((this.left|0)*19)+(this.right|0))|0;},
-toString(){return "("+(this.left|0)+","+(this.right|0)+")";}};
-_R(_FU+"ints/IntIntPair",{
-isInterface:true,
-methods:intIntPairMethods,
-staticMethods:{
-of(l,r){return _O(_FU+"ints/IntIntImmutablePair",{left:toInt(l),right:toInt(r)});}}});
-_R(_FU+"ints/IntIntImmutablePair",{
-interfaces:[_FU+"ints/IntIntPair"],
-methods:intIntPairMethods,
-staticMethods:{
-of(l,r){return _O(_FU+"ints/IntIntImmutablePair",{left:toInt(l),right:toInt(r)});}}});
-var fastSetClasses=[
-_FU+"objects/ObjectOpenHashSet",
-_FU+"objects/ObjectLinkedOpenHashSet",
-_FU+"objects/ReferenceOpenHashSet",
-_FU+"ints/IntOpenHashSet",
-_FU+"longs/LongOpenHashSet"];
-for(var fsi=0;fsi<fastSetClasses.length;fsi++){
-_R(fastSetClasses[fsi],{superName:_JU+"LinkedHashSet",interfaces:[_JU+"Set"]});}
-_R(_FU+"objects/ObjectList",{isInterface:true,interfaces:[_JU+"List"]});
-_R(_FU+"objects/ObjectLists",{
-statics:{EMPTY_LIST:_O(_FU+"objects/ObjectArrayList",{_arr:[]})},
-staticMethods:{
-emptyList(){return _O(_FU+"objects/ObjectArrayList",{_arr:[]});},
-singleton(x){return _O(_FU+"objects/ObjectArrayList",{_arr:[x]});},
-unmodifiable(l){return l||_O(_FU+"objects/ObjectArrayList",{_arr:[]});},
-synchronize(l){return l||_O(_FU+"objects/ObjectArrayList",{_arr:[]});}}});
-var fastListClasses=[
-_FU+"objects/ObjectArrayList",
-_FU+"objects/ReferenceArrayList",
-_FU+"ints/IntArrayList",
-_FU+"longs/LongArrayList",
-_FU+"floats/FloatArrayList",
-_FU+"doubles/DoubleArrayList"];
-for(var fli=0;fli<fastListClasses.length;fli++){
-(function(flc){
-var ifaces=[_JU+"List"];
-if(flc===_FU+"ints/IntArrayList"){ifaces.push(_FU+"ints/IntList");}
-if(flc===_FU+"objects/ObjectArrayList"||flc===_FU+"objects/ReferenceArrayList"){ifaces.push(_FU+"objects/ObjectList");}
-_R(flc,{
-superName:_JU+"ArrayList",
-interfaces:ifaces,
-methods:{
-getInt(i){return toInt(_ND[_JU+"ArrayList"].methods.get.call(this,i));},
-getLong(i){return makeLong(ctx,_ND[_JU+"ArrayList"].methods.get.call(this,i));},
-getFloat(i){return Math.fround(toNum(_ND[_JU+"ArrayList"].methods.get.call(this,i)));},
-getDouble(i){return toNum(_ND[_JU+"ArrayList"].methods.get.call(this,i));},
-intStream(){var a=this._arr||[],n=new Array(a.length);for(var ii=0;ii<a.length;ii++){n[ii]=toInt(a[ii]);}return _O(_JU+"stream/IntStream",{_nums:n});},
-toIntArray(){var a=this._arr||[],out=new Int32Array(a.length);for(var ii=0;ii<a.length;ii++){out[ii]=toInt(a[ii]);}return out;},
-removeInt(i){var r=_ND[_JU+"ArrayList"].methods.remove.call(this,toInt(i));return toInt(r);},
-"set(II)I"(i,v){var prev=_ND[_JU+"ArrayList"].methods.set.call(this,toInt(i),toInt(v));return toInt(prev);},
-"add(I)Z"(v){return _ND[_JU+"ArrayList"].methods.add.call(this,toInt(v))?1:0;},
-"addAll(Lit/unimi/dsi/fastutil/ints/IntList;)Z"(other){return _ND[_JU+"ArrayList"].methods.addAll.call(this,other)?1:0;}},
-staticMethods:{
-of(){
-if(arguments.length===1&&arguments[0]&&typeof arguments[0]==="object"){
-var u=unwrapArray(arguments[0]);
-if(u){var cp=[];for(var ui=0;ui<u.length;ui++){cp.push(u[ui]);}return _O(flc,{_arr:cp});}}
-return makeGuavaList(flc,Array.prototype.slice.call(arguments));}}});})(fastListClasses[fli]);}
-var fastListIfaceSpecs=[
-[_FU+"ints/IntList",_FU+"ints/IntArrayList"],
-[_FU+"longs/LongList",_FU+"longs/LongArrayList"],
-[_FU+"floats/FloatList",_FU+"floats/FloatArrayList"],
-[_FU+"doubles/DoubleList",_FU+"doubles/DoubleArrayList"],
-[_FU+"objects/ObjectList",_FU+"objects/ObjectArrayList"]];
-for(var flii=0;flii<fastListIfaceSpecs.length;flii++){
-(function(ifaceCls,implCls){
-_R(ifaceCls,{
-isInterface:true,
-interfaces:[_JU+"List"],
-staticMethods:{
-of(){
-if(arguments.length===1&&arguments[0]&&typeof arguments[0]==="object"){
-var u=unwrapArray(arguments[0]);
-if(u){var cp=[];for(var ui=0;ui<u.length;ui++){cp.push(u[ui]);}return _O(implCls,{_arr:cp});}}
-var a=[];
-for(var ai=0;ai<arguments.length;ai++){a.push(arguments[ai]);}
-return _O(implCls,{_arr:a});}}});})(fastListIfaceSpecs[flii][0],fastListIfaceSpecs[flii][1]);}
-var emptyIntList=_O(_FU+"ints/IntArrayList",{_arr:[]});
-_R(_FU+"ints/IntLists",{
-statics:{EMPTY_LIST:emptyIntList},
-staticMethods:{
-emptyList(){return emptyIntList;},
-singleton(v){return _O(_FU+"ints/IntArrayList",{_arr:[toInt(v)]});},
-unmodifiable(l){return l||emptyIntList;},
-synchronize(l){return l||emptyIntList;}}});
-_SF(_FU+"ints/IntLists","EMPTY_LIST",emptyIntList);
-_R(_FU+"ints/IntSet",{isInterface:true,interfaces:[_JU+"Set"]});
-var emptyIntSet=_O(_FU+"ints/IntOpenHashSet",{_arr:[]});
-_R(_FU+"ints/IntSets",{
-statics:{EMPTY_SET:emptyIntSet},
-staticMethods:{
-emptySet(){return emptyIntSet;},
-singleton(v){return _O(_FU+"ints/IntOpenHashSet",{_arr:[toInt(v)]});},
-unmodifiable(s){return s||emptyIntSet;}}});
-_SF(_FU+"ints/IntSets","EMPTY_SET",emptyIntSet);
+if(typeof fn==="function"){return fn(k);}
+if(typeof fn.__jsCallable==="function"){return fn.__jsCallable(k);}
+return invokeJavaCallback(rt,fn,["apply","applyAsInt","applyAsLong","applyAsDouble","get","getInt","getLong","getFloat","getDouble","getByte","getShort","getChar","getBoolean","test"],null,[k]);}
+function fuInvokeBiFn(fn,a,b){
+if(!fn){return b;}
+if(typeof fn==="function"){return fn(a,b);}
+if(typeof fn.__jsCallable==="function"){return fn.__jsCallable(a,b);}
+return invokeJavaCallback(rt,fn,["apply","applyAsInt","applyAsLong","applyAsDouble"],null,[a,b]);}
+function fuMapMerge(self,k,v,fn,d){
+var had=hmM.containsKey.call(self,k);
+var nv=had?fuInvokeBiFn(fn,fuCoerce(d,hmM.get.call(self,k)),fuCoerce(d,v)):fuCoerce(d,v);
+if(d==="L"&&nv===null){hmM.remove.call(self,k);return null;}
+var cv=fuCoerce(d,nv);
+hmM.put.call(self,k,cv);
+return cv;}
+function fuMapAddTo(self,k,delta,d){
+var had=hmM.containsKey.call(self,k);
+var prev=had?fuCoerce(d,hmM.get.call(self,k)):fuDef(self,d);
+var next=d==="J"?makeLong(ctx,BigInt(prev)+BigInt(makeLong(ctx,delta))):fuCoerce(d,toNum(prev)+toNum(delta));
+hmM.put.call(self,k,next);
+return prev;}
+var fuEntryClsCache=Object.create(null);
+function fuEntryClsFor(cls){
+if(!cls){return _JU+"Map$Entry";}
+var hit=fuEntryClsCache[cls];
+if(hit!==undefined){return hit;}
+var m=/^(it\/unimi\/dsi\/fastutil\/[a-z]+\/(?:Abstract)?([A-Z][a-z]+2[A-Z][a-z]+))/.exec(cls);
+var res=m?(_FU+cls.slice(_FU.length,cls.indexOf("/",_FU.length)+1)+m[2]+"Map$Entry"):(_JU+"Map$Entry");
+fuEntryClsCache[cls]=res;
+return res;}
+var fuIterClsCache=Object.create(null);
+function fuIterClsFor(cls){
+if(!cls){return _JU+"ListIterator";}
+var hit=fuIterClsCache[cls];
+if(hit!==undefined){return hit;}
+var m=/^it\/unimi\/dsi\/fastutil\/([a-z]+)\/(?:Abstract)?(Int|Long|Float|Double|Byte|Short|Char|Boolean|Object|Reference)/.exec(cls);
+var res=m?(_FU+m[1]+"/"+m[2]+"ListIterator"):(_JU+"ListIterator");
+fuIterClsCache[cls]=res;
+return res;}
+function fuMakeEntrySet(self){
+var es=hmM.entrySet.call(self);
+var eCls=fuEntryClsFor(self.__cls);
+if(es&&Array.isArray(es._arr)&&eCls!==_JU+"Map$Entry"){
+var arr=es._arr,p=ctx.nativeProtos[eCls]||ctx.getProto(eCls);
+for(var i=0;i<arr.length;i++){
+var e=arr[i];
+if(e&&e.__cls!==eCls){
+if(p&&Object.setPrototypeOf){try{Object.setPrototypeOf(e,p);}catch(_eSp){}}
+e.__cls=eCls;e.__class=eCls;e.$class=eCls;}}}
+return es;}
+var fuMapMethods={
+"<init>"(a,b){
+this._entries=[];
+if(fuIsRefCls(this)){this._identity=true;}
+if(a&&typeof a==="object"){
+if(b&&typeof b==="object"){
+var ka=unwrapArray(a),va=unwrapArray(b);
+if(ka&&va){var n=Math.min(ka.length,va.length);for(var i=0;i<n;i++){hmM.put.call(this,ka[i],va[i]);}return;}}
+if(Array.isArray(a._entries)||typeof a.entrySet==="function"){hmM.putAll.call(this,a);}}},
+"<init>()V"(){this._entries=[];if(fuIsRefCls(this)){this._identity=true;}},
+"<init>(I)V"(){this._entries=[];if(fuIsRefCls(this)){this._identity=true;}},
+"<init>(IF)V"(){this._entries=[];if(fuIsRefCls(this)){this._identity=true;}},
+"<init>(Ljava/util/Map;)V"(m){this._entries=[];if(fuIsRefCls(this)){this._identity=true;}if(m){hmM.putAll.call(this,m);}},
+defaultReturnValue(v){if(arguments.length>=1){this._defRet=v;}return this._defRet!==undefined?this._defRet:0;},
+"defaultReturnValue()I"(){return fuDef(this,"I");},
+"defaultReturnValue()J"(){return fuDef(this,"J");},
+"defaultReturnValue()F"(){return fuDef(this,"F");},
+"defaultReturnValue()D"(){return fuDef(this,"D");},
+"defaultReturnValue()B"(){return fuDef(this,"B");},
+"defaultReturnValue()S"(){return fuDef(this,"S");},
+"defaultReturnValue()C"(){return fuDef(this,"C");},
+"defaultReturnValue()Z"(){return fuDef(this,"Z");},
+"defaultReturnValue()Ljava/lang/Object;"(){return this._defRet!==undefined?this._defRet:null;},
+getInt(k){return hmM.containsKey.call(this,k)?toInt(hmM.get.call(this,k)):fuDef(this,"I");},
+getLong(k){return hmM.containsKey.call(this,k)?makeLong(ctx,hmM.get.call(this,k)):fuDef(this,"J");},
+getFloat(k){return hmM.containsKey.call(this,k)?Math.fround(toNum(hmM.get.call(this,k))):fuDef(this,"F");},
+getDouble(k){return hmM.containsKey.call(this,k)?toNum(hmM.get.call(this,k)):fuDef(this,"D");},
+getByte(k){return hmM.containsKey.call(this,k)?((toInt(hmM.get.call(this,k))<<24)>>24):fuDef(this,"B");},
+getShort(k){return hmM.containsKey.call(this,k)?((toInt(hmM.get.call(this,k))<<16)>>16):fuDef(this,"S");},
+getChar(k){return hmM.containsKey.call(this,k)?(toInt(hmM.get.call(this,k))&0xffff):fuDef(this,"C");},
+getBoolean:_B(function(k){return hmM.containsKey.call(this,k)?toBool(hmM.get.call(this,k)):!!fuDef(this,"Z");}),
+removeInt(k){var had=hmM.containsKey.call(this,k),v=hmM.remove.call(this,k);return had?toInt(v):fuDef(this,"I");},
+removeLong(k){var had=hmM.containsKey.call(this,k),v=hmM.remove.call(this,k);return had?makeLong(ctx,v):fuDef(this,"J");},
+removeFloat(k){var had=hmM.containsKey.call(this,k),v=hmM.remove.call(this,k);return had?Math.fround(toNum(v)):fuDef(this,"F");},
+removeDouble(k){var had=hmM.containsKey.call(this,k),v=hmM.remove.call(this,k);return had?toNum(v):fuDef(this,"D");},
+removeByte(k){var had=hmM.containsKey.call(this,k),v=hmM.remove.call(this,k);return had?((toInt(v)<<24)>>24):fuDef(this,"B");},
+removeShort(k){var had=hmM.containsKey.call(this,k),v=hmM.remove.call(this,k);return had?((toInt(v)<<16)>>16):fuDef(this,"S");},
+removeChar(k){var had=hmM.containsKey.call(this,k),v=hmM.remove.call(this,k);return had?(toInt(v)&0xffff):fuDef(this,"C");},
+removeBoolean:_B(function(k){var had=hmM.containsKey.call(this,k),v=hmM.remove.call(this,k);return had?toBool(v):!!fuDef(this,"Z");}),
+getOrDefault(k,d){return hmM.containsKey.call(this,k)?hmM.get.call(this,k):d;},
+addTo(k,delta){return fuMapAddTo(this,k,delta,typeof delta==="bigint"?"J":"D");},
+mergeInt(k,v,fn){return fuMapMerge(this,k,v,fn,"I");},
+mergeLong(k,v,fn){return fuMapMerge(this,k,v,fn,"J");},
+mergeFloat(k,v,fn){return fuMapMerge(this,k,v,fn,"F");},
+mergeDouble(k,v,fn){return fuMapMerge(this,k,v,fn,"D");},
+mergeByte(k,v,fn){return fuMapMerge(this,k,v,fn,"B");},
+mergeShort(k,v,fn){return fuMapMerge(this,k,v,fn,"S");},
+mergeChar(k,v,fn){return fuMapMerge(this,k,v,fn,"C");},
+mergeBoolean:_B(function(k,v,fn){return!!fuMapMerge(this,k,v,fn,"Z");}),
+entrySet(){return fuMakeEntrySet(this);},
+fastEntrySet(){return fuMakeEntrySet(this);},
+firstKey(){var es=mapEntries(this);return es.length?entryKey(es[0]):null;},
+lastKey(){var es=mapEntries(this);return es.length?entryKey(es[es.length-1]):null;},
+firstIntKey(){var es=mapEntries(this);return es.length?toInt(entryKey(es[0])):0;},
+lastIntKey(){var es=mapEntries(this);return es.length?toInt(entryKey(es[es.length-1])):0;},
+firstLongKey(){var es=mapEntries(this);return makeLong(ctx,es.length?entryKey(es[0]):0);},
+lastLongKey(){var es=mapEntries(this);return makeLong(ctx,es.length?entryKey(es[es.length-1]):0);},
+removeFirst(){var es=mapEntries(this);if(!es.length){return null;}var k=entryKey(es[0]);return hmM.remove.call(this,k);},
+removeLast(){var es=mapEntries(this);if(!es.length){return null;}var k=entryKey(es[es.length-1]);return hmM.remove.call(this,k);},
+removeFirstInt(){return toInt(fuMapMethods.removeFirst.call(this));},
+removeLastInt(){return toInt(fuMapMethods.removeLast.call(this));},
+removeFirstLong(){return makeLong(ctx,fuMapMethods.removeFirst.call(this));},
+removeLastLong(){return makeLong(ctx,fuMapMethods.removeLast.call(this));},
+putAndMoveToFirst(k,v){var prev=hmM.remove.call(this,k);hmM.put.call(this,k,v);var es=mapEntries(this);if(es.length>1){es.unshift(es.pop());}return prev;},
+putAndMoveToLast(k,v){var prev=hmM.remove.call(this,k);hmM.put.call(this,k,v);return prev;},
+getAndMoveToFirst(k){if(!hmM.containsKey.call(this,k)){return this._defRet!==undefined?this._defRet:null;}var v=hmM.remove.call(this,k);hmM.put.call(this,k,v);var es=mapEntries(this);if(es.length>1){es.unshift(es.pop());}return v;},
+getAndMoveToLast(k){if(!hmM.containsKey.call(this,k)){return this._defRet!==undefined?this._defRet:null;}var v=hmM.remove.call(this,k);hmM.put.call(this,k,v);return v;},
+computeIfAbsent(k,fn){
+if(hmM.containsKey.call(this,k)){return hmM.get.call(this,k);}
+var v=fuInvokeFn(fn,k);
+if(v!==null&&v!==undefined){hmM.put.call(this,k,v);}
+return v;},
+computeIfAbsentIfNotPresent(k,fn){return fuMapMethods.computeIfAbsent.call(this,k,fn);},
+computeIfAbsentPartial(k,fn){return fuMapMethods.computeIfAbsent.call(this,k,fn);},
+computeIntIfAbsent(k,fn){return toInt(fuMapMethods.computeIfAbsent.call(this,k,fn));},
+computeLongIfAbsent(k,fn){return makeLong(ctx,fuMapMethods.computeIfAbsent.call(this,k,fn));},
+computeFloatIfAbsent(k,fn){return Math.fround(toNum(fuMapMethods.computeIfAbsent.call(this,k,fn)));},
+computeDoubleIfAbsent(k,fn){return toNum(fuMapMethods.computeIfAbsent.call(this,k,fn));},
+trim:RET_TRUE,rehash:NOOP_FN,
+clone(){var c=_O(this.__cls||(_FU+"objects/Object2ObjectOpenHashMap"),{_entries:[],_identity:!!this._identity,_defRet:this._defRet});hmM.putAll.call(c,this);return c;}};
+var fuKeyDescs=["I","J","F","D","B","S","C","Ljava/lang/Object;"];
+var fuPrimValDescs=["I","J","F","D","B","S","C","Z"];
+for(var kdi=0;kdi<fuKeyDescs.length;kdi++){
+var kd=fuKeyDescs[kdi];
+for(var vdi=0;vdi<fuPrimValDescs.length;vdi++){
+(function(kD,vD){
+fuMapMethods["put("+kD+vD+")"+vD]=function(k,v){var had=hmM.containsKey.call(this,k),p=hmM.put.call(this,k,fuCoerce(vD,v));return had?fuCoerce(vD,p):fuDef(this,vD);};
+fuMapMethods["putIfAbsent("+kD+vD+")"+vD]=function(k,v){if(hmM.containsKey.call(this,k)){return fuCoerce(vD,hmM.get.call(this,k));}hmM.put.call(this,k,fuCoerce(vD,v));return fuDef(this,vD);};
+fuMapMethods["getOrDefault("+kD+vD+")"+vD]=function(k,d){return hmM.containsKey.call(this,k)?fuCoerce(vD,hmM.get.call(this,k)):fuCoerce(vD,d);};
+if(vD!=="Z"){fuMapMethods["addTo("+kD+vD+")"+vD]=function(k,delta){return fuMapAddTo(this,k,delta,vD);};}})(kd,fuPrimValDescs[vdi]);}}
+for(var eki=0;eki<FU_TYPES.length;eki++){
+var eK=FU_TYPES[eki][0];
+if(eK==="Boolean"){continue;}
+var eKLow=eK.charAt(0).toLowerCase()+eK.slice(1);
+for(var evi=0;evi<FU_TYPES.length;evi++){
+fuMapMethods[eKLow+"2"+FU_TYPES[evi][0]+"EntrySet"]=fuMapMethods.fastEntrySet;}}
+var fuListMethods={
+"<init>"(a){
+this._arr=[];
+if(a&&typeof a==="object"){
+var u=unwrapArray(a);
+if(u){for(var i=0;i<u.length;i++){this._arr.push(u[i]);}}
+else{alM.addAll.call(this,a);}}},
+"<init>()V"(){this._arr=[];},
+"<init>(I)V"(){this._arr=[];},
+getInt(i){return toInt(alM.get.call(this,i));},
+getLong(i){return makeLong(ctx,alM.get.call(this,i));},
+getFloat(i){return Math.fround(toNum(alM.get.call(this,i)));},
+getDouble(i){return toNum(alM.get.call(this,i));},
+getByte(i){return(toInt(alM.get.call(this,i))<<24)>>24;},
+getShort(i){return(toInt(alM.get.call(this,i))<<16)>>16;},
+getChar(i){return toInt(alM.get.call(this,i))&0xffff;},
+getBoolean:_B(function(i){return toBool(alM.get.call(this,i));}),
+removeInt(i){return toInt(alM.remove.call(this,toInt(i)));},
+removeLong(i){return makeLong(ctx,alM.remove.call(this,toInt(i)));},
+removeFloat(i){return Math.fround(toNum(alM.remove.call(this,toInt(i))));},
+removeDouble(i){return toNum(alM.remove.call(this,toInt(i)));},
+removeByte(i){return(toInt(alM.remove.call(this,toInt(i)))<<24)>>24;},
+removeShort(i){return(toInt(alM.remove.call(this,toInt(i)))<<16)>>16;},
+removeChar(i){return toInt(alM.remove.call(this,toInt(i)))&0xffff;},
+removeBoolean:_B(function(i){return toBool(alM.remove.call(this,toInt(i)));}),
+rem:_B(function(v){var a=this._arr||[],idx=alM.indexOf.call(this,v);if(idx>=0){a.splice(idx,1);return true;}return false;}),
+push(v){(this._arr||(this._arr=[])).push(v);},
+pop(){var a=this._arr||[];return a.length?a.pop():null;},
+popInt(){var a=this._arr||[];return a.length?toInt(a.pop()):0;},
+popLong(){var a=this._arr||[];return makeLong(ctx,a.length?a.pop():0);},
+popFloat(){var a=this._arr||[];return a.length?Math.fround(toNum(a.pop())):0;},
+popDouble(){var a=this._arr||[];return a.length?toNum(a.pop()):0;},
+popByte(){var a=this._arr||[];return a.length?((toInt(a.pop())<<24)>>24):0;},
+popShort(){var a=this._arr||[];return a.length?((toInt(a.pop())<<16)>>16):0;},
+popChar(){var a=this._arr||[];return a.length?(toInt(a.pop())&0xffff):0;},
+popBoolean:_B(function(){var a=this._arr||[];return a.length?toBool(a.pop()):false;}),
+top(){var a=this._arr||[];return a.length?a[a.length-1]:null;},
+topInt(){var a=this._arr||[];return a.length?toInt(a[a.length-1]):0;},
+topLong(){var a=this._arr||[];return makeLong(ctx,a.length?a[a.length-1]:0);},
+peek(i){var a=this._arr||[],idx=a.length-1-toInt(i);return idx>=0&&idx<a.length?a[idx]:null;},
+peekInt(i){return toInt(fuListMethods.peek.call(this,i));},
+peekLong(i){return makeLong(ctx,fuListMethods.peek.call(this,i));},
+elements(){return this._arr||(this._arr=[]);},
+toIntArray(){return fuMakeTypedArr("I",this._arr);},
+toLongArray(){return fuMakeTypedArr("J",this._arr);},
+toFloatArray(){return fuMakeTypedArr("F",this._arr);},
+toDoubleArray(){return fuMakeTypedArr("D",this._arr);},
+toByteArray(){return fuMakeTypedArr("B",this._arr);},
+toShortArray(){return fuMakeTypedArr("S",this._arr);},
+toCharArray(){return fuMakeTypedArr("C",this._arr);},
+toBooleanArray(){return fuMakeTypedArr("Z",this._arr);},
+intStream(){var a=this._arr||[],n=new Array(a.length);for(var i=0;i<a.length;i++){n[i]=toInt(a[i]);}return _O(_JU+"stream/IntStream",{_nums:n});},
+longStream(){var a=this._arr||[],n=new Array(a.length);for(var i=0;i<a.length;i++){n[i]=makeLong(ctx,a[i]);}return _O(_JU+"stream/LongStream",{_nums:n});},
+doubleStream(){var a=this._arr||[],n=new Array(a.length);for(var i=0;i<a.length;i++){n[i]=toNum(a[i]);}return _O(_JU+"stream/DoubleStream",{_nums:n});},
+"size(I)V"(ns){var a=this._arr||(this._arr=[]),t=Math.max(0,toInt(ns));if(t<a.length){a.length=t;}else{while(a.length<t){a.push(0);}}},
+getElements(from,dst,off,len){var a=this._arr||[],u=unwrapArray(dst)||dst,f=toInt(from),o=toInt(off),l=toInt(len);if(u){for(var i=0;i<l;i++){u[o+i]=a[f+i];}}},
+removeElements(from,to){var a=this._arr||[],f=Math.max(0,toInt(from)),t=Math.max(f,toInt(to));a.splice(f,t-f);},
+addElements(idx,src,off,len){var a=this._arr||(this._arr=[]),u=unwrapArray(src)||src,p=toInt(idx),o=arguments.length>=3?toInt(off):0,l=arguments.length>=4?toInt(len):(u?u.length:0);if(u){var ins=[];for(var i=0;i<l;i++){ins.push(u[o+i]);}Array.prototype.splice.apply(a,[p,0].concat(ins));}},
+setElements(idx,src,off,len){var a=this._arr||(this._arr=[]),p=arguments.length>=2?toInt(idx):0,s=arguments.length>=2?src:idx,u=unwrapArray(s)||s,o=arguments.length>=3?toInt(off):0,l=arguments.length>=4?toInt(len):(u?u.length:0);if(u){for(var i=0;i<l;i++){a[p+i]=u[o+i];}}},
+iterator(){return _O(fuIterClsFor(this.__cls),{_arr:this._arr||[],_idx:0});},
+listIterator(idx){var a=this._arr||[],p=arguments.length>=1?Math.max(0,Math.min(a.length,toInt(idx))):0;return _O(fuIterClsFor(this.__cls),{_arr:a,_idx:p});},
+ensureCapacity:NOOP_FN,trim:RET_TRUE,
+unstableSort(cmp){return alM.sort.call(this,cmp);},
+clone(){return _O(this.__cls||(_FU+"objects/ObjectArrayList"),{_arr:(this._arr||[]).slice()});}};
+for(var ldi=0;ldi<fuPrimValDescs.length;ldi++){
+(function(d){
+fuListMethods["set(I"+d+")"+d]=function(i,v){return fuCoerce(d,alM.set.call(this,toInt(i),fuCoerce(d,v)));};
+fuListMethods["add("+d+")Z"]=function(v){return alM.add.call(this,fuCoerce(d,v))?1:0;};
+fuListMethods["add(I"+d+")V"]=function(i,v){alM.add.call(this,toInt(i),fuCoerce(d,v));};})(fuPrimValDescs[ldi]);}
+var fuSetMethods={
+"<init>"(a){
+this._arr=[];
+if(fuIsRefCls(this)){this._identity=true;}
+if(a&&typeof a==="object"){
+var u=unwrapArray(a);
+if(u){for(var i=0;i<u.length;i++){lsM.add.call(this,u[i]);}}
+else{lsM.addAll.call(this,a);}}},
+"<init>()V"(){this._arr=[];if(fuIsRefCls(this)){this._identity=true;}},
+"<init>(I)V"(){this._arr=[];if(fuIsRefCls(this)){this._identity=true;}},
+"<init>(IF)V"(){this._arr=[];if(fuIsRefCls(this)){this._identity=true;}},
+rem:_B(function(v){return toBool(lsM.remove.call(this,v));}),
+toIntArray:fuListMethods.toIntArray,toLongArray:fuListMethods.toLongArray,
+toFloatArray:fuListMethods.toFloatArray,toDoubleArray:fuListMethods.toDoubleArray,
+toByteArray:fuListMethods.toByteArray,toShortArray:fuListMethods.toShortArray,
+toCharArray:fuListMethods.toCharArray,toBooleanArray:fuListMethods.toBooleanArray,
+intStream:fuListMethods.intStream,longStream:fuListMethods.longStream,doubleStream:fuListMethods.doubleStream,
+first(){var a=this._arr||[];return a.length?a[0]:null;},
+last(){var a=this._arr||[];return a.length?a[a.length-1]:null;},
+firstInt(){var a=this._arr||[];return a.length?toInt(a[0]):0;},
+lastInt(){var a=this._arr||[];return a.length?toInt(a[a.length-1]):0;},
+firstLong(){var a=this._arr||[];return makeLong(ctx,a.length?a[0]:0);},
+lastLong(){var a=this._arr||[];return makeLong(ctx,a.length?a[a.length-1]:0);},
+removeFirst(){var a=this._arr||[];return a.length?a.shift():null;},
+removeLast(){var a=this._arr||[];return a.length?a.pop():null;},
+removeFirstInt(){var a=this._arr||[];return a.length?toInt(a.shift()):0;},
+removeLastInt(){var a=this._arr||[];return a.length?toInt(a.pop()):0;},
+removeFirstLong(){var a=this._arr||[];return makeLong(ctx,a.length?a.shift():0);},
+removeLastLong(){var a=this._arr||[];return makeLong(ctx,a.length?a.pop():0);},
+addAndMoveToFirst:_B(function(v){var had=toBool(lsM.remove.call(this,v));(this._arr||(this._arr=[])).unshift(v);return!had;}),
+addAndMoveToLast:_B(function(v){var had=toBool(lsM.remove.call(this,v));(this._arr||(this._arr=[])).push(v);return!had;}),
+iterator(){return _O(fuIterClsFor(this.__cls),{_arr:this._arr||[],_idx:0});},
+trim:RET_TRUE,rehash:NOOP_FN,
+clone(){return _O(this.__cls||(_FU+"objects/ObjectOpenHashSet"),{_arr:(this._arr||[]).slice(),_identity:!!this._identity});}};
+var fuPairMethods={
+"<init>"(l,r){this.left=l;this.right=r;},
+left(){return this.left!==undefined?this.left:null;},right(){return this.right!==undefined?this.right:null;},
+first(){return this.left!==undefined?this.left:null;},second(){return this.right!==undefined?this.right:null;},
+key(){return this.left!==undefined?this.left:null;},value(){return this.right!==undefined?this.right:null;},
+"left(Ljava/lang/Object;)Lit/unimi/dsi/fastutil/Pair;"(l){this.left=l;return this;},
+"right(Ljava/lang/Object;)Lit/unimi/dsi/fastutil/Pair;"(r){this.right=r;return this;},
+equals(o){return!!(o&&javaEquals(rt,this.left,o.left)&&javaEquals(rt,this.right,o.right));},
+hashCode(){return((javaHashCode(rt,this.left)*19)+javaHashCode(rt,this.right))|0;},
+toString(){return "<"+javaToString(rt,this.left)+","+javaToString(rt,this.right)+">";}};
+var fuPairAccessors=[["Int","I"],["Long","J"],["Float","F"],["Double","D"],["Byte","B"],["Short","S"],["Char","C"],["Boolean","Z"]];
+for(var pai=0;pai<fuPairAccessors.length;pai++){
+(function(tn,td){
+var gL=function(){return fuCoerce(td,this.left);};
+var gR=function(){return fuCoerce(td,this.right);};
+var sL=function(v){this.left=fuCoerce(td,v);return this;};
+var sR=function(v){this.right=fuCoerce(td,v);return this;};
+fuPairMethods["left"+tn]=gL;fuPairMethods["first"+tn]=gL;fuPairMethods["key"+tn]=gL;
+fuPairMethods["right"+tn]=gR;fuPairMethods["second"+tn]=gR;fuPairMethods["value"+tn]=gR;
+fuPairMethods["left("+td+")"]=sL;fuPairMethods["right("+td+")"]=sR;})(fuPairAccessors[pai][0],fuPairAccessors[pai][1]);}
+var BASE_MAP=_FU+"__BaseMap",BASE_LIST=_FU+"__BaseList",BASE_SET=_FU+"__BaseSet",BASE_PAIR=_FU+"__BasePair";
+_R(BASE_MAP,{superName:_JU+"LinkedHashMap",interfaces:[_JU+"Map"],methods:fuMapMethods});
+_R(BASE_LIST,{superName:_JU+"ArrayList",interfaces:[_JU+"List"],methods:fuListMethods});
+_R(BASE_SET,{superName:_JU+"LinkedHashSet",interfaces:[_JU+"Set"],methods:fuSetMethods});
+_R(BASE_PAIR,{methods:fuPairMethods});
+_R(_FU+"Hash",{isInterface:true,statics:{DEFAULT_INITIAL_SIZE:16,DEFAULT_LOAD_FACTOR:0.75,FAST_LOAD_FACTOR:0.5,VERY_FAST_LOAD_FACTOR:0.25}});
+_R(_FU+"Hash$Strategy",{isInterface:true,methods:{hashCode(o){return javaHashCode(rt,o);},equals:_B(function(a,b){return javaEquals(rt,a,b);})}});
+_R(_FU+"HashCommon",{staticMethods:{
+mix(x){if(typeof x==="bigint"){var h=x*BigInt("0x9e3779b97f4a7c15");return BigInt.asIntN(64,h^(h>>BigInt(32)));}var k=Math.imul(toInt(x),0x9e3779b9|0);return(k^(k>>>16))|0;},
+invMix(x){return typeof x==="bigint"?x:(toInt(x)|0);},
+murmurHash3(x){return typeof x==="bigint"?x:(Math.imul(toInt(x)^(toInt(x)>>>16),0x85ebca6b|0)|0);},
+nextPowerOfTwo(x){var n=toInt(x);if(n<=0){return 1;}n--;n|=n>>1;n|=n>>2;n|=n>>4;n|=n>>8;n|=n>>16;return(n+1)|0;},
+arraySize(expected,f){var s=Math.max(2,Math.ceil(toInt(expected)/(toNum(f)||0.75)));var p=2;while(p<s&&p<(1<<30)){p<<=1;}return p|0;},
+maxFill(n,f){return Math.min(Math.ceil(toInt(n)*(toNum(f)||0.75)),Math.max(0,toInt(n)-1))|0;},
+float2int(f){return _ND[_JL+"Float"].staticMethods.floatToRawIntBits(f);},
+double2long(d){return _ND[_JL+"Double"].staticMethods.doubleToRawLongBits(d);},
+long2int(l){var b=BigInt(makeLong(ctx,l));return Number(BigInt.asIntN(32,b^(b>>BigInt(32))))|0;}}});
+_R(_FU+"Function",{isInterface:true,interfaces:[_JUF+"Function"],methods:{containsKey:_B(function(){return false;}),size(){return 0;}}});
+_R(_FU+"Stack",{isInterface:true,methods:{isEmpty:_B(function(){return!(this._arr&&this._arr.length);})}});
+_R(_FU+"Size64",{isInterface:true,methods:{size64(){return makeLong(ctx,typeof this.size==="function"?this.size():0);}}});
+_R(_FU+"PriorityQueue",{isInterface:true});
+_R(_FU+"IndirectPriorityQueue",{isInterface:true});
+_R(_FU+"SafeMath",{staticMethods:{
+safeIntToByte(v){return(toInt(v)<<24)>>24;},safeIntToShort(v){return(toInt(v)<<16)>>16;},
+safeLongToInt(v){return toInt(v);},safeDoubleToFloat(v){return Math.fround(toNum(v));}}});
+_R(_FU+"Pair",{isInterface:true,superName:BASE_PAIR,staticMethods:{of(l,r){return _O(_FU+"objects/ObjectObjectImmutablePair",{left:l,right:r});}}});
+_R(_FU+"MutablePair",{isInterface:true,superName:BASE_PAIR,interfaces:[_FU+"Pair"],staticMethods:{of(l,r){return _O(_FU+"objects/ObjectObjectMutablePair",{left:l,right:r});}}});
+_R(_FU+"Arrays",{staticMethods:{
+ensureFromTo(len,from,to){},ensureOffsetLength(len,off,len2){},
+quickSort(from,to,cmp,swap){
+var f=toInt(from),t=toInt(to);
+for(var i=f+1;i<t;i++){for(var j=i;j>f;j--){if(toInt(invokeJavaCallback(rt,cmp,"compare","(II)I",[j-1,j]))>0){invokeJavaCallback(rt,swap,"swap","(II)V",[j-1,j]);}else{break;}}}}}});
+var fuArrHelpers={
+ensureCapacity(a,len){var u=unwrapArray(a)||a||[],t=toInt(len);if(u.length>=t){return a;}var cp=u.slice?Array.from(u):[];cp.length=t;return cp;},
+grow(a,len){return fuArrHelpers.ensureCapacity(a,Math.max(toInt(len),(a?a.length:0)*2));},
+trim(a,len){var u=unwrapArray(a)||a||[],t=Math.min(u.length,Math.max(0,toInt(len)));return u.slice?u.slice(0,t):u;},
+copy(a,off,len){var u=unwrapArray(a)||a||[],o=arguments.length>=2?toInt(off):0,l=arguments.length>=3?toInt(len):(u.length-o);return u.slice?u.slice(o,o+l):u;},
+reverse(a){var u=unwrapArray(a)||a;if(u&&u.reverse){u.reverse();}return a;},
+fill(a,fromOrV,to,v){var u=unwrapArray(a)||a;if(!u){return;}if(arguments.length===2){for(var i=0;i<u.length;i++){u[i]=fromOrV;}}else{for(var j=toInt(fromOrV),e=toInt(to);j<e;j++){u[j]=v;}}},
+swap(a,i,j){var u=unwrapArray(a)||a;if(u){var t=u[i];u[i]=u[j];u[j]=t;}},
+equals:_B(function(a,b){if(a===b){return true;}var ua=unwrapArray(a)||a,ub=unwrapArray(b)||b;if(!ua||!ub||ua.length!==ub.length){return false;}for(var i=0;i<ua.length;i++){if(ua[i]!==ub[i]){return false;}}return true;}),
+quickSort(a,from,to){var u=unwrapArray(a)||a;if(!u){return;}if(arguments.length<=1){if(u.sort){u.sort(function(x,y){return x<y?-1:(x>y?1:0);});}return;}if(typeof from==="number"&&typeof to==="number"){var sl=Array.from(u.slice(toInt(from),toInt(to)));sl.sort(function(x,y){return x<y?-1:(x>y?1:0);});for(var i=0;i<sl.length;i++){u[toInt(from)+i]=sl[i];}}},
+binarySearch(a,k){var u=unwrapArray(a)||a||[],lo=0,hi=u.length-1;while(lo<=hi){var mid=(lo+hi)>>>1,mv=u[mid];if(mv<k){lo=mid+1;}else if(mv>k){hi=mid-1;}else{return mid;}}return-(lo+1);},
+shuffle(a,rnd){var u=unwrapArray(a)||a;if(!u){return a;}for(var i=u.length-1;i>0;i--){var j=rnd&&typeof rnd.nextInt==="function"?toInt(rnd.nextInt(i+1)):Math.floor(Math.random()*(i+1));var t=u[i];u[i]=u[j];u[j]=t;}return a;}};
+fuArrHelpers.mergeSort=fuArrHelpers.quickSort;
+fuArrHelpers.radixSort=fuArrHelpers.quickSort;
+fuArrHelpers.parallelQuickSort=fuArrHelpers.quickSort;
+var fuMapCtors={
+"<init>":fuMapMethods["<init>"],
+"<init>()V":fuMapMethods["<init>()V"],
+"<init>(I)V":fuMapMethods["<init>(I)V"],
+"<init>(IF)V":fuMapMethods["<init>(IF)V"],
+"<init>(Ljava/util/Map;)V":fuMapMethods["<init>(Ljava/util/Map;)V"]};
+var fuListCtors={
+"<init>":fuListMethods["<init>"],
+"<init>()V":fuListMethods["<init>()V"],
+"<init>(I)V":fuListMethods["<init>(I)V"]};
+var fuSetCtors={
+"<init>":fuSetMethods["<init>"],
+"<init>()V":fuSetMethods["<init>()V"],
+"<init>(I)V":fuSetMethods["<init>(I)V"],
+"<init>(IF)V":fuSetMethods["<init>(IF)V"]};
+var fuPairCtors={"<init>":fuPairMethods["<init>"]};
+var emptySpec={};
+for(var ti=0;ti<FU_TYPES.length;ti++){
+(function(T,pkg,d){
+var pfx=_FU+pkg+"/"+T;
+var arrListCls=pfx+"ArrayList",immListCls=pfx+"ImmutableList",openSetCls=pfx+"OpenHashSet",lnkSetCls=pfx+"LinkedOpenHashSet",arrSetCls=pfx+"ArraySet";
+var isRef=(T==="Reference");
+_R(pfx+"Iterable",{isInterface:true,interfaces:[_JL+"Iterable"],methods:emptySpec});
+_R(pfx+"Collection",{isInterface:true,interfaces:[_JU+"Collection",pfx+"Iterable"],methods:emptySpec});
+_R(pfx+"Iterator",{isInterface:true,superName:_JU+"Iterator",methods:emptySpec});
+_R(pfx+"BidirectionalIterator",{isInterface:true,superName:_JU+"ListIterator",interfaces:[pfx+"Iterator"],methods:emptySpec});
+_R(pfx+"ListIterator",{isInterface:true,superName:_JU+"ListIterator",interfaces:[pfx+"BidirectionalIterator"],methods:emptySpec});
+_R(pfx+"Spliterator",{isInterface:true,interfaces:[_JU+"Spliterator"],methods:emptySpec});
+_R(pfx+"Stack",{isInterface:true,interfaces:[_FU+"Stack"],methods:emptySpec});
+_R(pfx+"Comparator",{isInterface:true,interfaces:[_JU+"Comparator"],methods:emptySpec});
+_R(pfx+"Consumer",{isInterface:true,interfaces:[_JUF+"Consumer"],methods:emptySpec});
+_R(pfx+"Predicate",{isInterface:true,interfaces:[_JUF+"Predicate"],methods:emptySpec});
+_R(pfx+"UnaryOperator",{isInterface:true,interfaces:[_JUF+"UnaryOperator"],methods:emptySpec});
+_R(pfx+"BinaryOperator",{isInterface:true,interfaces:[_JUF+"BinaryOperator"],methods:emptySpec});
+_R(pfx+"PriorityQueue",{isInterface:true,interfaces:[_FU+"PriorityQueue"],methods:emptySpec});
+_R(pfx+"AbstractCollection",{superName:BASE_LIST,interfaces:[pfx+"Collection"],methods:emptySpec});
+var listOfFn=function(){return fuCopyFromArgs(arrListCls,arguments);};
+_R(pfx+"List",{isInterface:true,superName:BASE_LIST,interfaces:[_JU+"List",pfx+"Collection"],methods:emptySpec,staticMethods:{of:listOfFn}});
+_R("it/unimi/dsi/fastutil/"+pkg+"/Abstract"+T+"List",{superName:BASE_LIST,interfaces:[pfx+"List",pfx+"Stack"],methods:fuListCtors});
+_R(arrListCls,{superName:BASE_LIST,interfaces:[pfx+"List",pfx+"Stack",_JU+"RandomAccess"],methods:fuListCtors,staticMethods:{of:listOfFn,wrap(a){return fuCopyFromArgs(arrListCls,[a]);},toList(){return _ND[_JU+"stream/Collectors"].staticMethods.toList();}}});
+_R(immListCls,{superName:BASE_LIST,interfaces:[pfx+"List",_JU+"RandomAccess"],methods:fuListCtors,staticMethods:{of:listOfFn}});
+_R(pfx+"ArrayFIFOQueue",{superName:BASE_LIST,interfaces:[pfx+"PriorityQueue"],methods:fuListCtors});
+_R(pfx+"HeapPriorityQueue",{superName:BASE_LIST,interfaces:[pfx+"PriorityQueue"],methods:fuListCtors});
+var emptyL=_O(arrListCls,{_arr:[]});
+_R(pfx+"Lists",{statics:{EMPTY_LIST:emptyL},staticMethods:{
+emptyList(){return emptyL;},singleton(v){return _O(arrListCls,{_arr:[fuCoerce(d,v)]});},
+unmodifiable(l){return l||emptyL;},synchronize(l){return l||emptyL;},
+shuffle(l,rnd){if(l&&l._arr){fuArrHelpers.shuffle(l._arr,rnd);}return l;}}});
+_SF(pfx+"Lists","EMPTY_LIST",emptyL);
+var setOfFn=function(){var o=fuCopyFromArgs(openSetCls,arguments);if(isRef){o._identity=true;}return o;};
+_R(pfx+"Set",{isInterface:true,superName:BASE_SET,interfaces:[_JU+"Set",pfx+"Collection"],methods:emptySpec,staticMethods:{of:setOfFn}});
+_R(pfx+"SortedSet",{isInterface:true,superName:BASE_SET,interfaces:[_JU+"SortedSet",pfx+"Set"],methods:emptySpec});
+_R("it/unimi/dsi/fastutil/"+pkg+"/Abstract"+T+"Set",{superName:BASE_SET,interfaces:[pfx+"Set"],methods:fuSetCtors});
+_R("it/unimi/dsi/fastutil/"+pkg+"/Abstract"+T+"SortedSet",{superName:BASE_SET,interfaces:[pfx+"SortedSet"],methods:fuSetCtors});
+var setImpls=[openSetCls,lnkSetCls,arrSetCls,pfx+"OpenCustomHashSet",pfx+"LinkedOpenCustomHashSet",pfx+"AVLTreeSet",pfx+"RBTreeSet"];
+for(var si=0;si<setImpls.length;si++){
+_R(setImpls[si],{superName:BASE_SET,interfaces:[pfx+"Set",pfx+"SortedSet"],methods:fuSetCtors,staticMethods:{of:setOfFn}});}
+var emptyS=_O(openSetCls,{_arr:[],_identity:isRef});
+_R(pfx+"Sets",{statics:{EMPTY_SET:emptyS},staticMethods:{
+emptySet(){return emptyS;},singleton(v){return _O(openSetCls,{_arr:[fuCoerce(d,v)],_identity:isRef});},
+unmodifiable(s){return s||emptyS;},synchronize(s){return s||emptyS;},
+fromTo(from,to){var arr=[];for(var k=toInt(from),e=toInt(to);k<e;k++){arr.push(k);}return _O(openSetCls,{_arr:arr});},
+to(to){var arr=[];for(var k=0,e=toInt(to);k<e;k++){arr.push(k);}return _O(openSetCls,{_arr:arr});}}});
+_SF(pfx+"Sets","EMPTY_SET",emptyS);
+var emptyIt=_O(_JU+"Iterator",{_arr:[],_idx:0});
+_R(pfx+"Iterators",{statics:{EMPTY_ITERATOR:emptyIt},staticMethods:{
+emptyIterator(){return emptyIt;},singleton(v){return _O(_JU+"Iterator",{_arr:[fuCoerce(d,v)],_idx:0});},
+wrap(a){var u=unwrapArray(a)||a||[];return _O(_JU+"Iterator",{_arr:Array.from(u),_idx:0});},
+unwrap(it){return fuMakeTypedArr(d,collectIterable(it,rt));},
+unmodifiable(it){return it||emptyIt;},
+pour(it,col){var arr=collectIterable(it,rt);for(var i=0;i<arr.length;i++){if(col&&typeof col.add==="function"){col.add(arr[i]);}}return arr.length|0;}}});
+_R(pfx+"Collections",{statics:{EMPTY_COLLECTION:emptyL},staticMethods:{
+emptyCollection(){return emptyL;},unmodifiable(c){return c||emptyL;},synchronize(c){return c||emptyL;},
+asCollection(it){return _O(arrListCls,{_arr:collectIterable(it,rt)});}}});
+var emptyA=fuEmptyArr(d);
+_R(pfx+"Arrays",{statics:{EMPTY_ARRAY:emptyA,DEFAULT_EMPTY_ARRAY:emptyA},staticMethods:fuArrHelpers});
+_R(pfx+"Comparators",{statics:{NATURAL_COMPARATOR:_O(_JU+"Comparator",{}),OPPOSITE_COMPARATOR:_O(_JU+"Comparator",{})},
+staticMethods:{oppositeComparator(c){return c;},asIntComparator(c){return c;}}});})(FU_TYPES[ti][0],FU_TYPES[ti][1],FU_TYPES[ti][2]);}
+for(var ki=0;ki<FU_TYPES.length;ki++){
+var K=FU_TYPES[ki][0],kPkg=FU_TYPES[ki][1],kD=FU_TYPES[ki][2];
+if(K==="Boolean"){continue;}
+var isRefK=(K==="Reference");
+for(var vi=0;vi<FU_TYPES.length;vi++){
+(function(Kn,pkg,kd,Vn,vd,refK){
+var base=_FU+pkg+"/"+Kn+"2"+Vn;
+var fnCls=base+"Function",mapCls=base+"Map",smapCls=base+"SortedMap";
+var openCls=base+"OpenHashMap",lnkCls=base+"LinkedOpenHashMap",arrCls=base+"ArrayMap";
+_R(fnCls,{isInterface:true,interfaces:[_FU+"Function"],methods:emptySpec});
+_R(mapCls,{isInterface:true,superName:BASE_MAP,interfaces:[_JU+"Map",fnCls],methods:emptySpec});
+_R(smapCls,{isInterface:true,superName:BASE_MAP,interfaces:[_JU+"SortedMap",mapCls],methods:emptySpec});
+_R(mapCls+"$Entry",{isInterface:true,superName:_JU+"Map$Entry",interfaces:[_JU+"Map$Entry"],methods:emptySpec});
+_R(mapCls+"$FastEntrySet",{isInterface:true,interfaces:[_JU+"Set",_FU+"objects/ObjectSet"],methods:emptySpec});
+_R(smapCls+"$FastSortedEntrySet",{isInterface:true,interfaces:[mapCls+"$FastEntrySet",_JU+"SortedSet",_FU+"objects/ObjectSortedSet"],methods:emptySpec});
+_R(_FU+pkg+"/Abstract"+Kn+"2"+Vn+"Function",{superName:BASE_MAP,interfaces:[fnCls],methods:fuMapCtors});
+_R(_FU+pkg+"/Abstract"+Kn+"2"+Vn+"Map",{superName:BASE_MAP,interfaces:[mapCls],methods:fuMapCtors});
+_R(_FU+pkg+"/Abstract"+Kn+"2"+Vn+"SortedMap",{superName:BASE_MAP,interfaces:[smapCls],methods:fuMapCtors});
+var mImpls=[openCls,lnkCls,arrCls,base+"OpenCustomHashMap",base+"LinkedOpenCustomHashMap",base+"AVLTreeMap",base+"RBTreeMap"];
+for(var mi=0;mi<mImpls.length;mi++){
+_R(mImpls[mi],{superName:BASE_MAP,interfaces:[mapCls,smapCls],methods:fuMapCtors});}
+var emptyM=_O(openCls,{_entries:[],_identity:refK});
+_R(base+"Maps",{statics:{EMPTY_MAP:emptyM},staticMethods:{
+emptyMap(){return emptyM;},
+singleton(k,v){return _O(openCls,{_entries:[[fuCoerce(kd,k),fuCoerce(vd,v)]],_identity:refK});},
+unmodifiable(m){return m||emptyM;},synchronize(m){return m||emptyM;},
+fastIterable(m){return m?hmM.entrySet.call(m):_O(_JU+"LinkedHashSet",{_arr:[]});},
+fastIterator(m){var es=m?hmM.entrySet.call(m):null;return es?lsM.iterator.call(es):_O(_JU+"Iterator",{_arr:[],_idx:0});},
+fastForEach(m,c){if(!m||!c){return;}var es=hmM.entrySet.call(m),arr=(es&&es._arr)||[];for(var i=0;i<arr.length;i++){invokeJavaCallback(rt,c,"accept",_DOV,[arr[i]]);}}}});
+_SF(base+"Maps","EMPTY_MAP",emptyM);
+var pairBase=_FU+pkg+"/"+Kn+Vn;
+var immPair=pairBase+"ImmutablePair",mutPair=pairBase+"MutablePair";
+var pOf=function(l,r){return _O(immPair,{left:fuCoerce(kd,l),right:fuCoerce(vd,r)});};
+var pMutOf=function(l,r){return _O(mutPair,{left:fuCoerce(kd,l),right:fuCoerce(vd,r)});};
+_R(pairBase+"Pair",{isInterface:true,superName:BASE_PAIR,interfaces:[_FU+"Pair"],methods:emptySpec,staticMethods:{of:pOf}});
+_R(immPair,{superName:BASE_PAIR,interfaces:[pairBase+"Pair",_FU+"Pair"],methods:fuPairCtors,staticMethods:{of:pOf}});
+_R(mutPair,{superName:BASE_PAIR,interfaces:[pairBase+"Pair",_FU+"MutablePair",_FU+"Pair"],methods:fuPairCtors,staticMethods:{of:pMutOf}});})(K,kPkg,kD,FU_TYPES[vi][0],FU_TYPES[vi][2],isRefK);}}})();
 var stableLifecycle=null,expLifecycle=null;
 _R(_CS+"Lifecycle",{
 methods:{
@@ -11972,17 +12322,35 @@ var inv=compileFastCallbackInvoker(rt,l,["onClientPlayerPreAttack","accept"],nul
 registerHookOn(ctx,ownerId,"clientLeftClick",function(ev){
 if(inv(getMinecraftInstance(ctx),getPlayerInstance(ctx),0)&&ev){ev.cancelled=true;}});}});
 _R(_FA+"event/client/player/ClientPreAttackCallback",{isInterface:true,statics:{EVENT:preAttackEv}});
+function makeCommandBuildContext(){
+var ra=ctx._regAccessObj||(ctx._regAccessObj=_O(_MO+"RegistryAccess$Frozen",{}));
+return _O(_M+"commands/CommandBuildContext",{_regAccess:ra});}
+ctx._makeCommandBuildContext=makeCommandBuildContext;
 var srvCmdRegEv=createFabricEvent(function(callback){
 if(!callback){return;}
 try{
 if(!ctx._serverCmdDispatcher){
 ctx._serverCmdDispatcher=_O(_CM+"brigadier/CommandDispatcher",{_roots:[]});}
-var ra=ctx._regAccessObj||(ctx._regAccessObj=_O(_MO+"RegistryAccess$Frozen",{}));
-var buildCtx=_O(_M+"commands/CommandBuildContext",{_regAccess:ra});
+var buildCtx=makeCommandBuildContext();
 var selDef=_ND[_M+"commands/Commands$CommandSelection"];
 var selAll=(selDef&&selDef.statics&&selDef.statics.ALL)||null;
 invokeJavaCallback(rt,callback,["register","accept"],null,[ctx._serverCmdDispatcher,buildCtx,selAll]);}catch(e){logHookErrorOnce(ctx,"CommandRegistrationCallback",(rt&&rt.currentModId)||"",e);}},null,_FA+"command/v2/CommandRegistrationCallback");
+var triStateStatics=ctx.regEnum(_FA+"util/TriState",["FALSE","DEFAULT","TRUE"],{
+methods:{
+get:_B(function(){return this._enumName==="TRUE";}),
+getBoxed(){return this._enumName==="DEFAULT"?null:_ND[_JL+"Boolean"].staticMethods.valueOf(this._enumName==="TRUE");},
+orElse:_B(function(defVal){return this._enumName==="DEFAULT"?toBool(defVal):(this._enumName==="TRUE");}),
+orElseGet:_B(function(sup){if(this._enumName!=="DEFAULT"){return this._enumName==="TRUE";}return sup?toBool(invokeJavaCallback(rt,sup,["getAsBoolean","get"],null,[])):false;})},
+staticMethods:{
+of(b){if(b===null||b===undefined){return triStateStatics.DEFAULT;}return toBool(b)?triStateStatics.TRUE:triStateStatics.FALSE;}}});
 _R(_FA+"command/v2/CommandRegistrationCallback",{isInterface:true,statics:{EVENT:srvCmdRegEv}});
+var srvCmdRegV1Ev=createFabricEvent(function(callback){
+if(!callback){return;}
+try{
+if(!ctx._serverCmdDispatcher){
+ctx._serverCmdDispatcher=_O(_CM+"brigadier/CommandDispatcher",{_roots:[]});}
+invokeJavaCallback(rt,callback,["register","accept"],null,[ctx._serverCmdDispatcher,ctx._envSide==="SERVER"?1:0]);}catch(e){logHookErrorOnce(ctx,"CommandRegistrationCallbackV1",(rt&&rt.currentModId)||"",e);}},null,_FA+"command/v1/CommandRegistrationCallback");
+_R(_FA+"command/v1/CommandRegistrationCallback",{isInterface:true,statics:{EVENT:srvCmdRegV1Ev}});
 var srvPlayJoinEv=createFabricEvent(function(l){
 if(!l){return;}
 var ownerId=(rt&&rt.currentModId)||"__fabric_srvnet__";
@@ -12203,6 +12571,26 @@ _R(_FA+"event/lifecycle/v1/ServerLevelEvents",{statics:{LOAD:srvWorldLoadEv,UNLO
 _R(_FA+"event/lifecycle/v1/ServerWorldEvents",{statics:{LOAD:srvWorldLoadEv,UNLOAD:srvWorldUnloadEv}});
 _R(_FA+"event/lifecycle/v1/ServerEntityEvents",{statics:{ENTITY_LOAD:clientEntLoadEv,ENTITY_UNLOAD:clientEntUnloadEv,EQUIPMENT_CHANGE:noopFabricEv}});
 _R(_FA+"event/lifecycle/v1/ServerChunkEvents",{statics:{CHUNK_LOAD:clientChunkLoadEv,CHUNK_UNLOAD:clientChunkUnloadEv,CHUNK_GENERATE:noopFabricEv}});
+function detectCallbackDesc(rt0,l,methodNames){
+if(!l||typeof l!=="object"){return "";}
+if(typeof l.__samDesc==="string"){return l.__samDesc;}
+if(l.__samMethodMap){
+var ks=Object.keys(l.__samMethodMap);
+for(var i=0;i<ks.length;i++){
+var pIdx=ks[i].indexOf("(");
+if(pIdx>=0){return ks[i].slice(pIdx);}}}
+var cn=l.__cls||l.__class||l.$class;
+if(rt0&&cn&&typeof rt0._resolveClassNoInit==="function"){
+try{
+var cObj=rt0._resolveClassNoInit(cn);
+var mds=cObj&&cObj.methodDefs;
+if(mds){
+var mks=Object.keys(mds);
+for(var ni=0;ni<methodNames.length;ni++){
+var pref=methodNames[ni]+"(";
+for(var mi=0;mi<mks.length;mi++){
+if(mks[mi].indexOf(pref)===0){return mks[mi].slice(methodNames[ni].length);}}}}}catch(_eDd){}}
+return "";}
 function makeScreenSubEv(scr,key,hookName,methodNames){
 if(!scr){return noopFabricEv;}
 if(!scr._screenEvs){scr._screenEvs=Object.create(null);}
@@ -12211,20 +12599,36 @@ var evObj=createFabricEvent(function(l){
 if(!l||!hookName){return;}
 var ownerId=(rt&&rt.currentModId)||"__fabric_scr__";
 var inv=compileFastCallbackInvoker(rt,l,methodNames,null,-1);
+var cbDesc=detectCallbackDesc(rt,l,methodNames);
+var isLegacyMouse=!!(cbDesc&&cbDesc.indexOf(";DD")>=0&&cbDesc.indexOf("MouseButtonEvent")<0);
+var isLegacyKey=!!(cbDesc&&cbDesc.indexOf(";III)")>=0);
+var isLegacyChar=!!(cbDesc&&cbDesc.indexOf(";CI)")>=0);
+var isDrag=(key==="amd"||key==="bmd"||key==="fmd");
+var isAfterClick=(key==="fmc"||key==="fmr");
 var isAllow=key.charAt(0)==="a";
 var unreg=registerHookOn(ctx,ownerId,hookName,function(ev){
 if(ev&&ev.screen&&ev.screen!==scr){return;}
 var res;
 if(hookName==="screenOverlayKey"){
 if(ev&&(ev.subType!==key)){return;}
-res=inv(scr,ev?ev.keyEvent:null,ev?ev.key:0,ev?ev.scancode:0,ev?ev.modifiers:0);}
+if(isLegacyKey){res=inv(scr,ev?ev.key:0,ev?ev.scancode:0,ev?ev.modifiers:0);}
+else{res=inv(scr,ev?ev.keyEvent:null,ev?ev.key:0,ev?ev.scancode:0,ev?ev.modifiers:0);}}
 else if(hookName==="screenOverlayChar"){
 if(ev&&(ev.subType!==key)){return;}
-res=inv(scr,ev?ev.charEvent:null,ev?ev.codePoint:0,ev?ev.modifiers:0);}
+if(isLegacyChar){res=inv(scr,(ev?ev.codePoint:0)&0xffff,ev?ev.modifiers:0);}
+else{res=inv(scr,ev?ev.charEvent:null,ev?ev.codePoint:0,ev?ev.modifiers:0);}}
 else if(hookName==="screenOverlayMouse"){
 if(ev&&(ev.subType!==key)){return;}
 if(key==="ams"||key==="bms"||key==="fms"){
-res=inv(scr,ev?ev.x:0,ev?ev.y:0,ev?ev.dx:0,ev?ev.dy:0);}else{
+res=inv(scr,ev?ev.x:0,ev?ev.y:0,ev?ev.dx:0,ev?ev.dy:0);}
+else if(isDrag){
+if(isLegacyMouse){res=inv(scr,ev?ev.x:0,ev?ev.y:0,ev?(ev.glfwButton!==undefined?ev.glfwButton:ev.button):0,ev?ev.dx:0,ev?ev.dy:0);}
+else{res=inv(scr,ev?ev.mouseEvent:null,ev?ev.dx:0,ev?ev.dy:0);}}
+else if(isLegacyMouse){
+res=inv(scr,ev?ev.x:0,ev?ev.y:0,ev?(ev.glfwButton!==undefined?ev.glfwButton:ev.button):0);}
+else if(isAfterClick){
+res=inv(scr,ev?ev.mouseEvent:null,ev&&ev.cancelled?1:0);}
+else{
 res=inv(scr,ev?ev.mouseEvent:null,ev?ev.x:0,ev?ev.y:0,ev?ev.button:0);}}
 else if(hookName==="screenBeforeRender"||hookName==="screenAfterRender"){
 res=inv(scr,(ev&&ev.guiGraphics)||getGuiGraphicsInstance(ctx),(ev&&ev.mouseX!==undefined?ev.mouseX:ctx._modScreenMouseX)|0,(ev&&ev.mouseY!==undefined?ev.mouseY:ctx._modScreenMouseY)|0,(ev&&ev.tickDelta)||0);}
@@ -12502,16 +12906,175 @@ return scr;},
 return _ND[_F+"fabric/impl/client/screen/ScreenExtensions"].staticMethods.getExtensions(scr);}}});
 ctx.regIfaces([_CM+"brigadier/Command",_CM+"brigadier/arguments/ArgumentType"]);
 _R(_CM+"brigadier/tree/CommandNode",{});
-ctx.regSubs(_CM+"brigadier/tree/CommandNode",[_CM+"brigadier/tree/LiteralCommandNode",_CM+"brigadier/tree/ArgumentCommandNode"]);
+_R(_CM+"brigadier/ImmutableStringReader",{isInterface:true});
+function isUnquotedBrigChar(c){
+return(c>=48&&c<=57)||(c>=65&&c<=90)||(c>=97&&c<=122)||c===95||c===45||c===46||c===43;}
+var srMethods={
+"<init>"(s){
+if(s&&typeof s==="object"&&typeof s._str==="string"){this._str=s._str;this._cursor=s._cursor|0;}
+else{this._str=toJsStr(s==null?"":s);this._cursor=0;}},
+getString(){return this._str||"";},
+getRemainingLength(){return Math.max(0,(this._str||"").length-(this._cursor|0));},
+getTotalLength(){return(this._str||"").length;},
+getCursor(){return this._cursor|0;},
+setCursor(c){this._cursor=Math.max(0,toInt(c));},
+getRead(){return(this._str||"").slice(0,this._cursor|0);},
+getRemaining(){return(this._str||"").slice(this._cursor|0);},
+canRead(len){return((this._cursor|0)+(arguments.length>=1?toInt(len):1))<=(this._str||"").length;},
+peek(off){var s=this._str||"",i=(this._cursor|0)+(arguments.length>=1?toInt(off):0);return i>=0&&i<s.length?s.charCodeAt(i):0;},
+read(){var s=this._str||"";return(this._cursor|0)<s.length?s.charCodeAt(this._cursor++):0;},
+skip(){this._cursor=(this._cursor|0)+1;},
+skipWhitespace(){var s=this._str||"";while((this._cursor|0)<s.length&&s.charCodeAt(this._cursor)<=32){this._cursor++;}},
+readUnquotedString(){var s=this._str||"",st=this._cursor|0;while((this._cursor|0)<s.length&&isUnquotedBrigChar(s.charCodeAt(this._cursor))){this._cursor++;}return s.slice(st,this._cursor|0);},
+readQuotedString(){
+var s=this._str||"";if((this._cursor|0)>=s.length){return "";}
+var q=s.charAt(this._cursor);if(q!=="\""&&q!=="'"){return "";}
+this._cursor++;var out="";
+while((this._cursor|0)<s.length){
+var c=s.charAt(this._cursor++);
+if(c==="\\"&&(this._cursor|0)<s.length){out+=s.charAt(this._cursor++);}
+else if(c===q){return out;}else{out+=c;}}
+return out;},
+readStringUntil(term){
+var s=this._str||"",tc=typeof term==="number"?String.fromCharCode(term&0xffff):toJsStr(term).charAt(0),out="";
+while((this._cursor|0)<s.length){
+var c=s.charAt(this._cursor++);
+if(c==="\\"&&(this._cursor|0)<s.length){out+=s.charAt(this._cursor++);}
+else if(c===tc){return out;}else{out+=c;}}
+return out;},
+readString(){
+var s=this._str||"";if((this._cursor|0)>=s.length){return "";}
+var c=s.charAt(this._cursor);
+return(c==="\""||c==="'")?srMethods.readQuotedString.call(this):srMethods.readUnquotedString.call(this);},
+readInt(){
+var st=this._cursor|0,s=this._str||"";
+if((this._cursor|0)<s.length&&s.charAt(this._cursor)==="-"){this._cursor++;}
+while((this._cursor|0)<s.length&&s.charCodeAt(this._cursor)>=48&&s.charCodeAt(this._cursor)<=57){this._cursor++;}
+var sub=s.slice(st,this._cursor|0);
+if(!/^-?\d+$/.test(sub)){this._cursor=st;throw makeBrigSyntaxException(brigUnknownArgType,makeBrigMessage("Expected integer"),s,st);}
+return parseInt(sub,10)|0;},
+readLong(){
+var st=this._cursor|0,s=this._str||"";
+if((this._cursor|0)<s.length&&s.charAt(this._cursor)==="-"){this._cursor++;}
+while((this._cursor|0)<s.length&&s.charCodeAt(this._cursor)>=48&&s.charCodeAt(this._cursor)<=57){this._cursor++;}
+var sub=s.slice(st,this._cursor|0);
+if(!/^-?\d+$/.test(sub)){this._cursor=st;throw makeBrigSyntaxException(brigUnknownArgType,makeBrigMessage("Expected long"),s,st);}
+return makeLong(ctx,sub);},
+readDouble(){
+var st=this._cursor|0,s=this._str||"";
+while((this._cursor|0)<s.length){var cc=s.charCodeAt(this._cursor);if((cc>=48&&cc<=57)||cc===45||cc===46){this._cursor++;}else{break;}}
+var sub=s.slice(st,this._cursor|0),v=parseFloat(sub);
+if(!sub||isNaN(v)){this._cursor=st;throw makeBrigSyntaxException(brigUnknownArgType,makeBrigMessage("Expected number"),s,st);}
+return v;},
+readFloat(){return Math.fround(srMethods.readDouble.call(this));},
+readBoolean:_B(function(){
+var st=this._cursor|0,v=srMethods.readString.call(this);
+if(v==="true"){return true;}if(v==="false"){return false;}
+this._cursor=st;throw makeBrigSyntaxException(brigUnknownArgType,makeBrigMessage("Expected boolean"),this._str||"",st);}),
+expect(ch){
+var want=typeof ch==="number"?(ch&0xffff):toJsStr(ch).charCodeAt(0);
+if(!srMethods.canRead.call(this)||srMethods.peek.call(this)!==want){
+throw makeBrigSyntaxException(brigUnknownArgType,makeBrigMessage("Expected '"+String.fromCharCode(want)+"'"),this._str||"",this._cursor|0);}
+this._cursor++;}};
+_R(_CM+"brigadier/StringReader",{
+interfaces:[_CM+"brigadier/ImmutableStringReader"],
+methods:srMethods,bools:["canRead"],
+staticMethods:{
+isAllowedNumber:_B(function(c){var n=toInt(c);return(n>=48&&n<=57)||n===46||n===45;}),
+isQuotedStringStart:_B(function(c){var n=toInt(c);return n===34||n===39;}),
+isAllowedInUnquotedString:_B(function(c){return isUnquotedBrigChar(toInt(c));})}});
+var cmdNodeMethods={
+getName(){return this._nodeKind==="literal"?(this._literal||""):(this._argName||"");},
+getLiteral(){return this._literal||"";},
+getType(){return this._argType||null;},
+getUsageText(){return this._nodeKind==="literal"?(this._literal||""):("<"+(this._argName||"arg")+">");},
+getChildren(){return makeJavaList(ctx,this._children||[]);},
+getChild(name){
+var n=toJsStr(name),cs=this._children||[];
+for(var i=0;i<cs.length;i++){if(cs[i]&&(cs[i]._literal===n||cs[i]._argName===n)){return cs[i];}}
+return null;},
+getCommand(){return this._command||null;},
+getRequirement(){return this._requires||null;},
+getRedirect(){return this._redirect||null;},
+getRedirectModifier(){return this._modifier||null;},
+isFork:_B(function(){return!!this._fork;}),
+canUse:_B(function(src){
+if(!this._requires){return true;}
+try{return toBool(invokeJavaCallback(rt,this._requires,"test",_DOZ,[src]));}catch(_eReq){return true;}}),
+addChild(child){
+if(!child){return;}
+mergeBrigadierChild(this._children||(this._children=[]),child);}};
+function mergeBrigadierChild(list,child){
+if(!child){return;}
+var cName=child._nodeKind==="literal"?child._literal:(child._argName||"");
+for(var i=0;i<list.length;i++){
+var ex=list[i];
+if(ex&&ex._nodeKind===child._nodeKind&&((ex._nodeKind==="literal"?ex._literal:ex._argName)===cName)){
+if(child._command){ex._command=child._command;}
+if(child._redirect){ex._redirect=child._redirect;ex._modifier=child._modifier;ex._fork=child._fork;}
+if(child._requires&&!ex._requires){ex._requires=child._requires;}
+if(child._children&&child._children.length){
+ex._children=ex._children||[];
+for(var j=0;j<child._children.length;j++){mergeBrigadierChild(ex._children,child._children[j]);}}
+return;}}
+list.push(child);}
+_R(_CM+"brigadier/tree/CommandNode",{methods:cmdNodeMethods});
+_R(_CM+"brigadier/tree/LiteralCommandNode",{superName:_CM+"brigadier/tree/CommandNode",methods:cmdNodeMethods});
+_R(_CM+"brigadier/tree/ArgumentCommandNode",{superName:_CM+"brigadier/tree/CommandNode",methods:cmdNodeMethods});
+_R(_CM+"brigadier/context/StringRange",{
+methods:{
+"<init>"(s,e){this._start=toInt(s);this._end=toInt(e);},
+getStart(){return this._start|0;},
+getEnd(){return this._end|0;},
+get(src){var s=(src&&typeof src.getString==="function")?src.getString():toJsStr(src||"");return s.slice(this._start|0,this._end|0);},
+isEmpty:_B(function(){return(this._start|0)===(this._end|0);}),
+getLength(){return((this._end|0)-(this._start|0))|0;}},
+staticMethods:{
+at(pos){var p=toInt(pos);return _O(_CM+"brigadier/context/StringRange",{_start:p,_end:p});},
+between(s,e){return _O(_CM+"brigadier/context/StringRange",{_start:toInt(s),_end:toInt(e)});},
+encompassing(a,b){return _O(_CM+"brigadier/context/StringRange",{_start:Math.min(a?(a._start|0):0,b?(b._start|0):0),_end:Math.max(a?(a._end|0):0,b?(b._end|0):0)});}}});
+_R(_CM+"brigadier/context/ParsedCommandNode",{
+methods:{
+"<init>"(node,range){this._node=node;this._range=range;},
+getNode(){return this._node||null;},
+getRange(){return this._range||_O(_CM+"brigadier/context/StringRange",{_start:0,_end:0});}}});
+_R(_CM+"brigadier/context/ParsedArgument",{
+methods:{
+"<init>"(s,e,res){this._range=_O(_CM+"brigadier/context/StringRange",{_start:toInt(s),_end:toInt(e)});this._result=res;},
+getRange(){return this._range;},
+getResult(){return this._result;}}});
+_R(_CM+"brigadier/suggestion/SuggestionsBuilder",{
+methods:{
+"<init>"(inp,start){this._input=toJsStr(inp||"");this._start=toInt(start);this._rem=this._input.slice(this._start);this._list=[];},
+getInput(){return this._input||"";},
+getStart(){return this._start|0;},
+getRemaining(){return this._rem||"";},
+getRemainingLowerCase(){return(this._rem||"").toLowerCase();},
+suggest(txt,tooltip){this._list.push(String(txt==null?"":txt));return this;},
+add(other){if(other&&Array.isArray(other._list)){this._list=this._list.concat(other._list);}return this;},
+createOffset(st){return _O(_CM+"brigadier/suggestion/SuggestionsBuilder",{_input:this._input||"",_start:toInt(st),_rem:(this._input||"").slice(toInt(st)),_list:[]});},
+restart(){return this.createOffset(this._start|0);},
+build(){return _O(_CM+"brigadier/suggestion/Suggestions",{_list:(this._list||[]).slice(),_range:_O(_CM+"brigadier/context/StringRange",{_start:this._start|0,_end:(this._input||"").length})});},
+buildFuture(){return _ND[_JUC+"CompletableFuture"].staticMethods.completedFuture(this.build());}}});
+_R(_CM+"brigadier/suggestion/Suggestions",{
+methods:{
+getRange(){return this._range||_O(_CM+"brigadier/context/StringRange",{_start:0,_end:0});},
+isEmpty:_B(function(){return!(this._list&&this._list.length);}),
+getList(){return makeJavaList(ctx,this._list||[]);}},
+staticMethods:{
+empty(){return _ND[_JUC+"CompletableFuture"].staticMethods.completedFuture(_O(_CM+"brigadier/suggestion/Suggestions",{_list:[]}));},
+merge(cmd,col){return _O(_CM+"brigadier/suggestion/Suggestions",{_list:[]});}}});
 _R(_CM+"brigadier/arguments/StringArgumentType",{
 interfaces:[_CM+"brigadier/arguments/ArgumentType"],
 staticMethods:{
 word(){return _O(_CM+"brigadier/arguments/StringArgumentType",{_kind:"word"});},
 string(){return _O(_CM+"brigadier/arguments/StringArgumentType",{_kind:"string"});},
 greedyString(){return _O(_CM+"brigadier/arguments/StringArgumentType",{_kind:"greedy"});},
+escapeIfRequired(s){var str=toJsStr(s||"");for(var i=0;i<str.length;i++){if(!isUnquotedBrigChar(str.charCodeAt(i))){return "\""+str.replace(/\\/g,"\\\\").replace(/"/g,"\\\"")+"\"";}}return str;},
 getString(c,name){return toJsStr(c.getArgument(name,null));}}});
 _R(_CM+"brigadier/arguments/IntegerArgumentType",{
 interfaces:[_CM+"brigadier/arguments/ArgumentType"],
+methods:{getMinimum(){return this._min|0;},getMaximum(){return this._max|0;}},
 staticMethods:{
 integer(min,max){return _O(_CM+"brigadier/arguments/IntegerArgumentType",{_kind:"int",_min:arguments.length>=1?toInt(min):-2147483648,_max:arguments.length>=2?toInt(max):2147483647});},
 "integer()Lcom/mojang/brigadier/arguments/IntegerArgumentType;"(){return _ND[_CM+"brigadier/arguments/IntegerArgumentType"].staticMethods.integer();},
@@ -12520,11 +13083,13 @@ integer(min,max){return _O(_CM+"brigadier/arguments/IntegerArgumentType",{_kind:
 getInteger(c,name){return toInt(c.getArgument(name,null));}}});
 _R(_CM+"brigadier/arguments/LongArgumentType",{
 interfaces:[_CM+"brigadier/arguments/ArgumentType"],
+methods:{getMinimum(){return makeLong(ctx,this._min);},getMaximum(){return makeLong(ctx,this._max);}},
 staticMethods:{
 longArg(min,max){return _O(_CM+"brigadier/arguments/LongArgumentType",{_kind:"long",_min:arguments.length>=1?toNum(min):-9007199254740991,_max:arguments.length>=2?toNum(max):9007199254740991});},
 getLong(c,name){return makeLong(ctx,c.getArgument(name,null));}}});
 _R(_CM+"brigadier/arguments/FloatArgumentType",{
 interfaces:[_CM+"brigadier/arguments/ArgumentType"],
+methods:{getMinimum(){return Math.fround(this._min);},getMaximum(){return Math.fround(this._max);}},
 staticMethods:{
 floatArg(min,max){return _O(_CM+"brigadier/arguments/FloatArgumentType",{_kind:"float",_min:arguments.length>=1?toNum(min):-3.4028235e38,_max:arguments.length>=2?toNum(max):3.4028235e38});},
 "floatArg()Lcom/mojang/brigadier/arguments/FloatArgumentType;"(){return _ND[_CM+"brigadier/arguments/FloatArgumentType"].staticMethods.floatArg();},
@@ -12533,6 +13098,7 @@ floatArg(min,max){return _O(_CM+"brigadier/arguments/FloatArgumentType",{_kind:"
 getFloat(c,name){return Math.fround(toNum(c.getArgument(name,null)));}}});
 _R(_CM+"brigadier/arguments/DoubleArgumentType",{
 interfaces:[_CM+"brigadier/arguments/ArgumentType"],
+methods:{getMinimum(){return toNum(this._min);},getMaximum(){return toNum(this._max);}},
 staticMethods:{
 doubleArg(min,max){return _O(_CM+"brigadier/arguments/DoubleArgumentType",{_kind:"double",_min:arguments.length>=1?toNum(min):-Number.MAX_VALUE,_max:arguments.length>=2?toNum(max):Number.MAX_VALUE});},
 "doubleArg()Lcom/mojang/brigadier/arguments/DoubleArgumentType;"(){return _ND[_CM+"brigadier/arguments/DoubleArgumentType"].staticMethods.doubleArg();},
@@ -12544,16 +13110,42 @@ interfaces:[_CM+"brigadier/arguments/ArgumentType"],
 staticMethods:{
 bool(){return _O(_CM+"brigadier/arguments/BoolArgumentType",{_kind:"bool"});},
 getBool:_B(function(c,name){return toBool(c.getArgument(name,null));})}});
+function toCommandNode(builderOrNode){
+if(!builderOrNode){return null;}
+if(builderOrNode.__cls===_CM+"brigadier/tree/LiteralCommandNode"||builderOrNode.__cls===_CM+"brigadier/tree/ArgumentCommandNode"){
+return builderOrNode;}
+var cls=builderOrNode._nodeKind==="literal"?(_CM+"brigadier/tree/LiteralCommandNode"):(_CM+"brigadier/tree/ArgumentCommandNode");
+var kids=[];
+var rawKids=builderOrNode._children||[];
+for(var i=0;i<rawKids.length;i++){mergeBrigadierChild(kids,toCommandNode(rawKids[i]));}
+return _O(cls,{
+_nodeKind:builderOrNode._nodeKind,_literal:builderOrNode._literal,_argName:builderOrNode._argName,
+_argType:builderOrNode._argType||null,_children:kids,_command:builderOrNode._command||null,
+_requires:builderOrNode._requires||null,_redirect:builderOrNode._redirect||null,
+_modifier:builderOrNode._modifier||null,_fork:!!builderOrNode._fork,
+_suggests:builderOrNode._suggests||null,_modId:builderOrNode._modId||""});}
 var builderMethods={
 then(child){
 if(!this._children){this._children=[];}
-if(child){this._children.push(child);}
+if(child){mergeBrigadierChild(this._children,toCommandNode(child));}
 return this;},
 executes(cmd){this._command=cmd;return this;},
 requires(pred){this._requires=pred;return this;},
-redirect(target){this._redirect=target;return this;},
-suggests:RET_THIS,
-build:RET_THIS};
+redirect(target,mod){this._redirect=target;this._modifier=mod||null;this._fork=false;return this;},
+fork(target,mod){this._redirect=target;this._modifier=mod||null;this._fork=true;return this;},
+forward(target,mod,fork){this._redirect=target;this._modifier=mod||null;this._fork=toBool(fork);return this;},
+suggests(prov){this._suggests=prov||null;return this;},
+getArguments(){return makeJavaList(ctx,this._children||[]);},
+getCommand(){return this._command||null;},
+getRequirement(){return this._requires||null;},
+getRedirect(){return this._redirect||null;},
+getRedirectModifier(){return this._modifier||null;},
+isFork:_B(function(){return!!this._fork;}),
+getLiteral(){return this._literal||"";},
+getName(){return this._nodeKind==="literal"?(this._literal||""):(this._argName||"");},
+getType(){return this._argType||null;},
+getSuggestionsProvider(){return this._suggests||null;},
+build(){return toCommandNode(this);}};
 _R(_CM+"brigadier/builder/ArgumentBuilder",{methods:builderMethods});
 _R(_CM+"brigadier/builder/LiteralArgumentBuilder",{
 superName:_CM+"brigadier/builder/ArgumentBuilder",
@@ -12576,15 +13168,39 @@ return _ND[_CM+"brigadier/builder/RequiredArgumentBuilder"].staticMethods.argume
 _R(_CM+"brigadier/context/CommandContext",{
 methods:{
 getSource(){return this._source;},
-getArgument(name){
+getArgument(name,clazz){
 var m=this._args||{};
-return m[toJsStr(name)];},
-getInput(){return this._input||"";}}});
+var v=m[toJsStr(name)];
+if(clazz&&v!==null&&v!==undefined){
+var cn=String(clazz._internalName||clazz._name||"").replace(/\./g,"/");
+if(cn==="java/lang/Integer"||cn==="int"){return boxJvmValueForDesc(ctx,rt,toInt(v),"I");}
+if(cn==="java/lang/Long"||cn==="long"){return boxJvmValueForDesc(ctx,rt,makeLong(ctx,v),"J");}
+if(cn==="java/lang/Float"||cn==="float"){return boxJvmValueForDesc(ctx,rt,Math.fround(toNum(v)),"F");}
+if(cn==="java/lang/Double"||cn==="double"){return boxJvmValueForDesc(ctx,rt,toNum(v),"D");}
+if(cn==="java/lang/Boolean"||cn==="boolean"){return boxJvmValueForDesc(ctx,rt,toBool(v),"Z");}
+if(cn==="java/lang/String"){return toJsStr(v);}}
+return v;},
+getInput(){return this._input||"";},
+getRange(){return this._range||_O(_CM+"brigadier/context/StringRange",{_start:0,_end:(this._input||"").length});},
+getNodes(){return makeJavaList(ctx,this._nodes||[]);},
+hasNodes:_B(function(){return!!(this._nodes&&this._nodes.length);}),
+getRootNode(){return this._rootNode||null;},
+getCommand(){return this._command||null;},
+getChild(){return this._child||null;},
+getLastChild(){var c=this;while(c._child){c=c._child;}return c;},
+getRedirectModifier(){return this._modifier||null;},
+isForked:_B(function(){return!!this._forked;}),
+copyFor(src){
+if(src===this._source){return this;}
+return _O(_CM+"brigadier/context/CommandContext",{
+_source:src,_args:this._args,_input:this._input,_range:this._range,_nodes:this._nodes,
+_rootNode:this._rootNode,_command:this._command,_child:this._child,_modifier:this._modifier,_forked:this._forked});}}});
 function readCommandToken(str,pos,kind){
 while(pos<str.length&&str.charCodeAt(pos)<=32){pos++;}
 if(pos>=str.length){return null;}
 if(kind==="greedy"){
-return{value:str.slice(pos),nextPos:str.length};}
+return{value:str.slice(pos),start:pos,nextPos:str.length};}
+var start=pos;
 var ch=str.charAt(pos);
 if(kind==="string"&&(ch==="\""||ch==="'")){
 var quote=ch,i=pos+1,out="";
@@ -12593,34 +13209,87 @@ var c=str.charAt(i++);
 if(c==="\\"&&i<str.length){out+=str.charAt(i++);}
 else if(c===quote){break;}
 else{out+=c;}}
-return{value:out,nextPos:i};}
-var start=pos;
+return{value:out,start:start,nextPos:i};}
 while(pos<str.length&&str.charCodeAt(pos)>32){pos++;}
-return{value:str.slice(start,pos),nextPos:pos};}
+return{value:str.slice(start,pos),start:start,nextPos:pos};}
+function parseCoordComponent(tokStr,isInt){
+if(!tokStr){return null;}
+var rel=false,local=false,s=tokStr;
+if(s.charAt(0)==="~"){rel=true;s=s.slice(1);}
+else if(s.charAt(0)==="^"){local=true;s=s.slice(1);}
+var num=0;
+if(s.length>0){
+num=isInt&&!rel&&!local?parseInt(s,10):parseFloat(s);
+if(isNaN(num)){return null;}}
+return{val:num,rel:rel,local:local};}
+function parseCoordTuple(str,pos,count,isInt){
+var parts=[],cur=pos,start=-1;
+for(var i=0;i<count;i++){
+var tk=readCommandToken(str,cur,"word");
+if(!tk){return null;}
+if(start<0){start=tk.start;}
+var c=parseCoordComponent(tk.value,isInt);
+if(!c){return null;}
+parts.push(c);cur=tk.nextPos;}
+return{value:{_coords:parts,_isInt:!!isInt},start:start,nextPos:cur};}
 function parseArgToken(str,pos,argType){
-var kind=(argType&&argType._kind)||"word";
+while(pos<str.length&&str.charCodeAt(pos)<=32){pos++;}
+if(pos>=str.length){return null;}
+if(argType&&argType.__cls&&rt&&rt.definedClasses&&rt.definedClasses.has(argType.__cls)){
+var sr=_O(_CM+"brigadier/StringReader",{_str:str,_cursor:pos});
+try{
+var customVal=rt.invokeVirtual(argType,"parse","(Lcom/mojang/brigadier/StringReader;)Ljava/lang/Object;",[sr]);
+var endPos=sr._cursor|0;
+if(endPos>pos&&(endPos>=str.length||str.charCodeAt(endPos)<=32)){
+return{value:customVal,start:pos,nextPos:endPos};}
+if(endPos>pos){return{value:customVal,start:pos,nextPos:endPos};}}catch(_eCustom){return null;}}
+var kind=(argType&&(argType._kind||argType._argKind))||"word";
+if(kind==="vec3"){return parseCoordTuple(str,pos,3,false);}
+if(kind==="blockpos"){return parseCoordTuple(str,pos,3,true);}
+if(kind==="vec2"||kind==="rotation"){return parseCoordTuple(str,pos,2,false);}
+if(kind==="angle"){var aTok=readCommandToken(str,pos,"word");if(!aTok){return null;}var ac=parseCoordComponent(aTok.value,false);return ac?{value:ac,start:aTok.start,nextPos:aTok.nextPos}:null;}
+if(kind==="nbt"||kind==="compound"){
+var nStart=pos,ch0=str.charAt(pos);
+if(ch0==="{"||ch0==="["){
+var depth=0,inQ="",ni=pos;
+while(ni<str.length){
+var nc=str.charAt(ni++);
+if(inQ){if(nc==="\\"&&ni<str.length){ni++;}else if(nc===inQ){inQ="";}}
+else if(nc==="\""||nc==="'"){inQ=nc;}
+else if(nc==="{"||nc==="["){depth++;}
+else if(nc==="}"||nc==="]"){depth--;if(depth===0){break;}}}
+return{value:str.slice(nStart,ni),start:nStart,nextPos:ni};}}
 var tok=readCommandToken(str,pos,kind);
 if(!tok){return null;}
 if(kind==="int"){
 if(!/^-?\d+$/.test(tok.value)){return null;}
 var iv=parseInt(tok.value,10)|0;
 if(iv<argType._min||iv>argType._max){return null;}
-return{value:iv,nextPos:tok.nextPos};}
+return{value:iv,start:tok.start,nextPos:tok.nextPos};}
 if(kind==="long"){
 if(!/^-?\d+$/.test(tok.value)){return null;}
 var lv=parseInt(tok.value,10);
 if(lv<argType._min||lv>argType._max){return null;}
-return{value:makeLong(ctx,lv),nextPos:tok.nextPos};}
+return{value:makeLong(ctx,tok.value),start:tok.start,nextPos:tok.nextPos};}
 if(kind==="float"||kind==="double"){
 var fv=parseFloat(tok.value);
 if(isNaN(fv)||fv<argType._min||fv>argType._max){return null;}
-return{value:kind==="float"?Math.fround(fv):fv,nextPos:tok.nextPos};}
+return{value:kind==="float"?Math.fround(fv):fv,start:tok.start,nextPos:tok.nextPos};}
 if(kind==="bool"){
 var low=tok.value.toLowerCase();
 if(low!=="true"&&low!=="false"){return null;}
-return{value:low==="true",nextPos:tok.nextPos};}
+return{value:low==="true",start:tok.start,nextPos:tok.nextPos};}
+if(kind==="time"){
+var tm=/^(-?\d+(?:\.\d+)?)([dst]?)$/i.exec(tok.value);
+if(!tm){return null;}
+var mult=tm[2]==="d"?24000:(tm[2]==="s"?20:1);
+return{value:Math.round(parseFloat(tm[1])*mult)|0,start:tok.start,nextPos:tok.nextPos};}
+if(kind==="uuid"){
+if(!/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(tok.value)){return null;}
+return{value:_ND[_JU+"UUID"].staticMethods.fromString(tok.value),start:tok.start,nextPos:tok.nextPos};}
 return tok;}
-function matchBrigadierTree(nodes,input,pos,captured){
+function matchBrigadierTree(nodes,input,pos,captured,parsedNodes,depth){
+if((depth|0)>16){return null;}
 while(pos<input.length&&input.charCodeAt(pos)<=32){pos++;}
 for(var pass=0;pass<2;pass++){
 for(var i=0;i<nodes.length;i++){
@@ -12629,21 +13298,37 @@ if(!node){continue;}
 if(pass===0&&node._nodeKind==="literal"){
 var tok=readCommandToken(input,pos,"word");
 if(!tok||tok.value!==node._literal){continue;}
+var pn=parsedNodes.concat([_O(_CM+"brigadier/context/ParsedCommandNode",{_node:node,_range:_O(_CM+"brigadier/context/StringRange",{_start:tok.start,_end:tok.nextPos})})]);
 var rem=input.slice(tok.nextPos).trim();
 if(!rem&&node._command){
-return{node:node,args:captured};}
+return{node:node,args:captured,nodes:pn,start:tok.start,end:tok.nextPos};}
+if(node._redirect){
+var redKids=node._redirect._children||node._redirect._roots||[];
+if(!rem&&node._redirect._command){
+return{node:node._redirect,args:captured,nodes:pn,start:tok.start,end:tok.nextPos};}
+if(redKids.length){
+var rSub=matchBrigadierTree(redKids,input,tok.nextPos,captured,pn,(depth|0)+1);
+if(rSub){return rSub;}}}
 if(node._children&&node._children.length){
-var sub=matchBrigadierTree(node._children,input,tok.nextPos,captured);
+var sub=matchBrigadierTree(node._children,input,tok.nextPos,captured,pn,(depth|0)+1);
 if(sub){return sub;}}}else if(pass===1&&node._nodeKind==="argument"){
 var parsed=parseArgToken(input,pos,node._argType);
 if(!parsed){continue;}
 var nextCap=Object.assign({},captured);
 nextCap[node._argName]=parsed.value;
+var pn2=parsedNodes.concat([_O(_CM+"brigadier/context/ParsedCommandNode",{_node:node,_range:_O(_CM+"brigadier/context/StringRange",{_start:parsed.start|0,_end:parsed.nextPos})})]);
 var rem2=input.slice(parsed.nextPos).trim();
 if(!rem2&&node._command){
-return{node:node,args:nextCap};}
+return{node:node,args:nextCap,nodes:pn2,start:parsed.start|0,end:parsed.nextPos};}
+if(node._redirect){
+var redKids2=node._redirect._children||node._redirect._roots||[];
+if(!rem2&&node._redirect._command){
+return{node:node._redirect,args:nextCap,nodes:pn2,start:parsed.start|0,end:parsed.nextPos};}
+if(redKids2.length){
+var rSub2=matchBrigadierTree(redKids2,input,parsed.nextPos,nextCap,pn2,(depth|0)+1);
+if(rSub2){return rSub2;}}}
 if(node._children&&node._children.length){
-var sub2=matchBrigadierTree(node._children,input,parsed.nextPos,nextCap);
+var sub2=matchBrigadierTree(node._children,input,parsed.nextPos,nextCap,pn2,(depth|0)+1);
 if(sub2){return sub2;}}}}}
 return null;}
 _R(_CM+"brigadier/Message",{isInterface:true,methods:{getString(){return this._text||"";}}});
@@ -12753,18 +13438,44 @@ return this._rootNode;},
 register(litBuilder){
 if(!this._roots){this._roots=[];}
 if(litBuilder){
-if(!litBuilder._modId&&rt&&rt.currentModId){litBuilder._modId=String(rt.currentModId);}
-this._roots.push(litBuilder);
-if(this===ctx.commandDispatcher){ensureCommandHook();}}
-return litBuilder;},
+var node=toCommandNode(litBuilder);
+if(!node._modId&&rt&&rt.currentModId){node._modId=String(rt.currentModId);}
+mergeBrigadierChild(this._roots,node);
+if(this===ctx.commandDispatcher){ensureCommandHook();}
+return this.getRoot().getChild(node._literal)||node;}
+return null;},
 parse(input,source){
 var raw=toJsStr(input).trim();
-return _O(_CM+"brigadier/ParseResults",{_input:raw,_source:source,_exceptions:makeJavaMap(ctx)});},
+if(raw.charAt(0)==="/"){raw=raw.slice(1).trim();}
+var sr=_O(_CM+"brigadier/StringReader",{_str:raw,_cursor:raw.length});
+var matched=matchBrigadierTree(this._roots||[],raw,0,{},[],0);
+var rng=_O(_CM+"brigadier/context/StringRange",{_start:0,_end:raw.length});
+var cctx=_O(_CM+"brigadier/context/CommandContext",{
+_source:source,_args:matched?matched.args:{},_input:raw,_range:rng,
+_nodes:matched?matched.nodes:[],_rootNode:this.getRoot(),_command:matched?matched.node._command:null});
+return _O(_CM+"brigadier/ParseResults",{_input:raw,_source:source,_ctx:cctx,_reader:sr,_exceptions:makeJavaMap(ctx)});},
+getAllUsage(node,source,restricted){
+var out=[],cs=(node&&(node._children||node._roots))||[];
+for(var i=0;i<cs.length;i++){
+var c=cs[i];if(!c){continue;}
+out.push(c._nodeKind==="literal"?(c._literal||""):("<"+(c._argName||"arg")+">"));}
+return out;},
+getSmartUsage(node,source){
+var m=makeJavaMap(ctx),cs=(node&&(node._children||node._roots))||[];
+for(var i=0;i<cs.length;i++){
+var c=cs[i];if(!c){continue;}
+m.put(c,c._nodeKind==="literal"?(c._literal||""):("<"+(c._argName||"arg")+">"));}
+return m;},
+findNode(path){
+var arr=collectIterable(path,rt),cur=this.getRoot();
+for(var i=0;i<arr.length&&cur;i++){cur=cur.getChild(toJsStr(arr[i]));}
+return cur||null;},
+getCompletionSuggestions(pr){return _ND[_CM+"brigadier/suggestion/Suggestions"].staticMethods.empty();},
 execute(input,source){
 var raw=(input&&typeof input==="object"&&typeof input._input==="string")?input._input:toJsStr(input).trim();
 if(raw.charAt(0)==="/"){raw=raw.slice(1).trim();}
 var roots=this._roots||[];
-var matched=matchBrigadierTree(roots,raw,0,{});
+var matched=matchBrigadierTree(roots,raw,0,{},[],0);
 if(!matched||!matched.node._command){
 var firstTok=raw.split(/\s+/)[0];
 var knownRoot=false;
@@ -12773,14 +13484,25 @@ if(roots[ri]&&roots[ri]._literal===firstTok){knownRoot=true;break;}}
 if(!knownRoot){
 throw makeBrigSyntaxException(brigUnknownCmdType,makeBrigMessage("Unknown or incomplete command: "+raw),raw,0);}
 throw makeBrigSyntaxException(brigUnknownArgType,makeBrigMessage("Incorrect argument for command: "+raw),raw,firstTok.length);}
+var pNodes=matched.nodes||[];
+for(var pi=0;pi<pNodes.length;pi++){
+var nd=pNodes[pi]&&pNodes[pi]._node;
+if(nd&&nd._requires&&source){
+var allowed=true;
+try{allowed=toBool(invokeJavaCallback(rt,nd._requires,"test",_DOZ,[source]));}catch(_ePerm){allowed=true;}
+if(!allowed){
+throw makeBrigSyntaxException(brigUnknownArgType,makeBrigMessage("You do not have permission to use this command"),raw,0);}}}
+var rng=_O(_CM+"brigadier/context/StringRange",{_start:0,_end:raw.length});
 var cmdCtx=_O(_CM+"brigadier/context/CommandContext",{
-_source:source,_args:matched.args,_input:raw});
+_source:source,_args:matched.args,_input:raw,_range:rng,
+_nodes:pNodes,_rootNode:this.getRoot(),_command:matched.node._command});
 var res=invokeJavaCallback(rt,matched.node._command,["run","apply"],"(Lcom/mojang/brigadier/context/CommandContext;)I",[cmdCtx]);
 return res===undefined?1:toInt(res);},
 "execute(Lcom/mojang/brigadier/ParseResults;)I"(pr){return dispatcherMethods.execute.call(this,pr,pr?pr._source:null);}};
 _R(_CM+"brigadier/CommandDispatcher",{methods:dispatcherMethods});
 _R(_FC+"command/v2/FabricClientCommandSource",{
 isInterface:true,
+interfaces:[_M+"commands/SharedSuggestionProvider"],
 methods:{
 sendFeedback(comp){
 var em=ctx.eagler();
@@ -12794,39 +13516,70 @@ getPlayer(){return getPlayerInstance(ctx);},
 getEntity(){return getPlayerInstance(ctx);},
 getClient(){return getMinecraftInstance(ctx);},
 getWorld(){return getLevelInstance(ctx);},
-getPosition(){return getPlayerInstance(ctx).position();}}});
+getLevel(){return getLevelInstance(ctx);},
+getMeta(key){return null;},
+getPosition(){var p=getPlayerInstance(ctx);return p&&typeof p.position==="function"?p.position():makeVec3Obj(ctx,0,64,0);},
+getRotation(){var p=getPlayerInstance(ctx);return _O(_MP+"Vec2",{x:p?Math.fround(p.getXRot()):0,y:p?Math.fround(p.getYRot()):0});},
+registryAccess(){return ctx._regAccessObj||(ctx._regAccessObj=_O(_MO+"RegistryAccess$Frozen",{}));},
+getRegistryManager(){return ctx._regAccessObj||(ctx._regAccessObj=_O(_MO+"RegistryAccess$Frozen",{}));}}});
+ctx.commandDispatcher=_O(_CM+"brigadier/CommandDispatcher",{_roots:[]});
 _R(_FC+"command/v2/ClientCommandManager",{
 staticMethods:{
+getActiveDispatcher(){return ctx.commandDispatcher;},
 literal(n){return _ND[_CM+"brigadier/builder/LiteralArgumentBuilder"].staticMethods.literal(n);},
 argument(n,t){return _ND[_CM+"brigadier/builder/RequiredArgumentBuilder"].staticMethods.argument(n,t);}}});
 ctx.regAlias(_FC+"command/v2/ClientCommands",_FC+"command/v2/ClientCommandManager");
-ctx.commandDispatcher=_O(_CM+"brigadier/CommandDispatcher",{_roots:[]});
+_R(_FC+"command/v1/FabricClientCommandSource",{isInterface:true,superName:_FC+"command/v2/FabricClientCommandSource"});
+_R(_FC+"command/v1/ClientCommandManager",{
+statics:{DISPATCHER:ctx.commandDispatcher},
+staticMethods:{
+literal(n){return _ND[_CM+"brigadier/builder/LiteralArgumentBuilder"].staticMethods.literal(n);},
+argument(n,t){return _ND[_CM+"brigadier/builder/RequiredArgumentBuilder"].staticMethods.argument(n,t);}}});
+_SF(_FC+"command/v1/ClientCommandManager","DISPATCHER",ctx.commandDispatcher);
 var cmdRegEv=createFabricEvent(function(callback){
 try{
-invokeJavaCallback(rt,callback,["register","accept"],null,[ctx.commandDispatcher,null]);}catch(e){logHookErrorOnce(ctx,"ClientCommandRegistrationCallback",(rt&&rt.currentModId)||"",e);}},null,_FC+"command/v2/ClientCommandRegistrationCallback");
+var bCtx=typeof ctx._makeCommandBuildContext==="function"?ctx._makeCommandBuildContext():_O(_M+"commands/CommandBuildContext",{_regAccess:ctx._regAccessObj||(ctx._regAccessObj=_O(_MO+"RegistryAccess$Frozen",{}))});
+invokeJavaCallback(rt,callback,["register","accept"],null,[ctx.commandDispatcher,bCtx]);}catch(e){logHookErrorOnce(ctx,"ClientCommandRegistrationCallback",(rt&&rt.currentModId)||"",e);}},null,_FC+"command/v2/ClientCommandRegistrationCallback");
 _R(_FC+"command/v2/ClientCommandRegistrationCallback",{
 isInterface:true,
 statics:{EVENT:cmdRegEv}});
 if(!ctx._serverCmdDispatcher){
 ctx._serverCmdDispatcher=_O(_CM+"brigadier/CommandDispatcher",{_roots:[]});}
-ctx.tryExecuteServerCommand=function(rawMsg,senderMeta){
+ctx.tryExecuteServerCommandEx=function(rawMsg,senderMeta){
 var s=String(rawMsg||"").trim();
 var body=s.charAt(0)==="/"?s.slice(1).trim():s;
-if(!body||!ctx._serverCmdDispatcher||!ctx._serverCmdDispatcher._roots||!ctx._serverCmdDispatcher._roots.length){return false;}
+if(!body||!ctx._serverCmdDispatcher||!ctx._serverCmdDispatcher._roots||!ctx._serverCmdDispatcher._roots.length){
+return{ok:false,handled:false,result:0,error:null};}
 var firstTok=body.split(/\s+/)[0];
 var knownRoot=false;
 for(var i=0;i<ctx._serverCmdDispatcher._roots.length;i++){
 if(ctx._serverCmdDispatcher._roots[i]&&ctx._serverCmdDispatcher._roots[i]._literal===firstTok){knownRoot=true;break;}}
-if(!knownRoot){return false;}
+if(!knownRoot){return{ok:false,handled:false,result:0,error:null};}
+var metaObj=null;
+if(typeof senderMeta==="string"){try{metaObj=JSON.parse(senderMeta);}catch(_eSmJ){metaObj={name:senderMeta};}}
+else if(senderMeta&&typeof senderMeta==="object"){metaObj=senderMeta;}
+var spObj=(metaObj&&metaObj.player)?metaObj.player:
+((metaObj&&!metaObj.console&&typeof ctx._makeServerPlayerFromMeta==="function")?ctx._makeServerPlayerFromMeta(metaObj):
+(metaObj&&metaObj.console?null:getServerPlayerInstance(ctx)));
 var src=_O(_M+"commands/CommandSourceStack",{
-_senderMeta:senderMeta||null,
-_player:(senderMeta&&senderMeta.player)||getServerPlayerInstance(ctx)});
+_senderMeta:metaObj,
+_player:spObj,
+_entity:spObj,
+_pos:(metaObj&&typeof metaObj.x==="number")?makeVec3Obj(ctx,metaObj.x,metaObj.y||0,metaObj.z||0):null,
+_dimId:(metaObj&&metaObj.dim)?String(metaObj.dim):"minecraft:overworld",
+_permLevel:(metaObj&&typeof metaObj.permissionLevel==="number")?(metaObj.permissionLevel|0):((metaObj&&metaObj.isOp===false)?0:4)});
 try{
-dispatcherMethods.execute.call(ctx._serverCmdDispatcher,body,src);
-return true;}catch(e){
-if(e&&e.__cls===_CM+"brigadier/exceptions/CommandSyntaxException"&&e._type===brigUnknownCmdType){return false;}
-logHookErrorOnce(ctx,"serverCommand","",e);
-return true;}};
+var res=dispatcherMethods.execute.call(ctx._serverCmdDispatcher,body,src);
+return{ok:true,handled:true,result:toInt(res),error:null};}catch(e){
+var isSyntax=!!(e&&e.__cls===_CM+"brigadier/exceptions/CommandSyntaxException");
+if(isSyntax&&e._type===brigUnknownCmdType){
+return{ok:false,handled:false,result:0,error:null};}
+var errTxt=scrubSecretText((e&&(e.detailMessage||e.message))?String(e.detailMessage||e.message):String(e));
+if(!isSyntax){logHookErrorOnce(ctx,"serverCommand",firstTok,e);}
+try{src.sendFailure(makeComponentLiteral(ctx,errTxt||("Command error: /"+body)));}catch(_eSf){}
+return{ok:false,handled:true,result:0,error:errTxt};}};
+ctx.tryExecuteServerCommand=function(rawMsg,senderMeta){
+return!!ctx.tryExecuteServerCommandEx(rawMsg,senderMeta).handled;};
 ctx.tryExecuteClientCommand=function(rawMsg){
 var s=String(rawMsg||"").trim();
 if(s.charAt(0)!=="/"){return false;}
@@ -12841,7 +13594,8 @@ if(ctx.commandDispatcher._roots[i]&&ctx.commandDispatcher._roots[i]._literal===f
 knownRoot=true;
 break;}}}
 if(!knownRoot){
-return ctx.tryExecuteServerCommand(s,null);}
+if(ctx._envSide==="SERVER"||ctx._serverHost){return ctx.tryExecuteServerCommand(s,null);}
+return false;}
 var src=_O(_FC+"command/v2/FabricClientCommandSource");
 try{
 var res=dispatcherMethods.execute.call(ctx.commandDispatcher,body,src);
@@ -12849,7 +13603,7 @@ if(res===0){
 src.sendError(makeComponentLiteral(ctx,"Invalid command syntax: /"+body));}}catch(e){
 if(e&&e.__cls===_CM+"brigadier/exceptions/CommandSyntaxException"){
 if(e._type===brigUnknownCmdType){return false;}
-src.sendError(makeComponentLiteral(ctx,"Invalid command syntax: /"+body));
+src.sendError(makeComponentLiteral(ctx,e.detailMessage||("Invalid command syntax: /"+body)));
 return true;}
 console.error("[jvm-bridge] command error:",scrubSecretText(e&&e.message?e.message:String(e)));
 src.sendError(makeComponentLiteral(ctx,"Command error: "+scrubSecretText(e&&e.message?e.message:String(e))));}
@@ -12948,7 +13702,7 @@ fb("dev/architectury/event/events/common/InteractionEvent",{statics:{LEFT_CLICK_
 fb("dev/architectury/event/events/common/ChunkEvent",{statics:{LOAD_DATA:archNoopEv,SAVE_DATA:archNoopEv}});
 fb("dev/architectury/event/events/common/LootEvent",{statics:{MODIFY_LOOT_TABLE:archNoopEv}});
 fb("dev/architectury/event/events/client/ClientCommandRegistrationEvent",{
-statics:{EVENT:makeSimpleEvent(function(l){try{invokeJavaCallback(rt,l,["register","accept"],null,[ctx.commandDispatcher,null]);}catch(_eAc){}})}});
+statics:{EVENT:makeSimpleEvent(function(l){try{var bc=typeof ctx._makeCommandBuildContext==="function"?ctx._makeCommandBuildContext():null;invokeJavaCallback(rt,l,["register","accept"],null,[ctx.commandDispatcher,bc]);}catch(_eAc){}})}});
 fb("dev/architectury/event/events/common/TickEvent",{
 statics:{
 SERVER_PRE:wireArchHook("tickStart",["tick","accept"],function(){return[resolveTargetLiveObject(ctx,_MS+"MinecraftServer")];}),
@@ -12960,7 +13714,7 @@ fb("dev/architectury/event/events/common/BlockEvent",{statics:{BREAK:archNoopEv,
 fb("dev/architectury/event/events/common/EntityEvent",{statics:{LIVING_HURT:archNoopEv,LIVING_DEATH:archNoopEv,ADD:archNoopEv,ENTER_SECTION:archNoopEv}});
 fb("dev/architectury/event/events/common/ChatEvent",{statics:{DECORATE:archNoopEv,RECEIVED:archNoopEv}});
 fb("dev/architectury/event/events/common/CommandRegistrationEvent",{
-statics:{EVENT:makeSimpleEvent(function(l){try{invokeJavaCallback(rt,l,["register","accept"],null,[ctx._serverCmdDispatcher,null,null]);}catch(_eSc){}})}});
+statics:{EVENT:makeSimpleEvent(function(l){try{var bc=typeof ctx._makeCommandBuildContext==="function"?ctx._makeCommandBuildContext():null;var selD=_ND[_M+"commands/Commands$CommandSelection"];var selA=(selD&&selD.statics&&selD.statics.ALL)||null;invokeJavaCallback(rt,l,["register","accept"],null,[ctx._serverCmdDispatcher,bc,selA]);}catch(_eSc){}})}});
 var archEnvStatics=ctx.regEnum("dev/architectury/utils/Env",["CLIENT","SERVER"],{fallbackOnly:true});
 fb("dev/architectury/utils/EnvExecutor",{
 staticMethods:{
@@ -13073,11 +13827,18 @@ try{inst=rt.newInstance(cn);rt.invokeSpecial(inst,cn,"<init>","()V",[]);}catch(_
 loadJsonConfigInto(inst,"/config/"+shortNm+".json");
 var holder=makeConfigHolderObj(cls,inst,shortNm);
 autoConfigStore[cn]=holder;
+if(rt&&rt.currentModId){
+if(!ctx._autoCfgByModId){ctx._autoCfgByModId=Object.create(null);}
+ctx._autoCfgByModId[String(rt.currentModId).toLowerCase()]=cls;}
 return holder;},
 getConfigHolder(cls){
 var cn=cls?String(cls._internalName||cls._name||"mod").replace(/\./g,"/"):"mod";
 return autoConfigStore[cn]||_ND["me/shedaniel/autoconfig/AutoConfig"].staticMethods.register(cls);},
 getConfigScreen(cls,parent){
+if(rt&&rt.definedClasses&&rt.definedClasses.has("me/shedaniel/autoconfig/AutoConfigClient")&&typeof rt.invokeStatic==="function"){
+try{
+var realSup=rt.invokeStatic("me/shedaniel/autoconfig/AutoConfigClient","getConfigScreen","(Ljava/lang/Class;Lnet/minecraft/client/gui/screens/Screen;)Ljava/util/function/Supplier;",[cls,parent||null]);
+if(realSup){return realSup;}}catch(_eAcc){}}
 var cn=cls?String(cls._internalName||cls._name||"mod").replace(/\./g,"/"):"mod";
 var holder=autoConfigStore[cn]||_ND["me/shedaniel/autoconfig/AutoConfig"].staticMethods.register(cls);
 var p=parent||null;
@@ -14572,20 +15333,30 @@ if(!ctx._activeModScreen||(ev&&ev.__jvmModScreenHandled)){return;}
 if(ev){ev.__jvmModScreenHandled=true;}
 var p=toGuiCoords(ev);
 dispatchModScreenMouseImpl(ctx,"move",p.x,p.y,ctx._modScreenDraggingBtn,0,0);}
+function normalizeMouseButtons(rawBtn,sourceKind){
+var b=toInt(rawBtn);
+if(b<0){return{sdl:-1,glfw:-1};}
+if(sourceKind==="dom"){
+return b===0?{sdl:1,glfw:0}:(b===1?{sdl:2,glfw:2}:(b===2?{sdl:3,glfw:1}:{sdl:b+1,glfw:b}));}
+if(b===0){return{sdl:1,glfw:0};}
+if(b===1){return{sdl:1,glfw:0};}
+if(b===2){return{sdl:2,glfw:2};}
+if(b===3){return{sdl:3,glfw:1};}
+return{sdl:b,glfw:b};}
 function handleMouseDown(ev){
 if(!ctx._activeModScreen||(ev&&ev.__jvmModScreenHandled)){return;}
 if(ev){ev.__jvmModScreenHandled=true;}
 try{ev.preventDefault();ev.stopPropagation();}catch(_eP){}
 var p=toGuiCoords(ev);
-var btn=ev.button===2?1:(ev.button===1?2:0);
-dispatchModScreenMouseImpl(ctx,"down",p.x,p.y,btn,0,0);}
+var nb=normalizeMouseButtons(ev.button,"dom");
+dispatchModScreenMouseImpl(ctx,"down",p.x,p.y,nb.sdl,0,0);}
 function handleMouseUp(ev){
 if(!ctx._activeModScreen||(ev&&ev.__jvmModScreenHandled)){return;}
 if(ev){ev.__jvmModScreenHandled=true;}
 try{ev.preventDefault();ev.stopPropagation();}catch(_eP){}
 var p=toGuiCoords(ev);
-var btn=ev.button===2?1:(ev.button===1?2:0);
-dispatchModScreenMouseImpl(ctx,"up",p.x,p.y,btn,0,0);}
+var nb=normalizeMouseButtons(ev.button,"dom");
+dispatchModScreenMouseImpl(ctx,"up",p.x,p.y,nb.sdl,0,0);}
 function handleWheel(ev){
 if(!ctx._activeModScreen||(ev&&ev.__jvmModScreenHandled)){return;}
 if(ev){ev.__jvmModScreenHandled=true;}
@@ -14669,7 +15440,7 @@ ctx._nscrPoseDepth=0;
 ctx._nscrHasCustomOverlay=false;
 ctx._hoveredTooltip=null;
 if(!skipRemoved){
-try{invokeModScreenMethodSafe(ctx,prev,["removed"],["()V"],[[]]);}catch(_eRm){}}
+try{invokeModScreenMethodSafe(ctx,prev,["removed","method_25432"],["()V"],[[]]);}catch(_eRm){}}
 if(ctx.overlayCanvas&&ctx.overlayCanvas.style){
 ctx.overlayCanvas.style.pointerEvents="none";}
 var em=ctx.eagler();
@@ -14694,7 +15465,7 @@ closeModScreen(ctx,false,false);
 return;}
 var prev=ctx._activeModScreen;
 if(prev&&prev!==scr){
-try{invokeModScreenMethodSafe(ctx,prev,["removed"],["()V"],[[]]);}catch(_eRm){}}
+try{invokeModScreenMethodSafe(ctx,prev,["removed","method_25432"],["()V"],[[]]);}catch(_eRm){}}
 ctx._activeModScreen=scr;
 ctx._modScreenDraggingBtn=-1;
 ctx._modWheelRemX=0;
@@ -14741,9 +15512,9 @@ ov.canvas.style.pointerEvents="auto";}
 ctx._overlayVisible=true;
 ensureModScreenInputListeners(ctx,ov.canvas);}}
 try{
-var resInit=invokeModScreenMethodSafe(ctx,scr,["init"],
-["(Lnet/minecraft/client/Minecraft;II)V","(II)V","()V"],
-[[mc,initW,initH],[initW,initH],[]],false);
+var resInit=invokeModScreenMethodSafe(ctx,scr,["init","method_25423","method_25426"],
+["(Lnet/minecraft/client/Minecraft;II)V","(Lnet/minecraft/class_310;II)V","(II)V","()V"],
+[[mc,initW,initH],[mc,initW,initH],[initW,initH],[]],false);
 if(!resInit.called&&ctx.nativeDefs[_MGS+"Screen"]){
 ctx.nativeDefs[_MGS+"Screen"].methods.init.call(scr,mc,initW,initH);}}catch(eInit){
 if(typeof console!=="undefined"&&console.warn){
@@ -14767,9 +15538,9 @@ ctx._modScreenLastH=nh;
 scr._scrWidth=scr.width=nw;
 scr._scrHeight=scr.height=nh;
 try{
-invokeModScreenMethodSafe(ctx,scr,["resize"],
-["(Lnet/minecraft/client/Minecraft;II)V","(II)V"],
-[[getMinecraftInstance(ctx),nw,nh],[nw,nh]],false);}catch(_eRs){}
+invokeModScreenMethodSafe(ctx,scr,["resize","method_25410"],
+["(Lnet/minecraft/client/Minecraft;II)V","(Lnet/minecraft/class_310;II)V","(II)V"],
+[[getMinecraftInstance(ctx),nw,nh],[getMinecraftInstance(ctx),nw,nh],[nw,nh]],false);}catch(_eRs){}
 ctx._cmdPrevCount=-1;}
 function invokeModScreenRender(ctx,scr,gg,mx,my,tickDelta){
 if(!ctx||!scr||!gg){return;}
@@ -14791,9 +15562,9 @@ try{
 invokeModScreenMethodSafe(ctx,scr,["extractBackground"],
 ["(Lnet/minecraft/client/gui/GuiGraphicsExtractor;IIF)V"],[[gg,imx,imy,td]],false);}catch(_eBg){}
 rt.invokeVirtual(scr,"extractRenderState","(Lnet/minecraft/client/gui/GuiGraphicsExtractor;IIF)V",[gg,imx,imy,td]);}else{
-var res=invokeModScreenMethodSafe(ctx,scr,["extractRenderState","render"],
-["(Lnet/minecraft/client/gui/GuiGraphicsExtractor;IIF)V","(Lnet/minecraft/client/gui/GuiGraphics;IIF)V"],
-[[gg,imx,imy,td],[gg,imx,imy,td]],true);
+var res=invokeModScreenMethodSafe(ctx,scr,["extractRenderState","render","method_25394"],
+["(Lnet/minecraft/client/gui/GuiGraphicsExtractor;IIF)V","(Lnet/minecraft/client/gui/GuiGraphics;IIF)V","(Lnet/minecraft/class_332;IIF)V"],
+[[gg,imx,imy,td],[gg,imx,imy,td],[gg,imx,imy,td]],true);
 if(!res.called){
 var sDef=ctx.nativeDefs[_MGS+"Screen"];
 if(sDef&&sDef.methods&&typeof sDef.methods.render==="function"){
@@ -14878,49 +15649,55 @@ return ctx._nscrCount|0;}
 function invokeModScreenTick(ctx){
 var scr=ctx&&ctx._activeModScreen;
 if(!scr){return;}
-try{invokeModScreenMethodSafe(ctx,scr,["tick"],["()V"],[[]]);}catch(_eTk){}}
+try{invokeModScreenMethodSafe(ctx,scr,["tick","method_25393"],["()V"],[[]]);}catch(_eTk){}}
+function normScreenMouseBtn(rawBtn){
+var b=toInt(rawBtn);
+if(b<0){return{sdl:-1,glfw:-1};}
+if(b===0||b===1){return{sdl:1,glfw:0};}
+if(b===2){return{sdl:2,glfw:2};}
+if(b===3){return{sdl:3,glfw:1};}
+return{sdl:b,glfw:b};}
 function dispatchModScreenMouseImpl(ctx,type,gx,gy,btn,dx,dy){
 var scr=ctx&&ctx._activeModScreen;
 if(!scr){return false;}
 var prevX=ctx._modScreenMouseX||0,prevY=ctx._modScreenMouseY||0;
 ctx._modScreenMouseX=gx;
 ctx._modScreenMouseY=gy;
-var mbe=ctx.makeObj(_MC+"input/MouseButtonEvent",{x:gx,y:gy,button:btn|0,modifiers:0});
+var nb=normScreenMouseBtn(btn);
+var mbe=ctx.makeObj(_MC+"input/MouseButtonEvent",{x:gx,y:gy,button:nb.sdl,modifiers:0});
 var consumed=false;
 try{
 if(type==="drag"){
-var dragBtn=(btn!==undefined&&btn>=0)?(btn|0):(ctx._modScreenDraggingBtn>=0?ctx._modScreenDraggingBtn:0);
+var dragRaw=(btn!==undefined&&btn>=0)?(btn|0):(ctx._modScreenDraggingBtn>=0?ctx._modScreenDraggingBtn:1);
+var dnb=normScreenMouseBtn(dragRaw);
 var ddx=(dx||dy)?toNum(dx):(gx-prevX);
 var ddy=(dx||dy)?toNum(dy):(gy-prevY);
-var mbeDr=ctx.makeObj(_MC+"input/MouseButtonEvent",{x:gx,y:gy,button:dragBtn,modifiers:0});
-var rdr=invokeModScreenMethodSafe(ctx,scr,["mouseDragged"],
+var mbeDr=ctx.makeObj(_MC+"input/MouseButtonEvent",{x:gx,y:gy,button:dnb.sdl,modifiers:0});
+var rdr=invokeModScreenMethodSafe(ctx,scr,["mouseDragged","method_25403"],
 ["(Lnet/minecraft/client/input/MouseButtonEvent;DD)Z","(DDIDD)Z"],
-[[mbeDr,ddx,ddy],[gx,gy,dragBtn,ddx,ddy]]);
+[[mbeDr,ddx,ddy],[gx,gy,dnb.glfw,ddx,ddy]]);
 consumed=!!(rdr.called&&toBool(rdr.value));}else if(type==="move"){
 if(ctx._modScreenDraggingBtn>=0){
-var mbeD=ctx.makeObj(_MC+"input/MouseButtonEvent",{x:gx,y:gy,button:ctx._modScreenDraggingBtn|0,modifiers:0});
-var rd=invokeModScreenMethodSafe(ctx,scr,["mouseDragged"],
+var mnb=normScreenMouseBtn(ctx._modScreenDraggingBtn);
+var mbeD=ctx.makeObj(_MC+"input/MouseButtonEvent",{x:gx,y:gy,button:mnb.sdl,modifiers:0});
+var rd=invokeModScreenMethodSafe(ctx,scr,["mouseDragged","method_25403"],
 ["(Lnet/minecraft/client/input/MouseButtonEvent;DD)Z","(DDIDD)Z"],
-[[mbeD,gx-prevX,gy-prevY],[gx,gy,ctx._modScreenDraggingBtn|0,gx-prevX,gy-prevY]]);
+[[mbeD,gx-prevX,gy-prevY],[gx,gy,mnb.glfw,gx-prevX,gy-prevY]]);
 consumed=!!(rd.called&&toBool(rd.value));}else{
-invokeModScreenMethodSafe(ctx,scr,["mouseMoved"],["(DD)V"],[[gx,gy]]);}}else if(type==="down"||type==="click"){
-ctx._modScreenDraggingBtn=type==="down"?(btn|0):-1;
-var rc=invokeModScreenMethodSafe(ctx,scr,["mouseClicked"],
+invokeModScreenMethodSafe(ctx,scr,["mouseMoved","method_16014"],["(DD)V"],[[gx,gy]]);}}else if(type==="down"||type==="click"){
+ctx._modScreenDraggingBtn=type==="down"?nb.sdl:-1;
+var rc=invokeModScreenMethodSafe(ctx,scr,["mouseClicked","method_25402"],
 ["(Lnet/minecraft/client/input/MouseButtonEvent;Z)Z","(DDI)Z"],
-[[mbe,0],[gx,gy,btn|0]]);
+[[mbe,0],[gx,gy,nb.glfw]]);
 consumed=!!(rc.called&&toBool(rc.value));
 if(!rc.called&&ctx.nativeDefs[_MGS+"Screen"]){
-consumed=!!ctx.nativeDefs[_MGS+"Screen"].methods.mouseClicked.call(scr,gx,gy,btn|0);}}else if(type==="up"){
+consumed=!!ctx.nativeDefs[_MGS+"Screen"].methods.mouseClicked.call(scr,gx,gy,nb.glfw);}}else if(type==="up"){
 ctx._modScreenDraggingBtn=-1;
-var ru=invokeModScreenMethodSafe(ctx,scr,["mouseReleased"],
+var ru=invokeModScreenMethodSafe(ctx,scr,["mouseReleased","method_25406"],
 ["(Lnet/minecraft/client/input/MouseButtonEvent;)Z","(DDI)Z"],
-[[mbe],[gx,gy,btn|0]]);
-consumed=!!(ru.called&&toBool(ru.value));}else if(type==="drag"){
-ev.subType="amd";fireHooks(ctx0,"screenOverlayMouse",ev);
-if(ev.cancelled){return true;}
-ev.subType="bmd";fireHooks(ctx0,"screenOverlayMouse",ev);
-ev.subType="fmd";fireHooks(ctx0,"screenOverlayMouse",ev);}else if(type==="wheel"){
-var rw=invokeModScreenMethodSafe(ctx,scr,["mouseScrolled"],
+[[mbe],[gx,gy,nb.glfw]]);
+consumed=!!(ru.called&&toBool(ru.value));}else if(type==="wheel"){
+var rw=invokeModScreenMethodSafe(ctx,scr,["mouseScrolled","method_25401"],
 ["(DDDD)Z","(DDD)Z"],
 [[gx,gy,dx||0,dy||0],[gx,gy,dy||0]]);
 consumed=!!(rw.called&&toBool(rw.value));}}catch(eMs){
@@ -14937,7 +15714,7 @@ if(cp0<=0){return false;}
 var ce0=ctx.makeObj(_MC+"input/CharacterEvent",{codepoint:cp0|0,modifiers:mods|0});
 var rc0=false;
 try{
-var rct=invokeModScreenMethodSafe(ctx,scr,["charTyped"],
+var rct=invokeModScreenMethodSafe(ctx,scr,["charTyped","method_25400"],
 ["(Lnet/minecraft/client/input/CharacterEvent;)Z","(CI)Z"],
 [[ce0],[cp0&0xffff,mods|0]],true);
 rc0=!!(rct.called&&toBool(rct.value));}catch(eCh){
@@ -14960,24 +15737,24 @@ var ke=ctx.makeObj(_MC+"input/KeyEvent",{key:sdlKey|0,scancode:glfwKey|0,modifie
 var consumed=false;
 try{
 if(type==="down"){
-var rk=invokeModScreenMethodSafe(ctx,scr,["keyPressed"],
+var rk=invokeModScreenMethodSafe(ctx,scr,["keyPressed","method_25404"],
 ["(Lnet/minecraft/client/input/KeyEvent;)Z","(III)Z"],
 [[ke],[glfwKey|0,sdlKey|0,mods|0]],true);
 consumed=!!(rk.called&&toBool(rk.value));
 if(!consumed&&(sdlKey===41||glfwKey===256)){
-var escRes=invokeModScreenMethodSafe(ctx,scr,["shouldCloseOnEsc"],["()Z"],[[]],true);
+var escRes=invokeModScreenMethodSafe(ctx,scr,["shouldCloseOnEsc","method_25422"],["()Z"],[[]],true);
 var canEsc=escRes.called?toBool(escRes.value):true;
 if(canEsc){
-try{invokeModScreenMethodSafe(ctx,scr,["onClose"],["()V"],[[]],true);}catch(_eOc){}
+try{invokeModScreenMethodSafe(ctx,scr,["onClose","method_25419"],["()V"],[[]],true);}catch(_eOc){}
 if(ctx._activeModScreen===scr){closeModScreen(ctx,false,false);}
 consumed=true;}}
 if(ch&&ch.length>0&&ctx._activeModScreen===scr){
 var cp=ch.codePointAt?ch.codePointAt(0):ch.charCodeAt(0);
 var ce=ctx.makeObj(_MC+"input/CharacterEvent",{codepoint:cp|0,modifiers:mods|0});
-invokeModScreenMethodSafe(ctx,scr,["charTyped"],
+invokeModScreenMethodSafe(ctx,scr,["charTyped","method_25400"],
 ["(Lnet/minecraft/client/input/CharacterEvent;)Z","(CI)Z"],
 [[ce],[cp&0xffff,mods|0]],true);}}else if(type==="up"){
-var rku=invokeModScreenMethodSafe(ctx,scr,["keyReleased"],
+var rku=invokeModScreenMethodSafe(ctx,scr,["keyReleased","method_16803"],
 ["(Lnet/minecraft/client/input/KeyEvent;)Z","(III)Z"],
 [[ke],[glfwKey|0,sdlKey|0,mods|0]],true);
 consumed=!!(rku.called&&toBool(rku.value));}}catch(eKs){
@@ -15004,6 +15781,12 @@ entityRenderDispatcher:{enumerable:true,configurable:true,get(){return ctx._enti
 hitResult:{enumerable:true,configurable:true,get(){return ctx._hitResultOverride||(typeof ctx._getLiveHitResult==="function"?ctx._getLiveHitResult():null);},set(v){ctx._hitResultOverride=v||null;}},
 debugEntries:{enumerable:true,configurable:true,get(){return ctx._debugEntriesSingleton||(ctx._debugEntriesSingleton=ctx.makeObj(_MGC+"debug/DebugScreenEntryList",{}));}},
 gameDirectory:{enumerable:true,configurable:true,get(){return ctx._gameDirFile||(ctx._gameDirFile=ctx.makeObj(_JI+"File",{_path:"/"}));}},
+resourceManager:{enumerable:true,configurable:true,get(){return ctx._resourceManagerSingleton||(ctx._resourceManagerSingleton=ctx.makeObj(_MS+"packs/resources/ReloadableResourceManager",{}));}},
+textureManager:{enumerable:true,configurable:true,get(){return this.getTextureManager();}},
+soundManager:{enumerable:true,configurable:true,get(){return resolveTargetLiveObject(ctx,_MC+"sounds/SoundManager");}},
+modelManager:{enumerable:true,configurable:true,get(){return this.getModelManager();}},
+gameMode:{enumerable:true,configurable:true,get(){return resolveTargetLiveObject(ctx,_MCM+"MultiPlayerGameMode");}},
+connection:{enumerable:true,configurable:true,get(){return resolveTargetLiveObject(ctx,_MCM+"ClientPacketListener");}},
 resourcePackRepository:{enumerable:true,configurable:true,get(){return ctx._packRepoSingleton||(ctx._packRepoSingleton=ctx.makeObj(_MS+"packs/repository/PackRepository",{sources:ctx.makeObj(_JU+"LinkedHashSet",{_arr:[]})}));}}});}
 return ctx.minecraftSingleton;}
 function getWindowInstance(ctx){
@@ -17977,7 +18760,29 @@ abs(x){return Math.abs(toNum(x));},
 atan2(y,x){return Math.atan2(toNum(y),toNum(x));},
 positiveModulo(a,b){var x=toNum(a),y=toNum(b);return((x%y)+y)%y;},
 sign(x){var n=toNum(x);return n>0?1:(n<0?-1:0);},
-equal(a,b){return Math.abs(toNum(b)-toNum(a))<1e-5;}};
+equal(a,b){return Math.abs(toNum(b)-toNum(a))<1e-5;},
+isPowerOfTwo:_B(function(v){var n=toInt(v);return n!==0&&(n&(n-1))===0;}),
+smallestEncompassingPowerOfTwo(v){var n=(toInt(v)-1)|0;n|=n>>1;n|=n>>2;n|=n>>4;n|=n>>8;n|=n>>16;return(n+1)|0;},
+ceillog2(v){var n=toInt(v);if(n<=1){return 0;}var p=mthStatics.isPowerOfTwo(n)?n:mthStatics.smallestEncompassingPowerOfTwo(n);return(31-Math.clz32(p>>>0))|0;},
+log2(v){var n=toInt(v);if(n<=0){return 0;}return(mthStatics.ceillog2(n)-(mthStatics.isPowerOfTwo(n)?0:1))|0;},
+positiveModulo(a,b){var x=toNum(a),y=toNum(b);if(y===0){return 0;}return((x%y)+y)%y;},
+"positiveModulo(II)I"(a,b){var x=toInt(a),y=toInt(b);return y===0?0:(((x%y)+y)%y)|0;},
+roundToward(v,fac){var x=toInt(v),f=toInt(fac);return f===0?0:(Math.ceil(x/f)*f)|0;},
+positiveCeilDiv(x,y){var a=toInt(x),b=toInt(y);return b===0?0:Math.ceil(a/b)|0;},
+fastInvSqrt(v){var x=toNum(v);return x>0?1.0/Math.sqrt(x):0;},
+atan2(y,x){return Math.atan2(toNum(y),toNum(x));},
+square(v){var x=toNum(v);return x*x;},
+cube(v){var x=toNum(v);return x*x*x;},
+lengthSquared(a,b,c){var x=toNum(a),y=toNum(b),z=arguments.length>=3?toNum(c):0;return x*x+y*y+z*z;},
+length(a,b,c){return Math.sqrt(mthStatics.lengthSquared(a,b,arguments.length>=3?c:0));},
+inverseLerp(v,s,e){var d=toNum(e)-toNum(s);return d===0?0:(toNum(v)-toNum(s))/d;},
+clampedLerp(s,e,t){var u=Math.max(0,Math.min(1,toNum(t)));return toNum(s)+u*(toNum(e)-toNum(s));},
+map(v,a,b,c,d){return toNum(c)+mthStatics.inverseLerp(v,a,b)*(toNum(d)-toNum(c));},
+clampedMap(v,a,b,c,d){return mthStatics.clampedLerp(c,d,mthStatics.inverseLerp(v,a,b));},
+degreesDifference(a,b){var d=(toNum(b)-toNum(a))%360;if(d>=180){d-=360;}if(d<-180){d+=360;}return Math.fround(d);},
+rotLerp(t,a,b){return Math.fround(toNum(a)+toNum(t)*mthStatics.degreesDifference(a,b));},
+color(r,g,b){return((toInt(r)&255)<<16)|((toInt(g)&255)<<8)|(toInt(b)&255);},
+getSeed(x,y,z){var h=BigInt.asIntN(64,BigInt(toInt(x)*3129871)^BigInt(toInt(z))*BigInt(116129781)^BigInt(toInt(y)));return BigInt.asIntN(64,h*h*BigInt(42317861)+h*BigInt(11))>>BigInt(16);}};
 _R(_M+"util/Mth",{
 statics:{PI:Math.PI,HALF_PI:Math.PI/2,TWO_PI:Math.PI*2,DEG_TO_RAD:Math.PI/180,RAD_TO_DEG:180/Math.PI,EPSILON:1e-5},
 staticMethods:mthStatics});
@@ -18704,9 +19509,17 @@ var i=Math.sin(g);
 var j=Math.cos(f);
 var k=Math.sin(f);
 return makeVec3(i*j,-k,h*j);},
-getLookAngle(){return entityMethods.calculateViewVector.call(this,entityMethods.getXRot.call(this),entityMethods.getYRot.call(this));},
+getLookAngle(){
+var xr=typeof this.getXRot==="function"?this.getXRot():entityMethods.getXRot.call(this);
+var yr=typeof this.getYRot==="function"?this.getYRot():entityMethods.getYRot.call(this);
+return entityMethods.calculateViewVector.call(this,xr,yr);},
 getViewVector(_pt){return entityMethods.getLookAngle.call(this);},
 getForward(){return entityMethods.getLookAngle.call(this);},
+getEyeY(){return(typeof this.getY==="function"?toNum(this.getY()):entityMethods.getY.call(this))+1.62;},
+getEyePosition(_pt){
+var ex=typeof this.getX==="function"?toNum(this.getX()):entityMethods.getX.call(this);
+var ez=typeof this.getZ==="function"?toNum(this.getZ()):entityMethods.getZ.call(this);
+return makeVec3(ex,entityMethods.getEyeY.call(this),ez);},
 turn(yRotDelta,xRotDelta){
 var dy=toNum(yRotDelta),dx=toNum(xRotDelta);
 var dPitch=dx*0.15;
@@ -18903,7 +19716,15 @@ return ctx._permSetSingleton;}};
 _R(_MS+"permissions/PermissionSet",{
 isInterface:true,
 methods:{
-hasPermission:RET_FALSE}});
+hasPermission:_B(function(perm){
+var lvl=this._permLevel!==undefined?(this._permLevel|0):0;
+if(lvl>=4){return true;}
+var nm=(perm&&perm._name)?String(perm._name).toUpperCase():"";
+if(nm.indexOf("OWNER")>=0){return lvl>=4;}
+if(nm.indexOf("ADMIN")>=0){return lvl>=3;}
+if(nm.indexOf("GAMEMASTER")>=0){return lvl>=2;}
+if(nm.indexOf("MODERATOR")>=0){return lvl>=1;}
+return lvl>0;})}});
 ctx.setDynamicStaticFields(_MS+"permissions/Permissions",function(prop){
 return _O(_MS+"permissions/Permission",{_name:String(prop)});});
 _R(_ME+"player/Input",{
@@ -20682,9 +21503,23 @@ positionTooltip:defaultPositionTooltip}});
 _SF(_MGS+"inventory/tooltip/DefaultTooltipPositioner","INSTANCE",defaultTooltipPosSingleton);
 ctx._defaultTooltipPositioner=defaultTooltipPosSingleton;
 ctx.regSubs(_MGS+"Screen",[_MGS+"TitleScreen",_MGS+"PauseScreen",_MGS+"ChatScreen"]);
+_R(_MGS+"AlertScreen",{
+superName:_MGS+"Screen",
+methods:{
+"<init>"(cb,title,msg,okText,shouldClose){
+this._callback=cb||null;this._title=this.title=title||makeComponentLiteral(ctx,"Notice");
+this._message=msg||makeComponentLiteral(ctx,"");this._okText=okText||makeComponentLiteral(ctx,"OK");
+this._shouldClose=shouldClose!==undefined?toBool(shouldClose):true;},
+init(){
+var self=this,w=this.width||427,h=this.height||240;
+var okBtn=_O(_MGC+"Button",{_x:((w-150)/2)|0,_y:Math.min(h-36,((h/2)+30)|0),_w:150,_h:20,_msg:this._okText,active:1,visible:1,
+_jsOnPress:function(){if(self._callback){try{invokeJavaCallback(rt,self._callback,"run","()V",[]);}catch(_eAcb){}}else{closeModScreen(ctx,false,false);}}});
+this.addRenderableWidget(okBtn);},
+shouldCloseOnEsc:_B(function(){return this._shouldClose!==false;})}});
 _R(_MGS+"inventory/AbstractContainerScreen",{
 superName:_MGS+"Screen",
 fields:{
+menu:{get(){if(!this._menu){this._menu=_O(_MW+"inventory/AbstractContainerMenu",{slots:makeJavaList(ctx,[])});}return this._menu;},set(v){this._menu=v;}},
 leftPos:{get(){return this._leftPos!==undefined?(this._leftPos|0):0;},set(v){this._leftPos=toInt(v);}},
 topPos:{get(){return this._topPos!==undefined?(this._topPos|0):0;},set(v){this._topPos=toInt(v);}},
 imageWidth:{get(){return this._imageWidth!==undefined?(this._imageWidth|0):176;},set(v){this._imageWidth=toInt(v);}},
@@ -21164,11 +21999,11 @@ input(){return this.key|0;},
 key(){return this.key|0;},
 scancode(){return this.scancode|0;},
 modifiers(){return this.modifiers|0;},
-hasShiftDown(){return!!(this.modifiers&1);},
-hasControlDown(){return!!(this.modifiers&2);},
-hasAltDown(){return!!(this.modifiers&4);},
-isEscape(){return(this.key|0)===256;},
-isConfirmation(){var k=this.key|0;return k===257||k===335;}}});
+hasShiftDown:_B(function(){return!!(this.modifiers&1);}),
+hasControlDown:_B(function(){return!!(this.modifiers&2);}),
+hasAltDown:_B(function(){return!!(this.modifiers&4);}),
+isEscape:_B(function(){return(this.key|0)===256;}),
+isConfirmation:_B(function(){var k=this.key|0;return k===257||k===335||k===40||k===88;})}});
 _R(_MC+"input/MouseButtonInfo",{
 interfaces:[_MC+"input/InputWithModifiers"],
 methods:{
@@ -21176,9 +22011,9 @@ methods:{
 input(){return this.button|0;},
 button(){return this.button|0;},
 modifiers(){return this.modifiers|0;},
-hasShiftDown(){return!!(this.modifiers&1);},
-hasControlDown(){return!!(this.modifiers&2);},
-hasAltDown(){return!!(this.modifiers&4);}}});
+hasShiftDown:_B(function(){return!!(this.modifiers&1);}),
+hasControlDown:_B(function(){return!!(this.modifiers&2);}),
+hasAltDown:_B(function(){return!!(this.modifiers&4);})}});
 _R(_MC+"input/MouseButtonEvent",{
 interfaces:[_MC+"input/InputWithModifiers"],
 methods:{
@@ -21188,9 +22023,9 @@ y(){return toNum(this.y);},
 input(){return this.button|0;},
 button(){return this.button|0;},
 modifiers(){return this.modifiers|0;},
-hasShiftDown(){return!!(this.modifiers&1);},
-hasControlDown(){return!!(this.modifiers&2);},
-hasAltDown(){return!!(this.modifiers&4);},
+hasShiftDown:_B(function(){return!!(this.modifiers&1);}),
+hasControlDown:_B(function(){return!!(this.modifiers&2);}),
+hasAltDown:_B(function(){return!!(this.modifiers&4);}),
 buttonInfo(){return this._info||_O(_MC+"input/MouseButtonInfo",{button:this.button|0,modifiers:this.modifiers|0});}}});
 _R(_MC+"input/CharacterEvent",{
 methods:{
@@ -21198,7 +22033,7 @@ methods:{
 codepoint(){return this.codepoint|0;},
 codepointAsString(){return String.fromCodePoint?String.fromCodePoint(this.codepoint||0):String.fromCharCode(this.codepoint&0xffff);},
 modifiers(){return this.modifiers|0;},
-isAllowedChatCharacter(){var c=this.codepoint|0;return c>=32&&c!==127&&c!==167;}}});
+isAllowedChatCharacter:_B(function(){var c=this.codepoint|0;return c>=32&&c!==127&&c!==167;})}});
 _R(_ML+"biome/Biome$ClimateSettings",{
 methods:{
 hasPrecipitation(){return!!this.hasPrecipitation;},
@@ -21793,17 +22628,115 @@ _R(_MW+"inventory/AbstractFurnaceMenu",{superName:_MW+"inventory/RecipeBookMenu"
 _R(_MGS+"ConfirmScreen",{superName:_MGS+"Screen",methods:{"<init>":NOOP_FN}});
 _R(_MI+"crafting/Recipe",{isInterface:true});
 _R(_MI+"crafting/CraftingRecipe",{isInterface:true,interfaces:[_MI+"crafting/Recipe"]});
-["CustomRecipe","ShapedRecipe","ShapelessRecipe","TransmuteRecipe","FireworkRocketRecipe","FireworkStarRecipe","FireworkStarFadeRecipe","ImbueRecipe","ShieldDecorationRecipe","ArmorDyeRecipe","BannerDuplicateRecipe","BookCloningRecipe","DecoratedPotRecipe","MapCloningRecipe","MapExtendingRecipe","RepairItemRecipe","TippedArrowRecipe"].forEach(function(rn){
-_R(_MI+"crafting/"+rn,{interfaces:[_MI+"crafting/CraftingRecipe",_MI+"crafting/Recipe"],methods:{"<init>":NOOP_FN}});});
-_R(_MI+"crafting/SingleItemRecipe",{interfaces:[_MI+"crafting/Recipe"],methods:{"<init>":NOOP_FN}});
-_R(_MI+"crafting/AbstractCookingRecipe",{superName:_MI+"crafting/SingleItemRecipe",interfaces:[_MI+"crafting/Recipe"],methods:{"<init>":NOOP_FN}});
+var recipeBaseMethods={
+"<init>":NOOP_FN,
+group(){return this._group||"";},
+getGroup(){return this._group||"";},
+isSpecial:RET_FALSE,
+showNotification:RET_TRUE,
+matches:RET_FALSE,
+assemble(){return this._result||ctx.emptyItemStack;},
+getResultItem(){return this._result||ctx.emptyItemStack;},
+result(){return this._resultTemplate||(this._resultTemplate=makeItemStackTemplateFromStack(this._result));},
+placementInfo(){return this._placementInfo||(_ND[_MI+"crafting/PlacementInfo"]&&_ND[_MI+"crafting/PlacementInfo"].statics.NOT_PLACEABLE)||null;},
+display(){return makeJavaList(ctx,[]);},
+category(){return(_ND[_MI+"crafting/CraftingBookCategory"]&&_ND[_MI+"crafting/CraftingBookCategory"].statics.MISC)||null;}};
+["CustomRecipe","TransmuteRecipe","FireworkRocketRecipe","FireworkStarRecipe","FireworkStarFadeRecipe","ImbueRecipe","ShieldDecorationRecipe","ArmorDyeRecipe","BannerDuplicateRecipe","BookCloningRecipe","DecoratedPotRecipe","MapCloningRecipe","MapExtendingRecipe","RepairItemRecipe","TippedArrowRecipe"].forEach(function(rn){
+_R(_MI+"crafting/"+rn,{interfaces:[_MI+"crafting/CraftingRecipe",_MI+"crafting/Recipe"],methods:recipeBaseMethods});});
+_R(_MI+"crafting/ShapedRecipe",{
+interfaces:[_MI+"crafting/CraftingRecipe",_MI+"crafting/Recipe"],
+methods:Object.assign({},recipeBaseMethods,{
+getWidth(){return(this._width|0)||1;},
+getHeight(){return(this._height|0)||1;},
+getIngredients(){return makeJavaList(ctx,this._optIngredients||[]);}})});
+_R(_MI+"crafting/ShapelessRecipe",{
+interfaces:[_MI+"crafting/CraftingRecipe",_MI+"crafting/Recipe"],
+methods:Object.assign({},recipeBaseMethods,{
+getIngredients(){return makeJavaList(ctx,this._ingredients||[]);}})});
+_R(_MI+"crafting/SingleItemRecipe",{
+interfaces:[_MI+"crafting/Recipe"],
+methods:Object.assign({},recipeBaseMethods,{
+input(){return this._input||(_ND[_MI+"crafting/Ingredient"]&&_ND[_MI+"crafting/Ingredient"].statics.EMPTY)||null;},
+matches:_B(function(inp){var ing=this.input();return!!(ing&&inp&&typeof inp.item==="function"&&toBool(ing.test(inp.item())));})})});
+_R(_MI+"crafting/AbstractCookingRecipe",{
+superName:_MI+"crafting/SingleItemRecipe",
+interfaces:[_MI+"crafting/Recipe"],
+methods:{
+"<init>":NOOP_FN,
+cookingTime(){return(this._time|0)||200;},
+experience(){return Math.fround(this._xp||0);},
+category(){return(_ND[_MI+"crafting/CookingBookCategory"]&&_ND[_MI+"crafting/CookingBookCategory"].statics.MISC)||null;}}});
 ["SmeltingRecipe","BlastingRecipe","SmokingRecipe","CampfireCookingRecipe"].forEach(function(rn){
 _R(_MI+"crafting/"+rn,{superName:_MI+"crafting/AbstractCookingRecipe",interfaces:[_MI+"crafting/Recipe"],methods:{"<init>":NOOP_FN}});});
 _R(_MI+"crafting/StonecutterRecipe",{superName:_MI+"crafting/SingleItemRecipe",interfaces:[_MI+"crafting/Recipe"],methods:{"<init>":NOOP_FN}});
 _R(_MI+"crafting/SmithingRecipe",{isInterface:true,interfaces:[_MI+"crafting/Recipe"]});
+var smithingMethods=Object.assign({},recipeBaseMethods,{
+templateIngredient(){return optNullVal(ctx,this._template||null);},
+baseIngredient(){return this._base||(_ND[_MI+"crafting/Ingredient"]&&_ND[_MI+"crafting/Ingredient"].statics.EMPTY)||null;},
+additionIngredient(){return optNullVal(ctx,this._addition||null);}});
 ["SmithingTransformRecipe","SmithingTrimRecipe"].forEach(function(rn){
-_R(_MI+"crafting/"+rn,{interfaces:[_MI+"crafting/SmithingRecipe",_MI+"crafting/Recipe"],methods:{"<init>":NOOP_FN}});});
-_R(_MI+"crafting/BrewingRecipe",{interfaces:[_MI+"crafting/Recipe"],methods:{"<init>":NOOP_FN}});
+_R(_MI+"crafting/"+rn,{interfaces:[_MI+"crafting/SmithingRecipe",_MI+"crafting/Recipe"],methods:smithingMethods});});
+_R(_MI+"crafting/BrewingRecipe",{interfaces:[_MI+"crafting/Recipe"],methods:recipeBaseMethods});
+ctx.regEnum(_MI+"crafting/CraftingBookCategory",["BUILDING","REDSTONE","EQUIPMENT","MISC"]);
+ctx.regEnum(_MI+"crafting/CookingBookCategory",["FOOD","BLOCKS","MISC"]);
+function makePlacementInfoObj(slots,ings,impossible){
+var il=_O(_FU+"ints/IntArrayList",{_arr:slots||[]});
+return _O(_MI+"crafting/PlacementInfo",{_slots:il,_ings:ings||[],_impossible:!!impossible});}
+var notPlaceableInfo=makePlacementInfoObj([],[],true);
+_R(_MI+"crafting/PlacementInfo",{
+statics:{NOT_PLACEABLE:notPlaceableInfo},
+methods:{
+slotsToIngredientIndex(){return this._slots||_O(_FU+"ints/IntArrayList",{_arr:[]});},
+ingredients(){return makeJavaList(ctx,this._ings||[]);},
+isImpossibleToPlace:_B(function(){return!!this._impossible;})},
+staticMethods:{
+create(arg){
+if(!arg){return notPlaceableInfo;}
+if(arg.__cls===_MI+"crafting/Ingredient"){return arg.isEmpty()?notPlaceableInfo:makePlacementInfoObj([0],[arg],false);}
+var arr=collectIterable(arg,rt),slots=[],ings=[];
+for(var i=0;i<arr.length;i++){
+if(arr[i]&&!arr[i].isEmpty()){slots.push(ings.length);ings.push(arr[i]);}else{return notPlaceableInfo;}}
+return ings.length?makePlacementInfoObj(slots,ings,false):notPlaceableInfo;},
+createFromOptionals(optList){
+var arr=collectIterable(optList,rt),slots=[],ings=[];
+for(var i=0;i<arr.length;i++){
+var o=arr[i],val=(o&&typeof o.isPresent==="function")?(toBool(o.isPresent())?o.get():null):o;
+if(val&&!val.isEmpty()){slots.push(ings.length);ings.push(val);}else{slots.push(-1);}}
+return ings.length?makePlacementInfoObj(slots,ings,false):notPlaceableInfo;}}});
+_SF(_MI+"crafting/PlacementInfo","NOT_PLACEABLE",notPlaceableInfo);
+_R(_MI+"crafting/display/SlotDisplay",{isInterface:true,methods:{type:RET_NULL,resolveForStacks(){return makeJavaList(ctx,[]);}}});
+_R(_MI+"crafting/display/SlotDisplay$Type",{methods:{"<init>"(c,s){this._codec=c||null;this._streamCodec=s||null;},codec(){return this._codec;},streamCodec(){return this._streamCodec;}}});
+var sdEmptyType=_O(_MI+"crafting/display/SlotDisplay$Type",{_name:"empty"});
+var sdEmptyInst=_O(_MI+"crafting/display/SlotDisplay$Empty",{});
+_R(_MI+"crafting/display/SlotDisplay$Empty",{interfaces:[_MI+"crafting/display/SlotDisplay"],statics:{INSTANCE:sdEmptyInst,TYPE:sdEmptyType},methods:{type(){return sdEmptyType;},resolveForStacks(){return makeJavaList(ctx,[]);}}});
+_SF(_MI+"crafting/display/SlotDisplay$Empty","INSTANCE",sdEmptyInst);
+_SF(_MI+"crafting/display/SlotDisplay$Empty","TYPE",sdEmptyType);
+var sdAnyFuelType=_O(_MI+"crafting/display/SlotDisplay$Type",{_name:"any_fuel"});
+var sdAnyFuelInst=_O(_MI+"crafting/display/SlotDisplay$AnyFuel",{});
+_R(_MI+"crafting/display/SlotDisplay$AnyFuel",{interfaces:[_MI+"crafting/display/SlotDisplay"],statics:{INSTANCE:sdAnyFuelInst,TYPE:sdAnyFuelType},methods:{type(){return sdAnyFuelType;},resolveForStacks(){return makeJavaList(ctx,[]);}}});
+_SF(_MI+"crafting/display/SlotDisplay$AnyFuel","INSTANCE",sdAnyFuelInst);
+_SF(_MI+"crafting/display/SlotDisplay$AnyFuel","TYPE",sdAnyFuelType);
+var sdItemType=_O(_MI+"crafting/display/SlotDisplay$Type",{_name:"item"});
+_R(_MI+"crafting/display/SlotDisplay$ItemSlotDisplay",{interfaces:[_MI+"crafting/display/SlotDisplay"],statics:{TYPE:sdItemType},methods:{"<init>"(it){this._item=it;},item(){return this._item;},type(){return sdItemType;},resolveForStacks(){var sid=(this._item&&this._item._val&&this._item._val._id)||"minecraft:air";return makeJavaList(ctx,[makeItemStackFromSlot({id:sid,count:1})]);}}});
+_SF(_MI+"crafting/display/SlotDisplay$ItemSlotDisplay","TYPE",sdItemType);
+var sdStackType=_O(_MI+"crafting/display/SlotDisplay$Type",{_name:"item_stack"});
+_R(_MI+"crafting/display/SlotDisplay$ItemStackSlotDisplay",{interfaces:[_MI+"crafting/display/SlotDisplay"],statics:{TYPE:sdStackType},methods:{"<init>"(st){this._stack=st;},stack(){return this._stack;},type(){return sdStackType;},resolveForStacks(){return makeJavaList(ctx,this._stack?[typeof this._stack.create==="function"?this._stack.create():this._stack]:[]);}}});
+_SF(_MI+"crafting/display/SlotDisplay$ItemStackSlotDisplay","TYPE",sdStackType);
+var sdTagType=_O(_MI+"crafting/display/SlotDisplay$Type",{_name:"tag"});
+_R(_MI+"crafting/display/SlotDisplay$TagSlotDisplay",{interfaces:[_MI+"crafting/display/SlotDisplay"],statics:{TYPE:sdTagType},methods:{"<init>"(tag){this._tag=tag;},tag(){return this._tag;},type(){return sdTagType;},resolveForStacks(){return makeJavaList(ctx,[]);}}});
+_SF(_MI+"crafting/display/SlotDisplay$TagSlotDisplay","TYPE",sdTagType);
+var sdCompType=_O(_MI+"crafting/display/SlotDisplay$Type",{_name:"composite"});
+_R(_MI+"crafting/display/SlotDisplay$Composite",{interfaces:[_MI+"crafting/display/SlotDisplay"],statics:{TYPE:sdCompType},methods:{"<init>"(c){this._contents=c;},contents(){return this._contents||makeJavaList(ctx,[]);},type(){return sdCompType;}}});
+_SF(_MI+"crafting/display/SlotDisplay$Composite","TYPE",sdCompType);
+var sdRemType=_O(_MI+"crafting/display/SlotDisplay$Type",{_name:"with_remainder"});
+_R(_MI+"crafting/display/SlotDisplay$WithRemainder",{interfaces:[_MI+"crafting/display/SlotDisplay"],statics:{TYPE:sdRemType},methods:{"<init>"(inp,rem){this._input=inp;this._remainder=rem;},input(){return this._input;},remainder(){return this._remainder;},type(){return sdRemType;}}});
+_SF(_MI+"crafting/display/SlotDisplay$WithRemainder","TYPE",sdRemType);
+var sdTrimType=_O(_MI+"crafting/display/SlotDisplay$Type",{_name:"smithing_trim"});
+_R(_MI+"crafting/display/SlotDisplay$SmithingTrimDemoSlotDisplay",{interfaces:[_MI+"crafting/display/SlotDisplay"],statics:{TYPE:sdTrimType},methods:{"<init>"(b,m,p){this._base=b;this._material=m;this._pattern=p;},base(){return this._base;},material(){return this._material;},pattern(){return this._pattern;},type(){return sdTrimType;}}});
+_SF(_MI+"crafting/display/SlotDisplay$SmithingTrimDemoSlotDisplay","TYPE",sdTrimType);
+var sdPotType=_O(_MI+"crafting/display/SlotDisplay$Type",{_name:"with_any_potion"});
+_R(_MI+"crafting/display/SlotDisplay$WithAnyPotion",{interfaces:[_MI+"crafting/display/SlotDisplay"],statics:{TYPE:sdPotType},methods:{"<init>"(d){this._display=d;},display(){return this._display;},type(){return sdPotType;}}});
+_SF(_MI+"crafting/display/SlotDisplay$WithAnyPotion","TYPE",sdPotType);
 ctx.regIfaces([_MI+"crafting/RecipeSerializer",_ML+"storage/loot/functions/LootItemFunction"]);
 _R(_ML+"storage/loot/functions/LootItemConditionalFunction",{interfaces:[_ML+"storage/loot/functions/LootItemFunction"],methods:{"<init>":NOOP_FN}});
 _R(_MO+"dispenser/DispenseItemBehavior",{isInterface:true});
@@ -22667,28 +23600,51 @@ if(!list[i]){continue;}
 var idStr=String(list[i].id||"minecraft:unbreaking");
 var lvl=list[i].level|0;
 var h=_O(_MO+"Holder$Reference",{_key:makeResourceKey("minecraft:enchantment",idStr),_val:_O(_MI+"enchantment/Enchantment",{_id:idStr})});
-arr.push(_O(_FU+"objects/Object2IntMap$Entry",{_k:h,_v:intBox(lvl),_iv:lvl}));}
+arr.push(_O(_FU+"objects/Object2IntMap$Entry",{_key:h,_val:intBox(lvl),_iv:lvl}));}
 return _O(_JU+"LinkedHashSet",{_arr:arr});}},
 staticMethods:{
 getTagOrEmpty(){
 return _O(_MO+"HolderSet",{_arr:[]});}}});
-_R(_FU+"objects/Object2IntMap$Entry",{
-isInterface:true,
-interfaces:[_JU+"Map$Entry"],
-methods:{
-getKey(){return this._k!==undefined?this._k:null;},
-getValue(){return this._v!==undefined?this._v:_ND[_JL+"Integer"].staticMethods.valueOf(this._iv|0);},
-getIntValue(){return this._iv!==undefined?(this._iv|0):toInt(this._v);}}});
 _R(_MI+"enchantment/Enchantment",{
 methods:{
-description(){return makeComponentLiteral(ctx,String(this._id||"enchantment").replace(/^[^:]+:/,"").replace(/_/g," "));}},
+description(){return makeComponentLiteral(ctx,String(this._id||"enchantment").replace(/^[^:]+:/,"").replace(/_/g," "));},
+getMinLevel(){return 1;},
+getMaxLevel(){return this._maxLevel!==undefined?(this._maxLevel|0):1;},
+getAnvilCost(){return 1;},
+getMinCost(lvl){return(1+toInt(lvl)*10)|0;},
+getMaxCost(lvl){return(6+toInt(lvl)*10)|0;},
+canEnchant:_B(function(stk){return!!(stk&&!(typeof stk.isEmpty==="function"&&toBool(stk.isEmpty())));}),
+isSupportedItem:_B(function(stk){return!!(stk&&!(typeof stk.isEmpty==="function"&&toBool(stk.isEmpty())));}),
+isPrimaryItem:_B(function(stk){return!!(stk&&!(typeof stk.isEmpty==="function"&&toBool(stk.isEmpty())));}),
+getSupportedItems(){return _O(_MO+"HolderSet",{_arr:[]});},
+getPrimaryItems(){return optEmptyOf(ctx);},
+exclusiveSet(){return _O(_MO+"HolderSet",{_arr:[]});},
+effects(){return emptyComponentMap;},
+definition(){return _O(_MI+"enchantment/Enchantment$EnchantmentDefinition",{_maxLevel:this.getMaxLevel()});}},
 staticMethods:{
+areCompatible:_B(function(a,b){return a!==b;}),
 getFullname(holder,lvl){
 var id=(holder&&holder._key&&holder._key._id&&holder._key._id._path)||(holder&&holder._val&&holder._val._id)||"enchantment";
 var nice=String(id).replace(/^[^:]+:/,"").replace(/_/g," ").replace(/\b\w/g,function(c){return c.toUpperCase();});
 var romans=["","I","II","III","IV","V","VI","VII","VIII","IX","X"];
 var n=toInt(lvl);
 return makeComponentLiteral(ctx,n>0?(nice+" "+(romans[n]||String(n))):nice);}}});
+_R(_MI+"enchantment/Enchantment$EnchantmentDefinition",{
+methods:{
+supportedItems(){return _O(_MO+"HolderSet",{_arr:[]});},
+primaryItems(){return optEmptyOf(ctx);},
+weight(){return 1;},
+maxLevel(){return(this._maxLevel|0)||1;},
+anvilCost(){return 1;},
+slots(){return makeJavaList(ctx,[]);}}});
+_R(_MI+"equipment/trim/TrimMaterial",{methods:{description(){return makeComponentLiteral(ctx,String(this._id||"trim").replace(/^[^:]+:/,""));},assets(){return null;}}});
+_R(_MI+"equipment/trim/TrimPattern",{methods:{assetId(){return this._assetId||parseIdentifier(this._id||"minecraft:sentry");},description(){return makeComponentLiteral(ctx,String(this._id||"pattern").replace(/^[^:]+:/,""));},decal:RET_FALSE}});
+_R(_ME+"decoration/painting/PaintingVariant",{methods:{width(){return(this._width|0)||1;},height(){return(this._height|0)||1;},area(){return((this._width|0)||1)*((this._height|0)||1);},assetId(){return this._assetId||parseIdentifier(this._id||"minecraft:kebab");},title(){return optEmptyOf(ctx);},author(){return optEmptyOf(ctx);}}});
+_R(_ML+"block/entity/BannerPattern",{methods:{assetId(){return this._assetId||parseIdentifier(this._id||"minecraft:base");},translationKey(){return "block.minecraft.banner."+String(this._id||"base").replace(/^[^:]+:/,"");}}});
+_R(_MI+"Instrument",{methods:{description(){return makeComponentLiteral(ctx,String(this._id||"horn").replace(/^[^:]+:/,""));},useDuration(){return Math.fround(7.0);},range(){return Math.fround(256.0);}}});
+_R(_MI+"JukeboxSong",{methods:{description(){return makeComponentLiteral(ctx,String(this._id||"disc").replace(/^[^:]+:/,""));},lengthInSeconds(){return Math.fround(180.0);},comparatorOutput(){return 1;}}});
+_R(_MW+"damagesource/DamageType",{methods:{msgId(){return String(this._id||"generic").replace(/^[^:]+:/,"");},exhaustion(){return Math.fround(0.1);}}});
+_R(_MI+"alchemy/Potion",{methods:{name(){return String(this._id||"water").replace(/^[^:]+:/,"");},getEffects(){return makeJavaList(ctx,[]);},hasInstantEffects:RET_FALSE}});
 _SF(_MI+"enchantment/ItemEnchantments","EMPTY",emptyEnchantments);
 _R(_MI+"enchantment/EnchantmentHelper",{
 staticMethods:{
@@ -22812,14 +23768,29 @@ shows(){return!this._hide;}}});
 _SF(_MI+"component/TooltipDisplay","DEFAULT",defaultTooltipDisplay);
 ctx.setDynamicStaticFields(_MOC+"DataComponents",function(prop){
 return _O(_MOC+"DataComponentType",{_name:String(prop).toLowerCase()});});
+var entityTypeBuilderMethods={
+sized:RET_THIS,dimensions:RET_THIS,clientTrackingRange:RET_THIS,trackRangeChunks:RET_THIS,trackRangeBlocks:RET_THIS,
+updateInterval:RET_THIS,trackedUpdateRate:RET_THIS,forceTrackedVelocityUpdates:RET_THIS,
+fireImmune:RET_THIS,noSummon:RET_THIS,noSave:RET_THIS,canSpawnFarFromPlayer:RET_THIS,
+immuneTo:RET_THIS,eyeHeight:RET_THIS,passengerAttachments:RET_THIS,vehicleAttachment:RET_THIS,nameTagOffset:RET_THIS,
+disableSaving:RET_THIS,disableSummon:RET_THIS,spawnableFarFromPlayer:RET_THIS,
+build(rk){
+var idStr=rk?(rk._id?(String(rk._id._ns||"minecraft")+":"+String(rk._id._path||"")):toJsStr(rk)):"";
+return _O(_ME+"EntityType",{_key:rk||null,_id:idStr||"minecraft:entity",_factory:this._factory||null,_category:this._category||null});}};
 _R(_ME+"EntityType$Builder",{
-methods:{
-sized:RET_THIS,clientTrackingRange:RET_THIS,updateInterval:RET_THIS,
-fireImmune:RET_THIS,noSummon:RET_THIS,noSave:RET_THIS,
-eyeHeight:RET_THIS,build(rk){return _O(_ME+"EntityType",{_key:rk});}},
+methods:entityTypeBuilderMethods,
 staticMethods:{
-of(){return _O(_ME+"EntityType$Builder",{});},
-createNothing(){return _O(_ME+"EntityType$Builder",{});}}});
+of(factory,category){return _O(_ME+"EntityType$Builder",{_factory:factory||null,_category:category||null});},
+createNothing(category){return _O(_ME+"EntityType$Builder",{_factory:null,_category:category||null});}}});
+_R(_FA+"object/builder/v1/entity/FabricEntityTypeBuilder",{
+methods:entityTypeBuilderMethods,
+staticMethods:{
+create(catOrFac,fac){
+if(arguments.length>=2){return _O(_FA+"object/builder/v1/entity/FabricEntityTypeBuilder",{_category:catOrFac||null,_factory:fac||null});}
+return _O(_FA+"object/builder/v1/entity/FabricEntityTypeBuilder",{_category:catOrFac||null,_factory:null});},
+createMob(){return _O(_FA+"object/builder/v1/entity/FabricEntityTypeBuilder",{_factory:null,_category:null});},
+createLiving(){return _O(_FA+"object/builder/v1/entity/FabricEntityTypeBuilder",{_factory:null,_category:null});}}});
+_R(_ME+"EntityType$EntityFactory",{isInterface:true});
 _R(_ML+"entity/EntityTypeTest",{
 isInterface:true,
 methods:{
@@ -22831,6 +23802,13 @@ forExactClass(cls){return _O(_ML+"entity/EntityTypeTest",{_baseCls:cls});}}});
 _R(_ME+"EntityType",{
 interfaces:[_ML+"entity/EntityTypeTest"],
 methods:{
+create(lvl){
+if(this._factory&&lvl){
+try{
+var ent=invokeJavaCallback(rt,this._factory,["create","apply"],null,[this,lvl]);
+if(ent){return ent;}}catch(_eEc){}}
+return null;},
+spawn(lvl){return this.create(lvl);},
 toShortString(){var id=this._id||this._name||"entity";var ci=id.indexOf(":");return ci>=0?id.slice(ci+1):id;},
 getDescriptionId(){var id=this._id||this._name||"minecraft:entity";var ci=id.indexOf(":");return "entity."+(ci>=0?id.slice(0,ci):"minecraft")+"."+(ci>=0?id.slice(ci+1):id);},
 getDescription(){return makeComponentLiteral(ctx,this.toShortString());},
@@ -22850,6 +23828,9 @@ return _ND[_ME+"EntityType"].staticMethods.getKey(et);},
 byString(s){
 var idStr=toJsStr(s||"minecraft:entity");
 return optOfVal(ctx,_O(_ME+"EntityType",{_id:idStr}));}}});
+ctx.setDynamicStaticFields(_ME+"EntityType",function(prop){
+var nm=String(prop).toLowerCase();
+return _O(_ME+"EntityType",{_id:"minecraft:"+nm,_name:nm});});
 ctx.setDynamicStaticFields(_ME+"EntityTypes",function(prop){
 var nm=String(prop).toLowerCase();
 return _O(_ME+"EntityType",{_id:"minecraft:"+nm,_name:nm});});
@@ -24130,7 +25111,19 @@ statics:{
 DEFAULT_FOOD:_O(_MI+"component/Consumable",{_secs:1.6,_effects:[]}),
 DEFAULT_DRINK:_O(_MI+"component/Consumable",{_secs:1.6,_effects:[]})}});
 _R(_MW+"inventory/AbstractContainerMenu",{
-methods:{getItems(){return makeJavaList(ctx,[]);}}});
+fields:{
+containerId:{get(){return this._containerId|0;},set(v){this._containerId=toInt(v);}},
+slots:{get(){return this._slots||(this._slots=makeJavaList(ctx,[]));},set(v){this._slots=v;}}},
+methods:{
+getItems(){return makeJavaList(ctx,[]);},
+getCarried(){return this._carried||ctx.emptyItemStack;},
+setCarried(s){this._carried=s||ctx.emptyItemStack;},
+getSlot(i){var a=(this.slots&&this.slots._arr)||[];return a[toInt(i)]||_O(_MW+"inventory/Slot",{_index:toInt(i)});},
+isValidSlotIndex:_B(function(i){var a=(this.slots&&this.slots._arr)||[],n=toInt(i);return n>=0&&n<a.length;}),
+stillValid:RET_TRUE,
+quickMoveStack(){return ctx.emptyItemStack;},
+getType:RET_NULL,
+broadcastChanges:NOOP_FN}});
 var invSlotIdsArr=[eqStatics.HEAD,eqStatics.CHEST,eqStatics.LEGS,eqStatics.FEET];
 invSlotIdsArr.__cls="[Lnet/minecraft/world/entity/EquipmentSlot;";
 invSlotIdsArr.$cls="[Lnet/minecraft/world/entity/EquipmentSlot;";
@@ -24183,7 +25176,129 @@ methods:{
 "<init>"(id,val){this._id=id;this._val=val;},
 id(){return this._id||makeResourceKey("minecraft:recipe","minecraft:oak_planks");},
 value(){return this._val||_O(_MI+"crafting/CustomRecipe",{});}}});
+function resolveItemHolderById(idStr){
+var nid=String(idStr||"minecraft:air");
+if(nid.indexOf(":")<0){nid="minecraft:"+nid;}
+if(!ctx._itemHolderCache){ctx._itemHolderCache=Object.create(null);}
+if(ctx._itemHolderCache[nid]){return ctx._itemHolderCache[nid];}
+var itemReg=_ND[_MO+"registries/BuiltInRegistries"]&&_ND[_MO+"registries/BuiltInRegistries"].statics&&_ND[_MO+"registries/BuiltInRegistries"].statics.ITEM;
+var idObj=parseIdentifier(nid);
+var itObj=(itemReg&&itemReg.getValue)?itemReg.getValue(idObj):null;
+if(!itObj||itObj._id!==nid){itObj=_O(_MI+"Item",{_id:nid,_name:nid});}
+var h=_O(_MO+"Holder$Reference",{_key:makeResourceKey("minecraft:item",nid),_id:idObj,_val:itObj});
+ctx._itemHolderCache[nid]=h;
+return h;}
+ctx._resolveItemHolderById=resolveItemHolderById;
+function makeItemStackTemplateFromStack(stack){
+var sid=(stack&&(stack._id||(stack._item&&stack._item._id)))||"minecraft:air";
+var cnt=(stack&&stack._count!==undefined)?Math.max(1,stack._count|0):1;
+var h=resolveItemHolderById(sid);
+var ep=(_ND[_MOC+"DataComponentPatch"]&&_ND[_MOC+"DataComponentPatch"].statics&&_ND[_MOC+"DataComponentPatch"].statics.EMPTY)||null;
+return _O(_MI+"ItemStackTemplate",{_item:h,_rawItem:h._val,_id:sid,_count:cnt,_patch:ep});}
+function getLiveItemTagMap(){
+if(ctx._liveItemTagsCache){return ctx._liveItemTagsCache;}
+var em=ctx.eagler();
+if(em&&typeof em.getRegistryTags==="function"){
+try{var m=em.getRegistryTags("item");if(m&&typeof m==="object"){ctx._liveItemTagsCache=m;return m;}}catch(_eIt){}}
+return null;}
+function makeIngredientFromSpec(spec){
+var emptyIng=(_ND[_MI+"crafting/Ingredient"]&&_ND[_MI+"crafting/Ingredient"].statics.EMPTY)||null;
+if(!spec){return emptyIng;}
+var ids=[],seen=Object.create(null);
+function addId(raw){
+if(!raw||typeof raw!=="string"){return;}
+var s=raw.trim();
+if(!s){return;}
+if(s.charAt(0)==="#"){
+var tagId=s.slice(1);
+if(tagId.indexOf(":")<0){tagId="minecraft:"+tagId;}
+var tm=getLiveItemTagMap();
+var members=(tm&&Array.isArray(tm[tagId]))?tm[tagId]:null;
+if(members&&members.length){
+for(var ti=0;ti<members.length&&ids.length<64;ti++){addId(members[ti]);}}
+return;}
+if(s.indexOf(":")<0){s="minecraft:"+s;}
+if(!seen[s]){seen[s]=true;ids.push(s);}}
+function walk(el){
+if(!el){return;}
+if(typeof el==="string"){addId(el);}
+else if(Array.isArray(el)){for(var i=0;i<el.length;i++){walk(el[i]);}}
+else if(typeof el==="object"){
+if(el.item){addId(el.item);}
+if(el.tag){addId("#"+String(el.tag).replace(/^#/,""));}}}
+walk(spec);
+if(!ids.length){return emptyIng;}
+var holders=new Array(ids.length);
+for(var i=0;i<ids.length;i++){holders[i]=resolveItemHolderById(ids[i]);}
+return _O(_MI+"crafting/Ingredient",{_holders:holders,_ids:ids,_idSet:seen});}
+function makeSyncedRecipeObj(rec){
+var t=String((rec&&rec.type)||"minecraft:crafting_shaped");
+var resObj=rec&&rec.result;
+var resId=(resObj&&resObj.id)?String(resObj.id):(typeof resObj==="string"?resObj:"minecraft:air");
+var resCnt=(resObj&&typeof resObj.count==="number")?(resObj.count|0):1;
+var outStack=makeItemStackFromSlot({id:resId,count:Math.max(1,resCnt)});
+var outTpl=makeItemStackTemplateFromStack(outStack);
+var emptyIng=(_ND[_MI+"crafting/Ingredient"]&&_ND[_MI+"crafting/Ingredient"].statics.EMPTY)||null;
+var cls=_MI+"crafting/CustomRecipe";
+var props={_id:String(rec.id||"minecraft:unknown"),_type:t,_group:String(rec.group||""),
+_result:outStack,_resultTemplate:outTpl,_raw:rec,_width:(rec.w|0)||0,_height:(rec.h|0)||0,
+_xp:Math.fround(rec.xp||0),_time:(rec.time|0)||200};
+if(t==="minecraft:crafting_shaped"){
+cls=_MI+"crafting/ShapedRecipe";
+var w=(rec.w|0)||1,h=(rec.h|0)||1,pat=Array.isArray(rec.pattern)?rec.pattern:[],keyMap=(rec.key&&typeof rec.key==="object")?rec.key:{};
+var optIngs=[];
+for(var r=0;r<h;r++){
+var row=String(pat[r]||"");
+for(var c=0;c<w;c++){
+var ch=c<row.length?row.charAt(c):" ";
+if(ch===" "||!keyMap[ch]){optIngs.push(optEmptyOf(ctx));}
+else{var ing=makeIngredientFromSpec(keyMap[ch]);optIngs.push(ing&&!ing.isEmpty()?optOfVal(ctx,ing):optEmptyOf(ctx));}}}
+props._width=w;props._height=h;props._optIngredients=optIngs;
+props._placementInfo=_ND[_MI+"crafting/PlacementInfo"].staticMethods.createFromOptionals(makeJavaList(ctx,optIngs));}
+else if(t==="minecraft:crafting_shapeless"){
+cls=_MI+"crafting/ShapelessRecipe";
+var rawIngs=Array.isArray(rec.ingredients)?rec.ingredients:[],ings=[];
+for(var ii=0;ii<rawIngs.length;ii++){
+var ingS=makeIngredientFromSpec(rawIngs[ii]);
+if(ingS&&!ingS.isEmpty()){ings.push(ingS);}}
+props._ingredients=ings;
+props._placementInfo=_ND[_MI+"crafting/PlacementInfo"].staticMethods.create(makeJavaList(ctx,ings));}
+else if(t==="minecraft:smelting"||t==="minecraft:blasting"||t==="minecraft:smoking"||t==="minecraft:campfire_cooking"||t==="minecraft:stonecutting"){
+if(t==="minecraft:smelting"){cls=_MI+"crafting/SmeltingRecipe";}
+else if(t==="minecraft:blasting"){cls=_MI+"crafting/BlastingRecipe";}
+else if(t==="minecraft:smoking"){cls=_MI+"crafting/SmokingRecipe";}
+else if(t==="minecraft:campfire_cooking"){cls=_MI+"crafting/CampfireCookingRecipe";}
+else{cls=_MI+"crafting/StonecutterRecipe";}
+var sIng=makeIngredientFromSpec(rec.ingredient)||emptyIng;
+props._input=sIng;
+props._placementInfo=_ND[_MI+"crafting/PlacementInfo"].staticMethods.create(sIng);}
+else if(t==="minecraft:smithing_transform"||t==="minecraft:smithing_trim"){
+cls=t==="minecraft:smithing_transform"?(_MI+"crafting/SmithingTransformRecipe"):(_MI+"crafting/SmithingTrimRecipe");
+var tIng=rec.template?makeIngredientFromSpec(rec.template):null;
+var bIng=makeIngredientFromSpec(rec.base)||emptyIng;
+var aIng=rec.addition?makeIngredientFromSpec(rec.addition):null;
+props._template=(tIng&&!tIng.isEmpty())?tIng:null;
+props._base=bIng;
+props._addition=(aIng&&!aIng.isEmpty())?aIng:null;
+props._placementInfo=_ND[_MI+"crafting/PlacementInfo"].staticMethods.createFromOptionals(makeJavaList(ctx,[optNullVal(ctx,props._template),optNullVal(ctx,bIng&&!bIng.isEmpty()?bIng:null),optNullVal(ctx,props._addition)]));}
+var val=_O(cls,props);
+return _O(_MI+"crafting/RecipeHolder",{_id:makeResourceKey("minecraft:recipe",String(rec.id||"minecraft:unknown")),_val:val,_type:t});}
 function defaultVanillaRecipeHolders(){
+var em=ctx.eagler();
+if(em&&typeof em.getRecipes==="function"){
+try{
+var raw=em.getRecipes();
+if(Array.isArray(raw)&&raw.length>0){
+if(!ctx._syncedRecipeHolders||ctx._syncedRecipeCount!==raw.length){
+var out=new Array(raw.length),byKey=Object.create(null);
+for(var i=0;i<raw.length;i++){
+var rh=makeSyncedRecipeObj(raw[i]);
+out[i]=rh;
+if(raw[i]&&raw[i].id){byKey[String(raw[i].id)]=rh;}}
+ctx._syncedRecipeHolders=out;
+ctx._syncedRecipeByKey=byKey;
+ctx._syncedRecipeCount=raw.length;}
+return ctx._syncedRecipeHolders;}}catch(_eRec){}}
 if(!ctx._defaultRecipeHolders){
 ctx._defaultRecipeHolders=[_O(_MI+"crafting/RecipeHolder",{
 _id:makeResourceKey("minecraft:recipe","minecraft:oak_planks"),
@@ -24200,14 +25315,31 @@ return _O(_MI+"crafting/RecipeMap",{_values:arr.length>0?arr:defaultVanillaRecip
 methods:{
 values(){return makeJavaList(ctx,(this._values&&this._values.length>0)?this._values:defaultVanillaRecipeHolders());},
 isEmpty:RET_FALSE,
-byKey:RET_NULL,
-byType(){return makeJavaList(ctx,[]);}}});
+byKey(rk){
+var key=(rk&&rk._id)?(String(rk._id._ns||"minecraft")+":"+String(rk._id._path||"")):toJsStr(rk||"");
+var list=(this._values&&this._values.length>0)?this._values:defaultVanillaRecipeHolders();
+if(!this._values&&ctx._syncedRecipeByKey&&ctx._syncedRecipeByKey[key]){return ctx._syncedRecipeByKey[key];}
+for(var i=0;i<list.length;i++){
+var id=list[i]&&list[i]._id&&list[i]._id._id;
+if(id&&(String(id._ns||"minecraft")+":"+String(id._path||""))===key){return list[i];}}
+return null;},
+byType(rtObj){
+var want=(rtObj&&rtObj._id)?String(rtObj._id):((rtObj&&rtObj._name)?("minecraft:"+String(rtObj._name)):"");
+if(!want){return makeJavaList(ctx,[]);}
+var list=(this._values&&this._values.length>0)?this._values:defaultVanillaRecipeHolders();
+var out=[];
+for(var i=0;i<list.length;i++){
+var rtStr=(list[i]&&list[i]._type)||"";
+if(!rtStr){continue;}
+if(rtStr===want||(want==="minecraft:crafting"&&(rtStr==="minecraft:crafting_shaped"||rtStr==="minecraft:crafting_shapeless"))){out.push(list[i]);}}
+return makeJavaList(ctx,out);}}});
 function resolveRegistryForAccess(rk){
 var p=(rk&&rk._id&&rk._id._path)?String(rk._id._path):"";
+var ns=(rk&&rk._id&&rk._id._ns)?String(rk._id._ns):"minecraft";
 if(p==="dimension_type"){
 if(!ctx._dimTypeMappedReg){
 var dm=_O(_JU+"LinkedHashMap",{_entries:[]});
-var lhmPut0=_ND[_JU+"LinkedHashMap"].methods.put;
+var lhmPut0=_ND[_JU+"HashMap"].methods.put;
 var dtObj=_O(_ML+"dimension/DimensionType",{});
 ["overworld","the_nether","the_end","overworld_caves"].forEach(function(dn){
 lhmPut0.call(dm,parseIdentifier("minecraft:"+dn),dtObj);});
@@ -24215,13 +25347,62 @@ ctx._dimTypeMappedReg=_O(_MO+"MappedRegistry",{_key:rk,_map:dm});}
 return ctx._dimTypeMappedReg;}
 var upper=p?p.toUpperCase():"";
 var bir=upper&&_ND[_MO+"registries/BuiltInRegistries"]&&_ND[_MO+"registries/BuiltInRegistries"].statics;
-if(bir&&bir[upper]){return bir[upper];}
-return _O(_MO+"MappedRegistry",{_key:rk,_map:_O(_JU+"LinkedHashMap",{_entries:[]})});}
+if(bir&&_HOP.call(bir,upper)&&bir[upper]){
+var bEntry=bir[upper];
+if(!bEntry._map||!bEntry._map._entries||bEntry._map._entries.length>0){return bEntry;}}
+var cacheKey=ns+":"+p;
+if(p&&ctx._syncedDynRegs&&ctx._syncedDynRegs[cacheKey]){return ctx._syncedDynRegs[cacheKey];}
+var dm2=_O(_JU+"LinkedHashMap",{_entries:[]});
+var em=ctx.eagler();
+function makeDynamicRegistryValue(regPath,idS,idO){
+if(regPath==="enchantment"){
+var maxL=1,pLow=String(idS||"").replace(/^[^:]+:/,"");
+if(pLow==="sharpness"||pLow==="smite"||pLow==="bane_of_arthropods"||pLow==="efficiency"||pLow==="power"||pLow==="impaling"||pLow==="density"){maxL=5;}
+else if(pLow==="protection"||pLow==="fire_protection"||pLow==="feather_falling"||pLow==="blast_protection"||pLow==="projectile_protection"||pLow==="piercing"||pLow==="breach"){maxL=4;}
+else if(pLow==="unbreaking"||pLow==="fortune"||pLow==="looting"||pLow==="respiration"||pLow==="thorns"||pLow==="depth_strider"||pLow==="sweeping_edge"||pLow==="luck_of_the_sea"||pLow==="lure"||pLow==="loyalty"||pLow==="riptide"||pLow==="quick_charge"||pLow==="soul_speed"||pLow==="swift_sneak"||pLow==="wind_burst"){maxL=3;}
+else if(pLow==="knockback"||pLow==="fire_aspect"||pLow==="punch"||pLow==="frost_walker"){maxL=2;}
+return _O(_MI+"enchantment/Enchantment",{_id:idS,_maxLevel:maxL});}
+if(regPath==="worldgen/biome"||regPath==="biome"){return _O(_ML+"biome/Biome",{_id:idS});}
+if(regPath==="trim_material"){return _O(_MI+"equipment/trim/TrimMaterial",{_id:idS});}
+if(regPath==="trim_pattern"){return _O(_MI+"equipment/trim/TrimPattern",{_id:idS,_assetId:idO});}
+if(regPath==="painting_variant"){return _O(_ME+"decoration/painting/PaintingVariant",{_id:idS,_width:1,_height:1,_assetId:idO});}
+if(regPath==="banner_pattern"){return _O(_ML+"block/entity/BannerPattern",{_id:idS,_assetId:idO});}
+if(regPath==="instrument"){return _O(_MI+"Instrument",{_id:idS});}
+if(regPath==="jukebox_song"){return _O(_MI+"JukeboxSong",{_id:idS});}
+if(regPath==="damage_type"){return _O(_MW+"damagesource/DamageType",{_id:idS});}
+if(regPath==="potion"){return _O(_MI+"alchemy/Potion",{_id:idS});}
+if(regPath==="dimension_type"){return _O(_ML+"dimension/DimensionType",{_id:idS});}
+return idO;}
+if(p&&em&&typeof em.getRegistryIds==="function"){
+try{
+var csv=String(em.getRegistryIds(ns==="minecraft"?p:cacheKey)||"");
+if(csv){
+var ids=csv.split(",");
+for(var i=0;i<ids.length;i++){
+var idS=ids[i].trim();
+if(idS){var idO=parseIdentifier(idS);dm2._entries.push([idO,makeDynamicRegistryValue(p,idS,idO)]);}}
+var regO=_O(_MO+"MappedRegistry",{_key:rk,_map:dm2,_regName:p});
+if(!ctx._syncedDynRegs){ctx._syncedDynRegs=Object.create(null);}
+ctx._syncedDynRegs[cacheKey]=regO;
+return regO;}}catch(_eDr){}}
+return _O(_MO+"MappedRegistry",{_key:rk,_map:dm2,_regName:p});}
+_R(_MRES+"RegistryOps",{
+superName:_CS+"DynamicOps",
+methods:{
+withParent(ops){return ops||this;},
+getter(rk){return optOfVal(ctx,resolveRegistryForAccess(rk));},
+owner(rk){return optOfVal(ctx,resolveRegistryForAccess(rk));}},
+staticMethods:{
+create(ops,provider){
+if(ops&&typeof ops==="object"){ops._regProvider=provider||null;return ops;}
+return _O(_MRES+"RegistryOps",{_regProvider:provider||null});}}});
 var regAccessMethods={
 lookup(rk){return optOfVal(ctx,resolveRegistryForAccess(rk));},
 lookupOrThrow(rk){return resolveRegistryForAccess(rk);},
 registry(rk){return regAccessMethods.lookup.call(this,rk);},
 registryOrThrow(rk){return regAccessMethods.lookupOrThrow.call(this,rk);},
+createSerializationContext(ops){return _ND[_MRES+"RegistryOps"].staticMethods.create(ops,this);},
+listRegistryKeys(){return _O(_JU+"stream/Stream",{_arr:[]});},
 registries(){return _O(_JU+"stream/Stream",{_arr:[]});}};
 _R(_MO+"RegistryAccess",{
 isInterface:true,
@@ -24308,8 +25489,7 @@ ctx._getLivePlayerList=getLivePlayerList;
 _R(_MCM+"ClientPacketListener",{
 superName:_MCM+"ClientCommonPacketListenerImpl",
 fields:{
-level:{get(){return getLevelInstance(ctx);}},
-minecraft:{get(){return getMinecraftInstance(ctx);}}},
+level:{get(){return getLevelInstance(ctx);}}},
 methods:{
 getLevel(){return getLevelInstance(ctx);},
 getServerData(){
@@ -24389,12 +25569,24 @@ respawnData(){return this._respawnData||(this._respawnData=_O(_ML+"storage/Level
 getPos(){return this.respawnData().pos();},
 getAngle(){return Math.fround(0);}}});
 ctx.regSubs(_JL+"Object",[_MN+"protocol/game/ClientboundLoginPacket",_MN+"protocol/game/ClientboundRespawnPacket",_MN+"protocol/common/ClientboundUpdateTagsPacket"]);
+_R(_MN+"chat/ChatType$Bound",{
+methods:{
+chatType(){return _O(_MO+"Holder$Direct",{_id:parseIdentifier("minecraft:chat"),_val:_O(_MN+"chat/ChatType",{})});},
+name(){return this._name||makeComponentLiteral(ctx,"Player");},
+targetName(){return optEmptyOf(ctx);},
+decorate(comp){return comp||makeComponentLiteral(ctx,"");}}});
+_R(_MN+"chat/ChatType",{});
+_R(_MN+"chat/SignedMessageBody$Packed",{
+methods:{
+content(){return this._content||"";},
+timeStamp(){return _ND["java/time/Instant"]&&_ND["java/time/Instant"].staticMethods.now?_ND["java/time/Instant"].staticMethods.now():null;},
+salt(){return makeLong(ctx,0);}}});
 _R(_MN+"protocol/game/ClientboundPlayerChatPacket",{
 methods:{
 sender(){return this._sender||_ND[_JU+"UUID"].staticMethods.fromString("00000000-0000-0000-0000-000000000000");},
 unsignedContent(){return this._unsignedContent||null;},
-body(){return this._body||null;},
-chatType(){return this._chatType||null;}}});
+body(){return this._body||(this._body=_O(_MN+"chat/SignedMessageBody$Packed",{_content:this._content||""}));},
+chatType(){return this._chatType||(this._chatType=_O(_MN+"chat/ChatType$Bound",{_name:makeComponentLiteral(ctx,this._senderName||"Player")}));}}});
 _R(_MN+"protocol/game/ClientboundSystemChatPacket",{
 methods:{
 "<init>"(content,overlay){this._content=content||makeComponentLiteral(ctx,"");this._overlay=toBool(overlay);},
@@ -24968,30 +26160,41 @@ _R(_ML+"storage/DimensionDataStorage",{
 interfaces:[_JL+"AutoCloseable"],
 methods:{
 "<init>"(){this._store=Object.create(null);},
-computeIfAbsent(factory,name){
-var key=(name!=null)?toJsStr(name):((factory&&factory._id)?toJsStr(factory._id):"data");
+computeIfAbsent(a,b,c){
+var key,sup=null,factory=null;
+if(arguments.length>=3){
+sup=b;key=toJsStr(c!=null?c:"data");}else{
+factory=a;
+key=(b!=null)?toJsStr(b):((factory&&factory._id)?toJsStr(factory._id):"data");}
 if(!this._store){this._store=Object.create(null);}
 if(this._store[key]){return this._store[key];}
 var created=null;
-if(factory){
 try{
+if(sup){
+created=invokeJavaCallback(rt,sup,["get","apply"],null,[]);}else if(factory){
 if(factory._ctor){
-created=invokeJavaCallback(rt,factory._ctor,"get","()Ljava/lang/Object;",[]);}else if(typeof factory.constructor==="function"&&factory.__cls===_ML+"saveddata/SavedDataType"){
-var sup=factory.constructor();
-if(sup){created=invokeJavaCallback(rt,sup,"get","()Ljava/lang/Object;",[]);}}else if(typeof factory.get==="function"){
-created=invokeJavaCallback(rt,factory,"get","()Ljava/lang/Object;",[]);}}catch(_eDds){}}
+created=invokeJavaCallback(rt,factory._ctor,["get","apply"],null,[]);}else if(typeof factory.constructor==="function"&&(factory.__cls===_ML+"saveddata/SavedDataType"||factory.__cls===_ML+"saveddata/SavedData$Factory")){
+var sp=factory.constructor();
+if(sp){created=invokeJavaCallback(rt,sp,["get","apply"],null,[]);}}else if(typeof factory.get==="function"||typeof factory.__jsCallable==="function"||factory.__samMethodMap){
+created=invokeJavaCallback(rt,factory,["get","apply"],null,[]);}}}catch(_eDds){}
 if(!created){created=_O(_ML+"saveddata/SavedData",{});}
 this._store[key]=created;
 return created;},
-get(factory,name){
-var key=(name!=null)?toJsStr(name):((factory&&factory._id)?toJsStr(factory._id):"data");
+get(a,b){
+var key=(b!=null)?toJsStr(b):((a&&a._id)?toJsStr(a._id):toJsStr(a||"data"));
 return(this._store&&this._store[key])||null;},
 set(nameOrType,data){
 if(!this._store){this._store=Object.create(null);}
 var key=(nameOrType&&nameOrType._id)?toJsStr(nameOrType._id):toJsStr(nameOrType||"data");
 this._store[key]=data;},
+save:NOOP_FN,
 saveAndJoin:NOOP_FN,
 close:NOOP_FN}});
+_R(_ML+"saveddata/SavedData$Factory",{
+methods:{
+"<init>"(ctor,deser,dt){this._ctor=ctor||null;this._deser=deser||null;this._dt=dt||null;},
+constructor(){return this._ctor||null;},
+deserializer(){return this._deser||null;}}});
 ctx.regAlias(_ML+"storage/SavedDataStorage",_ML+"storage/DimensionDataStorage");
 _R(_ML+"storage/LevelStorageSource$LevelStorageAccess",{
 interfaces:[_JL+"AutoCloseable"],
@@ -25115,6 +26318,26 @@ getWorldData:getServerWorldData}});
 _R(_MS+"dedicated/DedicatedServer",{
 superName:_MS+"MinecraftServer",
 interfaces:[_JUC+"Executor"]});
+function getServerLevelForDim(dimId){
+var d=dimId?String(dimId):"minecraft:overworld";
+if(d==="minecraft:overworld"||d==="overworld"){return getServerOverworld();}
+if(!ctx._serverDimLevels){ctx._serverDimLevels=Object.create(null);}
+if(!ctx._serverDimLevels[d]){
+ctx._serverDimLevels[d]=_O(_MS+"level/ServerLevel",{_dimId:d,isClientSide:0});}
+return ctx._serverDimLevels[d];}
+function makeServerPlayerFromMeta(p){
+if(!p||typeof p!=="object"){return getServerPlayerInstance(ctx);}
+var gm=String(p.gamemode||"survival").toLowerCase();
+return _O(_MS+"level/ServerPlayer",{
+_name:String(p.name||p.username||"Player"),
+_uuid:String(p.uuid||""),
+_meta:p,
+_dimId:p.dim?String(p.dim):"minecraft:overworld",
+_gamemode:gm,
+_permLevel:typeof p.permissionLevel==="number"?(p.permissionLevel|0):(p.isOp===false?0:4)});}
+ctx._makeServerPlayerFromMeta=makeServerPlayerFromMeta;
+function makePermSetForLevel(lvl){
+return _O(_MS+"permissions/PermissionSet",{_permLevel:toInt(lvl)});}
 _R(_MS+"level/ServerLevel",{
 superName:_ML+"Level",
 fields:{isClientSide:0},
@@ -25122,7 +26345,65 @@ methods:{
 isClientSide:RET_FALSE,
 "isClientSide()Z":RET_FALSE,
 getDataStorage:getServerDataStorage,
-getServer(){return resolveTargetLiveObject(ctx,_MS+"MinecraftServer");}}});
+getPersistentStateManager:getServerDataStorage,
+getServer(){return resolveTargetLiveObject(ctx,_MS+"MinecraftServer");},
+dimension(){return makeResourceKey("minecraft:dimension",this._dimId||"minecraft:overworld");},
+getBlockState(pos){
+var h=ctx._serverHost;
+if(h&&typeof h.getBlockId==="function"&&pos){
+try{
+var bx=typeof pos.getX==="function"?pos.getX():(pos.x|0);
+var by=typeof pos.getY==="function"?pos.getY():(pos.y|0);
+var bz=typeof pos.getZ==="function"?pos.getZ():(pos.z|0);
+var bid=String(h.getBlockId(this._dimId||"minecraft:overworld",bx|0,by|0,bz|0)||"minecraft:air");
+return _O(_MBS+"BlockState",{_block:_O(_ML+"block/Block",{_id:bid}),_air:bid==="minecraft:air"});}catch(_eGb){}}
+return _ND[_ML+"Level"].methods.getBlockState.call(this,pos);},
+setBlock(pos,state,flags){
+var h=ctx._serverHost;
+if(h&&typeof h.setBlockId==="function"&&pos&&state){
+try{
+var bx=typeof pos.getX==="function"?pos.getX():(pos.x|0);
+var by=typeof pos.getY==="function"?pos.getY():(pos.y|0);
+var bz=typeof pos.getZ==="function"?pos.getZ():(pos.z|0);
+var bid=(state._block&&state._block._id)?String(state._block._id):"minecraft:stone";
+return!!h.setBlockId(this._dimId||"minecraft:overworld",bx|0,by|0,bz|0,bid);}catch(_eSb){}}
+return false;},
+setBlockAndUpdate(pos,state){return _ND[_MS+"level/ServerLevel"].methods.setBlock.call(this,pos,state,3);},
+getChunkSource(){return this._chunkSrc||(this._chunkSrc=_O(_MS+"level/ServerChunkCache",{_level:this}));},
+getHeightmapPos(type,pos){
+var bx=pos?(typeof pos.getX==="function"?pos.getX():(pos.x|0)):0;
+var by=pos?(typeof pos.getY==="function"?pos.getY():(pos.y|0)):64;
+var bz=pos?(typeof pos.getZ==="function"?pos.getZ():(pos.z|0)):0;
+return makeBlockPosObj(ctx,bx|0,by|0,bz|0);},
+getEntities(){return makeJavaList(ctx,[]);},
+addFreshEntity:RET_TRUE,
+getEntity:RET_NULL,
+players(){var pl=resolveTargetLiveObject(ctx,_MS+"MinecraftServer").getPlayerList();return pl?pl.getPlayers():makeJavaList(ctx,[]);}},
+bools:["setBlock","setBlockAndUpdate","addFreshEntity"]});
+_R(_MS+"level/ServerChunkCache",{
+methods:{
+getLastSpawnState(){return this._spawnState||(this._spawnState=_O(_ML+"NaturalSpawner$SpawnState",{}));},
+getLevel(){return this._level||getServerOverworld();}}});
+_R(_ML+"NaturalSpawner$SpawnState",{
+fields:{
+mobCategoryCounts:{get(){return this._mcc||(this._mcc=_O(_FU+"objects/Object2IntOpenHashMap",{_entries:[]}));},set(v){this._mcc=v;}},
+localMobCapCalculator:{get(){return this._lmc||(this._lmc=_O(_ML+"LocalMobCapCalculator",{}));},set(v){this._lmc=v;}}},
+methods:{
+getSpawnableChunkCount(){return 1;},
+getMobCategoryCounts(){return this._mcc||(this._mcc=_O(_FU+"objects/Object2IntOpenHashMap",{_entries:[]}));}}});
+_R(_ML+"LocalMobCapCalculator$MobCounts",{
+fields:{
+counts:{get(){return this._cnt||(this._cnt=_O(_FU+"objects/Object2IntOpenHashMap",{_entries:[]}));},set(v){this._cnt=v;}}},
+methods:{
+add(cat){var m=this._cnt||(this._cnt=_O(_FU+"objects/Object2IntOpenHashMap",{_entries:[]}));m.put(cat,(m.getInt(cat)+1)|0);},
+canSpawn:RET_TRUE}});
+_R(_ML+"LocalMobCapCalculator",{
+fields:{
+playerMobCounts:{get(){return this._pmc||(this._pmc=_O(_JU+"HashMap",{_entries:[]}));},set(v){this._pmc=v;}},
+playersNearChunk:{get(){return this._pnc||(this._pnc=_O(_FU+"longs/Long2ObjectOpenHashMap",{_entries:[]}));},set(v){this._pnc=v;}}},
+methods:{
+getPlayersNear(cp){return makeJavaList(ctx,[]);},
+canSpawn:RET_TRUE}});
 _R(_MS+"level/ServerPlayer",{
 superName:_ME+"player/Player",
 fields:{
@@ -25130,9 +26411,49 @@ connection:{
 get(){return this._connection||(this._connection=_O(_MS+"network/ServerGamePacketListenerImpl",{_player:this,_server:resolveTargetLiveObject(ctx,_MS+"MinecraftServer")}));},
 set(v){this._connection=v;}}},
 methods:{
-level(){return getLevelInstance(ctx)||getServerOverworld();},
-"level()Lnet/minecraft/server/level/ServerLevel;":getServerOverworld,
-serverLevel:getServerOverworld,
+level(){return this._dimId?getServerLevelForDim(this._dimId):(ctx._serverHost?getServerOverworld():(getLevelInstance(ctx)||getServerOverworld()));},
+"level()Lnet/minecraft/server/level/ServerLevel;"(){return this._dimId?getServerLevelForDim(this._dimId):getServerOverworld();},
+serverLevel(){return this._dimId?getServerLevelForDim(this._dimId):getServerOverworld();},
+getX(){return this._meta&&typeof this._meta.x==="number"?this._meta.x:_ND[_ME+"Entity"].methods.getX.call(this);},
+getY(){return this._meta&&typeof this._meta.y==="number"?this._meta.y:_ND[_ME+"Entity"].methods.getY.call(this);},
+getZ(){return this._meta&&typeof this._meta.z==="number"?this._meta.z:_ND[_ME+"Entity"].methods.getZ.call(this);},
+position(){return makeVec3Obj(ctx,this.getX(),this.getY(),this.getZ());},
+blockPosition(){return makeBlockPosObj(ctx,Math.floor(this.getX()),Math.floor(this.getY()),Math.floor(this.getZ()));},
+getYRot(){return this._meta&&typeof this._meta.yaw==="number"?Math.fround(this._meta.yaw):_ND[_ME+"Entity"].methods.getYRot.call(this);},
+getXRot(){return this._meta&&typeof this._meta.pitch==="number"?Math.fround(this._meta.pitch):_ND[_ME+"Entity"].methods.getXRot.call(this);},
+getScoreboardName(){return this._name||"Player";},
+getName(){return makeComponentLiteral(ctx,this._name||"Player");},
+getDisplayName(){return makeComponentLiteral(ctx,this._name||"Player");},
+getStringUUID(){return this._uuid||"00000000-0000-0000-0000-000000000000";},
+getUUID(){return _ND[_JU+"UUID"].staticMethods.fromString(this._uuid||"00000000-0000-0000-0000-000000000000");},
+getHealth(){return this._meta&&typeof this._meta.health==="number"?Math.fround(this._meta.health):Math.fround(20);},
+getMaxHealth(){return this._meta&&typeof this._meta.maxHealth==="number"?Math.fround(this._meta.maxHealth):Math.fround(20);},
+isCreative(){return this._meta&&this._meta.isCreative!==undefined?!!this._meta.isCreative:this._gamemode==="creative";},
+isSpectator(){return this._meta&&this._meta.isSpectator!==undefined?!!this._meta.isSpectator:this._gamemode==="spectator";},
+isShiftKeyDown(){return!!(this._meta&&this._meta.isSneaking);},
+isCrouching(){return!!(this._meta&&this._meta.isSneaking);},
+getMainHandItem(){
+if(this._meta&&this._meta.heldItem){return makeItemStackFromSlot({id:String(this._meta.heldItem),count:1});}
+return _ND[_ME+"LivingEntity"].methods.getMainHandItem.call(this);},
+hasPermissions(lvl){return(this._permLevel!==undefined?(this._permLevel|0):4)>=toInt(lvl);},
+addItem(stack){
+var h=ctx._serverHost;
+if(h&&typeof h.givePlayerItem==="function"&&stack){
+var sid=stack._id||(stack._item&&stack._item._id)||"";
+var cnt=stack._count!==undefined?(stack._count|0):1;
+if(sid&&cnt>0){try{return!!h.givePlayerItem(this._name||"",String(sid),cnt);}catch(_eGi){}}}
+return false;},
+teleportTo(a,b,c,d,e,f){
+var h=ctx._serverHost;
+if(h&&typeof h.teleportPlayer==="function"){
+var dim=this._dimId||"minecraft:overworld",tx=0,ty=64,tz=0,yaw=this.getYRot(),pitch=this.getXRot();
+if(a&&typeof a==="object"){
+dim=a._dimId||dim;tx=toNum(b);ty=toNum(c);tz=toNum(d);
+if(arguments.length>=6){yaw=toNum(e);pitch=toNum(f);}}else{
+tx=toNum(a);ty=toNum(b);tz=toNum(c);
+if(arguments.length>=5){yaw=toNum(d);pitch=toNum(e);}}
+try{return!!h.teleportPlayer(this._name||"",dim,tx,ty,tz,yaw,pitch);}catch(_eTp){}}
+return false;},
 sendSystemMessage(comp){
 var txt=componentToText(comp);
 var h=ctx._serverHost;
@@ -25146,9 +26467,13 @@ var h=ctx._serverHost;
 if(h&&typeof h.setPlayerGameMode==="function"){
 try{return!!h.setPlayerGameMode(this._name||"",nm);}catch(_eGm){}}
 return false;},
-permissions(){return ctx._permSetSingleton||(ctx._permSetSingleton=_O(_MS+"permissions/PermissionSet",{}));}},
-bools:["setGameMode"]});
-ctx.regSubs(_JL+"Object",[_MS+"level/ServerPlayerGameMode",_MS+"level/ChunkMap"]);
+permissions(){return makePermSetForLevel(this._permLevel!==undefined?this._permLevel:4);}},
+bools:["setGameMode","isCreative","isSpectator","isShiftKeyDown","isCrouching","hasPermissions","addItem","teleportTo"]});
+_R(_MS+"level/ServerPlayerGameMode",{});
+_R(_MS+"level/ChunkMap",{
+fields:{
+visibleChunkMap:{get(){return this._vcm||(this._vcm=_O(_FU+"longs/Long2ObjectLinkedOpenHashMap",{_entries:[]}));},set(v){this._vcm=v;}},
+updatingChunkMap:{get(){return this._ucm||(this._ucm=_O(_FU+"longs/Long2ObjectLinkedOpenHashMap",{_entries:[]}));},set(v){this._ucm=v;}}}});
 _R(_MS+"players/PlayerList",{
 methods:{
 broadcastSystemMessage(comp){
@@ -25166,8 +26491,7 @@ var arr=JSON.parse(String(h.getPlayersJson()||"[]"));
 if(Array.isArray(arr)){
 var out=[];
 for(var i=0;i<arr.length;i++){
-var p=arr[i];
-if(p){out.push(_O(_MS+"level/ServerPlayer",{_name:String(p.name||p.username||"Player"),_uuid:String(p.uuid||"")}));}}
+if(arr[i]){out.push(makeServerPlayerFromMeta(arr[i]));}}
 return makeJavaList(ctx,out);}}catch(_ePl){}}
 return makeJavaList(ctx,[getServerPlayerInstance(ctx)]);},
 getPlayerByName(nm){
@@ -25176,59 +26500,190 @@ var list=this.getPlayers();
 var arr=(list&&(list._arr||list._items))||[];
 for(var i=0;i<arr.length;i++){
 if(arr[i]&&String(arr[i]._name||"").toLowerCase()===want){return arr[i];}}
+return null;},
+getPlayer(uuid){
+var want=toJsStr(uuid||"").toLowerCase();
+var list=this.getPlayers();
+var arr=(list&&(list._arr||list._items))||[];
+for(var i=0;i<arr.length;i++){
+if(arr[i]&&String(arr[i]._uuid||"").toLowerCase()===want){return arr[i];}}
 return null;}}});
 _R(_MS+"PlayerAdvancements",{});
-_R(_MS+"network/ServerGamePacketListenerImpl",{
+_R(_MS+"network/ServerCommonPacketListenerImpl",{
 fields:{
-player:{get(){return this._player||getServerPlayerInstance(ctx);},set(v){this._player=v;}},
 server:{get(){return this._server||resolveTargetLiveObject(ctx,_MS+"MinecraftServer");},set(v){this._server=v;}}},
+methods:{
+getConnection(){return this._conn||(this._conn=_O(_MN+"Connection",{}));},
+send:NOOP_FN,
+disconnect:NOOP_FN}});
+_R(_MS+"network/ServerGamePacketListenerImpl",{
+superName:_MS+"network/ServerCommonPacketListenerImpl",
+fields:{
+player:{get(){return this._player||getServerPlayerInstance(ctx);},set(v){this._player=v;}}},
 methods:{
 getPlayer(){return this._player||getServerPlayerInstance(ctx);},
 getConnection(){return this._conn||(this._conn=_O(_MN+"Connection",{}));},
 send:NOOP_FN,
 disconnect:NOOP_FN}});
-_R(_M+"commands/CommandBuildContext",{isInterface:true,methods:{lookupOrThrow:RET_NULL}});
+_R(_M+"commands/SharedSuggestionProvider",{
+isInterface:true,
+methods:{
+getOnlinePlayerNames(){
+var pl=resolveTargetLiveObject(ctx,_MS+"MinecraftServer").getPlayerList();
+var arr=(pl&&pl.getPlayers()._arr)||[],out=[];
+for(var i=0;i<arr.length;i++){if(arr[i]&&arr[i]._name){out.push(arr[i]._name);}}
+return makeJavaList(ctx,out);},
+getAllTeams(){return makeJavaList(ctx,[]);},
+getAvailableSounds(){return _O(_JU+"stream/Stream",{_arr:[]});},
+levels(){return _O(_JU+"LinkedHashSet",{_arr:[makeResourceKey("minecraft:dimension","minecraft:overworld"),makeResourceKey("minecraft:dimension","minecraft:the_nether"),makeResourceKey("minecraft:dimension","minecraft:the_end")]});},
+registryAccess(){return ctx._regAccessObj||(ctx._regAccessObj=_O(_MO+"RegistryAccess$Frozen",{}));},
+hasPermission(lvl){return(this._permLevel!==undefined?(this._permLevel|0):4)>=toInt(lvl);},
+suggest(it,builder){
+var arr=collectIterable(it,rt);
+var rem=builder&&builder.getRemainingLowerCase?builder.getRemainingLowerCase():"";
+for(var i=0;i<arr.length;i++){var s=toJsStr(arr[i]);if(!rem||s.toLowerCase().indexOf(rem)===0){builder.suggest(s);}}
+return builder.buildFuture();}},
+staticMethods:{
+suggest(it,builder){
+var arr=collectIterable(it,rt);
+var rem=builder&&builder.getRemainingLowerCase?builder.getRemainingLowerCase():"";
+for(var i=0;i<arr.length;i++){var s=toJsStr(arr[i]);if(!rem||s.toLowerCase().indexOf(rem)===0){builder.suggest(s);}}
+return builder.buildFuture();},
+suggestResource(it,builder){return _ND[_M+"commands/SharedSuggestionProvider"].staticMethods.suggest(it,builder);},
+matchesSubStr:_B(function(rem,cand){return toJsStr(cand).toLowerCase().indexOf(toJsStr(rem).toLowerCase())>=0;})},
+bools:["hasPermission"]});
+_R(_M+"commands/CommandBuildContext",{
+isInterface:true,
+interfaces:[_MO+"HolderLookup$Provider"],
+methods:{
+lookup(rk){var ra=this._regAccess||(ctx._regAccessObj||(ctx._regAccessObj=_O(_MO+"RegistryAccess$Frozen",{})));return ra.lookup(rk);},
+lookupOrThrow(rk){var ra=this._regAccess||(ctx._regAccessObj||(ctx._regAccessObj=_O(_MO+"RegistryAccess$Frozen",{})));return ra.lookupOrThrow(rk);},
+holderLookup(rk){return this.lookupOrThrow(rk);},
+listRegistryKeys(){return _O(_JU+"stream/Stream",{_arr:[]});},
+listRegistries(){return _O(_JU+"stream/Stream",{_arr:[]});}},
+staticMethods:{
+simple(provider,features){return _O(_M+"commands/CommandBuildContext",{_regAccess:provider||(ctx._regAccessObj||(ctx._regAccessObj=_O(_MO+"RegistryAccess$Frozen",{})))});}}});
 ctx.regEnum(_M+"commands/Commands$CommandSelection",["ALL","DEDICATED","INTEGRATED"]);
+ctx.regEnum(_M+"commands/arguments/EntityAnchorArgument$Anchor",["FEET","EYES"]);
+function cloneCmdSource(self,patch){
+return _O(_M+"commands/CommandSourceStack",Object.assign({
+_senderMeta:self._senderMeta,_player:self._player,_entity:self._entity,
+_pos:self._pos,_rot:self._rot,_dimId:self._dimId,_permLevel:self._permLevel,_silent:self._silent},patch||{}));}
 _R(_M+"commands/CommandSourceStack",{
+interfaces:[_M+"commands/SharedSuggestionProvider"],
 methods:{
 getServer(){return resolveTargetLiveObject(ctx,_MS+"MinecraftServer");},
-getLevel:getServerOverworld,
-getPlayer(){return this._player||getServerPlayerInstance(ctx);},
-getPlayerOrException(){return this._player||getServerPlayerInstance(ctx);},
-getEntity(){return this._player||getServerPlayerInstance(ctx);},
+getLevel(){return getServerLevelForDim(this._dimId||"minecraft:overworld");},
+getWorld(){return getServerLevelForDim(this._dimId||"minecraft:overworld");},
+getPlayer(){return this._player!==undefined?this._player:getServerPlayerInstance(ctx);},
+getPlayerOrException(){
+var p=this._player!==undefined?this._player:getServerPlayerInstance(ctx);
+if(!p){throw makeBrigSyntaxException(brigUnknownArgType,makeBrigMessage("This command requires a player"),null,-1);}
+return p;},
+isPlayer(){return!!(this._player||(this._senderMeta&&!this._senderMeta.console));},
+getEntity(){return this._entity||this._player||getServerPlayerInstance(ctx);},
+getEntityOrException(){
+var e=this._entity||this._player||getServerPlayerInstance(ctx);
+if(!e){throw makeBrigSyntaxException(brigUnknownArgType,makeBrigMessage("This command requires an entity"),null,-1);}
+return e;},
+getPosition(){
+if(this._pos){return this._pos;}
+if(this._senderMeta&&typeof this._senderMeta.x==="number"){return makeVec3Obj(ctx,this._senderMeta.x,this._senderMeta.y||0,this._senderMeta.z||0);}
+var p=this._player||getServerPlayerInstance(ctx);
+return p&&typeof p.position==="function"?p.position():makeVec3Obj(ctx,0,64,0);},
+getRotation(){
+if(this._rot){return this._rot;}
+var yaw=this._senderMeta&&typeof this._senderMeta.yaw==="number"?this._senderMeta.yaw:0;
+var pitch=this._senderMeta&&typeof this._senderMeta.pitch==="number"?this._senderMeta.pitch:0;
+return _O(_MP+"Vec2",{x:Math.fround(pitch),y:Math.fround(yaw)});},
+getAnchor(){return _ND[_M+"commands/arguments/EntityAnchorArgument$Anchor"].statics.FEET;},
+getEntityAnchor(){return _ND[_M+"commands/arguments/EntityAnchorArgument$Anchor"].statics.FEET;},
 getTextName(){return(this._senderMeta&&this._senderMeta.name)||(this._player&&this._player._name)||"Server";},
+getDisplayName(){return makeComponentLiteral(ctx,this.getTextName());},
+getRegistryAccess(){return ctx._regAccessObj||(ctx._regAccessObj=_O(_MO+"RegistryAccess$Frozen",{}));},
+registryAccess(){return ctx._regAccessObj||(ctx._regAccessObj=_O(_MO+"RegistryAccess$Frozen",{}));},
+getRegistryManager(){return ctx._regAccessObj||(ctx._regAccessObj=_O(_MO+"RegistryAccess$Frozen",{}));},
+permissions(){
+var lvl=this._permLevel!==undefined?(this._permLevel|0):((this._senderMeta&&typeof this._senderMeta.permissionLevel==="number")?(this._senderMeta.permissionLevel|0):4);
+return makePermSetForLevel(lvl);},
 hasPermission(lvl){
+if(this._permLevel!==undefined){return(this._permLevel|0)>=toInt(lvl);}
 if(this._senderMeta&&typeof this._senderMeta.permissionLevel==="number"){return this._senderMeta.permissionLevel>=toInt(lvl);}
+if(this._senderMeta&&this._senderMeta.isOp===false){return toInt(lvl)<=0;}
 return true;},
+hasPermissionLevel(lvl){return this.hasPermission(lvl);},
+withPermission(lvl){return cloneCmdSource(this,{_permLevel:toInt(lvl)});},
+withMaximumPermission(lvl){var cur=this._permLevel!==undefined?(this._permLevel|0):4;return cloneCmdSource(this,{_permLevel:Math.max(cur,toInt(lvl))});},
+withPosition(v3){return cloneCmdSource(this,{_pos:v3});},
+withRotation(v2){return cloneCmdSource(this,{_rot:v2});},
+withEntity(e){return cloneCmdSource(this,{_entity:e,_player:(e&&e.__cls===_MS+"level/ServerPlayer")?e:this._player});},
+withLevel(lv){return cloneCmdSource(this,{_dimId:(lv&&lv._dimId)||"minecraft:overworld"});},
+withSuppressedOutput(){return cloneCmdSource(this,{_silent:true});},
 sendSuccess(supOrComp,broadcast){
-var comp=(supOrComp&&typeof supOrComp==="object"&&(typeof supOrComp.get==="function"||supOrComp.__samName==="get"))
+if(this._silent){return;}
+var comp=(supOrComp&&typeof supOrComp==="object"&&(typeof supOrComp.get==="function"||supOrComp.__samName==="get"||typeof supOrComp.__jsCallable==="function"))
 ?invokeJavaCallback(rt,supOrComp,"get","()Ljava/lang/Object;",[]):supOrComp;
 var txt=componentToText(comp);
+var bc=toBool(broadcast);
 var h=ctx._serverHost;
 if(h){
-if(toBool(broadcast)&&typeof h.broadcastChat==="function"){try{h.broadcastChat(txt);return;}catch(_eBs){}}
+if(typeof h.sendCommandFeedback==="function"){try{h.sendCommandFeedback(txt,false,bc);return;}catch(_eCf){}}
+if(bc&&typeof h.broadcastChat==="function"){try{h.broadcastChat(txt);return;}catch(_eBs){}}
 if(typeof h.sendPlayerMessage==="function"){try{h.sendPlayerMessage(this.getTextName(),txt);return;}catch(_eSm){}}}
 var em=ctx.eagler();
 if(em&&typeof em.chat==="function"){em.chat(txt);}},
+sendFeedback(supOrComp,broadcast){this.sendSuccess(supOrComp,broadcast);},
 sendSystemMessage(comp){this.sendSuccess(comp,false);},
-sendFailure(comp){this.sendSuccess(makeComponentLiteral(ctx,"\u00a7c"+componentToText(comp)),false);}},
-bools:["hasPermission"]});
+sendFailure(comp){
+var txt=componentToText(comp);
+var h=ctx._serverHost;
+if(h&&typeof h.sendCommandFeedback==="function"){try{h.sendCommandFeedback(txt,true,false);return;}catch(_eCfE){}}
+this.sendSuccess(makeComponentLiteral(ctx,"\u00a7c"+txt),false);},
+sendError(comp){this.sendFailure(comp);}},
+bools:["hasPermission","hasPermissionLevel","isPlayer"]});
 _R(_M+"commands/Commands",{
 statics:{LEVEL_ALL:0,LEVEL_MODERATORS:1,LEVEL_GAMEMASTERS:2,LEVEL_ADMINS:3,LEVEL_OWNERS:4},
 methods:{
 getDispatcher(){return ctx._serverCmdDispatcher||(ctx._serverCmdDispatcher=_O(_CM+"brigadier/CommandDispatcher",{_roots:[]}));},
 performPrefixedCommand(src,rawCmd){
 var cmd=toJsStr(rawCmd||"");
-if(ctx.tryExecuteServerCommand(cmd,src&&src._senderMeta)){return;}
+var r=ctx.tryExecuteServerCommandEx(cmd,src&&src._senderMeta);
+if(r.handled){return r.result|0;}
 var h=ctx._serverHost;
-if(h&&typeof h.runVanillaCommand==="function"){try{h.runVanillaCommand(cmd,src&&src.getTextName?src.getTextName():"");}catch(_eVc){}}}},
+if(h&&typeof h.runVanillaCommand==="function"){try{return toInt(h.runVanillaCommand(cmd,src&&src.getTextName?src.getTextName():""));}catch(_eVc){}}
+return 0;},
+performCommand(pr,rawCmd){return this.performPrefixedCommand(pr?pr._source:null,rawCmd||(pr?pr._input:""));}},
 staticMethods:{
 literal(name){return _ND[_CM+"brigadier/builder/LiteralArgumentBuilder"].staticMethods.literal(name);},
-argument(name,type){return _ND[_CM+"brigadier/builder/RequiredArgumentBuilder"].staticMethods.argument(name,type);}}});
+argument(name,type){return _ND[_CM+"brigadier/builder/RequiredArgumentBuilder"].staticMethods.argument(name,type);},
+hasPermission(lvl){return{_lvl:toInt(lvl),test:_B(function(s){return s&&typeof s.hasPermission==="function"?toBool(s.hasPermission(toInt(lvl))):true;})};}}});
+function resolveCmdCoords(c,name,fallback){
+var raw=c&&typeof c.getArgument==="function"?c.getArgument(name,null):null;
+var src=c&&typeof c.getSource==="function"?c.getSource():null;
+var base=src&&typeof src.getPosition==="function"?src.getPosition():makeVec3Obj(ctx,0,64,0);
+if(raw&&raw._coords){
+var cs=raw._coords;
+var rx=cs[0]?(cs[0].rel?(toNum(base.x)+cs[0].val):cs[0].val):toNum(base.x);
+var ry=cs[1]?(cs[1].rel?(toNum(base.y)+cs[1].val):cs[1].val):toNum(base.y);
+var rz=cs[2]?(cs[2].rel?(toNum(base.z)+cs[2].val):cs[2].val):toNum(base.z);
+return{x:rx,y:ry,z:rz};}
+return fallback||{x:toNum(base.x),y:toNum(base.y),z:toNum(base.z)};}
+function resolveCmdPlayers(c,name){
+var sel=toJsStr(c&&typeof c.getArgument==="function"?c.getArgument(name,null):"");
+var src=c&&typeof c.getSource==="function"?c.getSource():null;
+var selfP=(src&&typeof src.getPlayer==="function"&&src.getPlayer())||getServerPlayerInstance(ctx);
+var srv=resolveTargetLiveObject(ctx,_MS+"MinecraftServer");
+var pl=srv&&srv.getPlayerList?srv.getPlayerList():null;
+var all=(pl&&pl.getPlayers()._arr)||[selfP];
+if(!sel||sel==="@s"||sel==="@p"||sel==="@r"){return selfP?[selfP]:(all.length?[all[0]]:[]);}
+if(sel==="@a"||sel==="@e"){return all;}
+var want=sel.toLowerCase();
+for(var i=0;i<all.length;i++){if(all[i]&&String(all[i]._name||"").toLowerCase()===want){return[all[i]];}}
+return selfP?[selfP]:[];}
 _R(_M+"commands/arguments/IdentifierArgument",{
 interfaces:[_CM+"brigadier/arguments/ArgumentType"],
 staticMethods:{
-id(){return _O(_M+"commands/arguments/IdentifierArgument",{_argKind:"word"});},
+id(){return _O(_M+"commands/arguments/IdentifierArgument",{_kind:"word"});},
 getId(c,name){
 var v=c&&typeof c.getArgument==="function"?c.getArgument(name,null):null;
 return(v&&v._ns!==undefined)?v:parseIdentifier(toJsStr(v||"minecraft:empty"));}}});
@@ -25236,24 +26691,151 @@ ctx.regAlias(_M+"commands/arguments/ResourceLocationArgument",_M+"commands/argum
 _R(_M+"commands/arguments/EntityArgument",{
 interfaces:[_CM+"brigadier/arguments/ArgumentType"],
 staticMethods:{
-entity(){return _O(_M+"commands/arguments/EntityArgument",{_argKind:"word"});},
-entities(){return _O(_M+"commands/arguments/EntityArgument",{_argKind:"word"});},
-player(){return _O(_M+"commands/arguments/EntityArgument",{_argKind:"word"});},
-players(){return _O(_M+"commands/arguments/EntityArgument",{_argKind:"word"});},
-getEntity(){return getServerPlayerInstance(ctx);},
-getEntities(){return makeJavaList(ctx,[getServerPlayerInstance(ctx)]);},
-getPlayer(){return getServerPlayerInstance(ctx);},
-getPlayers(){return makeJavaList(ctx,[getServerPlayerInstance(ctx)]);}}});
+entity(){return _O(_M+"commands/arguments/EntityArgument",{_kind:"player"});},
+entities(){return _O(_M+"commands/arguments/EntityArgument",{_kind:"player"});},
+player(){return _O(_M+"commands/arguments/EntityArgument",{_kind:"player"});},
+players(){return _O(_M+"commands/arguments/EntityArgument",{_kind:"player"});},
+getEntity(c,name){var ps=resolveCmdPlayers(c,name);return ps[0]||getServerPlayerInstance(ctx);},
+getEntities(c,name){return makeJavaList(ctx,resolveCmdPlayers(c,name));},
+getOptionalEntities(c,name){return makeJavaList(ctx,resolveCmdPlayers(c,name));},
+getPlayer(c,name){var ps=resolveCmdPlayers(c,name);return ps[0]||getServerPlayerInstance(ctx);},
+getPlayers(c,name){return makeJavaList(ctx,resolveCmdPlayers(c,name));},
+getOptionalPlayers(c,name){return makeJavaList(ctx,resolveCmdPlayers(c,name));}}});
 _R(_M+"commands/arguments/coordinates/Vec3Argument",{
 interfaces:[_CM+"brigadier/arguments/ArgumentType"],
 staticMethods:{
-vec3(){return _O(_M+"commands/arguments/coordinates/Vec3Argument",{_argKind:"word"});},
-getVec3(){return makeVec3Obj(ctx,0,64,0);}}});
+vec3(centerCorrect){return _O(_M+"commands/arguments/coordinates/Vec3Argument",{_kind:"vec3"});},
+getVec3(c,name){var p=resolveCmdCoords(c,name);return makeVec3Obj(ctx,p.x,p.y,p.z);},
+getCoordinates(c,name){var p=resolveCmdCoords(c,name);return{getPosition(){return makeVec3Obj(ctx,p.x,p.y,p.z);},getBlockPos(){return makeBlockPosObj(ctx,Math.floor(p.x),Math.floor(p.y),Math.floor(p.z));}};}}});
+_R(_M+"commands/arguments/coordinates/BlockPosArgument",{
+interfaces:[_CM+"brigadier/arguments/ArgumentType"],
+staticMethods:{
+blockPos(){return _O(_M+"commands/arguments/coordinates/BlockPosArgument",{_kind:"blockpos"});},
+getBlockPos(c,name){var p=resolveCmdCoords(c,name);return makeBlockPosObj(ctx,Math.floor(p.x),Math.floor(p.y),Math.floor(p.z));},
+getLoadedBlockPos(c,name){var p=resolveCmdCoords(c,name);return makeBlockPosObj(ctx,Math.floor(p.x),Math.floor(p.y),Math.floor(p.z));},
+getSpawnablePos(c,name){var p=resolveCmdCoords(c,name);return makeBlockPosObj(ctx,Math.floor(p.x),Math.floor(p.y),Math.floor(p.z));}}});
+_R(_M+"commands/arguments/coordinates/Vec2Argument",{
+interfaces:[_CM+"brigadier/arguments/ArgumentType"],
+staticMethods:{
+vec2(centerCorrect){return _O(_M+"commands/arguments/coordinates/Vec2Argument",{_kind:"vec2"});},
+getVec2(c,name){var p=resolveCmdCoords(c,name);return _O(_MP+"Vec2",{x:Math.fround(p.x),y:Math.fround(p.y)});}}});
+_R(_M+"commands/arguments/coordinates/RotationArgument",{
+interfaces:[_CM+"brigadier/arguments/ArgumentType"],
+staticMethods:{
+rotation(){return _O(_M+"commands/arguments/coordinates/RotationArgument",{_kind:"rotation"});},
+getRotation(c,name){var p=resolveCmdCoords(c,name);return{getRotation(){return _O(_MP+"Vec2",{x:Math.fround(p.x),y:Math.fround(p.y)});}};}}});
+_R(_M+"commands/arguments/AngleArgument",{
+interfaces:[_CM+"brigadier/arguments/ArgumentType"],
+staticMethods:{
+angle(){return _O(_M+"commands/arguments/AngleArgument",{_kind:"angle"});},
+getAngle(c,name){var v=c?c.getArgument(name,null):null;return Math.fround(v&&typeof v.val==="number"?v.val:0);}}});
+_R(_M+"commands/arguments/item/ItemInput",{
+methods:{
+getItem(){return this._item||_O(_MI+"Item",{_id:this._id||"minecraft:air",_name:this._id||"minecraft:air"});},
+createItemStack(cnt,checkOverstack){return makeItemStackFromSlot({id:this._id||"minecraft:air",count:Math.max(1,toInt(cnt))});},
+serialize(){return this._id||"minecraft:air";}}});
 _R(_M+"commands/arguments/item/ItemArgument",{
 interfaces:[_CM+"brigadier/arguments/ArgumentType"],
 staticMethods:{
-item(){return _O(_M+"commands/arguments/item/ItemArgument",{_argKind:"word"});},
-getItem(){return null;}}});
+item(bCtx){return _O(_M+"commands/arguments/item/ItemArgument",{_kind:"id"});},
+getItem(c,name){
+var raw=toJsStr(c?c.getArgument(name,null):"minecraft:air");
+var id=raw.indexOf(":")>=0?raw:("minecraft:"+raw);
+return _O(_M+"commands/arguments/item/ItemInput",{_id:id,_item:_O(_MI+"Item",{_id:id,_name:id})});}}});
+_R(_M+"commands/arguments/blocks/BlockInput",{
+methods:{
+getState(){return this._state||_O(_MBS+"BlockState",{_block:_O(_ML+"block/Block",{_id:this._id||"minecraft:stone"})});},
+place(lvl,pos,flags){return lvl&&typeof lvl.setBlock==="function"?!!lvl.setBlock(pos,this.getState(),flags|0):false;}},
+bools:["place"]});
+_R(_M+"commands/arguments/blocks/BlockStateArgument",{
+interfaces:[_CM+"brigadier/arguments/ArgumentType"],
+staticMethods:{
+block(bCtx){return _O(_M+"commands/arguments/blocks/BlockStateArgument",{_kind:"id"});},
+getBlock(c,name){
+var raw=toJsStr(c?c.getArgument(name,null):"minecraft:stone").split("[")[0];
+var id=raw.indexOf(":")>=0?raw:("minecraft:"+raw);
+return _O(_M+"commands/arguments/blocks/BlockInput",{_id:id,_state:_O(_MBS+"BlockState",{_block:_O(_ML+"block/Block",{_id:id}),_air:id==="minecraft:air"})});}}});
+_R(_M+"commands/arguments/MessageArgument",{
+interfaces:[_CM+"brigadier/arguments/ArgumentType"],
+staticMethods:{
+message(){return _O(_M+"commands/arguments/MessageArgument",{_kind:"greedy"});},
+getMessage(c,name){return makeComponentLiteral(ctx,toJsStr(c?c.getArgument(name,null):""));}}});
+_R(_M+"commands/arguments/ComponentArgument",{
+interfaces:[_CM+"brigadier/arguments/ArgumentType"],
+staticMethods:{
+textComponent(bCtx){return _O(_M+"commands/arguments/ComponentArgument",{_kind:"greedy"});},
+getComponent(c,name){return makeComponentLiteral(ctx,toJsStr(c?c.getArgument(name,null):""));},
+getRawComponent(c,name){return makeComponentLiteral(ctx,toJsStr(c?c.getArgument(name,null):""));}}});
+_R(_M+"commands/arguments/ColorArgument",{
+interfaces:[_CM+"brigadier/arguments/ArgumentType"],
+staticMethods:{
+color(){return _O(_M+"commands/arguments/ColorArgument",{_kind:"word"});},
+getColor(c,name){
+var nm=toJsStr(c?c.getArgument(name,null):"white").toUpperCase();
+var cf=_ND[_M+"ChatFormatting"]&&_ND[_M+"ChatFormatting"].statics;
+return(cf&&(cf[nm]||cf.WHITE))||null;}}});
+_R(_M+"commands/arguments/DimensionArgument",{
+interfaces:[_CM+"brigadier/arguments/ArgumentType"],
+staticMethods:{
+dimension(){return _O(_M+"commands/arguments/DimensionArgument",{_kind:"id"});},
+getDimension(c,name){
+var raw=toJsStr(c?c.getArgument(name,null):"minecraft:overworld");
+return getServerLevelForDim(raw.indexOf(":")>=0?raw:("minecraft:"+raw));}}});
+_R(_M+"commands/arguments/TimeArgument",{
+interfaces:[_CM+"brigadier/arguments/ArgumentType"],
+staticMethods:{
+time(min){return _O(_M+"commands/arguments/TimeArgument",{_kind:"time",_min:arguments.length>=1?toInt(min):0});}}});
+_R(_M+"commands/arguments/UuidArgument",{
+interfaces:[_CM+"brigadier/arguments/ArgumentType"],
+staticMethods:{
+uuid(){return _O(_M+"commands/arguments/UuidArgument",{_kind:"uuid"});},
+getUuid(c,name){
+var v=c?c.getArgument(name,null):null;
+return(v&&v.__cls===_JU+"UUID")?v:_ND[_JU+"UUID"].staticMethods.fromString(toJsStr(v||"00000000-0000-0000-0000-000000000000"));}}});
+_R(_M+"commands/arguments/GameProfileArgument",{
+interfaces:[_CM+"brigadier/arguments/ArgumentType"],
+staticMethods:{
+gameProfile(){return _O(_M+"commands/arguments/GameProfileArgument",{_kind:"player"});},
+getGameProfiles(c,name){
+var ps=resolveCmdPlayers(c,name),out=[];
+for(var i=0;i<ps.length;i++){
+out.push(_O(_CM+"authlib/GameProfile",{_id:ps[i].getUUID(),_name:ps[i]._name||"Player"}));}
+return makeJavaList(ctx,out);}}});
+_R(_M+"commands/arguments/CompoundTagArgument",{
+interfaces:[_CM+"brigadier/arguments/ArgumentType"],
+staticMethods:{
+compoundTag(){return _O(_M+"commands/arguments/CompoundTagArgument",{_kind:"compound"});},
+getCompoundTag(c,name){return _O(_M+"nbt/CompoundTag",{_map:Object.create(null),_raw:toJsStr(c?c.getArgument(name,null):"{}")});}}});
+_R(_M+"commands/arguments/NbtTagArgument",{
+interfaces:[_CM+"brigadier/arguments/ArgumentType"],
+staticMethods:{
+nbtTag(){return _O(_M+"commands/arguments/NbtTagArgument",{_kind:"nbt"});},
+getNbtTag(c,name){return _O(_M+"nbt/CompoundTag",{_map:Object.create(null),_raw:toJsStr(c?c.getArgument(name,null):"{}")});}}});
+_R(_M+"commands/arguments/ResourceArgument",{
+interfaces:[_CM+"brigadier/arguments/ArgumentType"],
+staticMethods:{
+resource(bCtx,rk){return _O(_M+"commands/arguments/ResourceArgument",{_kind:"id",_regKey:rk||null});},
+getResource(c,name,rk){
+var id=parseIdentifier(toJsStr(c?c.getArgument(name,null):"minecraft:empty"));
+return _O(_MO+"Holder$Reference",{_key:makeResourceKey((rk&&rk._id&&rk._id._path)||"minecraft:item",id._ns+":"+id._path),_id:id});},
+getEntityType(c,name){return _ND[_M+"commands/arguments/ResourceArgument"].staticMethods.getResource(c,name,null);},
+getMobEffect(c,name){return _ND[_M+"commands/arguments/ResourceArgument"].staticMethods.getResource(c,name,null);},
+getEnchantment(c,name){return _ND[_M+"commands/arguments/ResourceArgument"].staticMethods.getResource(c,name,null);}}});
+_R(_M+"commands/arguments/ResourceKeyArgument",{
+interfaces:[_CM+"brigadier/arguments/ArgumentType"],
+staticMethods:{
+key(rk){return _O(_M+"commands/arguments/ResourceKeyArgument",{_kind:"id",_regKey:rk||null});}}});
+_R(_M+"commands/arguments/ResourceOrTagArgument",{
+interfaces:[_CM+"brigadier/arguments/ArgumentType"],
+staticMethods:{
+resourceOrTag(bCtx,rk){return _O(_M+"commands/arguments/ResourceOrTagArgument",{_kind:"id",_regKey:rk||null});}}});
+_R(_M+"commands/arguments/GameModeArgument",{
+interfaces:[_CM+"brigadier/arguments/ArgumentType"],
+staticMethods:{
+gameMode(){return _O(_M+"commands/arguments/GameModeArgument",{_kind:"word"});},
+getGameMode(c,name){
+var nm=toJsStr(c?c.getArgument(name,null):"survival").toUpperCase();
+return gameTypeStatics[nm]||gameTypeStatics.SURVIVAL;}}});
 _R(_CM+"brigadier/suggestion/SuggestionProvider",{isInterface:true});
 _R(_M+"commands/synchronization/SuggestionProviders",{
 staticMethods:{
@@ -26195,6 +27777,7 @@ var classAliases=[
 [_M+"class_5321",_MRES+"ResourceKey"],
 [_M+"class_2338",_MO+"BlockPos"],
 [_M+"class_2382",_MO+"Vec3i"],
+[_M+"class_2374",_MO+"Position"],
 [_M+"class_243",_MP+"Vec3"],
 [_M+"class_3532",_M+"util/Mth"],
 [_M+"class_1799",_MI+"ItemStack"],
@@ -26218,9 +27801,80 @@ var classAliases=[
 [_M+"class_2170$class_5364",_M+"commands/Commands$CommandSelection"],
 [_M+"class_7157",_M+"commands/CommandBuildContext"],
 [_M+"class_2168",_M+"commands/CommandSourceStack"],
+[_M+"class_2172",_M+"commands/SharedSuggestionProvider"],
 [_M+"class_2232",_M+"commands/arguments/IdentifierArgument"],
 [_M+"class_2186",_M+"commands/arguments/EntityArgument"],
 [_M+"class_2287",_M+"commands/arguments/item/ItemArgument"],
+[_M+"class_2290",_M+"commands/arguments/item/ItemInput"],
+[_M+"class_2267",_M+"commands/arguments/coordinates/Vec3Argument"],
+[_M+"class_2262",_M+"commands/arguments/coordinates/BlockPosArgument"],
+[_M+"class_2265",_M+"commands/arguments/coordinates/Vec2Argument"],
+[_M+"class_2257",_M+"commands/arguments/blocks/BlockStateArgument"],
+[_M+"class_2196",_M+"commands/arguments/MessageArgument"],
+[_M+"class_2178",_M+"commands/arguments/ComponentArgument"],
+[_M+"class_2177",_M+"commands/arguments/ColorArgument"],
+[_M+"class_2189",_M+"commands/arguments/DimensionArgument"],
+[_M+"class_2245",_M+"commands/arguments/TimeArgument"],
+[_M+"class_2191",_M+"commands/arguments/GameProfileArgument"],
+[_M+"class_26",_ML+"storage/DimensionDataStorage"],
+[_M+"class_18",_ML+"saveddata/SavedData"],
+[_M+"class_18$class_8645",_ML+"saveddata/SavedData$Factory"],
+[_M+"class_465",_MGS+"inventory/AbstractContainerScreen"],
+[_M+"class_4185",_MGC+"Button"],
+[_M+"class_4185$class_7840",_MGC+"Button$Builder"],
+[_M+"class_4185$class_4241",_MGC+"Button$OnPress"],
+[_M+"class_342",_MGC+"EditBox"],
+[_M+"class_339",_MGC+"AbstractWidget"],
+[_M+"class_357",_MGC+"AbstractSliderButton"],
+[_M+"class_5676",_MGC+"CycleButton"],
+[_M+"class_4286",_MGC+"Checkbox"],
+[_M+"class_7842",_MGC+"StringWidget"],
+[_M+"class_350",_MGC+"AbstractSelectionList"],
+[_M+"class_4265",_MGC+"ObjectSelectionList"],
+[_M+"class_4280",_MGC+"ContainerObjectSelectionList"],
+[_M+"class_364",_MGC+"events/GuiEventListener"],
+[_M+"class_4068",_MGC+"Renderable"],
+[_M+"class_6379",_MG+"narration/NarratableEntry"],
+[_M+"class_8021",_MG+"layouts/LayoutElement"],
+[_M+"class_7845",_MG+"layouts/GridLayout"],
+[_M+"class_8667",_MG+"layouts/LinearLayout"],
+[_M+"class_8132",_MG+"layouts/HeaderAndFooterLayout"],
+[_M+"class_7919",_MGC+"Tooltip"],
+[_M+"class_5244",_MN+"chat/CommonComponents"],
+[_M+"class_3879",_MCLM+"Model"],
+[_M+"class_583",_MCLM+"EntityModel"],
+[_M+"class_572",_MCLM+"HumanoidModel"],
+[_M+"class_591",_MCLM+"player/PlayerModel"],
+[_M+"class_2767",_MN+"protocol/game/ClientboundSoundPacket"],
+[_M+"class_2765",_MN+"protocol/game/ClientboundSoundEntityPacket"],
+[_M+"class_7594",_MCM+"chat/ChatListener"],
+[_M+"class_636",_MCM+"MultiPlayerGameMode"],
+[_M+"class_8673",_MCM+"ClientCommonPacketListenerImpl"],
+[_M+"class_634",_MCM+"ClientPacketListener"],
+[_M+"class_3218",_MS+"level/ServerLevel"],
+[_M+"class_3222",_MS+"level/ServerPlayer"],
+[_M+"class_3244",_MS+"network/ServerGamePacketListenerImpl"],
+[_M+"class_8609",_MS+"network/ServerCommonPacketListenerImpl"],
+[_M+"class_2487",_M+"nbt/CompoundTag"],
+[_M+"class_2499",_M+"nbt/ListTag"],
+[_M+"class_2520",_M+"nbt/Tag"],
+[_M+"class_2680",_MBS+"BlockState"],
+[_M+"class_2248",_ML+"block/Block"],
+[_M+"class_2350",_MO+"Direction"],
+[_M+"class_2902",_ML+"levelgen/Heightmap"],
+[_M+"class_2902$class_2903",_ML+"levelgen/Heightmap$Types"],
+[_M+"class_1922",_ML+"BlockGetter"],
+[_M+"class_1936",_ML+"LevelAccessor"],
+[_M+"class_4538",_ML+"LevelReader"],
+[_M+"class_3414",_M+"sounds/SoundEvent"],
+[_M+"class_3419",_M+"sounds/SoundSource"],
+[_M+"class_1299",_ME+"EntityType"],
+[_M+"class_1299$class_1300",_ME+"EntityType$Builder"],
+[_M+"class_1299$class_4049",_ME+"EntityType$EntityFactory"],
+[_M+"class_1311",_ME+"MobCategory"],
+[_M+"class_5575",_ML+"entity/EntityTypeTest"],
+[_M+"class_1308",_ME+"Mob"],
+[_M+"class_1314",_ME+"PathfinderMob"],
 [_M+"class_8710",_MN+"protocol/common/custom/CustomPacketPayload"],
 [_M+"class_8710$class_9154",_MN+"protocol/common/custom/CustomPacketPayload$Type"],
 [_M+"class_5819",_M+"util/RandomSource"],
@@ -26285,6 +27939,48 @@ var memberAliases=[
 [_ME+"Entity","method_5667","getUUID"],
 [_ME+"Entity","method_5845","getStringUUID"],
 [_ME+"Entity","method_43496","sendSystemMessage"],
+[_ME+"Entity","method_5720","getLookAngle"],
+[_ME+"Entity","method_5828","getViewVector"],
+[_ME+"Entity","method_33571","getEyePosition"],
+[_ME+"Entity","method_23320","getEyeY"],
+[_ME+"Entity","method_37908","level"],
+[_ME+"Entity","method_5664","getServer"],
+[_ME+"Entity","method_5805","isAlive"],
+[_ME+"Entity","method_7325","isSpectator"],
+[_ME+"Entity","method_31472","discard"],
+[_ME+"Entity","method_5735","getDirection"],
+[_ME+"EntityType","method_5883","create"],
+[_ME+"EntityType$Builder","method_5903","of"],
+[_ME+"EntityType$Builder","method_20528","of"],
+[_ME+"EntityType$Builder","method_5905","build"],
+[_ME+"EntityType$Builder","method_5906","sized"],
+[_ME+"EntityType$Builder","method_17687","sized"],
+[_ME+"EntityType$Builder","method_27299","clientTrackingRange"],
+[_ME+"EntityType$Builder","method_5904","updateInterval"],
+[_ME+"EntityType$Builder","method_19947","fireImmune"],
+[_ME+"EntityType$Builder","method_19997","fireImmune"],
+[_ME+"EntityType$Builder","method_5901","noSave"],
+[_ME+"EntityType$Builder","method_5900","noSummon"],
+[_ME+"MobCategory","field_6302","MONSTER"],
+[_ME+"MobCategory","field_6294","CREATURE"],
+[_ME+"MobCategory","field_6303","AMBIENT"],
+[_ME+"MobCategory","field_6300","WATER_CREATURE"],
+[_ME+"MobCategory","field_17715","MISC"],
+[_MS+"level/ServerLevel","method_18198","getEntities"],
+[_MS+"network/ServerGamePacketListenerImpl","field_14140","player"],
+[_MS+"network/ServerGamePacketListenerImpl","method_32311","getPlayer"],
+[_MS+"network/ServerGamePacketListenerImpl","method_14364","send"],
+[_MS+"network/ServerGamePacketListenerImpl","method_52396","disconnect"],
+[_MS+"level/ServerLevel","method_8649","addFreshEntity"],
+[_MS+"level/ServerLevel","method_14190","getEntity"],
+[_MS+"level/ServerLevel","method_8598","getHeightmapPos"],
+[_MS+"level/ServerLevel","method_8320","getBlockState"],
+[_MS+"level/ServerLevel","method_8501","setBlock"],
+[_MS+"level/ServerLevel","method_8652","setBlockAndUpdate"],
+[_ML+"levelgen/Heightmap$Types","field_13202","WORLD_SURFACE"],
+[_ML+"levelgen/Heightmap$Types","field_13203","MOTION_BLOCKING"],
+[_ML+"levelgen/Heightmap$Types","field_13197","MOTION_BLOCKING_NO_LEAVES"],
+[_ML+"levelgen/Heightmap$Types","field_13200","OCEAN_FLOOR"],
 [_ME+"LivingEntity","method_6032","getHealth"],
 [_ME+"LivingEntity","method_6063","getMaxHealth"],
 [_ME+"LivingEntity","method_6067","getAbsorptionAmount"],
@@ -26314,6 +28010,19 @@ var memberAliases=[
 [_ML+"Level","field_9236","isClientSide"],
 [_ML+"Level","method_8608","isClientSide"],
 [_ML+"Level","method_18456","players"],
+[_ML+"Level","method_8598","getHeightmapPos"],
+[_ML+"Level","method_8320","getBlockState"],
+[_ML+"Level","method_8501","setBlock"],
+[_ML+"Level","method_8652","setBlockAndUpdate"],
+[_ML+"Level","method_8624","getHeight"],
+[_ML+"Level","method_8396","playSound"],
+[_MBS+"BlockState","method_26215","isAir"],
+[_MBS+"BlockState","method_26204","getBlock"],
+[_MBS+"BlockState","method_26234","isSolid"],
+[_MBS+"BlockState","method_26212","isFaceSturdy"],
+[_MBS+"BlockState","method_26220","getCollisionShape"],
+[_MBS+"BlockState","method_26218","getShape"],
+[_MBS+"BlockState","method_26227","getFluidState"],
 [_MC+"Options","method_41808","fov"],
 [_MC+"Options","method_42473","gamma"],
 [_MC+"Options","method_42503","renderDistance"],
@@ -26378,12 +28087,24 @@ var memberAliases=[
 [_MO+"BlockPos","method_10264","getY"],
 [_MO+"BlockPos","method_10260","getZ"],
 [_MO+"BlockPos","method_10084","above"],
+[_MO+"BlockPos","method_10086","above"],
 [_MO+"BlockPos","method_10074","below"],
+[_MO+"BlockPos","method_10087","below"],
 [_MO+"BlockPos","method_10095","north"],
+[_MO+"BlockPos","method_10076","north"],
 [_MO+"BlockPos","method_10072","south"],
+[_MO+"BlockPos","method_10077","south"],
 [_MO+"BlockPos","method_10078","east"],
+[_MO+"BlockPos","method_10089","east"],
 [_MO+"BlockPos","method_10067","west"],
+[_MO+"BlockPos","method_10088","west"],
 [_MO+"BlockPos","method_10069","offset"],
+[_MO+"BlockPos","method_10081","offset"],
+[_MO+"BlockPos","method_10079","relative"],
+[_MO+"BlockPos","method_10093","relative"],
+[_MO+"BlockPos","method_49638","containing"],
+[_MO+"BlockPos","method_49637","containing"],
+[_MO+"BlockPos","method_46558","getCenter"],
 [_MO+"BlockPos","method_10262","distSqr"],
 [_MP+"Vec3","field_1352","x"],
 [_MP+"Vec3","field_1351","y"],
@@ -26410,6 +28131,54 @@ var memberAliases=[
 [_M+"util/Mth","method_15362","cos"],
 [_M+"util/Mth","method_15355","sqrt"],
 [_M+"util/Mth","method_15379","abs"],
+[_M+"util/Mth","method_15342","ceillog2"],
+[_M+"util/Mth","method_15351","log2"],
+[_M+"util/Mth","method_15339","smallestEncompassingPowerOfTwo"],
+[_M+"util/Mth","method_15352","isPowerOfTwo"],
+[_M+"util/Mth","method_15387","positiveModulo"],
+[_M+"util/Mth","method_15341","positiveModulo"],
+[_M+"util/Mth","method_15345","fastInvSqrt"],
+[_M+"util/Mth","method_15349","atan2"],
+[_M+"util/Mth","method_37959","clampedLerp"],
+[_M+"util/Mth","method_37958","clampedMap"],
+[_M+"util/Mth","method_37960","map"],
+[_M+"util/Mth","method_15370","inverseLerp"],
+[_M+"util/Mth","method_38788","roundToward"],
+[_M+"util/Mth","method_15381","degreesDifference"],
+[_M+"util/Mth","method_17821","rotLerp"],
+[_M+"util/Mth","method_15383","color"],
+[_M+"util/Mth","method_15371","getSeed"],
+[_MC+"Minecraft","field_1747","resourceManager"],
+[_MC+"Minecraft","method_1478","getResourceManager"],
+[_MC+"KeyboardHandler","field_1678","minecraft"],
+[_MC+"MouseHandler","field_1779","minecraft"],
+[_MCM+"ClientPacketListener","field_3690","minecraft"],
+[_MCM+"ClientCommonPacketListenerImpl","field_45588","minecraft"],
+[_MGS+"inventory/AbstractContainerScreen","field_2797","menu"],
+[_MGS+"inventory/AbstractContainerScreen","field_2776","leftPos"],
+[_MGS+"inventory/AbstractContainerScreen","field_2800","topPos"],
+[_MGS+"inventory/AbstractContainerScreen","field_2792","imageWidth"],
+[_MGS+"inventory/AbstractContainerScreen","field_2779","imageHeight"],
+[_MGS+"inventory/AbstractContainerScreen","field_2787","hoveredSlot"],
+[_MGS+"inventory/AbstractContainerScreen","method_17577","getMenu"],
+[_MW+"inventory/AbstractContainerMenu","method_34255","getCarried"],
+[_MW+"inventory/AbstractContainerMenu","field_7761","slots"],
+[_ML+"storage/DimensionDataStorage","method_17924","computeIfAbsent"],
+[_ML+"storage/DimensionDataStorage","method_20786","get"],
+[_ML+"storage/DimensionDataStorage","method_123","set"],
+[_ML+"storage/DimensionDataStorage","method_125","save"],
+[_ML+"saveddata/SavedData","method_80","setDirty"],
+[_MS+"level/ServerLevel","method_17983","getDataStorage"],
+[_MS+"level/ServerLevel","method_8503","getServer"],
+[_MS+"level/ServerPlayer","method_51469","serverLevel"],
+[_MS+"level/ServerPlayer","method_7336","setGameMode"],
+[_MS+"MinecraftServer","method_30002","overworld"],
+[_MS+"MinecraftServer","method_3760","getPlayerList"],
+[_MS+"MinecraftServer","method_3734","getCommands"],
+[_MS+"players/PlayerList","method_43514","broadcastSystemMessage"],
+[_MS+"players/PlayerList","method_14571","getPlayers"],
+[_MS+"players/PlayerList","method_14566","getPlayerByName"],
+[_MS+"packs/resources/ReloadableResourceManager","method_14477","registerReloadListener"],
 [_MG+"Gui","method_1753","render"],
 [_MG+"Gui","method_1743","getChat"],
 [_MG+"Gui","method_1732","setOverlayMessage"],
@@ -26419,10 +28188,125 @@ var memberAliases=[
 [_MC+"MouseHandler","method_1601","onButton"],
 [_MC+"MouseHandler","method_1598","onScroll"],
 [_MGS+"Screen","method_25426","init"],
+[_MGS+"Screen","method_25423","init"],
 [_MGS+"Screen","method_25394","render"],
 [_MGS+"Screen","method_25393","tick"],
 [_MGS+"Screen","method_25419","onClose"],
+[_MGS+"Screen","method_25432","removed"],
+[_MGS+"Screen","method_25410","resize"],
 [_MGS+"Screen","method_25440","getTitle"],
+[_MGS+"Screen","method_37063","addRenderableWidget"],
+[_MGS+"Screen","method_25429","addWidget"],
+[_MGS+"Screen","method_37060","addRenderableOnly"],
+[_MGS+"Screen","method_37066","removeWidget"],
+[_MGS+"Screen","method_37067","clearWidgets"],
+[_MGS+"Screen","method_25420","renderBackground"],
+[_MGS+"Screen","method_25421","isPauseScreen"],
+[_MGS+"Screen","method_25422","shouldCloseOnEsc"],
+[_MGS+"Screen","method_25402","mouseClicked"],
+[_MGS+"Screen","method_25406","mouseReleased"],
+[_MGS+"Screen","method_25403","mouseDragged"],
+[_MGS+"Screen","method_25401","mouseScrolled"],
+[_MGS+"Screen","method_16014","mouseMoved"],
+[_MGS+"Screen","method_25404","keyPressed"],
+[_MGS+"Screen","method_16803","keyReleased"],
+[_MGS+"Screen","method_25400","charTyped"],
+[_MGS+"Screen","method_25395","setFocused"],
+[_MGS+"Screen","method_25399","getFocused"],
+[_MGS+"Screen","method_25396","children"],
+[_MGS+"Screen","field_22787","minecraft"],
+[_MGS+"Screen","field_22793","font"],
+[_MGS+"Screen","field_22789","width"],
+[_MGS+"Screen","field_22790","height"],
+[_MGS+"Screen","field_22785","title"],
+[_MGC+"Button","method_46430","builder"],
+[_MGC+"Button$Builder","method_46434","pos"],
+[_MGC+"Button$Builder","method_46432","width"],
+[_MGC+"Button$Builder","method_46437","size"],
+[_MGC+"Button$Builder","method_46433","bounds"],
+[_MGC+"Button$Builder","method_46436","tooltip"],
+[_MGC+"Button$Builder","method_46431","build"],
+[_MGC+"AbstractWidget","method_25355","setMessage"],
+[_MGC+"AbstractWidget","method_25369","getMessage"],
+[_MGC+"AbstractWidget","method_46426","getX"],
+[_MGC+"AbstractWidget","method_46427","getY"],
+[_MGC+"AbstractWidget","method_25368","getWidth"],
+[_MGC+"AbstractWidget","method_25364","getHeight"],
+[_MGC+"AbstractWidget","method_46421","setX"],
+[_MGC+"AbstractWidget","method_46419","setY"],
+[_MGC+"AbstractWidget","method_25358","setWidth"],
+[_MGC+"AbstractWidget","field_22763","active"],
+[_MGC+"AbstractWidget","field_22764","visible"],
+[_MGC+"EditBox","method_1852","setValue"],
+[_MGC+"EditBox","method_1882","getValue"],
+[_MGC+"EditBox","method_1863","setResponder"],
+[_MGC+"EditBox","method_1880","setMaxLength"],
+[_MGC+"EditBox","method_1883","getMaxLength"],
+[_MGC+"EditBox","method_1856","setBordered"],
+[_MGC+"EditBox","method_1855","isBordered"],
+[_MGC+"EditBox","method_1858","setEditable"],
+[_MGC+"EditBox","method_20315","isEditable"],
+[_MGC+"EditBox","method_1868","setTextColor"],
+[_MGC+"EditBox","method_1860","setTextColorUneditable"],
+[_MGC+"EditBox","method_1875","setCursorPosition"],
+[_MGC+"EditBox","method_1881","getCursorPosition"],
+[_MGC+"EditBox","method_1870","moveCursorToStart"],
+[_MGC+"EditBox","method_1872","moveCursorToEnd"],
+[_MGC+"EditBox","method_1884","setHighlightPos"],
+[_MGC+"EditBox","method_1862","setVisible"],
+[_MGC+"EditBox","method_1885","isVisible"],
+[_MGC+"EditBox","method_1887","setSuggestion"],
+[_MGC+"EditBox","method_47404","setHint"],
+[_MGC+"EditBox","method_1865","setFocused"],
+[_MGC+"EditBox","method_25370","isFocused"],
+[_MGC+"EditBox","method_1890","setFilter"],
+[_MGC+"EditBox","method_1867","insertText"],
+[_MGC+"EditBox","method_1859","setCanLoseFocus"],
+[_MGC+"EditBox","method_1854","setFormatter"],
+[_MGC+"Tooltip","method_47407","create"],
+[_M+"commands/CommandSourceStack","method_9226","sendSuccess"],
+[_M+"commands/CommandSourceStack","method_9213","sendFailure"],
+[_M+"commands/CommandSourceStack","method_9207","getPlayerOrException"],
+[_M+"commands/CommandSourceStack","method_44023","getPlayer"],
+[_M+"commands/CommandSourceStack","method_9228","getEntity"],
+[_M+"commands/CommandSourceStack","method_9229","getEntityOrException"],
+[_M+"commands/CommandSourceStack","method_9225","getLevel"],
+[_M+"commands/CommandSourceStack","method_9211","getServer"],
+[_M+"commands/CommandSourceStack","method_9222","getPosition"],
+[_M+"commands/CommandSourceStack","method_9217","getRotation"],
+[_M+"commands/CommandSourceStack","method_9259","hasPermission"],
+[_M+"commands/CommandSourceStack","method_9214","getTextName"],
+[_M+"commands/CommandSourceStack","method_9212","getDisplayName"],
+[_M+"commands/CommandSourceStack","method_9230","withPermission"],
+[_M+"commands/CommandSourceStack","method_9208","withPosition"],
+[_M+"commands/CommandSourceStack","method_9220","withEntity"],
+[_M+"commands/CommandSourceStack","method_9227","withLevel"],
+[_M+"commands/CommandSourceStack","method_9231","withSuppressedOutput"],
+[_M+"commands/CommandSourceStack","method_31214","getRegistryAccess"],
+[_M+"commands/CommandBuildContext","method_46725","lookupOrThrow"],
+[_M+"commands/arguments/EntityArgument","method_9309","entity"],
+[_M+"commands/arguments/EntityArgument","method_9306","entities"],
+[_M+"commands/arguments/EntityArgument","method_9305","player"],
+[_M+"commands/arguments/EntityArgument","method_9308","players"],
+[_M+"commands/arguments/EntityArgument","method_9313","getEntity"],
+[_M+"commands/arguments/EntityArgument","method_9317","getEntities"],
+[_M+"commands/arguments/EntityArgument","method_9315","getPlayer"],
+[_M+"commands/arguments/EntityArgument","method_9312","getPlayers"],
+[_M+"commands/arguments/coordinates/Vec3Argument","method_9735","vec3"],
+[_M+"commands/arguments/coordinates/Vec3Argument","method_9736","getVec3"],
+[_M+"commands/arguments/coordinates/BlockPosArgument","method_9698","blockPos"],
+[_M+"commands/arguments/coordinates/BlockPosArgument","method_9696","getBlockPos"],
+[_M+"commands/arguments/coordinates/BlockPosArgument","method_9697","getLoadedBlockPos"],
+[_M+"commands/arguments/item/ItemArgument","method_9776","item"],
+[_M+"commands/arguments/item/ItemArgument","method_9777","getItem"],
+[_M+"commands/arguments/item/ItemInput","method_9785","getItem"],
+[_M+"commands/arguments/item/ItemInput","method_9781","createItemStack"],
+[_M+"commands/arguments/MessageArgument","method_9340","message"],
+[_M+"commands/arguments/MessageArgument","method_9339","getMessage"],
+[_M+"commands/arguments/DimensionArgument","method_9321","dimension"],
+[_M+"commands/arguments/DimensionArgument","method_9320","getDimension"],
+[_M+"commands/arguments/ColorArgument","method_9276","color"],
+[_M+"commands/arguments/ColorArgument","method_9277","getColor"],
 [_B3+"platform/InputConstants","field_16237","UNKNOWN"],
 [_B3+"platform/InputConstants","method_15987","isKeyDown"],
 [_B3+"platform/InputConstants","method_15985","getKey"],
@@ -26436,6 +28320,19 @@ var memberAliases=[
 [_M+"commands/arguments/IdentifierArgument","method_9441","id"],
 [_M+"commands/arguments/IdentifierArgument","method_9442","getId"],
 [_MO+"Registry","method_10230","register"],
+[_MO+"Registry","method_39197","register"],
+[_MO+"registries/BuiltInRegistries","field_41172","SOUND_EVENT"],
+[_MO+"registries/BuiltInRegistries","field_41173","FLUID"],
+[_MO+"registries/BuiltInRegistries","field_41174","MOB_EFFECT"],
+[_MO+"registries/BuiltInRegistries","field_41175","BLOCK"],
+[_MO+"registries/BuiltInRegistries","field_41177","ENTITY_TYPE"],
+[_MO+"registries/BuiltInRegistries","field_41178","ITEM"],
+[_MO+"registries/BuiltInRegistries","field_41180","PARTICLE_TYPE"],
+[_MO+"registries/BuiltInRegistries","field_41181","BLOCK_ENTITY_TYPE"],
+[_MO+"registries/BuiltInRegistries","field_41188","RECIPE_TYPE"],
+[_MO+"registries/BuiltInRegistries","field_41189","RECIPE_SERIALIZER"],
+[_MO+"registries/BuiltInRegistries","field_41190","ATTRIBUTE"],
+[_MO+"registries/BuiltInRegistries","field_44687","CREATIVE_MODE_TAB"],
 [_MI+"ItemStack","field_49267","STREAM_CODEC"],
 [_MI+"ItemStack","field_49268","OPTIONAL_STREAM_CODEC"],
 [_ME+"ai/attributes/AttributeModifier","field_49233","STREAM_CODEC"],
@@ -32043,22 +33940,79 @@ getProtocolVersion(){return 775;},
 tryDetectVersion:NOOP_FN}});
 _R(_MI+"ItemStackTemplate",{
 methods:{
-"<init>"(item,count,patch){this._item=item;this._count=arguments.length>=2?toInt(count):1;this._patch=patch||emptyComponentPatch;},
-item(){return this._item||null;},
+"<init>"(item,count,patch){
+this._rawItem=item&&item._val?item._val:item;
+this._item=(item&&item.__cls&&item.__cls.indexOf("Holder")>=0)?item:(item?ctx._resolveItemHolderById(item._id||"minecraft:air"):null);
+this._id=(item&&item._id)||((this._rawItem&&this._rawItem._id)||"minecraft:air");
+this._count=arguments.length>=2?toInt(count):1;
+this._patch=patch||emptyComponentPatch;},
+item(){return this._item||ctx._resolveItemHolderById(this._id||"minecraft:air");},
 count(){return this._count|0;},
 components(){return this._patch||emptyComponentPatch;},
-create(){return _O(_MI+"ItemStack",{_item:this._item,_count:this._count||1});}}});
-var emptyIngredient=_O(_MI+"crafting/Ingredient",{_items:[]});
+is:_B(function(it){var want=(it&&it._id)?String(it._id):(it&&it._val&&it._val._id?String(it._val._id):"");return!!(want&&want===(this._id||""));}),
+create(){return ctx._makeItemStackFromSlot({id:this._id||"minecraft:air",count:Math.max(1,this._count|0)});}}});
+var emptyIngredient=_O(_MI+"crafting/Ingredient",{_holders:[],_ids:[],_idSet:Object.create(null)});
+function ingHolders(self){
+if(self._holders){return self._holders;}
+var raw=self._items||[],out=[];
+for(var i=0;i<raw.length;i++){
+var e=raw[i];
+if(!e){continue;}
+if(e.__cls&&e.__cls.indexOf("Holder")>=0){out.push(e);}
+else{var sid=e._id||(e._item&&e._item._id)||"minecraft:air";out.push(ctx._resolveItemHolderById(sid));}}
+self._holders=out;
+return out;}
 _R(_MI+"crafting/Ingredient",{
 interfaces:[_JUF+"Predicate"],
 statics:{EMPTY:emptyIngredient},
 methods:{
-test(stack){return!!(stack&&this._items&&this._items.length>0);},
-isEmpty(){return!this._items||this._items.length===0;},
-items(){return _O(_JU+"stream/Stream",{_arr:this._items||[]});}},
+test:_B(function(stack){
+if(!stack||(typeof stack.isEmpty==="function"&&toBool(stack.isEmpty()))){return false;}
+var sid=stack._id||(stack._item&&stack._item._id)||"";
+if(!sid){return false;}
+if(sid.indexOf(":")<0){sid="minecraft:"+sid;}
+if(this._idSet){return!!this._idSet[sid];}
+var hs=ingHolders(this);
+for(var i=0;i<hs.length;i++){if(hs[i]&&hs[i]._val&&hs[i]._val._id===sid){return true;}}
+return false;}),
+acceptsItem:_B(function(h){
+var sid=(h&&h._val&&h._val._id)||(h&&h._id&&(h._id._ns+":"+h._id._path))||"";
+if(!sid){return false;}
+if(this._idSet){return!!this._idSet[sid];}
+var hs=ingHolders(this);
+for(var i=0;i<hs.length;i++){if(hs[i]&&hs[i]._val&&hs[i]._val._id===sid){return true;}}
+return false;}),
+isEmpty:_B(function(){return ingHolders(this).length===0;}),
+items(){return _O(_JU+"stream/Stream",{_arr:ingHolders(this)});},
+getValues(){return _O(_MO+"HolderSet",{_arr:ingHolders(this)});},
+getItems(){
+var hs=ingHolders(this),arr=new Array(hs.length);
+for(var i=0;i<hs.length;i++){arr[i]=ctx._makeItemStackFromSlot({id:(hs[i]._val&&hs[i]._val._id)||"minecraft:air",count:1});}
+return makeObjectArray(rt,"Lnet/minecraft/world/item/ItemStack;",arr);},
+display(){
+var hs=ingHolders(this);
+if(!hs.length){return _ND[_MI+"crafting/display/SlotDisplay$Empty"].statics.INSTANCE;}
+if(hs.length===1){return _O(_MI+"crafting/display/SlotDisplay$ItemSlotDisplay",{_item:hs[0]});}
+var ds=new Array(hs.length);
+for(var i=0;i<hs.length;i++){ds[i]=_O(_MI+"crafting/display/SlotDisplay$ItemSlotDisplay",{_item:hs[i]});}
+return _O(_MI+"crafting/display/SlotDisplay$Composite",{_contents:makeJavaList(ctx,ds)});}},
 staticMethods:{
-of(){return _O(_MI+"crafting/Ingredient",{_items:Array.prototype.slice.call(arguments)});},
-ofStacks(){return _O(_MI+"crafting/Ingredient",{_items:Array.prototype.slice.call(arguments)});}}});
+of(){
+var raw=[];
+for(var i=0;i<arguments.length;i++){
+var a=arguments[i];
+if(!a){continue;}
+if(a.__cls===_JU+"stream/Stream"){raw=raw.concat(a._arr||[]);}
+else if(a.__cls===_MO+"HolderSet"||a._arr){raw=raw.concat(a._arr||[]);}
+else if(Array.isArray(a)){raw=raw.concat(a);}
+else{raw.push(a);}}
+var hs=[],ids=[],set=Object.create(null);
+for(var j=0;j<raw.length;j++){
+var x=raw[j];
+var sid=(x&&x._val&&x._val._id)||(x&&x._id)||(x&&x._item&&x._item._id)||"";
+if(sid){if(sid.indexOf(":")<0){sid="minecraft:"+sid;}if(!set[sid]){set[sid]=true;ids.push(sid);hs.push(ctx._resolveItemHolderById(sid));}}}
+return hs.length?_O(_MI+"crafting/Ingredient",{_holders:hs,_ids:ids,_idSet:set}):emptyIngredient;},
+ofStacks(){return _ND[_MI+"crafting/Ingredient"].staticMethods.of.apply(null,arguments);}}});
 _SF(_MI+"crafting/Ingredient","EMPTY",emptyIngredient);
 _R(_MCLM+"geom/ModelPart",{
 fields:{
@@ -32074,7 +34028,14 @@ hasChild:RET_FALSE,
 isEmpty:RET_TRUE,
 resetPose:NOOP_FN}});
 function makeDefaultModelPart(nm){return _O(_MCLM+"geom/ModelPart",{_name:nm,visible:1,xScale:1,yScale:1,zScale:1});}
+_R(_MCLM+"Model",{
+methods:{
+"<init>"(root){this.root=(root&&root.__cls===_MCLM+"geom/ModelPart")?root:makeDefaultModelPart("root");},
+root(){return this.root||(this.root=makeDefaultModelPart("root"));},
+renderToBuffer:NOOP_FN,resetPose:NOOP_FN,
+allParts(){return makeJavaList(ctx,[this.root()]);}}});
 _R(_MCLM+"EntityModel",{
+superName:_MCLM+"Model",
 methods:{
 "<init>"(root){this.root=root||makeDefaultModelPart("root");},
 root(){return this.root||(this.root=makeDefaultModelPart("root"));},
@@ -32119,9 +34080,8 @@ methods:{
 "<init>"(renderer){this.renderer=renderer||null;},
 getParentModel(){return this.renderer&&typeof this.renderer.getModel==="function"?this.renderer.getModel():_O(_MCLM+"player/PlayerModel",{});},
 render:NOOP_FN,submit:NOOP_FN}});
-_R(_MN+"protocol/game/ClientboundSoundPacket",{
-interfaces:[_MN+"protocol/Packet"],
-methods:{
+var soundPktMethods={
+getId(){return this._entityId!==undefined?(this._entityId|0):1;},
 getSound(){
 if(this._soundHolder){return this._soundHolder;}
 var sid=this._id||parseIdentifier("minecraft:block.stone.step");
@@ -32134,7 +34094,14 @@ getX(){return toNum(this._x||0);},
 getY(){return toNum(this._y||0);},
 getZ(){return toNum(this._z||0);},
 getVolume(){return Math.fround(this._volume!=null?this._volume:1.0);},
-getPitch(){return Math.fround(this._pitch!=null?this._pitch:1.0);}}});
+getPitch(){return Math.fround(this._pitch!=null?this._pitch:1.0);},
+getSeed(){return makeLong(ctx,this._seed||0);}};
+_R(_MN+"protocol/game/ClientboundSoundPacket",{
+interfaces:[_MN+"protocol/Packet"],
+methods:soundPktMethods});
+_R(_MN+"protocol/game/ClientboundSoundEntityPacket",{
+interfaces:[_MN+"protocol/Packet"],
+methods:soundPktMethods});
 _R(_MR+"entity/EntityRenderDispatcher",{
 methods:{
 getRenderer(){return ctx._defaultEntityRenderer||(ctx._defaultEntityRenderer=_O(_MR+"entity/LivingEntityRenderer",{}));},
@@ -32957,6 +34924,9 @@ if(canonicalTarget===_MC+"Camera"){return getCameraInstance(ctx);}
 if(canonicalTarget===_MC+"MouseHandler"||
 canonicalTarget===_MC+"KeyboardHandler"||
 canonicalTarget===_MCM+"ClientPacketListener"||
+canonicalTarget===_MCM+"ClientCommonPacketListenerImpl"||
+canonicalTarget===_MCM+"chat/ChatListener"||
+canonicalTarget===_MCM+"MultiPlayerGameMode"||
 canonicalTarget===_MC+"Options"||
 canonicalTarget===_MC+"OptionInstance"||
 canonicalTarget===_MG+"Gui"||
@@ -33014,7 +34984,7 @@ if(canonicalTarget===_B3+"platform/Window"){return getWindowInstance(ctx);}
 if(canonicalTarget===_MC+"KeyboardHandler"){
 if(!ctx._keyboardHandlerObj){
 var mcK=getMinecraftInstance(ctx);
-ctx._keyboardHandlerObj=ctx.makeObj(_MC+"KeyboardHandler",{minecraft:mcK,field_1778:mcK});}
+ctx._keyboardHandlerObj=ctx.makeObj(_MC+"KeyboardHandler",{minecraft:mcK,field_1678:mcK,field_1778:mcK});}
 return ctx._keyboardHandlerObj;}
 if(canonicalTarget===_MC+"MouseHandler"){
 if(!ctx._mouseHandlerObj){
@@ -33053,10 +35023,20 @@ if(!ctx._soundManagerObj){
 ctx._soundManagerObj=ctx.makeObj(_MC+"sounds/SoundManager",{
 soundEngine:resolveTargetLiveObject(ctx,_MC+"sounds/SoundEngine")});}
 return ctx._soundManagerObj;}
-if(canonicalTarget===_MCM+"ClientPacketListener"){
+if(canonicalTarget===_MCM+"ClientPacketListener"||canonicalTarget===_MCM+"ClientCommonPacketListenerImpl"){
 if(!ctx._packetListenerObj){
-ctx._packetListenerObj=ctx.makeObj(_MCM+"ClientPacketListener",{level:getLevelInstance(ctx)});}
+var mcPl=getMinecraftInstance(ctx);
+ctx._packetListenerObj=ctx.makeObj(_MCM+"ClientPacketListener",{minecraft:mcPl,field_3690:mcPl,field_45588:mcPl});}
 return ctx._packetListenerObj;}
+if(canonicalTarget===_MCM+"chat/ChatListener"){
+if(!ctx._chatListenerObj){
+ctx._chatListenerObj=ctx.makeObj(_MCM+"chat/ChatListener",{minecraft:getMinecraftInstance(ctx)});}
+return ctx._chatListenerObj;}
+if(canonicalTarget===_MCM+"MultiPlayerGameMode"){
+if(!ctx._mpGameModeObj){
+var mcGm=getMinecraftInstance(ctx);
+ctx._mpGameModeObj=ctx.makeObj(_MCM+"MultiPlayerGameMode",{minecraft:mcGm,field_3712:mcGm});}
+return ctx._mpGameModeObj;}
 if(canonicalTarget===_MC+"server/IntegratedServer"||
 canonicalTarget===_MS+"dedicated/DedicatedServer"||
 canonicalTarget===_MS+"MinecraftServer"){
@@ -33084,7 +35064,9 @@ return ctx._spgmObj;}
 if(canonicalTarget===_MS+"level/ChunkMap"){
 if(!ctx._chunkMapObj){
 ctx._chunkMapObj=ctx.makeObj(_MS+"level/ChunkMap",{
-level:resolveTargetLiveObject(ctx,_MS+"level/ServerLevel")});}
+level:resolveTargetLiveObject(ctx,_MS+"level/ServerLevel"),
+_vcm:ctx.makeObj(_FU+"longs/Long2ObjectLinkedOpenHashMap",{_entries:[]}),
+_ucm:ctx.makeObj(_FU+"longs/Long2ObjectLinkedOpenHashMap",{_entries:[]})});}
 return ctx._chunkMapObj;}
 if(canonicalTarget===_MS+"PlayerAdvancements"){
 if(!ctx._playerAdvObj){
@@ -33137,6 +35119,12 @@ return canonicalTarget===_MS+"level/ServerPlayer"
 ?resolveTargetLiveObject(ctx,_MS+"level/ServerLevel")
 :getLevelInstance(ctx);};
 inst.serverLevel=function(){return resolveTargetLiveObject(ctx,_MS+"level/ServerLevel");};}
+if(canonicalTarget&&canonicalTarget.indexOf(_MC)===0&&inst.minecraft===undefined){
+var mcDefR=getMinecraftInstance(ctx);
+inst.minecraft=mcDefR;
+if(canonicalTarget===_MC+"KeyboardHandler"){inst.field_1678=mcDefR;}
+else if(canonicalTarget===_MC+"MouseHandler"){inst.field_1779=mcDefR;}
+else if(canonicalTarget===_MCM+"ClientCommonPacketListenerImpl"||canonicalTarget===_MCM+"ClientPacketListener"){inst.field_3690=mcDefR;inst.field_45588=mcDefR;}}
 if(canonicalTarget){
 var ifaces=inst.__interfaces?inst.__interfaces.slice():[];
 if(ifaces.indexOf(canonicalTarget)<0){ifaces.push(canonicalTarget);}
@@ -33318,7 +35306,7 @@ codes[i]=MP_PLAYER_CHAT_MSG;}else if(p==="Lnet/minecraft/network/protocol/game/C
 codes[i]=MP_PLAYER_CHAT_PKT;}else if(p==="Lnet/minecraft/client/gui/layouts/LinearLayout;"||p==="Lnet/minecraft/client/gui/layouts/GridLayout$RowHelper;"){
 codes[i]=MP_LINEAR_LAYOUT;}else if(p==="Lnet/minecraft/client/renderer/fog/FogData;"){
 codes[i]=MP_FOG_DATA;}else if(p==="Lnet/minecraft/client/resources/sounds/SoundInstance;"||(hookName==="soundPlay"&&p==="Ljava/lang/Object;")){
-codes[i]=MP_SOUND;}else if(p==="Lnet/minecraft/network/protocol/game/ClientboundSoundPacket;"){
+codes[i]=MP_SOUND;}else if(p==="Lnet/minecraft/network/protocol/game/ClientboundSoundPacket;"||p==="Lnet/minecraft/network/protocol/game/ClientboundSoundEntityPacket;"||p==="Lnet/minecraft/class_2767;"||p==="Lnet/minecraft/class_2765;"){
 codes[i]=MP_SOUND_PKT;}else if(p==="Lnet/minecraft/client/renderer/entity/state/EntityRenderState;"||
 p==="Lnet/minecraft/client/renderer/entity/state/LivingEntityRenderState;"||
 p==="Lnet/minecraft/client/renderer/entity/state/AvatarRenderState;"){
@@ -33500,8 +35488,13 @@ switch(code){
 case MP_CI:
 case MP_CIR:
 val=ciObj;break;
-case MP_ARGS:
-val=ctx.makeObj(_SM+"injection/invoke/arg/Args",{_values:(ev&&Array.isArray(ev.args))?ev.args:[]});break;
+case MP_ARGS:{
+var aVals=(ev&&Array.isArray(ev.args)&&ev.args.length>0)?ev.args:null;
+if(!aVals){
+var defPipe=(ctx.nativeDefs[_MR+"RenderPipelines"]&&ctx.nativeDefs[_MR+"RenderPipelines"].statics&&ctx.nativeDefs[_MR+"RenderPipelines"].statics.GUI_TEXTURED)||ctx.makeObj(_RP+"pipeline/RenderPipeline",{_name:"gui_textured"});
+var defId=(ev&&ev.id)||ctx.makeObj(_MRES+"Identifier",{_ns:"minecraft",_path:"hud/crosshair"});
+aVals=[defPipe,defId,0,0,16,16,16,16,0,0,-1];}
+val=ctx.makeObj(_SM+"injection/invoke/arg/Args",{_values:aVals});break;}
 case MP_MOD_RET:
 val=resolveTypedModArg(ctx,plan,ev);
 break;
@@ -33524,14 +35517,16 @@ val=(ev&&ev.fogData)||ctx.makeObj(_MR+"fog/FogData",{});break;
 case MP_SOUND:
 val=(ev&&ev.sound)||ctx.makeObj(_MCR+"sounds/SoundInstance",{});break;
 case MP_SOUND_PKT:
-val=ctx.makeObj(_MN+"protocol/game/ClientboundSoundPacket",{
+val=(ev&&ev.packet)||ctx.makeObj(_MN+"protocol/game/ClientboundSoundEntityPacket",{
+_entityId:1,
 _id:(ev&&ev.sound&&ev.sound._id)||null,
 _source:(ev&&ev.sound&&ev.sound._source)||null,
 _x:(ev&&ev.sound&&ev.sound._x)||0,
 _y:(ev&&ev.sound&&ev.sound._y)||0,
 _z:(ev&&ev.sound&&ev.sound._z)||0,
 _volume:(ev&&ev.sound&&ev.sound._volume)!=null?ev.sound._volume:1.0,
-_pitch:(ev&&ev.sound&&ev.sound._pitch)!=null?ev.sound._pitch:1.0});break;
+_pitch:(ev&&ev.sound&&ev.sound._pitch)!=null?ev.sound._pitch:1.0,
+_seed:0});break;
 case MP_RENDER_STATE:
 if(!ctx._avatarRenderStateSingleton){
 ctx._avatarRenderStateSingleton=ctx.makeObj(_MR+"entity/state/AvatarRenderState",{});}
@@ -35377,7 +37372,7 @@ receiver=resolveSharedMixinTargetObject(ctx,cTarget)||createMixinReceiver(ctx,mx
 reusableCompiledArgs[0]=receiver;}
 var thisObj=receiver;
 if(!mxStatic&&hkName==="keyDisplayName"&&ev&&ev.keyObj){
-thisObj=ev.keyObj;}else if(!mxStatic&&(hkName==="screenInit"||hkName==="screenRender"||hkName==="containerRender"||hkName==="screenBeforeRender"||hkName==="screenAfterRender")&&cTarget!==_MGS+"inventory/EffectsInInventory"&&ev&&(ev.screenObj||(ev.screen&&typeof ev.screen==="object"))){
+thisObj=ev.keyObj;}else if(!mxStatic&&(hkName==="screenInit"||hkName==="screenRender"||hkName==="containerRender"||hkName==="screenBeforeRender"||hkName==="screenAfterRender")&&cTarget&&cTarget.indexOf(_MG+"screens/")===0&&cTarget!==_MGS+"inventory/EffectsInInventory"&&ev&&(ev.screenObj||(ev.screen&&typeof ev.screen==="object"))){
 thisObj=ev.screenObj||ev.screen;}else if(!mxStatic&&cTarget===_MI+"ItemStack"&&ev&&ev.itemStack){
 thisObj=ev.itemStack;}
 var ciObj=null;
@@ -35912,8 +37907,9 @@ if(!scr){return false;}
 ctx0._modScreenMouseX=gx;
 ctx0._modScreenMouseY=gy;
 if(!hasRegisteredHooks(ctx0,"screenOverlayMouse")){return false;}
-var mbe=ctx0.makeObj(_MC+"input/MouseButtonEvent",{x:gx,y:gy,button:btn|0,modifiers:0});
-var ev={screen:scr,screenObj:scr,mouseEvent:mbe,x:gx,y:gy,button:btn|0,dx:dx||0,dy:dy||0,cancelled:false,subType:""};
+var nb=normScreenMouseBtn(btn);
+var mbe=ctx0.makeObj(_MC+"input/MouseButtonEvent",{x:gx,y:gy,button:nb.sdl,modifiers:0});
+var ev={screen:scr,screenObj:scr,mouseEvent:mbe,x:gx,y:gy,button:nb.sdl,glfwButton:nb.glfw,dx:dx||0,dy:dy||0,cancelled:false,subType:""};
 if(type==="down"||type==="click"){
 ev.subType="amc";fireHooks(ctx0,"screenOverlayMouse",ev);
 if(ev.cancelled){return true;}
@@ -36547,6 +38543,42 @@ var lit=roots[i]&&roots[i]._literal?String(roots[i]._literal):"";
 if(lit&&!seen[lit]){seen[lit]=true;out.push(lit);}}
 out.sort();
 return out;},
+getRegisteredServerCommandTreeJson(){
+var ctx0=activeBridgeCtx;
+if(!ctx0||!ctx0._serverCmdDispatcher||!Array.isArray(ctx0._serverCmdDispatcher._roots)){return "[]";}
+function inferMinPerm(nd){
+if(!nd||!nd._requires){return 0;}
+if(typeof nd._requires._lvl==="number"){return nd._requires._lvl|0;}
+try{
+for(var lv=0;lv<=4;lv++){
+var probe=ctx0.makeObj(_M+"commands/CommandSourceStack",{_permLevel:lv,_senderMeta:{permissionLevel:lv,isOp:lv>=2,console:false}});
+if(toBool(invokeJavaCallback(ctx0.rt,nd._requires,"test",_DOZ,[probe]))){return lv;}}}catch(_eIp){return 0;}
+return 0;}
+function serNode(nd,depth){
+if(!nd||(depth|0)>6){return null;}
+var isLit=nd._nodeKind==="literal";
+var kind=isLit?"literal":((nd._argType&&(nd._argType._kind||nd._argType._argKind))||"word");
+var mType=kind==="literal"?"literal":(kind==="int"||kind==="long"||kind==="time"?"int":(kind==="float"||kind==="double"||kind==="angle"?"float":(kind==="bool"?"bool":(kind==="player"?"player":(kind==="id"?"id":(kind==="greedy"?"greedy":(kind==="string"?"string":"word")))))));
+var obj={name:isLit?String(nd._literal||""):String(nd._argName||"arg"),type:mType};
+var mp=inferMinPerm(nd);
+if(mp>0){obj.minPerm=mp;}
+var srcKids=(nd._redirect&&(nd._redirect._children||nd._redirect._roots))||nd._children||[];
+if(srcKids.length){
+var ch=[];
+for(var ci=0;ci<srcKids.length&&ci<48;ci++){
+var sn=serNode(srcKids[ci],(depth|0)+1);
+if(sn&&sn.name){ch.push(sn);}}
+if(ch.length){obj.children=ch;}}
+return obj;}
+var roots=ctx0._serverCmdDispatcher._roots,seen=Object.create(null),res=[];
+for(var i=0;i<roots.length;i++){
+var r=roots[i];
+if(!r||!r._literal||seen[r._literal]){continue;}
+seen[r._literal]=true;
+var sr=serNode(r,0);
+if(sr){res.push(sr);}}
+res.sort(function(a,b){return a.name<b.name?-1:(a.name>b.name?1:0);});
+return JSON.stringify(res);},
 dispatchServerStart(meta){
 var ctx0=activeBridgeCtx;
 if(!ctx0){return false;}
@@ -36587,6 +38619,8 @@ stepBgThreadsForEvent(ctx0,"prepareTick");
 return true;},
 dispatchServerCommand(rawCmd,senderMeta){
 return activeBridgeCtx?!!activeBridgeCtx.tryExecuteServerCommand(rawCmd,senderMeta):false;},
+dispatchServerCommandEx(rawCmd,senderMeta){
+return activeBridgeCtx?activeBridgeCtx.tryExecuteServerCommandEx(rawCmd,senderMeta):{ok:false,handled:false,result:0,error:null};},
 dispatchServerPlayerJoin(info){
 var ctx0=activeBridgeCtx;
 if(!ctx0||!hasRegisteredHooks(ctx0,"serverPlayerJoin")){return false;}
@@ -36712,15 +38746,16 @@ dispatchCommandSendEx(cmd){
 var orig=String(cmd==null?"":cmd);
 var stripped=orig.charAt(0)==="/"?orig.slice(1):orig;
 if(!activeBridgeCtx){return stripped;}
-if(!hasRegisteredHooks(activeBridgeCtx,"commandSend")){
-if(activeBridgeCtx.tryExecuteClientCommand&&activeBridgeCtx.tryExecuteClientCommand("/"+stripped)){
-return null;}
-return stripped;}
+var out=stripped;
+if(hasRegisteredHooks(activeBridgeCtx,"commandSend")){
 var ev={message:stripped,command:stripped,isCommand:true,cancelled:false};
 fireHooks(activeBridgeCtx,"commandSend",ev);
 if(ev.cancelled){return null;}
-var out=ev.message!=null?String(ev.message):stripped;
-return out.charAt(0)==="/"?out.slice(1):out;},
+out=ev.message!=null?String(ev.message):stripped;
+if(out.charAt(0)==="/"){out=out.slice(1);}}
+if(activeBridgeCtx.tryExecuteClientCommand&&activeBridgeCtx.tryExecuteClientCommand("/"+out)){
+return null;}
+return out;},
 dispatchChatReceive(msg){
 if(!activeBridgeCtx||!hasRegisteredHooks(activeBridgeCtx,"chatReceive")){return false;}
 var ev={message:String(msg==null?"":msg),cancelled:false};
@@ -37044,13 +39079,18 @@ _x:hasPos?toNum(x):toNum(plSt.x||0),
 _y:hasPos?toNum(y):toNum(plSt.y||0),
 _z:hasPos?toNum(z):toNum(plSt.z||0),
 _relative:!hasPos});
+var pkt=ctx0.makeObj(_MN+"protocol/game/ClientboundSoundEntityPacket",{
+_entityId:1,_id:parsedId,_source:defSrc,_x:snd._x,_y:snd._y,_z:snd._z,
+_volume:snd._volume,_pitch:snd._pitch,_seed:0});
 var ev=InputState._soundEv;
 ev.sound=snd;
+ev.packet=pkt;
 ev.value=snd;
 ev.cancelled=false;
 fireHooks(ctx0,"soundPlay",ev);
 var cancelled=!!ev.cancelled;
 ev.sound=null;
+ev.packet=null;
 ev.value=null;
 return cancelled;},
 dispatchSimpleEvent(hookName,payload){
@@ -37187,11 +39227,17 @@ return true;},
 get3DStats(){
 if(!activeBridgeCtx){return{quads:0,lines:0};}
 return{quads:activeBridgeCtx._gpu3dSubmittedQuads|0,lines:activeBridgeCtx._gpu3dSubmittedLines|0};},
+_lastConfigError:"",
+getLastConfigError(){
+return(activeBridgeCtx&&activeBridgeCtx._lastConfigError)?String(activeBridgeCtx._lastConfigError):String(Bridge._lastConfigError||"");},
+getSkippedHooks(){
+if(!activeBridgeCtx||!Array.isArray(activeBridgeCtx._skippedHookLog)){return[];}
+return activeBridgeCtx._skippedHookLog.slice();},
 hasModConfigScreen(modId,filename){
 if(!activeBridgeCtx){return false;}
 return!!resolveModConfigFactoryImpl(activeBridgeCtx,modId,filename);},
 openModConfigScreen(modId,filename){
-if(!activeBridgeCtx){return false;}
+if(!activeBridgeCtx){Bridge._lastConfigError="JVM bridge not active";return false;}
 return openModConfigScreenImpl(activeBridgeCtx,modId,filename);},
 collectTerraBlenderRegions(){
 return activeBridgeCtx?collectTerraBlenderRegionsImpl(activeBridgeCtx):{overworld:[],nether:[]};},
@@ -37350,16 +39396,18 @@ if(!ctx0||!ctx0.rt){return null;}
 var rt0=ctx0.rt;
 var targetId=resolveTargetModIdForConfig(ctx0,modId,filename);
 if(!targetId){return null;}
-if(ctx0._modConfigFactories&&ctx0._modConfigFactories[targetId]!==undefined){
-return ctx0._modConfigFactories[targetId];}
+var lowId=targetId.toLowerCase();
+if(ctx0._modConfigFactories&&ctx0._modConfigFactories[lowId]!==undefined){
+return ctx0._modConfigFactories[lowId];}
 var found=null;
 var eps=(rt0._modEntrypoints&&typeof rt0._modEntrypoints.get==="function")?(rt0._modEntrypoints.get("modmenu")||[]):[];
+var matchedSpecs=[];
 for(var i=0;i<eps.length;i++){
 var e=eps[i];
 if(!e||!e.spec){continue;}
-if(String(e.modId||"")===targetId){
-found={kind:"modmenu",spec:e.spec,modId:targetId};
-break;}}
+if(String(e.modId||"").toLowerCase()===lowId){matchedSpecs.push(e.spec);}}
+if(matchedSpecs.length>0){
+found={kind:"modmenu",spec:matchedSpecs[0],specs:matchedSpecs,modId:targetId};}
 if(!found&&eps.length>0&&typeof ctx0._resolveEntrypointSpec==="function"){
 for(var j=0;j<eps.length;j++){
 var ep=eps[j];
@@ -37369,37 +39417,83 @@ var apiInst=ctx0._resolveEntrypointSpec(ep.spec);
 if(apiInst&&typeof rt0.invokeInterface==="function"){
 var provided=rt0.invokeInterface(apiInst,"com/terraformersmc/modmenu/api/ModMenuApi","getProvidedConfigScreenFactories","()Ljava/util/Map;",[]);
 if(provided){
-var fac=rt0.invokeInterface(provided,_JU+"Map","get",_DOO,[targetId]);
+var fac=rt0.invokeInterface(provided,_JU+"Map","get",_DOO,[targetId])||rt0.invokeInterface(provided,_JU+"Map","get",_DOO,[lowId]);
 if(fac){found={kind:"factoryObj",factory:fac,modId:targetId};break;}}}}catch(_eProv){}}}
-if(!found&&targetId==="modmenu"&&rt0.classes&&(rt0.classes.has("com/terraformersmc/modmenu/gui/ModsScreen")||(rt0._lazyClasses&&rt0._lazyClasses.has("com/terraformersmc/modmenu/gui/ModsScreen")))){
+if(!found&&ctx0._autoCfgByModId&&ctx0._autoCfgByModId[lowId]){
+found={kind:"autoconfig",cls:ctx0._autoCfgByModId[lowId],modId:targetId};}
+if(!found&&ctx0._midnightCfgClasses&&(ctx0._midnightCfgClasses[targetId]||ctx0._midnightCfgClasses[lowId])){
+found={kind:"midnight",modId:ctx0._midnightCfgClasses[targetId]?targetId:lowId};}
+if(!found&&lowId==="modmenu"&&rt0.classes&&(rt0.classes.has("com/terraformersmc/modmenu/gui/ModsScreen")||(rt0._lazyClasses&&rt0._lazyClasses.has("com/terraformersmc/modmenu/gui/ModsScreen")))){
 found={kind:"class",className:"com/terraformersmc/modmenu/gui/ModsScreen",modId:targetId};}
 if(!ctx0._modConfigFactories){ctx0._modConfigFactories=Object.create(null);}
-if(found){ctx0._modConfigFactories[targetId]=found;}
+if(found){ctx0._modConfigFactories[lowId]=found;}
 return found;}
+function invokeConfigScreenFactory(rt0,fac,parentScr){
+if(!fac){return null;}
+var descs=[
+"(Lnet/minecraft/client/gui/screens/Screen;)Lnet/minecraft/client/gui/screens/Screen;",
+"(Lnet/minecraft/class_437;)Lnet/minecraft/class_437;",
+"(Ljava/lang/Object;)Ljava/lang/Object;"];
+var lastErr=null;
+if(typeof rt0.invokeInterface==="function"){
+for(var i=0;i<descs.length;i++){
+try{
+var r=rt0.invokeInterface(fac,"com/terraformersmc/modmenu/api/ConfigScreenFactory","create",descs[i],[parentScr]);
+if(r&&typeof r==="object"){return r;}
+if(r===null){lastErr=null;break;}}catch(e){lastErr=e;}}}
+try{
+var r2=invokeJavaCallback(rt0,fac,["create","apply"],null,[parentScr]);
+if(r2&&typeof r2==="object"){return r2;}}catch(e2){if(!lastErr){lastErr=e2;}}
+if(lastErr){throw lastErr;}
+return null;}
 function openModConfigScreenImpl(ctx0,modId,filename){
+ctx0._lastConfigError="";Bridge._lastConfigError="";
 var entry=resolveModConfigFactoryImpl(ctx0,modId,filename);
-if(!entry||!ctx0||!ctx0.rt){return false;}
+if(!entry||!ctx0||!ctx0.rt){
+var ne="No config screen registered for "+String(modId||filename||"mod");
+ctx0._lastConfigError=ne;Bridge._lastConfigError=ne;
+return false;}
 var rt0=ctx0.rt;
 var parentScr=ctx0._activeModScreen||makeScreenObj(ctx0,"ModsScreen","Mods");
 var scr=null;
+var lowId=String(entry.modId||"").toLowerCase();
 try{
 if(entry.kind==="modmenu"&&typeof ctx0._resolveEntrypointSpec==="function"){
-var apiInst=ctx0._resolveEntrypointSpec(entry.spec);
-if(apiInst){
+var specList=entry.specs||[entry.spec];
+for(var si=0;si<specList.length&&!scr;si++){
+var apiInst=ctx0._resolveEntrypointSpec(specList[si]);
+if(!apiInst){continue;}
 var fac=rt0.invokeInterface(apiInst,"com/terraformersmc/modmenu/api/ModMenuApi","getModConfigScreenFactory","()Lcom/terraformersmc/modmenu/api/ConfigScreenFactory;",[]);
-if(fac){
-scr=rt0.invokeInterface(fac,"com/terraformersmc/modmenu/api/ConfigScreenFactory","create","(Lnet/minecraft/client/gui/screens/Screen;)Lnet/minecraft/client/gui/screens/Screen;",[parentScr]);}}}else if(entry.kind==="factoryObj"&&entry.factory){
-scr=rt0.invokeInterface(entry.factory,"com/terraformersmc/modmenu/api/ConfigScreenFactory","create","(Lnet/minecraft/client/gui/screens/Screen;)Lnet/minecraft/client/gui/screens/Screen;",[parentScr]);}else if(entry.kind==="class"&&entry.className){
+if(fac){scr=invokeConfigScreenFactory(rt0,fac,parentScr);}}
+if(!scr&&ctx0._autoCfgByModId&&ctx0._autoCfgByModId[lowId]){
+var acSup0=ctx0.nativeDefs["me/shedaniel/autoconfig/AutoConfig"].staticMethods.getConfigScreen(ctx0._autoCfgByModId[lowId],parentScr);
+if(acSup0){scr=invokeJavaCallback(rt0,acSup0,"get","()Ljava/lang/Object;",[]);}}
+if(!scr&&ctx0._midnightCfgClasses&&(ctx0._midnightCfgClasses[entry.modId]||ctx0._midnightCfgClasses[lowId])){
+scr=ctx0.nativeDefs["eu/midnightdust/lib/config/MidnightConfig"].staticMethods.getScreen(parentScr,ctx0._midnightCfgClasses[entry.modId]?entry.modId:lowId);}}
+else if(entry.kind==="factoryObj"&&entry.factory){
+scr=invokeConfigScreenFactory(rt0,entry.factory,parentScr);}
+else if(entry.kind==="autoconfig"&&entry.cls){
+var acSup=ctx0.nativeDefs["me/shedaniel/autoconfig/AutoConfig"].staticMethods.getConfigScreen(entry.cls,parentScr);
+if(acSup){scr=invokeJavaCallback(rt0,acSup,"get","()Ljava/lang/Object;",[]);}}
+else if(entry.kind==="midnight"){
+scr=ctx0.nativeDefs["eu/midnightdust/lib/config/MidnightConfig"].staticMethods.getScreen(parentScr,entry.modId);}
+else if(entry.kind==="class"&&entry.className){
 scr=rt0.newInstance(entry.className);
 try{
 rt0.invokeSpecial(scr,entry.className,"<init>","(Lnet/minecraft/client/gui/screens/Screen;)V",[parentScr]);}catch(_eC1){
-rt0.invokeSpecial(scr,entry.className,"<init>","()V",[]);}}}catch(eCfg){
+try{rt0.invokeSpecial(scr,entry.className,"<init>","(Lnet/minecraft/class_437;)V",[parentScr]);}catch(_eC2){
+rt0.invokeSpecial(scr,entry.className,"<init>","()V",[]);}}}}catch(eCfg){
+var msg=formatHookError(eCfg);
+ctx0._lastConfigError=msg;Bridge._lastConfigError=msg;
 if(typeof console!=="undefined"&&console.warn){
-console.warn("[jvm-bridge] openModConfigScreen error ("+entry.modId+"):",eCfg&&(eCfg.detailMessage||eCfg.message)?(eCfg.detailMessage||eCfg.message):eCfg);}
+console.warn("[jvm-bridge] openModConfigScreen error ("+entry.modId+"):",msg);}
 return false;}
 if(scr&&typeof scr==="object"){
+ctx0._lastConfigError="";Bridge._lastConfigError="";
 openModScreen(ctx0,scr);
 return true;}
+var emptyErr="Mod config factory returned null ("+entry.modId+")";
+ctx0._lastConfigError=emptyErr;Bridge._lastConfigError=emptyErr;
 return false;}
 root.EaglerJvmBridge=Bridge;
 root.MinecraftWebJvmBridge=Bridge;

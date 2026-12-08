@@ -446,6 +446,15 @@ function createHostSandbox(translatorSrc, bridgeSrc, vaultSrc) {
 			submit3DLines: () => true,
 			playSound: () => true,
 			spawnParticle: () => true,
+			getRegisteredItemIds: () => "minecraft:stone,minecraft:dirt,minecraft:oak_planks,minecraft:apple,minecraft:cooked_beef,minecraft:diamond,minecraft:diamond_sword,minecraft:diamond_helmet,minecraft:crafting_table,minecraft:furnace,minecraft:firework_star,minecraft:firework_rocket,minecraft:potion,minecraft:enchanted_book,minecraft:water_bucket,minecraft:lava_bucket",
+			getFoodProperties: (id) => id === "minecraft:apple" ? { nutrition: 4, saturation: 2.4, canAlwaysEat: false } : (id === "minecraft:cooked_beef" ? { nutrition: 8, saturation: 12.8, canAlwaysEat: false } : null),
+			getInventory: () => {
+				const arr = new Array(41).fill(null);
+				arr[0] = { id: "minecraft:apple", count: 16, damage: 0, maxDamage: 0, enchanted: false, food: { nutrition: 4, saturation: 2.4, canAlwaysEat: false }, consumable: true };
+				arr[39] = { id: "minecraft:diamond_helmet", count: 1, damage: 20, maxDamage: 363, enchanted: false, food: null, consumable: false };
+				return arr;
+			},
+			getRecipes: () => [{ id: "minecraft:oak_planks", type: "minecraft:crafting_shapeless", ingredients: [["minecraft:oak_log"]], result: { id: "minecraft:oak_planks", count: 4 } }],
 			lod: { setEnabled() {}, isEnabled: () => false, setDistance() {}, getDistance: () => 32, getStats: () => ({ enabled: false, distanceChunks: 32 }) },
 		},
 	};
@@ -475,21 +484,60 @@ function createHostSandbox(translatorSrc, bridgeSrc, vaultSrc) {
 			}
 		},
 		runLifecycle() {
+			const br = ctxObj.EaglerJvmBridge;
+			if (br && typeof br.drainClientStarted === "function") {
+				try { br.drainClientStarted(); } catch (e) { errors.push("clientStarted: " + (e.message || e)); }
+			}
 			for (const fn of worldJoinHandlers) {
 				try { fn(mockState); } catch (e) { errors.push("worldJoin: " + (e.message || e)); }
 			}
 			for (let t = 0; t < 5; t++) {
 				mockState.tick++;
 				mockState.frameSeq++;
+				if (br && typeof br.prepareTick === "function") {
+					try { br.prepareTick(); } catch (e) { errors.push("prepareTick: " + (e.message || e)); }
+				}
 				for (const fn of tickHandlers) {
 					try { fn(mockState, mockState.tick); } catch (e) { errors.push("tick: " + (e.message || e)); }
 				}
 				for (const fn of frameHandlers) {
 					try { fn(mockState, mockState.frameSeq); } catch (e) { errors.push("frame: " + (e.message || e)); }
 				}
-				if (ctxObj.EaglerJvmBridge && typeof ctxObj.EaglerJvmBridge.renderHudOverlay === "function") {
-					try { ctxObj.EaglerJvmBridge.renderHudOverlay(mockState); } catch (e) { errors.push("hud: " + (e.message || e)); }
+				if (br && typeof br.renderHudOverlay === "function") {
+					try { br.renderHudOverlay(mockState); } catch (e) { errors.push("hud: " + (e.message || e)); }
 				}
+			}
+			if (br && typeof br.renderModHudNative === "function") {
+				try { br.renderModHudNative(427, 240, 0.5); } catch (e) { errors.push("hudNative: " + (e.message || e)); }
+			}
+			if (br && typeof br.renderModScreenOverlayNative === "function") {
+				try {
+					br.renderModScreenOverlayNative("net.minecraft.client.gui.screens.inventory.InventoryScreen", 427, 240, 180, 120, 0.5, 125, 37, 176, 166, 0, "minecraft:apple", 16, 0, 0, 4, 2.4, false, true);
+					if (typeof br.dispatchModOverlayMouse === "function") {
+						br.dispatchModOverlayMouse("move", 180, 120, -1, 1, 1);
+						br.dispatchModOverlayMouse("down", 180, 120, 1, 0, 0);
+						br.dispatchModOverlayMouse("up", 180, 120, 1, 0, 0);
+					}
+					if (typeof br.dispatchModOverlayKey === "function") {
+						br.dispatchModOverlayKey("char", 0, 0, 0, "a", false);
+					}
+					br.renderModScreenOverlayNative("", 427, 240, 0, 0, 0.5, 0, 0, 0, 0, -1, "", 0, 0, 0, 0, 0, false, false);
+				} catch (e) { errors.push("screenOverlay: " + (e.message || e)); }
+			}
+			if (br && typeof br.dispatchTooltip === "function") {
+				try { br.dispatchTooltip("minecraft:apple", ["Apple"], false); } catch (e) { errors.push("tooltip: " + (e.message || e)); }
+			}
+			if (br && typeof br.dispatchSoundPlay === "function") {
+				try {
+					br.dispatchSoundPlay("minecraft:entity.experience_orb.pickup", 1.0, 1.0, 10, 64, -20);
+					br.dispatchSoundPlay(null, 1.0, 1.0, 0, 0, 0);
+				} catch (e) { errors.push("soundPlay: " + (e.message || e)); }
+			}
+			if (br && typeof br.dispatchWorldRender === "function") {
+				try {
+					br.dispatchWorldRender("start", 0.5);
+					br.dispatchWorldRender("end", 0.5);
+				} catch (e) { errors.push("worldRender: " + (e.message || e)); }
 			}
 			for (const fn of worldLeaveHandlers) {
 				try { fn(mockState); } catch (e) { errors.push("worldLeave: " + (e.message || e)); }
@@ -544,6 +592,7 @@ for (const mod of mods) {
 	for (const e of allErrs) recordErrPattern(mod.slug, e);
 
 	const status = fatal ? "FATAL" : allErrs.length === 0 ? "CLEAN" : "PARTIAL";
+	const hookSkips = sb.logs.filter((l) => /hook skipped/i.test(l));
 	const r = {
 		slug: mod.slug,
 		version: mod.versionNumber,
@@ -556,6 +605,8 @@ for (const mod of mods) {
 		eps: report && Array.isArray(report.entrypointsRun) ? report.entrypointsRun.length : 0,
 		mixinsAttached: report ? (report.mixinsAttached | 0) : 0,
 		mixinsFailed: report ? (report.mixinsFailed | 0) : 0,
+		hookSkipCount: hookSkips.length,
+		hookSkips,
 		errorCount: allErrs.length,
 		firstError: allErrs[0] ? String(allErrs[0]).slice(0, 120) : "",
 	};
@@ -785,6 +836,125 @@ for (const mod of serverMods) {
 	);
 }
 
+// =========================================================================
+// 5. Universal Mod-Runtime Architectural Gates (#528/#529/#530/#544)
+// =========================================================================
+console.log("\n=== 5. Universal Mod-Runtime Architectural Gates ===");
+const archFailures = [];
+function archCheck(name, cond, detail = "") {
+	if (cond) {
+		console.log(`  [PASS] ${name}${detail ? " (" + detail + ")" : ""}`);
+	} else {
+		console.log(`  [FAIL] ${name}${detail ? " (" + detail + ")" : ""}`);
+		archFailures.push(name + (detail ? ": " + detail : ""));
+	}
+}
+
+// 5a. TInflater.java Z_BUF_ERROR guard (prevents dropping raw-deflate ZIP entries across mods)
+const tinflaterPath = path.join(REPO, "target_teavm_263/src/main/java/org/teavm/classlib/java/util/zip/TInflater.java");
+const tinflaterSrc = fs.existsSync(tinflaterPath) ? fs.readFileSync(tinflaterPath, "utf8") : "";
+archCheck("tinflater_z_buf_error_guard", /case\s+JZlib\.Z_BUF_ERROR\s*:[^;{}]*break\s*;/.test(tinflaterSrc), "handles Z_BUF_ERROR cleanly");
+
+// 5b. Multi-atlas + .mcmeta 9-slice + lazy registry/recipe/diagnostics Java contracts
+const modsScreenSrc = fs.readFileSync(path.join(REPO, "target_teavm_263/src/main/java/net/minecraft/client/web/mods/ModsScreen.java"), "utf8");
+const webModsSrc = fs.readFileSync(path.join(REPO, "target_teavm_263/src/main/java/net/minecraft/client/web/mods/WebMods.java"), "utf8");
+const workerSrvSrc = fs.readFileSync(path.join(REPO, "target_teavm_263/src/main/java/net/minecraft/client/web/WebWorkerServer.java"), "utf8");
+archCheck(
+	"java_multi_atlas_and_diagnostics_contract",
+	modsScreenSrc.includes("getAtlasManager") && modsScreenSrc.includes("GuiMetadataSection")
+		&& webModsSrc.includes("getRegistryIds") && webModsSrc.includes("getRegistryTags")
+		&& webModsSrc.includes("getRecipesJson") && webModsSrc.includes("__webcraftModDiagnostics"),
+	"ModsScreen+WebMods universal contracts",
+);
+archCheck(
+	"java_worker_server_command_tree_and_perms",
+	workerSrvSrc.includes("permissionLevelOf") && workerSrvSrc.includes("MAX_MOD_CMD_RECURSION")
+		&& workerSrvSrc.includes("getRegisteredServerCommandTreeJson") && workerSrvSrc.includes("dispatchServerCommandEx"),
+	"WebWorkerServer perms+tree+ex",
+);
+
+// 5c. Live parameterized FastUtil + translator descriptor canonicalization + bridge diagnostics
+{
+	const fsb = createHostSandbox(translatorSrc, bridgeSrc, vaultSrc);
+	const rt = fsb.T.getSharedRuntime();
+	const intList = rt.invokeStatic("it/unimi/dsi/fastutil/ints/IntList", "of", "(I)Lit/unimi/dsi/fastutil/ints/IntList;", [42]);
+	const intSz = intList ? rt.invokeInterface(intList, "it/unimi/dsi/fastutil/ints/IntList", "size", "()I", []) : -1;
+	const longList = rt.invokeStatic("it/unimi/dsi/fastutil/longs/LongList", "of", "(J)Lit/unimi/dsi/fastutil/longs/LongList;", [9007199254740993n]);
+	const longVal = longList ? rt.invokeInterface(longList, "it/unimi/dsi/fastutil/longs/LongList", "getLong", "(I)J", [0]) : 0n;
+	archCheck("fastutil_parameterized_int_and_long_lists", intSz === 1 && longVal === 9007199254740993n, `intSz=${intSz} longVal=${String(longVal)}`);
+	archCheck(
+		"bridge_universal_exports_present",
+		typeof fsb.B.dispatchServerCommandEx === "function"
+			&& typeof fsb.B.getRegisteredServerCommandTreeJson === "function"
+			&& typeof fsb.B.getLastConfigError === "function"
+			&& typeof fsb.B.getSkippedHooks === "function",
+		"serverCmdEx+treeJson+lastCfgErr+skippedHooks",
+	);
+}
+
+// 5d. Client vs Server Brigadier routing: client thread must NOT swallow server-registered commands
+{
+	const sparkMod = mods.find((m) => m.slug === "spark");
+	const fapiMod = mods.find((m) => m.slug === "fabric-api");
+	if (sparkMod) {
+		const csb = createHostSandbox(translatorSrc, bridgeSrc, vaultSrc);
+		if (fapiMod) csb.T.loadJar(fapiMod.filename, fapiMod.bytes);
+		csb.T.loadJar(sparkMod.filename, sparkMod.bytes);
+		const cliOut = csb.B.dispatchCommandSendEx("spark health");
+		const notSwallowed = !(cliOut && typeof cliOut === "object" && cliOut.cancelled === true) && cliOut !== null;
+		const ssb = createServerWorkerSandbox(translatorSrc, bridgeSrc);
+		if (typeof ssb.B.setServerHost === "function") ssb.B.setServerHost(ssb.serverHost);
+		if (fapiMod) ssb.T.loadJar(fapiMod.filename, fapiMod.bytes, { side: "server", host: ssb.serverHost });
+		ssb.T.loadJar(sparkMod.filename, sparkMod.bytes, { side: "server", host: ssb.serverHost });
+		ssb.B.dispatchServerStart({ levelName: "RouteTest" });
+		const tree = JSON.parse(ssb.B.getRegisteredServerCommandTreeJson() || "[]");
+		const ex = ssb.B.dispatchServerCommandEx("spark", JSON.stringify({ name: "HostPlayer", permissionLevel: 4, isOp: true }));
+		archCheck(
+			"brigadier_client_does_not_swallow_server_cmds",
+			notSwallowed && tree.some((n) => n.name === "spark") && ex && ex.handled === true && ex.ok === true,
+			`notSwallowed=${notSwallowed} treeRoots=${tree.length} exOk=${!!(ex && ex.ok)}`,
+		);
+	}
+}
+
+// 5e. Real ModMenu Configure screen native stride-12 render floor across cached mods
+{
+	const cfgTargets = ["appleskin", "cloth-config", "modmenu", "shulkerboxtooltip", "xaeros-minimap", "zoomify", "jade", "entityculling", "dynamic-fps", "midnightlib"];
+	const fapiMod = mods.find((m) => m.slug === "fabric-api");
+	const clothMod = mods.find((m) => m.slug === "cloth-config");
+	const yaclMod = mods.find((m) => m.slug === "yacl");
+	const flkMod = mods.find((m) => m.slug === "fabric-language-kotlin");
+	let cfgTested = 0;
+	let cfgRenderedOk = 0;
+	for (const slug of cfgTargets) {
+		const m = mods.find((x) => x.slug === slug);
+		if (!m) continue;
+		cfgTested++;
+		const sb = createHostSandbox(translatorSrc, bridgeSrc, vaultSrc);
+		if (fapiMod) sb.T.loadJar(fapiMod.filename, fapiMod.bytes);
+		if (slug === "appleskin" && clothMod) sb.T.loadJar(clothMod.filename, clothMod.bytes);
+		if (slug === "zoomify") {
+			if (flkMod) sb.T.loadJar(flkMod.filename, flkMod.bytes);
+			if (yaclMod) sb.T.loadJar(yaclMod.filename, yaclMod.bytes);
+		}
+		const rep = sb.T.loadJar(m.filename, m.bytes);
+		const modId = (rep && rep.mods && rep.mods[0] && rep.mods[0].id) || slug;
+		if (sb.B.openModConfigScreen(modId, m.filename)) {
+			const cmds = sb.B.renderModScreenNative(427, 240, 213, 120, 0.5) | 0;
+			if (cmds > 0) cfgRenderedOk++;
+			sb.B.closeModScreenFromHost();
+		}
+	}
+	const minRequired = Math.min(cfgTested, 8);
+	archCheck("config_screen_native_render_floor", cfgRenderedOk >= minRequired, `rendered=${cfgRenderedOk}/${cfgTested} (min=${minRequired})`);
+}
+
+// 5f. Full-lifecycle hook-skip non-regression budget across all tested client mods
+const totalClientHookSkips = results.reduce((s, r) => s + (r.hookSkipCount | 0), 0);
+const modsWithHookSkips = results.filter((r) => (r.hookSkipCount | 0) > 0).length;
+const HOOK_SKIP_BUDGET = 35;
+archCheck("lifecycle_hook_skip_budget", totalClientHookSkips <= HOOK_SKIP_BUDGET, `skips=${totalClientHookSkips} mods=${modsWithHookSkips} budget=${HOOK_SKIP_BUDGET}`);
+
 // Summary
 const cleanCount = results.filter((r) => r.status === "CLEAN").length;
 const partialCount = results.filter((r) => r.status === "PARTIAL").length;
@@ -808,10 +978,10 @@ for (const [msg, slugs] of sortedSrvErrs.slice(0, 40)) {
 }
 
 console.log(
-	`\nREAL_MODPACK_COMPAT_SUMMARY: total=${results.length} clean=${cleanCount} partial=${partialCount} fatal=${fatalCount} mixins=${totalMxAtt}/${totalMxAtt + totalMxFail} packFatal=${!!packFatal} srvTotal=${serverResults.length} srvClean=${srvClean} srvPartial=${srvPartial} srvFatal=${srvFatal}`,
+	`\nREAL_MODPACK_COMPAT_SUMMARY: total=${results.length} clean=${cleanCount} partial=${partialCount} fatal=${fatalCount} hookSkips=${totalClientHookSkips} mixins=${totalMxAtt}/${totalMxAtt + totalMxFail} packFatal=${!!packFatal} srvTotal=${serverResults.length} srvClean=${srvClean} srvPartial=${srvPartial} srvFatal=${srvFatal} archFails=${archFailures.length}`,
 );
 
-if (packFatal || fatalCount > 0 || srvFatal > 0 || (STRICT && cleanCount < Math.floor(results.length * 0.85))) {
+if (packFatal || fatalCount > 0 || srvFatal > 0 || archFailures.length > 0 || (STRICT && cleanCount < Math.floor(results.length * 0.85))) {
 	process.exit(1);
 }
 console.log("REAL_MODPACK_COMPAT_PASS");

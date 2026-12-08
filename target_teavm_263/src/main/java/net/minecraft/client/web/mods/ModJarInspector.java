@@ -1052,13 +1052,10 @@ public final class ModJarInspector {
 				parsedExistingMeta = root;
 				Object packObj = root.get("pack");
 				if (packObj instanceof Map<?, ?> pack) {
-					if (pack.containsKey("min_format") && pack.containsKey("max_format")) {
+					if (packFormatRangeCovers(pack.get("min_format"), pack.get("max_format"), formatMajor)) {
 						keepExistingMeta = true;
 					}
-					Object descObj = pack.get("description");
-					if (descObj instanceof String s && !s.trim().isEmpty()) {
-						existingDesc = s.trim();
-					}
+					existingDesc = extractPackDescription(pack.get("description"));
 				}
 			}
 		}
@@ -1155,13 +1152,10 @@ public final class ModJarInspector {
 				if (parsed instanceof Map<?, ?> root) {
 					Object packObj = root.get("pack");
 					if (packObj instanceof Map<?, ?> pack) {
-						if (pack.containsKey("min_format") && pack.containsKey("max_format")) {
+						if (packFormatRangeCovers(pack.get("min_format"), pack.get("max_format"), formatMajor)) {
 							keepExistingMeta = true;
 						}
-						Object descObj = pack.get("description");
-						if (descObj instanceof String s && !s.trim().isEmpty()) {
-							existingDesc = s.trim();
-						}
+						existingDesc = extractPackDescription(pack.get("description"));
 					}
 				}
 			}
@@ -1181,6 +1175,39 @@ public final class ModJarInspector {
 			return null;
 		}
 		return baos.toByteArray();
+	}
+
+	private static boolean packFormatRangeCovers(final Object minFmt, final Object maxFmt, final int targetMajor) {
+		int minMajor = parsePackFormatMajor(minFmt);
+		int maxMajor = parsePackFormatMajor(maxFmt);
+		return minMajor >= 0 && maxMajor >= 0 && minMajor <= targetMajor && targetMajor <= maxMajor;
+	}
+
+	private static int parsePackFormatMajor(final Object val) {
+		if (val instanceof Number n) {
+			return n.intValue();
+		}
+		if (val instanceof List<?> list && !list.isEmpty() && list.get(0) instanceof Number n) {
+			return n.intValue();
+		}
+		return -1;
+	}
+
+	private static String extractPackDescription(final Object descObj) {
+		if (descObj instanceof String s) {
+			String t = s.trim();
+			return t.isEmpty() ? null : t;
+		}
+		if (descObj instanceof Map<?, ?> m) {
+			Object txt = m.get("text");
+			if (txt instanceof String s) {
+				String t = s.trim();
+				if (!t.isEmpty()) {
+					return t;
+				}
+			}
+		}
+		return null;
 	}
 
 	private static void streamNestedPackEntries(

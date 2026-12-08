@@ -1437,7 +1437,12 @@ public final class WebWorkerServer extends MinecraftServer {
 			}
 			super.tickServer(haveTime);
 			if (serverModsActive) {
-				dispatchServerModTick(this.getTickCount(), this.serverMetaJson());
+				int tc = this.getTickCount();
+				if (this.getCommands().getDispatcher() != lastBoundDispatcher
+						|| (tc % 20 == 0 && getServerCommandCountJs() != lastBoundServerCmdCount)) {
+					bindServerModCommands(this);
+				}
+				dispatchServerModTick(tc, this.serverMetaJson());
 			}
 			this.tickLan();
 			this.savePlayersInTurn();
@@ -1732,6 +1737,15 @@ public final class WebWorkerServer extends MinecraftServer {
 	private static java.util.Map<String, byte[]> pendingHostModBlobs = java.util.Collections.emptyMap();
 	private static final java.util.List<String> loadedServerModKeys = new java.util.ArrayList<>();
 	private static final java.util.Set<String> registeredServerCmds = new java.util.HashSet<>();
+	private static com.mojang.brigadier.CommandDispatcher<net.minecraft.commands.CommandSourceStack> lastBoundDispatcher;
+	private static int lastBoundServerCmdCount = -1;
+	private static net.minecraft.commands.CommandSourceStack activeModCommandSource;
+	private static int activeModCommandDepth;
+	private static final int MAX_MOD_CMD_RECURSION = 8;
+	private static final int MAX_CMD_ROOTS = 256;
+	private static final int MAX_CMD_TREE_DEPTH = 6;
+	private static final int MAX_CMD_TREE_NODES = 128;
+	private static final int MAX_CMD_SUGGESTIONS = 64;
 	private static final java.util.Map<java.util.UUID, double[]> serverCmdRateTokens = new java.util.HashMap<>();
 	private static final double SERVER_MOD_CMD_RATE_PER_SEC = 8.0;
 	private static final double SERVER_MOD_CMD_BURST = 16.0;
@@ -1847,6 +1861,10 @@ public final class WebWorkerServer extends MinecraftServer {
 		}
 		serverModsActive = false;
 		registeredServerCmds.clear();
+		lastBoundDispatcher = null;
+		lastBoundServerCmdCount = -1;
+		activeModCommandSource = null;
+		activeModCommandDepth = 0;
 		try {
 			dispatchServerModStopJs();
 		} catch (Throwable ignored) {
@@ -2587,30 +2605,341 @@ public final class WebWorkerServer extends MinecraftServer {
 		+ "return '';")
 	private static native String getTerraBlenderRegionsJsonJs(String dimType, String knownBiomesCsv);
 
+	private static int permissionLevelOf(final PermissionSet perms) {
+		if (perms == null) {
+			return 0;
+		}
+		if (perms.hasPermission(net.minecraft.server.permissions.Permissions.COMMANDS_OWNER)) {
+			return 4;
+		}
+		if (perms.hasPermission(net.minecraft.server.permissions.Permissions.COMMANDS_ADMIN)) {
+			return 3;
+		}
+		if (perms.hasPermission(net.minecraft.server.permissions.Permissions.COMMANDS_GAMEMASTER)) {
+			return 2;
+		}
+		if (perms.hasPermission(net.minecraft.server.permissions.Permissions.COMMANDS_MODERATOR)) {
+			return 1;
+		}
+		return 0;
+	}
+
+	private static String sanitizeCommandToken(final String raw) {
+		if (raw == null) {
+			return "";
+		}
+		String s = raw.trim();
+		while (s.startsWith("/")) {
+			s = s.substring(1).trim();
+		}
+		if (s.isEmpty() || s.length() > 64) {
+			return "";
+		}
+		for (int i = 0; i < s.length(); i++) {
+			char c = s.charAt(i);
+			if (c <= 0x20 || c >= 0x7F) {
+				return "";
+			}
+		}
+		return s;
+	}
+
+	private static String rewriteLeadingAlias(final String rawInput, final String aliasToken, final String canonicalRoot) {
+		String s = rawInput == null ? "" : rawInput.trim();
+		while (s.startsWith("/")) {
+			s = s.substring(1).trim();
+		}
+		if (aliasToken == null || canonicalRoot == null || aliasToken.equals(canonicalRoot)) {
+			return s;
+		}
+		if (s.equals(aliasToken)) {
+			return canonicalRoot;
+		}
+		if (s.startsWith(aliasToken) && s.length() > aliasToken.length() && Character.isWhitespace(s.charAt(aliasToken.length()))) {
+			return canonicalRoot + s.substring(aliasToken.length());
+		}
+		return s;
+	}
+
+	private static <S> void attachModCommandChildren(
+			final com.mojang.brigadier.builder.ArgumentBuilder<S, ?> parent,
+			final com.google.gson.JsonArray children,
+			final int depth,
+			final int[] nodeBudget,
+			final String aliasToken,
+			final String canonicalRoot,
+			final java.util.function.Supplier<java.util.List<String>> onlinePlayersFn,
+			final java.util.function.BiFunction<String, S, Integer> executor) {
+		boolean addedArgChild = false;
+		boolean addedGreedyChild = false;
+		java.util.Set<String> seenNames = new java.util.HashSet<>();
+		if (children != null && depth < MAX_CMD_TREE_DEPTH && nodeBudget[0] > 0) {
+			for (int i = 0; i < children.size() && nodeBudget[0] > 0; i++) {
+				com.google.gson.JsonElement el = children.get(i);
+				if (el == null || !el.isJsonObject()) {
+					continue;
+				}
+				com.google.gson.JsonObject obj = el.getAsJsonObject();
+				String name = obj.has("name") && obj.get("name").isJsonPrimitive()
+					? sanitizeCommandToken(obj.get("name").getAsString()) : "";
+				if (name.isEmpty() || !seenNames.add(name)) {
+					continue;
+				}
+				String type = obj.has("type") && obj.get("type").isJsonPrimitive()
+					? obj.get("type").getAsString().trim().toLowerCase(java.util.Locale.ROOT) : "literal";
+				com.google.gson.JsonArray subChildren = obj.has("children") && obj.get("children").isJsonArray()
+					? obj.getAsJsonArray("children") : null;
+				nodeBudget[0]--;
+				if ("literal".equals(type)) {
+					com.mojang.brigadier.builder.LiteralArgumentBuilder<S> lit =
+						com.mojang.brigadier.builder.LiteralArgumentBuilder.<S>literal(name)
+							.executes(ctx -> executor.apply(rewriteLeadingAlias(ctx.getInput(), aliasToken, canonicalRoot), ctx.getSource()));
+					attachModCommandChildren(lit, subChildren, depth + 1, nodeBudget, aliasToken, canonicalRoot, onlinePlayersFn, executor);
+					parent.then(lit);
+				} else {
+					boolean isGreedy = "greedy".equals(type) || "greedy_string".equals(type) || "message".equals(type);
+					if (isGreedy && addedGreedyChild) {
+						continue;
+					}
+					com.mojang.brigadier.arguments.ArgumentType<?> argType = switch (type) {
+						case "greedy", "greedy_string", "message" -> com.mojang.brigadier.arguments.StringArgumentType.greedyString();
+						case "string" -> com.mojang.brigadier.arguments.StringArgumentType.string();
+						case "bool", "boolean" -> com.mojang.brigadier.arguments.BoolArgumentType.bool();
+						case "int", "integer" -> com.mojang.brigadier.arguments.IntegerArgumentType.integer();
+						case "float", "double", "number" -> com.mojang.brigadier.arguments.DoubleArgumentType.doubleArg();
+						default -> com.mojang.brigadier.arguments.StringArgumentType.word();
+					};
+					com.mojang.brigadier.builder.RequiredArgumentBuilder<S, ?> arg =
+						com.mojang.brigadier.builder.RequiredArgumentBuilder.<S, Object>argument(name, castArgType(argType))
+							.executes(ctx -> executor.apply(rewriteLeadingAlias(ctx.getInput(), aliasToken, canonicalRoot), ctx.getSource()));
+					java.util.List<String> staticOpts = null;
+					if (obj.has("suggestions") && obj.get("suggestions").isJsonArray()) {
+						com.google.gson.JsonArray sArr = obj.getAsJsonArray("suggestions");
+						int lim = Math.min(sArr.size(), MAX_CMD_SUGGESTIONS);
+						staticOpts = new java.util.ArrayList<>(lim);
+						for (int si = 0; si < lim; si++) {
+							com.google.gson.JsonElement se = sArr.get(si);
+							if (se != null && se.isJsonPrimitive()) {
+								String sv = se.getAsString();
+								if (sv != null && !sv.isEmpty() && sv.length() <= 64) {
+									staticOpts.add(sv);
+								}
+							}
+						}
+					}
+					if ("player".equals(type) || "entity".equals(type) || "players".equals(type) || "entities".equals(type)) {
+						final java.util.List<String> extraOpts = staticOpts;
+						arg.suggests((ctx, builder) -> {
+							String rem = builder.getRemaining().toLowerCase(java.util.Locale.ROOT);
+							if (onlinePlayersFn != null) {
+								java.util.List<String> players = onlinePlayersFn.get();
+								if (players != null) {
+									for (String pn : players) {
+										if (pn != null && pn.toLowerCase(java.util.Locale.ROOT).startsWith(rem)) {
+											builder.suggest(pn);
+										}
+									}
+								}
+							}
+							if (extraOpts != null) {
+								for (String opt : extraOpts) {
+									if (opt.toLowerCase(java.util.Locale.ROOT).startsWith(rem)) {
+										builder.suggest(opt);
+									}
+								}
+							}
+							return builder.buildFuture();
+						});
+					} else if (staticOpts != null && !staticOpts.isEmpty()) {
+						final java.util.List<String> opts = staticOpts;
+						arg.suggests((ctx, builder) -> {
+							String rem = builder.getRemaining().toLowerCase(java.util.Locale.ROOT);
+							for (String opt : opts) {
+								if (opt.toLowerCase(java.util.Locale.ROOT).startsWith(rem)) {
+									builder.suggest(opt);
+								}
+							}
+							return builder.buildFuture();
+						});
+					}
+					if (!isGreedy) {
+						attachModCommandChildren(arg, subChildren, depth + 1, nodeBudget, aliasToken, canonicalRoot, onlinePlayersFn, executor);
+					} else {
+						addedGreedyChild = true;
+					}
+					parent.then(arg);
+					addedArgChild = true;
+				}
+			}
+		}
+		// Always keep a greedy fallback on non-greedy branches so any exotic/overloaded mod syntax
+		// (selectors, ~ coordinates, NBT, extra flags) still reaches JS Brigadier intact while
+		// preserving authentic literal & argument tab-completion suggestions on the sibling nodes!
+		if (!addedGreedyChild) {
+			String fallbackName = addedArgChild ? "rawArgs" : "args";
+			while (seenNames.contains(fallbackName)) {
+				fallbackName = "_" + fallbackName;
+			}
+			parent.then(
+				com.mojang.brigadier.builder.RequiredArgumentBuilder.<S, String>argument(
+						fallbackName, com.mojang.brigadier.arguments.StringArgumentType.greedyString())
+					.executes(ctx -> executor.apply(rewriteLeadingAlias(ctx.getInput(), aliasToken, canonicalRoot), ctx.getSource()))
+			);
+		}
+	}
+
+	@SuppressWarnings("unchecked")
+	private static com.mojang.brigadier.arguments.ArgumentType<Object> castArgType(
+			final com.mojang.brigadier.arguments.ArgumentType<?> argType) {
+		return (com.mojang.brigadier.arguments.ArgumentType<Object>) argType;
+	}
+
+	static <S> int bindModCommandsToDispatcher(
+			final com.mojang.brigadier.CommandDispatcher<S> dispatcher,
+			final String treeJson,
+			final String flatNames,
+			final java.util.Set<String> registered,
+			final java.util.function.ToIntFunction<S> permLevelFn,
+			final java.util.function.Supplier<java.util.List<String>> onlinePlayersFn,
+			final java.util.function.BiFunction<String, S, Integer> executor) {
+		if (dispatcher == null || registered == null || executor == null) {
+			return 0;
+		}
+		int added = 0;
+		if (treeJson != null && !treeJson.isEmpty()) {
+			try {
+				com.google.gson.JsonElement rootEl = com.google.gson.JsonParser.parseString(treeJson);
+				if (rootEl != null && rootEl.isJsonArray()) {
+					com.google.gson.JsonArray arr = rootEl.getAsJsonArray();
+					int lim = Math.min(arr.size(), MAX_CMD_ROOTS);
+					for (int i = 0; i < lim && registered.size() < MAX_CMD_ROOTS; i++) {
+						com.google.gson.JsonElement el = arr.get(i);
+						if (el == null || !el.isJsonObject()) {
+							continue;
+						}
+						com.google.gson.JsonObject obj = el.getAsJsonObject();
+						String cmd = obj.has("name") && obj.get("name").isJsonPrimitive()
+							? sanitizeCommandToken(obj.get("name").getAsString()) : "";
+						if (cmd.isEmpty()) {
+							continue;
+						}
+						int minPerm = 0;
+						if (obj.has("minPerm") && obj.get("minPerm").isJsonPrimitive()) {
+							try {
+								minPerm = Math.max(0, Math.min(4, obj.get("minPerm").getAsInt()));
+							} catch (Throwable ignored) {
+							}
+						}
+						com.google.gson.JsonArray children = obj.has("children") && obj.get("children").isJsonArray()
+							? obj.getAsJsonArray("children") : null;
+						added += registerSingleRootCommand(dispatcher, cmd, cmd, minPerm, children, registered, permLevelFn, onlinePlayersFn, executor);
+						if (obj.has("aliases") && obj.get("aliases").isJsonArray()) {
+							com.google.gson.JsonArray aliases = obj.getAsJsonArray("aliases");
+							int aLim = Math.min(aliases.size(), 16);
+							for (int ai = 0; ai < aLim && registered.size() < MAX_CMD_ROOTS; ai++) {
+								com.google.gson.JsonElement ae = aliases.get(ai);
+								if (ae != null && ae.isJsonPrimitive()) {
+									String alias = sanitizeCommandToken(ae.getAsString());
+									if (!alias.isEmpty() && !alias.equals(cmd)) {
+										added += registerSingleRootCommand(dispatcher, alias, cmd, minPerm, children, registered, permLevelFn, onlinePlayersFn, executor);
+									}
+								}
+							}
+						}
+					}
+				}
+			} catch (Throwable e) {
+				System.out.println("[26.3-server] ignoring malformed server command tree JSON: " + e);
+			}
+		}
+		if (flatNames != null && !flatNames.isEmpty()) {
+			for (String line : flatNames.split("\n")) {
+				if (registered.size() >= MAX_CMD_ROOTS) {
+					break;
+				}
+				String cmd = sanitizeCommandToken(line);
+				if (cmd.isEmpty()) {
+					continue;
+				}
+				added += registerSingleRootCommand(dispatcher, cmd, cmd, 0, null, registered, permLevelFn, onlinePlayersFn, executor);
+			}
+		}
+		return added;
+	}
+
+	private static <S> int registerSingleRootCommand(
+			final com.mojang.brigadier.CommandDispatcher<S> dispatcher,
+			final String rootToken,
+			final String canonicalRoot,
+			final int minPerm,
+			final com.google.gson.JsonArray children,
+			final java.util.Set<String> registered,
+			final java.util.function.ToIntFunction<S> permLevelFn,
+			final java.util.function.Supplier<java.util.List<String>> onlinePlayersFn,
+			final java.util.function.BiFunction<String, S, Integer> executor) {
+		if (dispatcher.getRoot().getChild(rootToken) != null) {
+			registered.add(rootToken);
+			return 0;
+		}
+		if (!registered.add(rootToken)) {
+			return 0;
+		}
+		com.mojang.brigadier.builder.LiteralArgumentBuilder<S> root =
+			com.mojang.brigadier.builder.LiteralArgumentBuilder.<S>literal(rootToken);
+		if (minPerm > 0 && permLevelFn != null) {
+			final int req = minPerm;
+			root.requires(src -> permLevelFn.applyAsInt(src) >= req);
+		}
+		root.executes(ctx -> executor.apply(rewriteLeadingAlias(ctx.getInput(), rootToken, canonicalRoot), ctx.getSource()));
+		int[] budget = new int[] { MAX_CMD_TREE_NODES };
+		attachModCommandChildren(root, children, 0, budget, rootToken, canonicalRoot, onlinePlayersFn, executor);
+		dispatcher.register(root);
+		return 1;
+	}
+
 	private static void bindServerModCommands(final WebWorkerServer server) {
-		String raw = listRegisteredServerCommandsJs();
-		if (raw == null || raw.isEmpty()) {
+		if (server == null) {
 			return;
 		}
 		com.mojang.brigadier.CommandDispatcher<net.minecraft.commands.CommandSourceStack> dispatcher =
 			server.getCommands().getDispatcher();
-		for (String line : raw.split("\n")) {
-			final String cmd = line.trim();
-			if (cmd.isEmpty() || cmd.indexOf(' ') >= 0 || !registeredServerCmds.add(cmd)) {
-				continue;
+		if (dispatcher != lastBoundDispatcher) {
+			// Fresh dispatcher (initial boot or after /reload): re-bind all mod commands!
+			registeredServerCmds.clear();
+			lastBoundDispatcher = dispatcher;
+			lastBoundServerCmdCount = -1;
+		}
+		String treeJson = getRegisteredServerCommandTreeJsonJs();
+		String raw = listRegisteredServerCommandsJs();
+		lastBoundServerCmdCount = getServerCommandCountJs();
+		if ((treeJson == null || treeJson.isEmpty()) && (raw == null || raw.isEmpty())) {
+			return;
+		}
+		int added = bindModCommandsToDispatcher(
+			dispatcher,
+			treeJson,
+			raw,
+			registeredServerCmds,
+			src -> permissionLevelOf(src.permissions()),
+			() -> {
+				WebWorkerServer s = current;
+				if (s == null) {
+					return java.util.Collections.emptyList();
+				}
+				java.util.List<net.minecraft.server.level.ServerPlayer> ps = s.getPlayerList().getPlayers();
+				java.util.List<String> names = new java.util.ArrayList<>(ps.size());
+				for (int i = 0; i < ps.size(); i++) {
+					names.add(ps.get(i).getGameProfile().name());
+				}
+				return names;
+			},
+			WebWorkerServer::invokeRawServerModCommand
+		);
+		if (added > 0) {
+			System.out.println("[26.3-server] bound " + added + " server mod command(s) (total=" + registeredServerCmds.size() + ")");
+			for (net.minecraft.server.level.ServerPlayer p : server.getPlayerList().getPlayers()) {
+				server.getCommands().sendCommands(p);
 			}
-			if (dispatcher.getRoot().getChild(cmd) != null) {
-				continue;
-			}
-			dispatcher.register(
-				net.minecraft.commands.Commands.literal(cmd)
-					.executes(ctx -> invokeServerModCommand(cmd, "", ctx.getSource()))
-					.then(net.minecraft.commands.Commands.argument("args",
-							com.mojang.brigadier.arguments.StringArgumentType.greedyString())
-						.executes(ctx -> invokeServerModCommand(cmd,
-							com.mojang.brigadier.arguments.StringArgumentType.getString(ctx, "args"),
-							ctx.getSource())))
-			);
 		}
 	}
 
@@ -2639,17 +2968,55 @@ public final class WebWorkerServer extends MinecraftServer {
 		return true;
 	}
 
-	private static int invokeServerModCommand(final String cmd, final String args,
+	private static int invokeRawServerModCommand(final String rawInput,
 			final net.minecraft.commands.CommandSourceStack source) {
 		net.minecraft.server.level.ServerPlayer player = source.getPlayer();
 		if (!allowServerModCommand(player)) {
 			return 0;
 		}
-		String safeArgs = args == null ? "" : (args.length() > SERVER_MOD_CMD_MAX_ARGS ? args.substring(0, SERVER_MOD_CMD_MAX_ARGS) : args);
-		String full = safeArgs.isEmpty() ? cmd : (cmd + " " + safeArgs);
-		String senderJson = player != null ? playerInfoJson(player)
-			: "{\"name\":\"Server\",\"uuid\":\"\",\"isOp\":true,\"console\":true}";
-		return dispatchServerModCommandJs(full, senderJson);
+		String full = rawInput == null ? "" : rawInput.trim();
+		while (full.startsWith("/")) {
+			full = full.substring(1).trim();
+		}
+		if (full.isEmpty()) {
+			return 0;
+		}
+		int maxLen = SERVER_MOD_CMD_MAX_ARGS + 64;
+		if (full.length() > maxLen) {
+			full = full.substring(0, maxLen);
+		}
+		if (activeModCommandDepth >= MAX_MOD_CMD_RECURSION) {
+			source.sendFailure(Component.literal("Mod command recursion limit exceeded."));
+			return 0;
+		}
+		String senderJson = commandSourceJson(source);
+		net.minecraft.commands.CommandSourceStack prevSrc = activeModCommandSource;
+		activeModCommandSource = source;
+		activeModCommandDepth++;
+		try {
+			String packed = dispatchServerModCommandExJs(full, senderJson);
+			if (packed == null || packed.isEmpty()) {
+				return 0;
+			}
+			int sep = packed.indexOf('|');
+			int code = 0;
+			String err = "";
+			try {
+				code = Integer.parseInt(sep >= 0 ? packed.substring(0, sep) : packed);
+			} catch (NumberFormatException ignored) {
+			}
+			if (sep >= 0 && sep + 1 < packed.length()) {
+				err = packed.substring(sep + 1);
+			}
+			if (!err.isEmpty()) {
+				source.sendFailure(Component.literal(err));
+				System.out.println("[26.3-server] mod command '/" + full + "' error: " + err);
+			}
+			return code;
+		} finally {
+			activeModCommandSource = prevSrc;
+			activeModCommandDepth--;
+		}
 	}
 
 	private static void onServerModPlayerJoin(final net.minecraft.server.level.ServerPlayer player) {
@@ -2674,7 +3041,17 @@ public final class WebWorkerServer extends MinecraftServer {
 	}
 
 	private String serverMetaJson() {
-		StringBuilder sb = new StringBuilder(160);
+		net.minecraft.server.level.ServerLevel ow = this.overworld();
+		long seed = 0L;
+		try {
+			seed = this.getWorldGenSettings().options().seed();
+		} catch (Throwable ignored) {
+		}
+		long dayTime = ow != null ? ow.getOverworldClockTime() : 0L;
+		long gameTime = this.getWorldData().overworldData().getGameTime();
+		boolean raining = ow != null && ow.isRaining();
+		boolean thundering = ow != null && ow.isThundering();
+		StringBuilder sb = new StringBuilder(280);
 		sb.append("{\"levelName\":\"").append(escapeJsonStr(this.getWorldData().getLevelName()))
 			.append("\",\"published\":").append(this.published)
 			.append(",\"tickCount\":").append(this.getTickCount())
@@ -2682,19 +3059,110 @@ public final class WebWorkerServer extends MinecraftServer {
 			.append(",\"defaultGameMode\":\"").append(this.getDefaultGameType().getName())
 			.append("\",\"allowCommands\":").append(this.getWorldData().isAllowCommands())
 			.append(",\"playerCount\":").append(this.getPlayerList().getPlayerCount())
-			.append('}');
+			.append(",\"seed\":\"").append(seed)
+			.append("\",\"dayTime\":").append(dayTime)
+			.append(",\"gameTime\":").append(gameTime)
+			.append(",\"difficulty\":\"").append(this.getWorldData().getDifficulty().getSerializedName())
+			.append("\",\"hardcore\":").append(this.isHardcore())
+			.append(",\"raining\":").append(raining)
+			.append(",\"thundering\":").append(thundering)
+			.append(",\"dimensions\":[");
+		boolean firstDim = true;
+		for (net.minecraft.server.level.ServerLevel lvl : this.getAllLevels()) {
+			if (!firstDim) {
+				sb.append(',');
+			}
+			firstDim = false;
+			sb.append('"').append(escapeJsonStr(lvl.dimension().identifier().toString())).append('"');
+		}
+		sb.append("]}");
 		return sb.toString();
+	}
+
+	private static String heldItemIdOf(final net.minecraft.server.level.ServerPlayer p) {
+		net.minecraft.world.item.ItemStack held = p.getMainHandItem();
+		if (held == null || held.isEmpty()) {
+			return "minecraft:air";
+		}
+		Identifier key = net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(held.getItem());
+		return key != null ? key.toString() : "minecraft:air";
 	}
 
 	private static String playerInfoJson(final net.minecraft.server.level.ServerPlayer p) {
 		String dim = p.level() != null ? p.level().dimension().identifier().toString() : "minecraft:overworld";
-		boolean isOp = p.permissions().hasPermission(net.minecraft.server.permissions.Permissions.COMMANDS_GAMEMASTER);
+		int permLevel = permissionLevelOf(p.permissions());
+		boolean isOp = permLevel >= 2;
 		return "{\"name\":\"" + escapeJsonStr(p.getGameProfile().name())
 			+ "\",\"uuid\":\"" + p.getUUID()
 			+ "\",\"x\":" + p.getX() + ",\"y\":" + p.getY() + ",\"z\":" + p.getZ()
+			+ ",\"yaw\":" + p.getYRot() + ",\"pitch\":" + p.getXRot()
 			+ ",\"dim\":\"" + escapeJsonStr(dim)
 			+ "\",\"gamemode\":\"" + p.gameMode().getName()
-			+ "\",\"isOp\":" + isOp + "}";
+			+ "\",\"permissionLevel\":" + permLevel
+			+ ",\"isOp\":" + isOp
+			+ ",\"console\":false"
+			+ ",\"health\":" + p.getHealth()
+			+ ",\"maxHealth\":" + p.getMaxHealth()
+			+ ",\"isCreative\":" + p.isCreative()
+			+ ",\"isSpectator\":" + p.isSpectator()
+			+ ",\"isSneaking\":" + p.isShiftKeyDown()
+			+ ",\"selectedSlot\":" + p.getInventory().getSelectedSlot()
+			+ ",\"heldItem\":\"" + escapeJsonStr(heldItemIdOf(p)) + "\"}";
+	}
+
+	private static String commandSourceJson(final net.minecraft.commands.CommandSourceStack source) {
+		net.minecraft.server.level.ServerPlayer p = source.getPlayer();
+		net.minecraft.world.phys.Vec3 pos = source.getPosition();
+		net.minecraft.world.phys.Vec2 rot = source.getRotation();
+		String dim = source.getLevel() != null
+			? source.getLevel().dimension().identifier().toString()
+			: "minecraft:overworld";
+		int permLevel = permissionLevelOf(source.permissions());
+		boolean isOp = permLevel >= 2;
+		if (p != null) {
+			return "{\"name\":\"" + escapeJsonStr(p.getGameProfile().name())
+				+ "\",\"uuid\":\"" + p.getUUID()
+				+ "\",\"x\":" + pos.x() + ",\"y\":" + pos.y() + ",\"z\":" + pos.z()
+				+ ",\"yaw\":" + rot.y + ",\"pitch\":" + rot.x
+				+ ",\"dim\":\"" + escapeJsonStr(dim)
+				+ "\",\"gamemode\":\"" + p.gameMode().getName()
+				+ "\",\"permissionLevel\":" + permLevel
+				+ ",\"isOp\":" + isOp
+				+ ",\"console\":false"
+				+ ",\"health\":" + p.getHealth()
+				+ ",\"maxHealth\":" + p.getMaxHealth()
+				+ ",\"isCreative\":" + p.isCreative()
+				+ ",\"isSpectator\":" + p.isSpectator()
+				+ ",\"isSneaking\":" + p.isShiftKeyDown()
+				+ ",\"selectedSlot\":" + p.getInventory().getSelectedSlot()
+				+ ",\"heldItem\":\"" + escapeJsonStr(heldItemIdOf(p)) + "\"}";
+		}
+		return "{\"name\":\"" + escapeJsonStr(source.getTextName())
+			+ "\",\"uuid\":\"\""
+			+ ",\"x\":" + pos.x() + ",\"y\":" + pos.y() + ",\"z\":" + pos.z()
+			+ ",\"yaw\":" + rot.y + ",\"pitch\":" + rot.x
+			+ ",\"dim\":\"" + escapeJsonStr(dim)
+			+ "\",\"permissionLevel\":" + permLevel
+			+ ",\"isOp\":" + isOp
+			+ ",\"console\":true}";
+	}
+
+	private static net.minecraft.server.level.ServerLevel resolveServerLevel(
+			final WebWorkerServer s, final String dimId, final net.minecraft.server.level.ServerLevel fallback) {
+		if (s == null) {
+			return fallback;
+		}
+		if (dimId != null && !dimId.isEmpty()) {
+			Identifier id = Identifier.tryParse(dimId.trim());
+			if (id != null) {
+				net.minecraft.server.level.ServerLevel found =
+					s.getLevel(ResourceKey.create(Registries.DIMENSION, id));
+				if (found != null) {
+					return found;
+				}
+			}
+		}
+		return fallback != null ? fallback : s.overworld();
 	}
 
 	private static String escapeJsonStr(final String s) {
@@ -2727,17 +3195,71 @@ public final class WebWorkerServer extends MinecraftServer {
 			},
 			(playerName, text) -> {
 				WebWorkerServer s = current;
-				if (s != null && playerName != null && text != null) {
-					net.minecraft.server.level.ServerPlayer p = s.getPlayerList().getPlayerByName(playerName);
-					if (p != null) {
-						p.sendSystemMessage(Component.literal(text));
-					}
+				if (s == null || text == null) {
+					return;
+				}
+				net.minecraft.server.level.ServerPlayer p =
+					(playerName != null && !playerName.isEmpty())
+						? s.getPlayerList().getPlayerByName(playerName) : null;
+				if (p != null) {
+					p.sendSystemMessage(Component.literal(text));
+				} else if (activeModCommandSource != null) {
+					activeModCommandSource.sendSystemMessage(Component.literal(text));
 				}
 			},
-			cmd -> {
+			(text, isError, broadcast) -> {
 				WebWorkerServer s = current;
-				if (s != null && cmd != null && !cmd.isEmpty()) {
-					s.getCommands().performPrefixedCommand(s.createCommandSourceStack(), cmd);
+				if (s == null || text == null) {
+					return;
+				}
+				net.minecraft.commands.CommandSourceStack src = activeModCommandSource;
+				if (src != null) {
+					if (isError) {
+						src.sendFailure(Component.literal(text));
+					} else {
+						src.sendSuccess(() -> Component.literal(text), broadcast);
+					}
+				} else if (broadcast) {
+					s.getPlayerList().broadcastSystemMessage(Component.literal(text), false);
+				}
+			},
+			(cmd, senderName) -> {
+				WebWorkerServer s = current;
+				if (s == null || cmd == null || cmd.isEmpty() || cmd.length() > 2048) {
+					return 0;
+				}
+				if (activeModCommandDepth >= MAX_MOD_CMD_RECURSION) {
+					return 0;
+				}
+				net.minecraft.commands.CommandSourceStack execSrc = null;
+				if (senderName != null && !senderName.isEmpty()) {
+					net.minecraft.server.level.ServerPlayer p = s.getPlayerList().getPlayerByName(senderName);
+					if (p != null) {
+						PermissionSet elev = p.permissions().hasPermission(net.minecraft.server.permissions.Permissions.COMMANDS_OWNER)
+							? LevelBasedPermissionSet.OWNER : LevelBasedPermissionSet.GAMEMASTER;
+						execSrc = (activeModCommandSource != null && activeModCommandSource.getPlayer() == p)
+							? activeModCommandSource.withPermission(elev)
+							: p.createCommandSourceStack().withPermission(elev);
+					}
+				}
+				if (execSrc == null) {
+					if (activeModCommandSource != null) {
+						PermissionSet elev = activeModCommandSource.permissions().hasPermission(net.minecraft.server.permissions.Permissions.COMMANDS_OWNER)
+							? LevelBasedPermissionSet.OWNER : LevelBasedPermissionSet.GAMEMASTER;
+						execSrc = activeModCommandSource.withPermission(elev);
+					} else {
+						execSrc = s.createCommandSourceStack();
+					}
+				}
+				activeModCommandDepth++;
+				try {
+					s.getCommands().performPrefixedCommand(execSrc, cmd);
+					return 1;
+				} catch (Throwable e) {
+					System.out.println("[26.3-server] runVanillaCommand failed for '" + cmd + "': " + e);
+					return 0;
+				} finally {
+					activeModCommandDepth--;
 				}
 			},
 			() -> {
@@ -2759,13 +3281,91 @@ public final class WebWorkerServer extends MinecraftServer {
 			(playerName, modeName) -> {
 				WebWorkerServer s = current;
 				if (s == null || playerName == null || modeName == null) {
-					return;
+					return false;
 				}
 				net.minecraft.server.level.ServerPlayer p = s.getPlayerList().getPlayerByName(playerName);
-				GameType mode = GameType.byName(modeName, null);
-				if (p != null && mode != null) {
-					p.setGameMode(mode);
+				GameType mode = GameType.byName(modeName.trim().toLowerCase(java.util.Locale.ROOT), null);
+				return p != null && mode != null && p.setGameMode(mode);
+			},
+			(playerName, dimId, x, y, z, yaw, pitch) -> {
+				WebWorkerServer s = current;
+				if (s == null || playerName == null || !Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z)) {
+					return false;
 				}
+				net.minecraft.server.level.ServerPlayer p = s.getPlayerList().getPlayerByName(playerName);
+				if (p == null) {
+					return false;
+				}
+				net.minecraft.server.level.ServerLevel target = resolveServerLevel(s, dimId, p.level());
+				if (target == null) {
+					return false;
+				}
+				double cx = Math.max(-30_000_000.0, Math.min(30_000_000.0, x));
+				double cy = Math.max(-2048.0, Math.min(4096.0, y));
+				double cz = Math.max(-30_000_000.0, Math.min(30_000_000.0, z));
+				float fyaw = Double.isFinite(yaw) ? (float) yaw : p.getYRot();
+				float fpitch = Double.isFinite(pitch) ? Math.max(-90.0F, Math.min(90.0F, (float) pitch)) : p.getXRot();
+				return p.teleportTo(target, cx, cy, cz, java.util.Set.of(), fyaw, fpitch, true);
+			},
+			(playerName, itemId, count) -> {
+				WebWorkerServer s = current;
+				if (s == null || playerName == null || itemId == null || count <= 0) {
+					return false;
+				}
+				net.minecraft.server.level.ServerPlayer p = s.getPlayerList().getPlayerByName(playerName);
+				Identifier id = Identifier.tryParse(itemId.trim());
+				if (p == null || id == null) {
+					return false;
+				}
+				Optional<net.minecraft.world.item.Item> itemOpt =
+					net.minecraft.core.registries.BuiltInRegistries.ITEM.getOptional(id);
+				if (itemOpt.isEmpty() || itemOpt.get() == net.minecraft.world.item.Items.AIR) {
+					return false;
+				}
+				net.minecraft.world.item.Item item = itemOpt.get();
+				int remaining = Math.min(count, 2304);
+				int maxStack = Math.max(1, item.getDefaultMaxStackSize());
+				while (remaining > 0) {
+					int batch = Math.min(remaining, maxStack);
+					net.minecraft.world.item.ItemStack stack = new net.minecraft.world.item.ItemStack(item, batch);
+					if (!p.getInventory().add(stack) && !stack.isEmpty() && p.level() != null) {
+						p.level().addFreshEntity(new net.minecraft.world.entity.item.ItemEntity(
+							p.level(), p.getX(), p.getY() + 0.5, p.getZ(), stack));
+					}
+					remaining -= batch;
+				}
+				return true;
+			},
+			(dimId, x, y, z) -> {
+				WebWorkerServer s = current;
+				net.minecraft.server.level.ServerLevel lvl = resolveServerLevel(s, dimId, null);
+				if (lvl == null) {
+					return "";
+				}
+				net.minecraft.core.BlockPos pos = new net.minecraft.core.BlockPos(x, y, z);
+				if (!lvl.isInWorldBounds(pos) || !lvl.isLoaded(pos)) {
+					return "";
+				}
+				Identifier key = net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(lvl.getBlockState(pos).getBlock());
+				return key != null ? key.toString() : "";
+			},
+			(dimId, x, y, z, blockId) -> {
+				WebWorkerServer s = current;
+				net.minecraft.server.level.ServerLevel lvl = resolveServerLevel(s, dimId, null);
+				Identifier id = blockId == null ? null : Identifier.tryParse(blockId.trim());
+				if (lvl == null || id == null) {
+					return false;
+				}
+				net.minecraft.core.BlockPos pos = new net.minecraft.core.BlockPos(x, y, z);
+				if (!lvl.isInWorldBounds(pos) || !lvl.isLoaded(pos)) {
+					return false;
+				}
+				Optional<net.minecraft.world.level.block.Block> blkOpt =
+					net.minecraft.core.registries.BuiltInRegistries.BLOCK.getOptional(id);
+				if (blkOpt.isEmpty()) {
+					return false;
+				}
+				return lvl.setBlockAndUpdate(pos, blkOpt.get().defaultBlockState());
 			}
 		);
 	}
@@ -2781,21 +3381,62 @@ public final class WebWorkerServer extends MinecraftServer {
 	}
 
 	@org.teavm.jso.JSFunctor
+	private interface CmdFeedbackFn extends org.teavm.jso.JSObject {
+		void call(String text, boolean isError, boolean broadcast);
+	}
+
+	@org.teavm.jso.JSFunctor
+	private interface RunVanillaCmdFn extends org.teavm.jso.JSObject {
+		int call(String cmd, String senderName);
+	}
+
+	@org.teavm.jso.JSFunctor
+	private interface BiStrBoolFn extends org.teavm.jso.JSObject {
+		boolean call(String a, String b);
+	}
+
+	@org.teavm.jso.JSFunctor
+	private interface TeleportPlayerFn extends org.teavm.jso.JSObject {
+		boolean call(String name, String dimId, double x, double y, double z, double yaw, double pitch);
+	}
+
+	@org.teavm.jso.JSFunctor
+	private interface GiveItemFn extends org.teavm.jso.JSObject {
+		boolean call(String name, String itemId, int count);
+	}
+
+	@org.teavm.jso.JSFunctor
+	private interface GetBlockFn extends org.teavm.jso.JSObject {
+		String call(String dimId, int x, int y, int z);
+	}
+
+	@org.teavm.jso.JSFunctor
+	private interface SetBlockFn extends org.teavm.jso.JSObject {
+		boolean call(String dimId, int x, int y, int z, String blockId);
+	}
+
+	@org.teavm.jso.JSFunctor
 	private interface StrSupplierFn extends org.teavm.jso.JSObject {
 		String get();
 	}
 
-	@org.teavm.jso.JSBody(params = { "broadcast", "sendTo", "runCmd", "getPlayers", "getMeta", "setMode" }, script = ""
+	@org.teavm.jso.JSBody(params = { "broadcast", "sendTo", "feedback", "runCmd", "getPlayers", "getMeta", "setMode", "tp", "give", "getBlk", "setBlk" }, script = ""
 		+ "self.__webcraftServerHost = {"
 		+ "  broadcastChat: function(t) { try { broadcast(String(t == null ? '' : t)); } catch (e) {} },"
 		+ "  sendPlayerMessage: function(n, t) { try { sendTo(String(n || ''), String(t == null ? '' : t)); } catch (e) {} },"
-		+ "  runVanillaCommand: function(c) { try { runCmd(String(c || '')); } catch (e) {} },"
+		+ "  sendCommandFeedback: function(t, isErr, bc) { try { feedback(String(t == null ? '' : t), !!isErr, !!bc); } catch (e) {} },"
+		+ "  runVanillaCommand: function(c, sender) { try { return runCmd(String(c || ''), String(sender || '')) | 0; } catch (e) { return 0; } },"
 		+ "  getPlayersJson: function() { try { return String(getPlayers() || '[]'); } catch (e) { return '[]'; } },"
 		+ "  getServerMetaJson: function() { try { return String(getMeta() || '{}'); } catch (e) { return '{}'; } },"
-		+ "  setPlayerGameMode: function(n, m) { try { setMode(String(n || ''), String(m || '')); } catch (e) {} }"
+		+ "  setPlayerGameMode: function(n, m) { try { return !!setMode(String(n || ''), String(m || '')); } catch (e) { return false; } },"
+		+ "  teleportPlayer: function(n, dim, x, y, z, yaw, pitch) { try { return !!tp(String(n || ''), String(dim || ''), +x, +y, +z, yaw == null ? NaN : +yaw, pitch == null ? NaN : +pitch); } catch (e) { return false; } },"
+		+ "  givePlayerItem: function(n, item, cnt) { try { return !!give(String(n || ''), String(item || ''), (cnt == null ? 1 : cnt) | 0); } catch (e) { return false; } },"
+		+ "  getBlockId: function(dim, x, y, z) { try { return String(getBlk(String(dim || ''), x | 0, y | 0, z | 0) || ''); } catch (e) { return ''; } },"
+		+ "  setBlockId: function(dim, x, y, z, blk) { try { return !!setBlk(String(dim || ''), x | 0, y | 0, z | 0, String(blk || '')); } catch (e) { return false; } }"
 		+ "};")
 	private static native void installServerHostJs(StrConsumerFn broadcast, BiStrConsumerFn sendTo,
-			StrConsumerFn runCmd, StrSupplierFn getPlayers, StrSupplierFn getMeta, BiStrConsumerFn setMode);
+			CmdFeedbackFn feedback, RunVanillaCmdFn runCmd, StrSupplierFn getPlayers, StrSupplierFn getMeta,
+			BiStrBoolFn setMode, TeleportPlayerFn tp, GiveItemFn give, GetBlockFn getBlk, SetBlockFn setBlk);
 
 	@org.teavm.jso.JSBody(params = { "translatorSrc", "bridgeSrc" }, script = ""
 		+ "try {"
@@ -2825,6 +3466,9 @@ public final class WebWorkerServer extends MinecraftServer {
 		+ "  }"
 		+ "  if (rt && !rt.__bridgeInstalled && typeof self.EaglerJvmBridge.install === 'function') {"
 		+ "    self.EaglerJvmBridge.install(rt, { side: 'SERVER', host: host });"
+		+ "  }"
+		+ "  if (typeof self.EaglerJvmBridge.setServerHost === 'function') {"
+		+ "    self.EaglerJvmBridge.setServerHost(host, rt);"
 		+ "  }"
 		+ "  return !!rt;"
 		+ "} catch (e) { return false; }")
@@ -2859,6 +3503,28 @@ public final class WebWorkerServer extends MinecraftServer {
 		+ "return '';")
 	private static native String listRegisteredServerCommandsJs();
 
+	@org.teavm.jso.JSBody(script = ""
+		+ "try {"
+		+ "  var b = self.EaglerJvmBridge;"
+		+ "  if (b && typeof b.getRegisteredServerCommands === 'function') {"
+		+ "    var arr = b.getRegisteredServerCommands();"
+		+ "    return Array.isArray(arr) ? (arr.length | 0) : 0;"
+		+ "  }"
+		+ "} catch (e) {}"
+		+ "return 0;")
+	private static native int getServerCommandCountJs();
+
+	@org.teavm.jso.JSBody(script = ""
+		+ "try {"
+		+ "  var b = self.EaglerJvmBridge;"
+		+ "  if (b && typeof b.getRegisteredServerCommandTreeJson === 'function') {"
+		+ "    var s = b.getRegisteredServerCommandTreeJson();"
+		+ "    return typeof s === 'string' ? s : '';"
+		+ "  }"
+		+ "} catch (e) {}"
+		+ "return '';")
+	private static native String getRegisteredServerCommandTreeJsonJs();
+
 	@org.teavm.jso.JSBody(params = { "metaJson" }, script = ""
 		+ "try { var b = self.EaglerJvmBridge; if (b && typeof b.dispatchServerStart === 'function') { b.dispatchServerStart(JSON.parse(metaJson)); } } catch (e) {}")
 	private static native void dispatchServerModStartJs(String metaJson);
@@ -2870,13 +3536,26 @@ public final class WebWorkerServer extends MinecraftServer {
 	@org.teavm.jso.JSBody(params = { "rawCmd", "senderJson" }, script = ""
 		+ "try {"
 		+ "  var b = self.EaglerJvmBridge;"
-		+ "  if (b && typeof b.dispatchServerCommand === 'function') {"
-		+ "    var r = b.dispatchServerCommand(rawCmd, JSON.parse(senderJson));"
-		+ "    return typeof r === 'number' ? (r | 0) : (r ? 1 : 0);"
+		+ "  var meta = JSON.parse(senderJson);"
+		+ "  if (b && typeof b.dispatchServerCommandEx === 'function') {"
+		+ "    var rEx = b.dispatchServerCommandEx(rawCmd, meta);"
+		+ "    if (rEx && typeof rEx === 'object') {"
+		+ "      var code = typeof rEx.result === 'number' ? (rEx.result | 0) : (rEx.ok ? 1 : 0);"
+		+ "      var err = rEx.error ? String(rEx.error) : '';"
+		+ "      return String(code) + (err ? ('|' + err.slice(0, 300)) : '');"
+		+ "    }"
+		+ "    return String(typeof rEx === 'number' ? (rEx | 0) : (rEx ? 1 : 0));"
 		+ "  }"
-		+ "} catch (e) {}"
-		+ "return 0;")
-	private static native int dispatchServerModCommandJs(String rawCmd, String senderJson);
+		+ "  if (b && typeof b.dispatchServerCommand === 'function') {"
+		+ "    var r = b.dispatchServerCommand(rawCmd, meta);"
+		+ "    return String(typeof r === 'number' ? (r | 0) : (r ? 1 : 0));"
+		+ "  }"
+		+ "} catch (e) {"
+		+ "  var msg = (e && e.message) ? String(e.message) : String(e || 'Command execution failed');"
+		+ "  return '0|Command error: ' + msg.slice(0, 280);"
+		+ "}"
+		+ "return '0|';")
+	private static native String dispatchServerModCommandExJs(String rawCmd, String senderJson);
 
 	@org.teavm.jso.JSBody(params = { "infoJson" }, script = ""
 		+ "try { var b = self.EaglerJvmBridge; if (b && typeof b.dispatchServerPlayerJoin === 'function') { b.dispatchServerPlayerJoin(JSON.parse(infoJson)); } } catch (e) {}")

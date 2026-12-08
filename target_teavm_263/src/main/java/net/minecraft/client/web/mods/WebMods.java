@@ -5,7 +5,11 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.mojang.blaze3d.platform.Window;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -17,7 +21,10 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
 import org.jspecify.annotations.Nullable;
 import net.minecraft.SharedConstants;
 import net.minecraft.client.DeltaTracker;
@@ -28,6 +35,7 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.client.gui.screens.inventory.WebContainerAccess;
+import net.minecraft.client.gui.screens.recipebook.RecipeCollection;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.client.player.LocalPlayer;
@@ -40,14 +48,22 @@ import net.minecraft.client.web.WebLifecycleMsg;
 import net.minecraft.client.web.WebSaves;
 import net.minecraft.client.web.WebWorkerLifecycle;
 import net.minecraft.client.web.lod.WebLodEngine;
+import net.minecraft.core.Holder;
+import net.minecraft.core.HolderSet;
+import net.minecraft.core.Registry;
+import net.minecraft.core.RegistryAccess;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.packs.PackType;
+import net.minecraft.server.packs.VanillaPackResources;
 import net.minecraft.server.packs.metadata.pack.PackFormat;
 import net.minecraft.server.packs.repository.PackRepository;
+import net.minecraft.server.packs.repository.ServerPacksSource;
 import net.minecraft.sounds.SoundEvents;
+import net.minecraft.util.context.ContextMap;
 import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.Entity;
@@ -59,6 +75,19 @@ import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.item.crafting.Ingredient;
+import net.minecraft.world.item.crafting.RecipeAccess;
+import net.minecraft.world.item.crafting.SelectableRecipe;
+import net.minecraft.world.item.crafting.StonecutterRecipe;
+import net.minecraft.world.item.crafting.display.FurnaceRecipeDisplay;
+import net.minecraft.world.item.crafting.display.RecipeDisplay;
+import net.minecraft.world.item.crafting.display.RecipeDisplayEntry;
+import net.minecraft.world.item.crafting.display.ShapedCraftingRecipeDisplay;
+import net.minecraft.world.item.crafting.display.ShapelessCraftingRecipeDisplay;
+import net.minecraft.world.item.crafting.display.SlotDisplay;
+import net.minecraft.world.item.crafting.display.SlotDisplayContext;
+import net.minecraft.world.item.crafting.display.SmithingRecipeDisplay;
+import net.minecraft.world.item.crafting.display.StonecutterRecipeDisplay;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.phys.Vec3;
 import org.teavm.jso.JSBody;
@@ -218,9 +247,15 @@ public final class WebMods {
 	private static boolean lastExhOnGround = true;
 	private static long lastExhTick = -1L;
 
-	// Lazy item registry cache for JEI & food metadata lookups
+	// Lazy item/registry/tag/recipe caches for JEI, REI, EMI, Jade, AppleSkin, etc. (zero vanilla boot cost)
 	private static @Nullable String cachedRegisteredItemIds;
 	private static int cachedRegisteredItemCount = -1;
+	private static final Map<String, String> cachedRegistryIds = new HashMap<>();
+	private static final Map<String, String> cachedRegistryTags = new HashMap<>();
+	private static @Nullable String cachedVanillaRecipesJson;
+	private static @Nullable String cachedRecipesJson;
+	private static int cachedRecipesBookCount = -1;
+	private static int cachedRecipesModHash = -1;
 
 	// Phase 3 / Phase 4: Unclamped gamma override, camera override & virtual screen state
 	private static float webGammaOverride = Float.NaN;
@@ -524,7 +559,12 @@ public final class WebMods {
 		installOverlayDataApi(
 			WebMods::getRegisteredItemIdsCsv,
 			WebMods::buildInventoryJson,
-			WebMods::buildFoodPropertiesJson);
+			WebMods::buildFoodPropertiesJson,
+			WebMods::getRegistryIdsCsv,
+			WebMods::getRegistryTagsJson,
+			WebMods::getRecipesJson,
+			WebMods::buildItemMetaJson,
+			WebMods::buildDiagnosticsJson);
 		net.minecraft.client.Options.web263RenderDistanceChangedHook = totalRd -> {
 			Minecraft mc = Minecraft.getInstance();
 			int effectiveRd = (mc != null && mc.options != null)
@@ -854,6 +894,7 @@ public final class WebMods {
 			lastTrackedDead = false;
 			lastTrackedPassenger = false;
 			if (inWorld) {
+				invalidateWorldRegistryCaches();
 				lastLodDimObj = mc.level.dimension();
 				lastTrackedDim = cachedDimension;
 				if (lodEnabled) {
@@ -885,6 +926,7 @@ public final class WebMods {
 			} else {
 				lastLodDimObj = null;
 				lastTrackedDim = "";
+				invalidateWorldRegistryCaches();
 				resetExhaustionTracker();
 				net.minecraft.client.gui.Hud.web263SuppressVanillaCrosshair = false;
 				clearCameraOverrideInternal();
@@ -1699,6 +1741,749 @@ public final class WebMods {
 			sb.append("\"nutrition\":0,\"saturation\":0,\"canAlwaysEat\":false");
 		}
 		sb.append(",\"consumable\":").append(consumable).append('}');
+		return sb.toString();
+	}
+
+	private static void invalidateWorldRegistryCaches() {
+		cachedRegistryIds.clear();
+		cachedRegistryTags.clear();
+		cachedRecipesJson = null;
+		cachedRecipesBookCount = -1;
+	}
+
+	private static @Nullable Registry<?> resolveRegistryByName(final String rawName) {
+		if (rawName == null || rawName.isEmpty()) {
+			return null;
+		}
+		String key = rawName.trim().toLowerCase(Locale.ROOT);
+		if (key.startsWith("minecraft:")) {
+			key = key.substring("minecraft:".length());
+		}
+		// Fast built-in registries (accept singular & common plural aliases)
+		switch (key) {
+			case "item":
+			case "items":
+				return BuiltInRegistries.ITEM;
+			case "block":
+			case "blocks":
+				return BuiltInRegistries.BLOCK;
+			case "fluid":
+			case "fluids":
+				return BuiltInRegistries.FLUID;
+			case "entity_type":
+			case "entity_types":
+			case "entity":
+			case "entities":
+				return BuiltInRegistries.ENTITY_TYPE;
+			case "mob_effect":
+			case "mob_effects":
+			case "effect":
+			case "effects":
+			case "status_effect":
+				return BuiltInRegistries.MOB_EFFECT;
+			case "sound_event":
+			case "sound_events":
+			case "sound":
+			case "sounds":
+				return BuiltInRegistries.SOUND_EVENT;
+			case "potion":
+			case "potions":
+				return BuiltInRegistries.POTION;
+			case "menu":
+			case "menus":
+			case "screen_handler":
+				return BuiltInRegistries.MENU;
+			case "recipe_type":
+			case "recipe_types":
+				return BuiltInRegistries.RECIPE_TYPE;
+			case "recipe_serializer":
+			case "recipe_serializers":
+				return BuiltInRegistries.RECIPE_SERIALIZER;
+			case "particle_type":
+			case "particle_types":
+			case "particle":
+			case "particles":
+				return BuiltInRegistries.PARTICLE_TYPE;
+			case "block_entity_type":
+			case "block_entity_types":
+				return BuiltInRegistries.BLOCK_ENTITY_TYPE;
+			case "attribute":
+			case "attributes":
+				return BuiltInRegistries.ATTRIBUTE;
+			case "creative_mode_tab":
+			case "creative_mode_tabs":
+			case "item_group":
+				return BuiltInRegistries.CREATIVE_MODE_TAB;
+			case "data_component_type":
+			case "data_component_types":
+				return BuiltInRegistries.DATA_COMPONENT_TYPE;
+			default:
+				break;
+		}
+		// Dynamic world/server-synced registries via live RegistryAccess
+		String regPath = key;
+		if ("biome".equals(key) || "biomes".equals(key)) {
+			regPath = "worldgen/biome";
+		} else if ("enchantments".equals(key)) {
+			regPath = "enchantment";
+		} else if ("paintings".equals(key) || "painting_variants".equals(key)) {
+			regPath = "painting_variant";
+		} else if ("damage_types".equals(key)) {
+			regPath = "damage_type";
+		} else if ("banner_patterns".equals(key)) {
+			regPath = "banner_pattern";
+		} else if ("trim_materials".equals(key)) {
+			regPath = "trim_material";
+		} else if ("trim_patterns".equals(key)) {
+			regPath = "trim_pattern";
+		} else if ("instruments".equals(key)) {
+			regPath = "instrument";
+		} else if ("jukebox_songs".equals(key)) {
+			regPath = "jukebox_song";
+		}
+		Identifier regId = rawName.indexOf(':') >= 0
+			? Identifier.tryParse(rawName.trim().toLowerCase(Locale.ROOT))
+			: Identifier.tryBuild("minecraft", regPath);
+		if (regId == null) {
+			return null;
+		}
+		Minecraft mc = Minecraft.getInstance();
+		RegistryAccess access = null;
+		if (mc != null && mc.level != null) {
+			access = mc.level.registryAccess();
+		} else if (mc != null && mc.getConnection() != null) {
+			access = mc.getConnection().registryAccess();
+		}
+		if (access == null) {
+			return null;
+		}
+		try {
+			Optional<? extends Registry<?>> opt = access.lookup(ResourceKey.createRegistryKey(regId));
+			return opt.isPresent() ? opt.get() : null;
+		} catch (Throwable ignored) {
+			return null;
+		}
+	}
+
+	private static String getRegistryIdsCsv(final String rawName) {
+		if (rawName == null || rawName.isEmpty()) {
+			return "";
+		}
+		String cacheKey = rawName.trim().toLowerCase(Locale.ROOT);
+		if ("item".equals(cacheKey) || "items".equals(cacheKey) || "minecraft:item".equals(cacheKey)) {
+			return getRegisteredItemIdsCsv();
+		}
+		String cached = cachedRegistryIds.get(cacheKey);
+		if (cached != null) {
+			return cached;
+		}
+		Registry<?> reg = resolveRegistryByName(rawName);
+		if (reg == null) {
+			return "";
+		}
+		StringBuilder sb = new StringBuilder(Math.max(256, reg.size() * 24));
+		boolean first = true;
+		for (Identifier id : reg.keySet()) {
+			if (id == null) {
+				continue;
+			}
+			if (!first) {
+				sb.append(',');
+			}
+			first = false;
+			sb.append(id.toString());
+		}
+		String out = sb.toString();
+		if (reg.size() > 0 && cachedRegistryIds.size() < 48) {
+			cachedRegistryIds.put(cacheKey, out);
+		}
+		return out;
+	}
+
+	private static String getRegistryTagsJson(final String rawName) {
+		if (rawName == null || rawName.isEmpty()) {
+			return "{}";
+		}
+		String cacheKey = rawName.trim().toLowerCase(Locale.ROOT);
+		String cached = cachedRegistryTags.get(cacheKey);
+		if (cached != null) {
+			return cached;
+		}
+		Registry<?> reg = resolveRegistryByName(rawName);
+		if (reg == null) {
+			return "{}";
+		}
+		StringBuilder sb = new StringBuilder(1024);
+		sb.append('{');
+		int[] tagCount = new int[]{0};
+		try {
+			reg.getTags().forEach(named -> {
+				if (named == null || named.key() == null || named.key().location() == null) {
+					return;
+				}
+				if (tagCount[0] > 0) {
+					sb.append(',');
+				}
+				tagCount[0]++;
+				sb.append('"').append(ModJarInspector.escapeJson(named.key().location().toString())).append("\":[");
+				int[] itemCount = new int[]{0};
+				named.stream().forEach(holder -> {
+					if (holder == null) {
+						return;
+					}
+					Optional<? extends ResourceKey<?>> keyOpt = holder.unwrapKey();
+					if (keyOpt.isPresent() && keyOpt.get().identifier() != null) {
+						if (itemCount[0] > 0) {
+							sb.append(',');
+						}
+						itemCount[0]++;
+						sb.append('"').append(ModJarInspector.escapeJson(keyOpt.get().identifier().toString())).append('"');
+					}
+				});
+				sb.append(']');
+			});
+		} catch (Throwable ignored) {
+		}
+		sb.append('}');
+		String out = sb.toString();
+		if (tagCount[0] > 0 && cachedRegistryTags.size() < 24) {
+			cachedRegistryTags.put(cacheKey, out);
+		}
+		return out;
+	}
+
+	private static String buildItemMetaJson(final String rawItemId) {
+		if (rawItemId == null || rawItemId.isEmpty()) {
+			return "";
+		}
+		Identifier id = Identifier.tryParse(rawItemId);
+		if (id == null) {
+			return "";
+		}
+		Item item = BuiltInRegistries.ITEM.getValue(id);
+		if (item == null || item == Items.AIR) {
+			return "";
+		}
+		ItemStack st = item.getDefaultInstance();
+		if (st == null || st.isEmpty()) {
+			return "";
+		}
+		String displayName = "";
+		try {
+			Component c = item.getName(st);
+			if (c != null) {
+				displayName = c.getString();
+			}
+		} catch (Throwable ignored) {
+		}
+		FoodProperties fp = st.get(DataComponents.FOOD);
+		boolean consumable = st.get(DataComponents.CONSUMABLE) != null;
+		boolean enchantable = st.get(DataComponents.ENCHANTABLE) != null;
+		StringBuilder sb = new StringBuilder(192);
+		sb.append("{\"id\":\"").append(ModJarInspector.escapeJson(id.toString())).append('"');
+		sb.append(",\"name\":\"").append(ModJarInspector.escapeJson(displayName)).append('"');
+		sb.append(",\"descriptionId\":\"").append(ModJarInspector.escapeJson(item.getDescriptionId())).append('"');
+		sb.append(",\"maxStack\":").append(st.getMaxStackSize());
+		sb.append(",\"maxDamage\":").append(st.getMaxDamage());
+		sb.append(",\"enchantable\":").append(enchantable);
+		sb.append(",\"consumable\":").append(consumable);
+		if (fp != null) {
+			sb.append(",\"food\":{\"nutrition\":").append(fp.nutrition())
+				.append(",\"saturation\":").append(safeFloat(fp.saturation()))
+				.append(",\"canAlwaysEat\":").append(fp.canAlwaysEat()).append('}');
+		} else {
+			sb.append(",\"food\":null");
+		}
+		sb.append('}');
+		return sb.toString();
+	}
+
+	private static int computeActiveDataPackHash() {
+		int h = 17;
+		for (InstalledMod m : mods.values()) {
+			if (m != null && m.enabled && m.extractedDataPack != null) {
+				h = 31 * h + m.extractedDataPack.hashCode();
+			}
+		}
+		return h;
+	}
+
+	private static String getRecipesJson() {
+		Minecraft mc = Minecraft.getInstance();
+		int bookCount = 0;
+		if (mc != null && mc.player != null && mc.player.getRecipeBook() != null) {
+			try {
+				for (RecipeCollection col : mc.player.getRecipeBook().getCollections()) {
+					if (col != null) {
+						bookCount += col.getRecipes().size();
+					}
+				}
+			} catch (Throwable ignored) {
+			}
+		}
+		int modHash = computeActiveDataPackHash();
+		if (cachedRecipesJson != null && cachedRecipesBookCount == bookCount && cachedRecipesModHash == modHash) {
+			return cachedRecipesJson;
+		}
+		Set<String> seenIds = new HashSet<>(2048);
+		StringBuilder sb = new StringBuilder(65536);
+		sb.append('[');
+		int[] count = new int[]{0};
+
+		// 1. All vanilla recipes from bundled ServerPacksSource (data/minecraft/recipe/*.json) — cached once
+		if (cachedVanillaRecipesJson == null) {
+			StringBuilder vsb = new StringBuilder(65536);
+			int[] vCount = new int[]{0};
+			try {
+				VanillaPackResources vpack = ServerPacksSource.createVanillaPackSource();
+				try (net.minecraft.server.packs.PackResources vres = vpack.fullResources()) {
+					vres.listResources(PackType.SERVER_DATA, "minecraft", "recipe", (resId, ioSup) -> {
+						if (resId == null || ioSup == null || !resId.getPath().endsWith(".json")) {
+							return;
+						}
+						String path = resId.getPath();
+						String recPath = path.startsWith("recipe/") ? path.substring("recipe/".length(), path.length() - 5) : path.substring(0, path.length() - 5);
+						String recId = resId.getNamespace() + ":" + recPath;
+						try (InputStream in = ioSup.get(); InputStreamReader reader = new InputStreamReader(in, StandardCharsets.UTF_8)) {
+							JsonElement el = JsonParser.parseReader(reader);
+							if (el != null && el.isJsonObject()) {
+								String compact = normalizeRecipeJsonObject(recId, el.getAsJsonObject());
+								if (compact != null) {
+									if (vCount[0] > 0) vsb.append(',');
+									vsb.append(compact);
+									vCount[0]++;
+								}
+							}
+						} catch (Throwable ignored) {
+						}
+					});
+				}
+			} catch (Throwable ignored) {
+			}
+			cachedVanillaRecipesJson = vsb.toString();
+		}
+		if (!cachedVanillaRecipesJson.isEmpty()) {
+			sb.append(cachedVanillaRecipesJson);
+			count[0] = 1;
+			// Track vanilla recipe IDs only if we need to dedup mod overrides
+			try {
+				JsonArray arr = JsonParser.parseString("[" + cachedVanillaRecipesJson + "]").getAsJsonArray();
+				for (JsonElement e : arr) {
+					if (e.isJsonObject() && e.getAsJsonObject().has("id")) {
+						seenIds.add(e.getAsJsonObject().get("id").getAsString());
+					}
+				}
+			} catch (Throwable ignored) {
+			}
+		}
+
+		// 2. Enabled mod datapack recipes (data/<ns>/recipe/*.json and legacy recipes/*.json)
+		for (InstalledMod m : mods.values()) {
+			if (m == null || !m.enabled || m.extractedDataPack == null) {
+				continue;
+			}
+			File dpFile = new File(DATAPACKS_DIR + "/" + m.extractedDataPack);
+			if (!dpFile.isFile()) {
+				continue;
+			}
+			try {
+				byte[] zbytes = WebSaves.readFile(dpFile.getPath());
+				if (zbytes == null || zbytes.length < 22) {
+					continue;
+				}
+				try (ZipInputStream zis = new ZipInputStream(new ByteArrayInputStream(zbytes))) {
+					ZipEntry ze;
+					while ((ze = zis.getNextEntry()) != null) {
+						String name = ze.getName();
+						if (ze.isDirectory() || !name.startsWith("data/") || !name.endsWith(".json")) {
+							continue;
+						}
+						int slash = name.indexOf('/', 5);
+						if (slash <= 5) {
+							continue;
+						}
+						String ns = name.substring(5, slash);
+						String rest = name.substring(slash + 1);
+						String recPath = null;
+						if (rest.startsWith("recipe/")) {
+							recPath = rest.substring("recipe/".length(), rest.length() - 5);
+						} else if (rest.startsWith("recipes/")) {
+							recPath = rest.substring("recipes/".length(), rest.length() - 5);
+						}
+						if (recPath == null || recPath.isEmpty()) {
+							continue;
+						}
+						String recId = ns + ":" + recPath;
+						if (!seenIds.add(recId)) {
+							continue;
+						}
+						try {
+							ByteArrayOutputStream rbos = new ByteArrayOutputStream(512);
+							byte[] rbuf = new byte[2048];
+							int rn;
+							int total = 0;
+							while (total < 65536 && (rn = zis.read(rbuf, 0, Math.min(rbuf.length, 65536 - total))) > 0) {
+								rbos.write(rbuf, 0, rn);
+								total += rn;
+							}
+							JsonElement el = JsonParser.parseString(new String(rbos.toByteArray(), StandardCharsets.UTF_8));
+							if (el != null && el.isJsonObject()) {
+								String compact = normalizeRecipeJsonObject(recId, el.getAsJsonObject());
+								if (compact != null) {
+									if (count[0] > 0) sb.append(',');
+									sb.append(compact);
+									count[0]++;
+								}
+							}
+						} catch (Throwable ignored) {
+						}
+					}
+				}
+			} catch (Throwable ignored) {
+			}
+		}
+
+		// 3. Live synced ClientRecipeBook & stonecutter displays (for multiplayer/server-only recipes)
+		if (mc != null && mc.level != null && count[0] == 0) {
+			appendClientSyncedRecipeDisplays(mc, sb, count);
+		} else if (mc != null && mc.level != null && !mc.hasSingleplayerServer()) {
+			appendClientSyncedRecipeDisplays(mc, sb, count);
+		}
+
+		sb.append(']');
+		cachedRecipesJson = sb.toString();
+		cachedRecipesBookCount = bookCount;
+		cachedRecipesModHash = modHash;
+		return cachedRecipesJson;
+	}
+
+	private static @Nullable String normalizeRecipeJsonObject(final String id, final JsonObject obj) {
+		if (!obj.has("type") || !obj.get("type").isJsonPrimitive()) {
+			return null;
+		}
+		String type = obj.get("type").getAsString();
+		if (type.indexOf(':') < 0) {
+			type = "minecraft:" + type;
+		}
+		JsonObject out = new JsonObject();
+		out.addProperty("id", id);
+		out.addProperty("type", type);
+		if (obj.has("group") && obj.get("group").isJsonPrimitive()) {
+			out.addProperty("group", obj.get("group").getAsString());
+		}
+		if (obj.has("category") && obj.get("category").isJsonPrimitive()) {
+			out.addProperty("category", obj.get("category").getAsString());
+		}
+		switch (type) {
+			case "minecraft:crafting_shaped" -> {
+				if (!obj.has("pattern") || !obj.get("pattern").isJsonArray() || !obj.has("key") || !obj.get("key").isJsonObject()) {
+					return null;
+				}
+				JsonObject res = normalizeRecipeResult(obj.get("result"));
+				if (res == null) return null;
+				JsonArray pat = obj.getAsJsonArray("pattern");
+				int h = pat.size();
+				int w = 0;
+				for (JsonElement pe : pat) {
+					if (pe.isJsonPrimitive()) {
+						w = Math.max(w, pe.getAsString().length());
+					}
+				}
+				if (w <= 0 || h <= 0) return null;
+				out.addProperty("w", w);
+				out.addProperty("h", h);
+				out.add("pattern", pat);
+				JsonObject keyOut = new JsonObject();
+				for (Map.Entry<String, JsonElement> ke : obj.getAsJsonObject("key").entrySet()) {
+					JsonElement norm = normalizeIngredientElement(ke.getValue());
+					if (norm != null) {
+						keyOut.add(ke.getKey(), norm);
+					}
+				}
+				out.add("key", keyOut);
+				out.add("result", res);
+				return out.toString();
+			}
+			case "minecraft:crafting_shapeless" -> {
+				if (!obj.has("ingredients") || !obj.get("ingredients").isJsonArray()) {
+					return null;
+				}
+				JsonObject res = normalizeRecipeResult(obj.get("result"));
+				if (res == null) return null;
+				JsonArray ings = new JsonArray();
+				for (JsonElement ie : obj.getAsJsonArray("ingredients")) {
+					JsonElement norm = normalizeIngredientElement(ie);
+					if (norm != null) {
+						ings.add(norm);
+					}
+				}
+				if (ings.size() == 0) return null;
+				out.add("ingredients", ings);
+				out.add("result", res);
+				return out.toString();
+			}
+			case "minecraft:smelting", "minecraft:blasting", "minecraft:smoking", "minecraft:campfire_cooking" -> {
+				JsonElement ing = normalizeIngredientElement(obj.get("ingredient"));
+				JsonObject res = normalizeRecipeResult(obj.get("result"));
+				if (ing == null || res == null) return null;
+				out.add("ingredient", ing);
+				out.add("result", res);
+				out.addProperty("xp", obj.has("experience") && obj.get("experience").isJsonPrimitive() ? obj.get("experience").getAsFloat() : 0.0F);
+				int defTime = "minecraft:smelting".equals(type) ? 200 : ("minecraft:campfire_cooking".equals(type) ? 600 : 100);
+				out.addProperty("time", obj.has("cookingtime") && obj.get("cookingtime").isJsonPrimitive() ? obj.get("cookingtime").getAsInt() : defTime);
+				return out.toString();
+			}
+			case "minecraft:stonecutting" -> {
+				JsonElement ing = normalizeIngredientElement(obj.get("ingredient"));
+				JsonObject res = normalizeRecipeResult(obj.get("result"));
+				if (ing == null || res == null) return null;
+				out.add("ingredient", ing);
+				out.add("result", res);
+				return out.toString();
+			}
+			case "minecraft:smithing_transform", "minecraft:smithing_trim" -> {
+				JsonElement tpl = normalizeIngredientElement(obj.get("template"));
+				JsonElement base = normalizeIngredientElement(obj.get("base"));
+				JsonElement add = normalizeIngredientElement(obj.get("addition"));
+				if (tpl != null) out.add("template", tpl);
+				if (base != null) out.add("base", base);
+				if (add != null) out.add("addition", add);
+				JsonObject res = normalizeRecipeResult(obj.get("result"));
+				if (res != null) out.add("result", res);
+				return (base != null || add != null) ? out.toString() : null;
+			}
+			default -> {
+				return null;
+			}
+		}
+	}
+
+	private static @Nullable JsonObject normalizeRecipeResult(final @Nullable JsonElement el) {
+		if (el == null || el.isJsonNull()) {
+			return null;
+		}
+		if (el.isJsonPrimitive()) {
+			String id = el.getAsString();
+			if (id.isEmpty()) return null;
+			JsonObject o = new JsonObject();
+			o.addProperty("id", id.indexOf(':') < 0 ? ("minecraft:" + id) : id);
+			o.addProperty("count", 1);
+			return o;
+		}
+		if (el.isJsonObject()) {
+			JsonObject src = el.getAsJsonObject();
+			String id = "";
+			if (src.has("id") && src.get("id").isJsonPrimitive()) {
+				id = src.get("id").getAsString();
+			} else if (src.has("item") && src.get("item").isJsonPrimitive()) {
+				id = src.get("item").getAsString();
+			}
+			if (id.isEmpty()) return null;
+			int cnt = src.has("count") && src.get("count").isJsonPrimitive() ? Math.max(1, src.get("count").getAsInt()) : 1;
+			JsonObject o = new JsonObject();
+			o.addProperty("id", id.indexOf(':') < 0 ? ("minecraft:" + id) : id);
+			o.addProperty("count", cnt);
+			return o;
+		}
+		return null;
+	}
+
+	private static @Nullable JsonElement normalizeIngredientElement(final @Nullable JsonElement el) {
+		if (el == null || el.isJsonNull()) {
+			return null;
+		}
+		if (el.isJsonPrimitive()) {
+			return el;
+		}
+		if (el.isJsonObject()) {
+			JsonObject o = el.getAsJsonObject();
+			if (o.has("item") && o.get("item").isJsonPrimitive()) {
+				return o.get("item");
+			}
+			if (o.has("tag") && o.get("tag").isJsonPrimitive()) {
+				String t = o.get("tag").getAsString();
+				return JsonParser.parseString("\"" + ModJarInspector.escapeJson(t.startsWith("#") ? t : ("#" + t)) + "\"");
+			}
+			return null;
+		}
+		if (el.isJsonArray()) {
+			JsonArray out = new JsonArray();
+			for (JsonElement sub : el.getAsJsonArray()) {
+				JsonElement n = normalizeIngredientElement(sub);
+				if (n != null && n.isJsonPrimitive()) {
+					out.add(n);
+				}
+			}
+			return out.size() > 0 ? out : null;
+		}
+		return null;
+	}
+
+	private static void appendClientSyncedRecipeDisplays(final Minecraft mc, final StringBuilder sb, final int[] count) {
+		try {
+			ContextMap ctx = SlotDisplayContext.fromLevel(mc.level);
+			if (mc.player != null && mc.player.getRecipeBook() != null) {
+				int idx = 0;
+				for (RecipeCollection col : mc.player.getRecipeBook().getCollections()) {
+					if (col == null) continue;
+					for (RecipeDisplayEntry entry : col.getRecipes()) {
+						if (entry == null || entry.display() == null) continue;
+						RecipeDisplay disp = entry.display();
+						JsonObject o = new JsonObject();
+						o.addProperty("id", "client_sync:recipe_" + (idx++));
+						if (disp instanceof ShapedCraftingRecipeDisplay sd) {
+							ItemStack res = sd.result().resolveForFirstStack(ctx);
+							if (res == null || res.isEmpty()) continue;
+							o.addProperty("type", "minecraft:crafting_shaped");
+							o.addProperty("w", sd.width());
+							o.addProperty("h", sd.height());
+							JsonArray ings = new JsonArray();
+							for (SlotDisplay slot : sd.ingredients()) {
+								ings.add(slotDisplayToJson(slot, ctx));
+							}
+							o.add("ingredients", ings);
+							JsonObject ro = new JsonObject();
+							ro.addProperty("id", itemIdString(res));
+							ro.addProperty("count", Math.max(1, res.getCount()));
+							o.add("result", ro);
+						} else if (disp instanceof ShapelessCraftingRecipeDisplay sld) {
+							ItemStack res = sld.result().resolveForFirstStack(ctx);
+							if (res == null || res.isEmpty()) continue;
+							o.addProperty("type", "minecraft:crafting_shapeless");
+							JsonArray ings = new JsonArray();
+							for (SlotDisplay slot : sld.ingredients()) {
+								ings.add(slotDisplayToJson(slot, ctx));
+							}
+							o.add("ingredients", ings);
+							JsonObject ro = new JsonObject();
+							ro.addProperty("id", itemIdString(res));
+							ro.addProperty("count", Math.max(1, res.getCount()));
+							o.add("result", ro);
+						} else if (disp instanceof FurnaceRecipeDisplay fd) {
+							ItemStack res = fd.result().resolveForFirstStack(ctx);
+							if (res == null || res.isEmpty()) continue;
+							ItemStack station = fd.craftingStation().resolveForFirstStack(ctx);
+							String stId = (station != null && !station.isEmpty()) ? itemIdString(station) : "";
+							String rType = stId.endsWith("blast_furnace") ? "minecraft:blasting"
+								: (stId.endsWith("smoker") ? "minecraft:smoking"
+									: (stId.endsWith("campfire") ? "minecraft:campfire_cooking" : "minecraft:smelting"));
+							o.addProperty("type", rType);
+							o.add("ingredient", slotDisplayToJson(fd.ingredient(), ctx));
+							o.addProperty("xp", safeFloat(fd.experience()));
+							o.addProperty("time", fd.duration());
+							JsonObject ro = new JsonObject();
+							ro.addProperty("id", itemIdString(res));
+							ro.addProperty("count", Math.max(1, res.getCount()));
+							o.add("result", ro);
+						} else if (disp instanceof StonecutterRecipeDisplay scd) {
+							ItemStack res = scd.result().resolveForFirstStack(ctx);
+							if (res == null || res.isEmpty()) continue;
+							o.addProperty("type", "minecraft:stonecutting");
+							o.add("ingredient", slotDisplayToJson(scd.input(), ctx));
+							JsonObject ro = new JsonObject();
+							ro.addProperty("id", itemIdString(res));
+							ro.addProperty("count", Math.max(1, res.getCount()));
+							o.add("result", ro);
+						} else if (disp instanceof SmithingRecipeDisplay smd) {
+							ItemStack res = smd.result().resolveForFirstStack(ctx);
+							if (res == null || res.isEmpty()) continue;
+							o.addProperty("type", "minecraft:smithing_transform");
+							o.add("template", slotDisplayToJson(smd.template(), ctx));
+							o.add("base", slotDisplayToJson(smd.base(), ctx));
+							o.add("addition", slotDisplayToJson(smd.addition(), ctx));
+							JsonObject ro = new JsonObject();
+							ro.addProperty("id", itemIdString(res));
+							ro.addProperty("count", Math.max(1, res.getCount()));
+							o.add("result", ro);
+						} else {
+							continue;
+						}
+						if (count[0] > 0) sb.append(',');
+						sb.append(o.toString());
+						count[0]++;
+					}
+				}
+			}
+			if (mc.getConnection() != null && mc.getConnection().recipes() != null) {
+				RecipeAccess ra = mc.getConnection().recipes();
+				SelectableRecipe.SingleInputSet<StonecutterRecipe> scSet = ra.stonecutterRecipes();
+				if (scSet != null && !scSet.isEmpty()) {
+					int sIdx = 0;
+					for (SelectableRecipe.SingleInputEntry<StonecutterRecipe> se : scSet.entries()) {
+						if (se == null || se.input() == null || se.recipe() == null) continue;
+						ItemStack res = se.recipe().optionDisplay().resolveForFirstStack(ctx);
+						if (res == null || res.isEmpty()) continue;
+						JsonArray inArr = new JsonArray();
+						Ingredient ing = se.input();
+						ing.items().forEach(h -> {
+							Optional<ResourceKey<Item>> k = h.unwrapKey();
+							if (k.isPresent()) inArr.add(k.get().identifier().toString());
+						});
+						if (inArr.size() == 0) continue;
+						JsonObject o = new JsonObject();
+						o.addProperty("id", "client_sync:stonecut_" + (sIdx++));
+						o.addProperty("type", "minecraft:stonecutting");
+						o.add("ingredient", inArr.size() == 1 ? inArr.get(0) : inArr);
+						JsonObject ro = new JsonObject();
+						ro.addProperty("id", itemIdString(res));
+						ro.addProperty("count", Math.max(1, res.getCount()));
+						o.add("result", ro);
+						if (count[0] > 0) sb.append(',');
+						sb.append(o.toString());
+						count[0]++;
+					}
+				}
+			}
+		} catch (Throwable ignored) {
+		}
+	}
+
+	private static JsonElement slotDisplayToJson(final SlotDisplay slot, final ContextMap ctx) {
+		if (slot instanceof SlotDisplay.TagSlotDisplay tsd) {
+			Optional<?> keyOpt = tsd.tag().unwrapKey();
+			if (keyOpt.isPresent() && keyOpt.get() instanceof net.minecraft.tags.TagKey<?> tk && tk.location() != null) {
+				return JsonParser.parseString("\"" + ModJarInspector.escapeJson("#" + tk.location().toString()) + "\"");
+			}
+		}
+		List<ItemStack> stacks = slot.resolveForStacks(ctx);
+		if (stacks == null || stacks.isEmpty()) {
+			return new JsonArray();
+		}
+		if (stacks.size() == 1) {
+			return JsonParser.parseString("\"" + ModJarInspector.escapeJson(itemIdString(stacks.get(0))) + "\"");
+		}
+		JsonArray arr = new JsonArray();
+		for (int i = 0; i < stacks.size() && i < 64; i++) {
+			ItemStack st = stacks.get(i);
+			if (st != null && !st.isEmpty()) {
+				arr.add(itemIdString(st));
+			}
+		}
+		return arr;
+	}
+
+	private static String buildDiagnosticsJson() {
+		String modsJson = buildModsListJson();
+		List<String> missing = ModsScreen.getMissingNativeSpritesSnapshot();
+		int enabledCount = 0;
+		for (InstalledMod m : mods.values()) {
+			if (m != null && m.enabled) enabledCount++;
+		}
+		String lastCfgErr = getLastConfigScreenError();
+		StringBuilder sb = new StringBuilder(modsJson.length() + 256);
+		sb.append("{\"installedCount\":").append(mods.size());
+		sb.append(",\"enabledCount\":").append(enabledCount);
+		sb.append(",\"jvmActiveCount\":").append(runningJvmFiles.size());
+		sb.append(",\"jsActiveCount\":").append(runningJsFiles.size());
+		sb.append(",\"hasNativeHudOverlays\":").append(hasNativeHudOverlays);
+		sb.append(",\"hasNativeScreenOverlays\":").append(hasNativeScreenOverlays);
+		sb.append(",\"lastConfigError\":\"").append(ModJarInspector.escapeJson(lastCfgErr == null ? "" : lastCfgErr)).append('"');
+		sb.append(",\"missingSprites\":[");
+		for (int i = 0; i < missing.size(); i++) {
+			if (i > 0) sb.append(',');
+			sb.append('"').append(ModJarInspector.escapeJson(missing.get(i))).append('"');
+		}
+		sb.append("],\"mods\":").append(modsJson).append('}');
 		return sb.toString();
 	}
 
@@ -4001,6 +4786,12 @@ public final class WebMods {
 		return jsOpenModConfigScreen(mod.info != null ? mod.info.id : "", mod.file);
 	}
 
+	/** Last failure reason captured when opening a translated mod's config screen, or empty string. */
+	public static String getLastConfigScreenError() {
+		String err = jsGetLastConfigScreenError();
+		return err == null ? "" : err;
+	}
+
 	private static int getFov() {
 		Minecraft mc = Minecraft.getInstance();
 		if (mc == null || mc.options == null) {
@@ -4846,6 +5637,7 @@ public final class WebMods {
 		repo.setSelected(selected);
 		List<String> previous = List.copyOf(mc.options.resourcePacks);
 		mc.options.updateResourcePacks(repo);
+		ModsScreen.invalidateNativeSpriteCache();
 		if (previous.equals(mc.options.resourcePacks)) {
 			mc.reloadResourcePacks();
 		}
@@ -4881,6 +5673,7 @@ public final class WebMods {
 		repo.setSelected(selected);
 		List<String> previous = List.copyOf(mc.options.resourcePacks);
 		mc.options.updateResourcePacks(repo);
+		ModsScreen.invalidateNativeSpriteCache();
 		if (anyAddedAvailable && previous.equals(mc.options.resourcePacks)) {
 			mc.reloadResourcePacks();
 		}
@@ -5024,6 +5817,7 @@ public final class WebMods {
 
 	private static void reloadResources() {
 		Minecraft mc = Minecraft.getInstance();
+		ModsScreen.invalidateNativeSpriteCache();
 		if (mc != null) {
 			mc.reloadResourcePacks();
 		}
@@ -6819,11 +7613,32 @@ public final class WebMods {
 	private static native boolean jsHasModConfigScreen(String modId, String filename);
 
 	@JSBody(params = {"modId", "filename"}, script = ""
+		+ "window.__mcWebLastConfigError = '';"
 		+ "var b = window.EaglerJvmBridge;"
-		+ "if (!b || typeof b.openModConfigScreen !== 'function') { return false; }"
-		+ "try { return !!b.openModConfigScreen(modId || '', filename || ''); }"
-		+ "catch (e) { console.warn('[webmods] openModConfigScreen warn:', e); return false; }")
+		+ "if (!b || typeof b.openModConfigScreen !== 'function') { window.__mcWebLastConfigError = 'JVM bridge not loaded'; return false; }"
+		+ "try {"
+		+ "  var ok = !!b.openModConfigScreen(modId || '', filename || '');"
+		+ "  if (!ok && typeof b.getLastConfigError === 'function') {"
+		+ "    var r = b.getLastConfigError();"
+		+ "    if (r) { window.__mcWebLastConfigError = String(r); }"
+		+ "  } else if (!ok && b._lastConfigError) {"
+		+ "    window.__mcWebLastConfigError = String(b._lastConfigError);"
+		+ "  }"
+		+ "  return ok;"
+		+ "} catch (e) {"
+		+ "  window.__mcWebLastConfigError = (e && e.message) ? String(e.message) : String(e);"
+		+ "  console.warn('[webmods] openModConfigScreen warn:', e);"
+		+ "  return false;"
+		+ "}")
 	private static native boolean jsOpenModConfigScreen(String modId, String filename);
+
+	@JSBody(script = ""
+		+ "if (window.__mcWebLastConfigError) { return String(window.__mcWebLastConfigError); }"
+		+ "var b = window.EaglerJvmBridge;"
+		+ "if (b && typeof b.getLastConfigError === 'function') { try { var r = b.getLastConfigError(); if (r) { return String(r); } } catch (e) {} }"
+		+ "if (b && b._lastConfigError) { return String(b._lastConfigError); }"
+		+ "return '';")
+	private static native String jsGetLastConfigScreenError();
 
 	@JSBody(params = {"envStart", "envEnd", "renderDistance", "rdStart", "rdEnd", "skyEnd", "cloudEnd"}, script = ""
 		+ "var b = window.EaglerJvmBridge;"
@@ -7262,7 +8077,10 @@ public final class WebMods {
 		+ "catch (e) { console.warn('[webmods] dispatchModOverlayKey warn:', e); return false; }")
 	private static native boolean jsDispatchModOverlayKey(String type, int key, int scancode, int mods, String ch, boolean isSdlPrimary);
 
-	@JSBody(params = {"fnGetRegisteredItemIds", "fnGetInventoryJson", "fnGetFoodPropsJson"},
+	@JSBody(params = {
+			"fnGetRegisteredItemIds", "fnGetInventoryJson", "fnGetFoodPropsJson",
+			"fnGetRegistryIds", "fnGetRegistryTagsJson", "fnGetRecipesJson",
+			"fnGetItemMetaJson", "fnGetDiagnosticsJson"},
 		script = ""
 		+ "var api = window.EaglerMods;"
 		+ "if (!api) { return; }"
@@ -7277,11 +8095,54 @@ public final class WebMods {
 		+ "    var raw = fnGetFoodPropsJson(itemId == null ? '' : String(itemId));"
 		+ "    return raw ? JSON.parse(raw) : null;"
 		+ "  } catch (e) { return null; }"
-		+ "};")
+		+ "};"
+		+ "api.getRegistryIds = function(name) {"
+		+ "  try { return fnGetRegistryIds(name == null ? '' : String(name)) || ''; } catch (e) { return ''; }"
+		+ "};"
+		+ "api.getRegistryTags = function(name) {"
+		+ "  try {"
+		+ "    var raw = fnGetRegistryTagsJson(name == null ? '' : String(name));"
+		+ "    return raw ? JSON.parse(raw) : {};"
+		+ "  } catch (e) { return {}; }"
+		+ "};"
+		+ "api.getRecipesJson = function() {"
+		+ "  try { return fnGetRecipesJson() || '[]'; } catch (e) { return '[]'; }"
+		+ "};"
+		+ "api.getRecipes = function() {"
+		+ "  try { var raw = fnGetRecipesJson(); return raw ? JSON.parse(raw) : []; } catch (e) { return []; }"
+		+ "};"
+		+ "api.getItemMeta = function(itemId) {"
+		+ "  try {"
+		+ "    var raw = fnGetItemMetaJson(itemId == null ? '' : String(itemId));"
+		+ "    return raw ? JSON.parse(raw) : null;"
+		+ "  } catch (e) { return null; }"
+		+ "};"
+		+ "function buildDiag() {"
+		+ "  var out = null;"
+		+ "  try { var raw = fnGetDiagnosticsJson(); out = raw ? JSON.parse(raw) : {}; } catch (e) { out = { error: String(e) }; }"
+		+ "  out.bridgeReports = window.__eaglerJvmReports || {};"
+		+ "  var b = window.EaglerJvmBridge;"
+		+ "  if (b && typeof b.getSkippedHooks === 'function') {"
+		+ "    try { out.skippedHooks = b.getSkippedHooks(); } catch (e) { out.skippedHooks = []; }"
+		+ "  } else if (b && b._skippedHooks) {"
+		+ "    out.skippedHooks = b._skippedHooks;"
+		+ "  }"
+		+ "  if (b && typeof b.getDiagnostics === 'function') {"
+		+ "    try { out.bridgeDiagnostics = b.getDiagnostics(); } catch (e) {}"
+		+ "  }"
+		+ "  return out;"
+		+ "}"
+		+ "api.getDiagnostics = buildDiag;"
+		+ "window.__webcraftModDiagnostics = buildDiag;")
 	private static native void installOverlayDataApi(
 			StringSupplier fnGetRegisteredItemIds,
 			StringSupplier fnGetInventoryJson,
-			StringToString fnGetFoodPropsJson);
+			StringToString fnGetFoodPropsJson,
+			StringToString fnGetRegistryIds,
+			StringToString fnGetRegistryTagsJson,
+			StringSupplier fnGetRecipesJson,
+			StringToString fnGetItemMetaJson,
+			StringSupplier fnGetDiagnosticsJson);
 
 	@JSBody(params = {"fnSetEnabled", "fnSetAutoEnabled", "fnIsEnabled", "fnSetDistance", "fnGetDistance", "fnSetGenEnabled", "fnIsGenEnabled", "fnGetStatsJson"},
 		script = ""

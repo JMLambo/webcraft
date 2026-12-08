@@ -138,6 +138,12 @@ public class TInflater {
             case JZlib.Z_STREAM_END:
                 finished = true;
                 break;
+            case JZlib.Z_BUF_ERROR:
+                // zlib's "no progress was possible", not a failure (mirrors TDeflater): returned
+                // when input is exhausted (e.g. raw-deflate entry finished at exact output boundary
+                // before the caller feeds a dummy trailer byte) or when output length is 0.
+                // java.util.zip.Inflater returns 0 here so callers inspect finished()/needsInput().
+                break;
             default:
                 throw new TDataFormatException("Error occurred: " + errCode);
         }
