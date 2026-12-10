@@ -26886,6 +26886,8 @@ if(rk&&typeof rk._regKind==="string"&&rk._regKind){return rk._regKind;}
 var p=String((rk&&rk._id&&rk._id._path)||reg._regName||reg._name||"").toLowerCase().replace(/^minecraft:/,"");
 if(p==="item"||p==="items"){return "item";}
 if(p==="block"||p==="blocks"){return "block";}
+if(p==="fluid"||p==="fluids"){return "fluid";}
+if(p==="entity_type"||p==="entity_types"){return "entity_type";}
 if(p==="sound_event"||p==="sound_events"||p==="sound"){return "sound";}
 if(p==="creative_mode_tab"||p==="creative_mode_tabs"||p==="item_group"){return "creative_tab";}
 if(p==="mob_effect"||p==="mob_effects"){return "mob_effect";}
@@ -26950,7 +26952,8 @@ if(vp._useBlockDesc){props.useBlockDescriptionPrefix=true;}
 if(vp._descOverride){props.descriptionId=String(vp._descOverride);}
 if(vp._jukeboxSong){props.jukeboxSong=String(vp._jukeboxSong);}
 if(vp._rarity){props.rarity=String(vp._rarity);}
-if(vp._craftRemainder){props.craftRemainder=String(vp._craftRemainder);}}
+if(vp._craftRemainder){props.craftRemainder=String(vp._craftRemainder);}
+if(vp._signText){props.signText=true;}}
 if(val._block&&val._block._id){
 props.blockId=String(val._block._id);
 props.useBlockDescriptionPrefix=!!(vp&&vp._useBlockDesc);
@@ -26966,9 +26969,22 @@ var flId=(fl&&fl._id)?String(fl._id):((fl&&fl._key&&fl._key._id)?javaToString(rt
 if(flId){props.fluidId=flId;}}
 else if(isInst(_MI+"BoatItem")){
 props.itemKind="boat";
-var etId=(val._entityType&&val._entityType._id)?String(val._entityType._id):"";
+var etId=(val._entityType&&val._entityType._id)?String(val._entityType._id):((val._entityType&&val._entityType._key&&val._entityType._key._id)?javaToString(rt,val._entityType._key._id):"");
+if(etId){props.boatEntityId=etId;}
 props.hasChest=!!(val._hasChest||/chest_boat|chest_raft/.test(String(idStr||""))||/chest/.test(etId));
 props.isRaft=/raft/.test(String(idStr||""))||/raft/.test(etId);}
+else if(isInst(_MI+"HangingSignItem")){
+props.itemKind="hanging_sign";
+props.signText=true;}
+else if(isInst(_MI+"SignItem")){
+props.itemKind="standing_and_wall";
+props.signText=true;}
+else if(isInst(_MI+"StandingAndWallBlockItem")){
+props.itemKind="standing_and_wall";}
+else if(isInst(_MI+"DoubleHighBlockItem")){
+props.itemKind="double_high";}
+else if(isInst(_MI+"PlaceOnWaterBlockItem")){
+props.itemKind="place_on_water";}
 else if(isInst(_MI+"BoneMealItem")){props.itemKind="bonemeal";}
 else if(isInst(_MI+"FlintAndSteelItem")){props.itemKind="flint_and_steel";}
 else if(isInst(_MI+"ShearsItem")){props.itemKind="shears";}
@@ -26983,6 +26999,13 @@ if(liveDesc&&!/\.dummy$/.test(liveDesc)){props.descriptionId=liveDesc;}
 else{props.descriptionId=((props.blockId||props.useBlockDescriptionPrefix)?"block.":"item.")+(regNp.ns||"minecraft")+"."+(regNp.path||"air");}}}}else if(kind==="block"){
 var bk=_inferDynBlockKind(val,vp);
 if(bk){props.blockKind=bk;}
+var bfObj=val.fluid||val._fluid||null;
+if(bfObj&&(bfObj._id||(bfObj._key&&bfObj._key._id))){
+var bfId=bfObj._id?String(bfObj._id):javaToString(rt,bfObj._key._id);
+if(bfId){props.fluidId=bfId;}}
+if(val._blockSetType&&val._blockSetType._name){props.blockSetType=String(val._blockSetType._name);}
+if(val._woodType&&val._woodType._name){props.woodType=String(val._woodType._name);}
+if(typeof val._ticksToStayPressed==="number"&&val._ticksToStayPressed>0){props.ticksToStayPressed=val._ticksToStayPressed|0;}
 if(vp){
 if(typeof vp._destroyTime==="number"){props.hardness=vp._destroyTime;}
 if(typeof vp._explosionRes==="number"){props.resistance=vp._explosionRes;}
@@ -26996,7 +27019,31 @@ if(vp._replaceable){props.replaceable=true;}
 if(vp._liquid){props.liquid=true;}
 if(typeof vp._friction==="number"){props.friction=vp._friction;}
 var sName=_soundTypeNameOf(vp._soundType);
-if(sName){props.soundType=sName;}}}else if(kind==="creative_tab"){
+if(sName){props.soundType=sName;}}}else if(kind==="fluid"){
+var fPath=parseIdNsPath(idStr||"").path||"";
+var isFlowingName=fPath.indexOf("flowing_")===0||/_flowing$/.test(fPath);
+var isSrc=!isFlowingName;
+try{if(val._isSource!==undefined){isSrc=!!val._isSource;}
+else if(rt&&typeof rt.invokeVirtual==="function"){
+var fst=typeof val.defaultFluidState==="function"?val.defaultFluidState():_O(_ML+"material/FluidState",{_fluid:val,_isSource:isSrc});
+isSrc=toBool(rt.invokeVirtual(val,"isSource","(Lnet/minecraft/world/level/material/FluidState;)Z",[fst]));}}catch(_eFs){}
+props.isSource=isSrc;
+props.isFlowing=!!(isInst(_ML+"material/FlowingFluid")||isFlowingName||true);
+try{var srcF=rt&&typeof rt.invokeVirtual==="function"?rt.invokeVirtual(val,"getSource","()Lnet/minecraft/world/level/material/Fluid;",[]):null;
+if(srcF&&srcF._id){props.sourceId=String(srcF._id);}}catch(_eFsrc){}
+try{var flwF=rt&&typeof rt.invokeVirtual==="function"?rt.invokeVirtual(val,"getFlowing","()Lnet/minecraft/world/level/material/Fluid;",[]):null;
+if(flwF&&flwF._id){props.flowingId=String(flwF._id);}}catch(_eFflw){}
+try{var bktI=rt&&typeof rt.invokeVirtual==="function"?rt.invokeVirtual(val,"getBucket","()Lnet/minecraft/world/item/Item;",[]):null;
+if(bktI&&bktI._id&&bktI._id!=="minecraft:air"){props.bucketId=String(bktI._id);}}catch(_eFbkt){}
+try{var td=rt&&typeof rt.invokeVirtual==="function"?toInt(rt.invokeVirtual(val,"getTickDelay","(Lnet/minecraft/world/level/LevelReader;)I",[null])):0;
+if(td>0&&td<=100){props.tickDelay=td;}}catch(_eFtd){}
+}else if(kind==="entity_type"){
+var ePath=parseIdNsPath(idStr||"").path||"";
+var isBoatSize=(typeof val._sizedW==="number"&&Math.abs(val._sizedW-1.375)<0.1&&typeof val._sizedH==="number"&&Math.abs(val._sizedH-0.5625)<0.1);
+if(/_chest_boat$|_chest_raft$/.test(ePath)||(isBoatSize&&/chest/.test(ePath))){
+props.entityKind="chest_boat";props.isRaft=/raft/.test(ePath);props.dropItemId=String(idStr||"");}
+else if(/_boat$|_raft$/.test(ePath)||isBoatSize){
+props.entityKind="boat";props.isRaft=/raft/.test(ePath);props.dropItemId=String(idStr||"");}}else if(kind==="creative_tab"){
 if(val._title){props.title=componentToText(val._title);}}else if(kind==="attribute"){
 if(val._descId||val._name){props.descriptionId=String(val._descId||val._name);}
 var aMin=(typeof val._min==="number"&&isFinite(val._min))?val._min:-1024;
@@ -34946,7 +34993,13 @@ _SF(_MBS+"BlockState","CODEC",_ND[_MBS+"BlockState"].statics.CODEC);
 var blockSubInit=function(props){
 var p=null;
 for(var ai=0;ai<arguments.length;ai++){
-if(arguments[ai]&&arguments[ai].__cls===_MBS+"BlockBehaviour$Properties"){p=arguments[ai];break;}}
+var arg=arguments[ai];
+if(!arg){continue;}
+if(arg.__cls===_MBS+"BlockBehaviour$Properties"){p=arg;}
+else if(arg.__cls===_MBS+"properties/BlockSetType"){this._blockSetType=arg;}
+else if(arg.__cls===_MBS+"properties/WoodType"){this._woodType=arg;}
+else if(typeof arg==="object"&&(arg.__cls===_ML+"material/FlowingFluid"||arg.__cls===_ML+"material/Fluid"||(rt&&typeof rt.isInstanceOf==="function"&&rt.isInstanceOf(arg,_ML+"material/Fluid")))){this.fluid=arg;this._fluid=arg;}
+else if(typeof arg==="number"&&arg>0&&arg<=200&&this._blockSetType&&!this._ticksToStayPressed){this._ticksToStayPressed=arg|0;}}
 if(!p){p=(props&&typeof props==="object"&&props.__cls===_MBS+"BlockBehaviour$Properties")?props:_O(_MBS+"BlockBehaviour$Properties",{});}
 this._props=p;
 this.soundType=blockBehaviourSoundType(this);
@@ -38061,7 +38114,7 @@ if(k&&k._id){return(this._useBlockDesc?"block.":"item.")+(k._id._ns||"minecraft"
 return "item.minecraft.air";},
 effectiveModel(){return this._modelId||(this._idKey&&this._idKey._id)||parseIdentifier("minecraft:air");},
 modelId(id){this._modelId=id||null;return this;},
-signText:itemPropsChain,
+signText(){this._signText=true;return this;},
 requiredFeatures:itemPropsChain,
 setNoCombineRepair:itemPropsChain,
 useBlockDescriptionPrefix(){this._useBlockDesc=true;this._descDep=makeDefaultItemDescDep(true);return this;},useItemDescriptionPrefix(){this._useBlockDesc=false;this._descDep=makeDefaultItemDescDep(false);return this;},
@@ -40375,7 +40428,7 @@ this._scroll=Math.max(0,Math.min(maxS,(this._scroll||0)-dy*16));
 this.setY(this._y|0);
 return true;}}});
 var entityTypeBuilderMethods={
-sized:RET_THIS,dimensions:RET_THIS,
+sized(w,h){this._sizedW=toNum(w);this._sizedH=toNum(h);return this;},dimensions:RET_THIS,
 clientTrackingRange(r){this._trackingRange=toInt(r);return this;},
 trackRangeChunks(r){this._trackingRange=toInt(r);return this;},
 trackRangeBlocks(r){this._trackingRange=Math.max(1,(toInt(r)+15)>>4);return this;},
@@ -40395,7 +40448,7 @@ defaultAttributes:RET_THIS,spawnPlacement:RET_THIS,specificSpawnBlocks:RET_THIS,
 requiredFeatures:RET_THIS,spawnDimensionsScale:RET_THIS,
 build(rk){
 var idStr=rk?(rk._id?(String(rk._id._ns||"minecraft")+":"+String(rk._id._path||"")):toJsStr(rk)):"";
-var et=_O(_ME+"EntityType",{_key:rk||null,_id:idStr||"minecraft:entity",_factory:this._factory||null,_category:this._category||null,_noLootTable:!!this._noLootTable,_trackingRange:this._trackingRange!==undefined?(this._trackingRange|0):5,_updateInterval:this._updateInterval!==undefined?(this._updateInterval|0):3,_alwaysUpdateVelocity:this._alwaysUpdateVelocity,_canPotentiallyExecuteCommands:this._canPotentiallyExecuteCommands});
+var et=_O(_ME+"EntityType",{_key:rk||null,_id:idStr||"minecraft:entity",_factory:this._factory||null,_category:this._category||null,_noLootTable:!!this._noLootTable,_trackingRange:this._trackingRange!==undefined?(this._trackingRange|0):5,_updateInterval:this._updateInterval!==undefined?(this._updateInterval|0):3,_alwaysUpdateVelocity:this._alwaysUpdateVelocity,_canPotentiallyExecuteCommands:this._canPotentiallyExecuteCommands,_sizedW:this._sizedW,_sizedH:this._sizedH});
 if(this._fabricMobBuilder&&rt&&typeof rt.invokeVirtual==="function"){
 try{rt.invokeVirtual(this._fabricMobBuilder,"onBuild","(Lnet/minecraft/world/entity/EntityType;)V",[et]);}catch(eMobB){logHookErrorOnce(ctx,"FabricEntityType.mobBuild",idStr,eMobB);}}
 else if(this._fabricLivingBuilder&&rt&&typeof rt.invokeVirtual==="function"){
@@ -41850,29 +41903,98 @@ _SF(_ML+"levelgen/material/rule/MaterialRule","HOLDER_CODEC",dummyMapCodec);
 _R(_ML+"levelgen/material/condition/MaterialCondition",{isInterface:true,statics:{CODEC:dummyMapCodec}});
 _SF(_ML+"levelgen/material/condition/MaterialCondition","CODEC",dummyMapCodec);
 ctx.regEnum(_ML+"levelgen/placement/CaveSurface",["FLOOR","CEILING"]);
-var mrDummyRule=_O(_ML+"levelgen/material/rule/MaterialRule",{});
-var mrDummyCond=_O(_ML+"levelgen/material/condition/MaterialCondition",{});
+var mrDummyRule=_O(_ML+"levelgen/material/rule/MaterialRule",{_mrAst:null});
+var mrDummyCond=_O(_ML+"levelgen/material/condition/MaterialCondition",{_mrAst:null});
+function _mrIdOf(x){
+if(!x){return "";}
+if(typeof x==="string"){return x;}
+var idObj=x._id||x._location||(x._key&&x._key._id)||null;
+if(idObj){
+if(typeof idObj==="string"){return idObj;}
+if(idObj._ns&&idObj._path){return String(idObj._ns)+":"+String(idObj._path);}
+return javaToString(rt,idObj);}
+return "";}
+function _mrAnchorOf(a){
+if(!a){return {k:"abs",v:0};}
+var k=String(a._kind||"absolute");
+if(k==="aboveBottom"||k==="above_bottom"){return {k:"bot",v:a._val|0};}
+if(k==="belowTop"||k==="below_top"){return {k:"top",v:a._val|0};}
+return {k:"abs",v:a._val|0};}
+function _mrCollectArr(a){
+if(!a){return [];}
+if(Array.isArray(a)){return a;}
+if(Array.isArray(a._arr)){return a._arr;}
+if(Array.isArray(a._items)){return a._items;}
+var u=unwrapArray(a);
+return Array.isArray(u)?u:[];}
+function _mrAstOf(x){return(x&&x._mrAst)?x._mrAst:null;}
+function _mrStateRule(bs){
+var blk=bs&&(bs._block||bs.block||(typeof bs.getBlock==="function"?bs.getBlock():null));
+var bid=_mrIdOf(blk)||_mrIdOf(bs)||"minecraft:air";
+var ast={t:"state",id:bid};
+if(bs&&bs._props&&typeof bs._props==="object"){
+var ks=Object.keys(bs._props);
+if(ks.length>0){
+var pm={};
+for(var pi=0;pi<ks.length;pi++){
+var pv=bs._props[ks[pi]];
+if(pv!==undefined&&pv!==null){pm[ks[pi]]=String(pv._serName||pv._enumName||pv._name||pv).toLowerCase();}}
+ast.props=pm;}}
+return _O(_ML+"levelgen/material/rule/MaterialRule",{_state:bs||null,_mrAst:ast});}
+function _mrNoiseCond(kind,noiseKey,minT,maxT){
+var nid=_mrIdOf(noiseKey)||"minecraft:surface";
+var lo=toNum(minT);
+var hi=arguments.length>=4&&maxT!==undefined?toNum(maxT):1.7976931348623157e308;
+return _O(_ML+"levelgen/material/condition/MaterialCondition",{_mrAst:{t:kind,noise:nid,min:lo,max:hi}});}
 _R(_ML+"levelgen/material/MaterialRules",{
 staticMethods:{
-state(bs){return _O(_ML+"levelgen/material/rule/MaterialRule",{_state:bs||null});},
-block(bs){return _O(_ML+"levelgen/material/rule/MaterialRule",{_state:bs||null});},
-sequence(){return mrDummyRule;},
-ifTrue(){return mrDummyRule;},
-bandlands(){return mrDummyRule;},
-getRule(){return mrDummyRule;},
-not(){return mrDummyCond;},
-stoneDepthCheck(){return mrDummyCond;},
-abovePreliminarySurface(){return mrDummyCond;},
-verticalGradient(){return mrDummyCond;},
-yBlockCheck(){return mrDummyCond;},
-yStartCheck(){return mrDummyCond;},
-waterBlockCheck(){return mrDummyCond;},
-waterStartCheck(){return mrDummyCond;},
-steep(){return mrDummyCond;},
-hole(){return mrDummyCond;},
-noiseCondition(){return mrDummyCond;},
-biome(){return mrDummyCond;},
-temperature(){return mrDummyCond;}}});
+state(bs){return _mrStateRule(bs);},
+block(bs){return _mrStateRule(bs);},
+sequence(a){
+var items=arguments.length===1?_mrCollectArr(a):Array.prototype.slice.call(arguments);
+var rs=[];
+for(var i=0;i<items.length;i++){var sub=_mrAstOf(items[i]);if(sub){rs.push(sub);}}
+return _O(_ML+"levelgen/material/rule/MaterialRule",{_mrAst:{t:"seq",rules:rs}});},
+ifTrue(cond,rule){
+var ca=_mrAstOf(cond),ra=_mrAstOf(rule);
+return _O(_ML+"levelgen/material/rule/MaterialRule",{_mrAst:(ca&&ra)?{t:"if",c:ca,r:ra}:ra});},
+bandlands(){return _O(_ML+"levelgen/material/rule/MaterialRule",{_mrAst:{t:"bandlands"}});},
+getRule(g,rk){return _O(_ML+"levelgen/material/rule/MaterialRule",{_mrAst:{t:"ref",id:_mrIdOf(rk)}});},
+not(c){var ca=_mrAstOf(c);return _O(_ML+"levelgen/material/condition/MaterialCondition",{_mrAst:ca?{t:"not",c:ca}:null});},
+stoneDepthCheck(off,addDepth,secOrSurf,maybeSurf){
+var hasSec=arguments.length>=4;
+var sec=hasSec?toInt(secOrSurf):0;
+var surfObj=hasSec?maybeSurf:secOrSurf;
+var sName=String((surfObj&&(surfObj._enumName||surfObj._name))||"FLOOR").toUpperCase();
+return _O(_ML+"levelgen/material/condition/MaterialCondition",{_mrAst:{t:"stone_depth",off:toInt(off),add:toBool(addDepth),sec:sec,surf:sName}});},
+abovePreliminarySurface(){return _O(_ML+"levelgen/material/condition/MaterialCondition",{_mrAst:{t:"above_prelim"}});},
+verticalGradient(name,trueAt,falseAt){
+return _O(_ML+"levelgen/material/condition/MaterialCondition",{_mrAst:{t:"vgrad",name:toJsStr(name||"gradient"),lo:_mrAnchorOf(trueAt),hi:_mrAnchorOf(falseAt)}});},
+yBlockCheck(anchor,mult){return _O(_ML+"levelgen/material/condition/MaterialCondition",{_mrAst:{t:"y_block",a:_mrAnchorOf(anchor),m:toInt(mult)}});},
+yStartCheck(anchor,mult){return _O(_ML+"levelgen/material/condition/MaterialCondition",{_mrAst:{t:"y_start",a:_mrAnchorOf(anchor),m:toInt(mult)}});},
+waterBlockCheck(off,mult){return _O(_ML+"levelgen/material/condition/MaterialCondition",{_mrAst:{t:"water_block",off:toInt(off),m:toInt(mult)}});},
+waterStartCheck(off,mult){return _O(_ML+"levelgen/material/condition/MaterialCondition",{_mrAst:{t:"water_start",off:toInt(off),m:toInt(mult)}});},
+steep(){return _O(_ML+"levelgen/material/condition/MaterialCondition",{_mrAst:{t:"steep"}});},
+hole(){return _O(_ML+"levelgen/material/condition/MaterialCondition",{_mrAst:{t:"hole"}});},
+noiseCondition(nk,lo,hi){return arguments.length>=3?_mrNoiseCond("noise2d",nk,lo,hi):_mrNoiseCond("noise2d",nk,lo);},
+noiseCondition2d(nk,lo,hi){return arguments.length>=3?_mrNoiseCond("noise2d",nk,lo,hi):_mrNoiseCond("noise2d",nk,lo);},
+noiseCondition3d(nk,lo,hi){return arguments.length>=3?_mrNoiseCond("noise3d",nk,lo,hi):_mrNoiseCond("noise3d",nk,lo);},
+isBiome(getter,keys){
+var arr=arguments.length===1?_mrCollectArr(getter):_mrCollectArr(keys);
+var ids=[];
+for(var i=0;i<arr.length;i++){var bid=_mrIdOf(arr[i]);if(bid){ids.push(bid);}}
+return _O(_ML+"levelgen/material/condition/MaterialCondition",{_mrAst:{t:"biome",ids:ids}});},
+biome(keys){
+var arr=_mrCollectArr(keys);
+var ids=[];
+for(var i=0;i<arr.length;i++){var bid=_mrIdOf(arr[i]);if(bid){ids.push(bid);}}
+return _O(_ML+"levelgen/material/condition/MaterialCondition",{_mrAst:{t:"biome",ids:ids}});},
+temperature(){return _O(_ML+"levelgen/material/condition/MaterialCondition",{_mrAst:{t:"temp"}});}}});
+var noisesSeed={};
+_R(_ML+"levelgen/Noises",{statics:noisesSeed});
+ctx.setDynamicStaticFields(_ML+"levelgen/Noises",function(prop){
+var rk=makeResourceKey("minecraft:worldgen/noise","minecraft:"+String(prop||"surface").toLowerCase());
+noisesSeed[prop]=rk;return rk;},noisesSeed);
 var wsaRootId=makeResourceKey("minecraft:root","minecraft:waypoint_style_asset");
 var wsaDefault=makeResourceKey("minecraft:waypoint_style_asset","minecraft:default");
 var wsaBowtie=makeResourceKey("minecraft:waypoint_style_asset","minecraft:bowtie");
@@ -63241,12 +63363,13 @@ if(kind==="item"){
 var itemStk=(typeof obj.getDefaultInstance==="function")?obj.getDefaultInstance():ctx0.makeObj(_MI+"ItemStack",{_id:String(id||""),_name:(ctx0._formatItemDisplayName?ctx0._formatItemDisplayName(String(id||"")):String(id||"")),_count:1,_maxStack:64,_damage:0,_maxDamage:0,_item:obj});
 if(itemStk&&!itemStk._item){itemStk._item=obj;}
 if(ev==="use"){
-if(obj.__cls===_MI+"BucketItem"||obj.__cls===_MI+"BoatItem"){return "PASS";}
+if(obj.__cls===_MI+"BucketItem"||obj.__cls===_MI+"BoatItem"||obj.__cls===_MI+"SignItem"||obj.__cls===_MI+"HangingSignItem"||obj.__cls===_MI+"StandingAndWallBlockItem"||obj.__cls===_MI+"DoubleHighBlockItem"||obj.__cls===_MI+"PlaceOnWaterBlockItem"){return "PASS";}
 var prevHeld=plr?plr._tempHeldItem:undefined;
 if(plr){plr._tempHeldItem=itemStk;}
 try{return resultToStr(ctx0.rt.invokeVirtual(obj,"use","(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/InteractionHand;)Lnet/minecraft/world/InteractionResult;",[lvl,plr,hand]));}
 finally{if(plr){if(prevHeld===undefined){delete plr._tempHeldItem;}else{plr._tempHeldItem=prevHeld;}}}}
 if(ev==="useOn"){
+if(obj.__cls===_MI+"BucketItem"||obj.__cls===_MI+"BoatItem"||obj.__cls===_MI+"SignItem"||obj.__cls===_MI+"HangingSignItem"||obj.__cls===_MI+"StandingAndWallBlockItem"||obj.__cls===_MI+"DoubleHighBlockItem"||obj.__cls===_MI+"PlaceOnWaterBlockItem"){return "PASS";}
 var uoc=ctx0.makeObj(_MI+"context/UseOnContext",{_level:lvl,_player:plr,_hand:hand,_pos:pos,_dir:dir,_hit:hit,_stack:itemStk,getLevel(){return lvl;},getPlayer(){return plr;},getHand(){return hand;},getClickedPos(){return pos;},getClickedFace(){return dir;},getItemInHand(){return itemStk;}});
 return resultToStr(ctx0.rt.invokeVirtual(obj,"useOn","(Lnet/minecraft/world/item/context/UseOnContext;)Lnet/minecraft/world/InteractionResult;",[uoc]));}}
 if(kind==="block"){
@@ -64221,7 +64344,68 @@ return activeBridgeCtx?collectTerraBlenderRegionsImpl(activeBridgeCtx):{overworl
 getTerraBlenderRegionsJson(dimType,knownBiomesCsv){
 return activeBridgeCtx?getTerraBlenderRegionsJsonImpl(activeBridgeCtx,dimType,knownBiomesCsv):"";},
 getModEndBiomesJson(knownBiomesCsv){
-return activeBridgeCtx?getModEndBiomesJsonImpl(activeBridgeCtx,knownBiomesCsv):"";}};
+return activeBridgeCtx?getModEndBiomesJsonImpl(activeBridgeCtx,knownBiomesCsv):"";},
+getModMaterialRulesJson(dimType,knownBiomesCsv){
+return activeBridgeCtx?getModMaterialRulesJsonImpl(activeBridgeCtx,dimType,knownBiomesCsv):"";}};
+function getModMaterialRulesJsonImpl(ctx0,dimType,knownBiomesCsv){
+if(!ctx0||!ctx0.rt||!ctx0.rt.definedClasses){return "";}
+var rt0=ctx0.rt;
+var dim=String(dimType||"overworld").toLowerCase();
+var wantCat=(dim==="nether"||dim==="the_nether"||dim==="minecraft:the_nether")?"NETHER":((dim==="end"||dim==="the_end"||dim==="minecraft:the_end")?"END":"OVERWORLD");
+var knownSet=null;
+if(typeof knownBiomesCsv==="string"&&knownBiomesCsv.trim().length>0){
+knownSet=Object.create(null);
+var lines=knownBiomesCsv.split(/[\r\n,]+/);
+for(var ki=0;ki<lines.length;ki++){var ln=lines[ki].trim();if(ln){knownSet[ln]=true;}}}
+var biomeReg=ctx0.makeObj(_MO+"Registry",{_key:"minecraft:worldgen/biome",_knownSet:knownSet,_allowAllKeys:!knownSet});
+var regAccess=ctx0.makeObj(_MO+"RegistryAccess",{_biomeReg:biomeReg,lookupOrThrow(rk){return biomeReg;},lookup(rk){return optOfVal(ctx0,biomeReg);}});
+var out=[];
+var seenMods=Object.create(null);
+function pushRule(modId,ruleObj){
+var ns=String(modId||"").trim();
+if(!ns||ns==="minecraft"||seenMods[ns]){return;}
+var ast=ruleObj&&ruleObj._mrAst?ruleObj._mrAst:null;
+if(!ast){return;}
+seenMods[ns]=true;
+out.push({modId:ns,rule:ast});}
+function mapEntriesOf(m){
+if(!m){return [];}
+if(Array.isArray(m._entries)){return m._entries;}
+if(m._map&&Array.isArray(m._map._entries)){return m._map._entries;}
+return [];}
+var mrrCls=rt0.definedClasses.get("terrablender/worldgen/surface/MaterialRuleResolver");
+if(mrrCls&&mrrCls.staticFields){
+var bMap=mrrCls.staticFields.materialRuleBuilders;
+var bEnts=mapEntriesOf(bMap);
+for(var bi=0;bi<bEnts.length;bi++){
+var bp=bEnts[bi];
+if(!bp||!bp[0]||!bp[1]){continue;}
+var catName=String(bp[0]._enumName||bp[0].name||"").toUpperCase();
+if(catName!==wantCat){continue;}
+var subEnts=mapEntriesOf(bp[1]);
+for(var si=0;si<subEnts.length;si++){
+var sp=subEnts[si];
+if(!sp||!sp[0]||!sp[1]){continue;}
+var ns=toJsStr(sp[0]);
+var builder=sp[1];
+try{
+var built=invokeJavaCallback(rt0,builder,["apply"],"(Ljava/lang/Object;)Ljava/lang/Object;",[regAccess]);
+pushRule(ns,built);}catch(_eMr){}}}}
+var srmCls=rt0.definedClasses.get("terrablender/api/SurfaceRuleManager");
+if(srmCls&&srmCls.staticFields){
+var sMap=srmCls.staticFields.surfaceRules||srmCls.staticFields.rules;
+var sEnts=mapEntriesOf(sMap);
+for(var sri=0;sri<sEnts.length;sri++){
+var srp=sEnts[sri];
+if(!srp||!srp[0]||!srp[1]){continue;}
+var sCat=String(srp[0]._enumName||srp[0].name||"").toUpperCase();
+if(sCat!==wantCat){continue;}
+var sSub=mapEntriesOf(srp[1]);
+for(var ssi=0;ssi<sSub.length;ssi++){
+var ssp=sSub[ssi];
+if(!ssp||!ssp[0]||!ssp[1]){continue;}
+pushRule(toJsStr(ssp[0]),ssp[1]);}}}
+return out.length?JSON.stringify(out):"";}
 function getModEndBiomesJsonImpl(ctx0,knownBiomesCsv){
 if(!ctx0){return "";}
 var knownSet=null;

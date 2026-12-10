@@ -2583,11 +2583,11 @@ public final class WebWorkerServer extends MinecraftServer {
 			java.util.Map<ResourceKey<LevelStem>, LevelStem> updated = null;
 			updated = maybePatchDimensionBiomes(dimensions, updated, LevelStem.OVERWORLD,
 				net.minecraft.world.level.biome.MultiNoiseBiomeSourceParameterLists.OVERWORLD,
-				"overworld", false, knownBiomesStr, biomesById, paramLookup, worldSeed);
+				"overworld", false, knownBiomesStr, biomeLookup, biomesById, paramLookup, worldSeed);
 			updated = maybePatchDimensionBiomes(dimensions, updated, LevelStem.NETHER,
 				net.minecraft.world.level.biome.MultiNoiseBiomeSourceParameterLists.NETHER,
-				"nether", true, knownBiomesStr, biomesById, paramLookup, worldSeed);
-			updated = maybePatchEndDimensionBiomes(dimensions, updated, knownBiomesStr, biomesById, worldSeed);
+				"nether", true, knownBiomesStr, biomeLookup, biomesById, paramLookup, worldSeed);
+			updated = maybePatchEndDimensionBiomes(dimensions, updated, knownBiomesStr, biomeLookup, biomesById, worldSeed);
 			return updated != null ? new WorldDimensions(updated) : dimensions;
 		} catch (Throwable e) {
 			System.out.println("[26.3-server] TerraBlender biome injection failed (falling back to vanilla): " + e);
@@ -2603,6 +2603,7 @@ public final class WebWorkerServer extends MinecraftServer {
 			final String dimName,
 			final boolean isNether,
 			final String knownBiomesStr,
+			final HolderLookup.RegistryLookup<net.minecraft.world.level.biome.Biome> biomeLookup,
 			final java.util.Map<String, net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>> biomesById,
 			final HolderLookup.RegistryLookup<net.minecraft.world.level.biome.MultiNoiseBiomeSourceParameterList> paramLookup,
 			final long worldSeed) {
@@ -2621,23 +2622,32 @@ public final class WebWorkerServer extends MinecraftServer {
 			return updated;
 		}
 		String regionsJson = getTerraBlenderRegionsJsonJs(dimName, knownBiomesStr);
-		if (regionsJson == null || regionsJson.isEmpty()) {
+		net.minecraft.world.level.biome.BiomeSource nextSource = null;
+		if (regionsJson != null && !regionsJson.isEmpty()) {
+			Optional<net.minecraft.core.Holder.Reference<net.minecraft.world.level.biome.MultiNoiseBiomeSourceParameterList>> presetHolder =
+				paramLookup.get(presetKey);
+			if (presetHolder.isPresent()) {
+				net.minecraft.world.level.biome.Climate.ParameterList<net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>> baseParams =
+					presetHolder.get().value().parameters();
+				if (isNether) {
+					nextSource = buildNetherRegionBiomeSource(baseParams, regionsJson, worldSeed, biomesById);
+				} else {
+					net.minecraft.world.level.biome.Climate.ParameterList<net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>> mergedList =
+						mergeTerraBlenderParameterList(baseParams, regionsJson, worldSeed, biomesById, false);
+					if (mergedList != null) {
+						nextSource = net.minecraft.world.level.biome.MultiNoiseBiomeSource.createFromList(mergedList);
+					}
+				}
+			}
+		}
+		net.minecraft.core.Holder<net.minecraft.world.level.levelgen.NoiseGeneratorSettings> settingsHolder =
+			injectModMaterialRules(noiseGen.generatorSettings(), dimName, knownBiomesStr, biomeLookup, biomesById);
+		if (nextSource == null && settingsHolder == noiseGen.generatorSettings()) {
 			return updated;
 		}
-		Optional<net.minecraft.core.Holder.Reference<net.minecraft.world.level.biome.MultiNoiseBiomeSourceParameterList>> presetHolder =
-			paramLookup.get(presetKey);
-		if (presetHolder.isEmpty()) {
-			return updated;
-		}
-		net.minecraft.world.level.biome.Climate.ParameterList<net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>> mergedList =
-			mergeTerraBlenderParameterList(presetHolder.get().value().parameters(), regionsJson, worldSeed, biomesById, isNether);
-		if (mergedList == null) {
-			return updated;
-		}
-		net.minecraft.world.level.biome.MultiNoiseBiomeSource moddedSource =
-			net.minecraft.world.level.biome.MultiNoiseBiomeSource.createFromList(mergedList);
+		net.minecraft.world.level.biome.BiomeSource finalSource = nextSource != null ? nextSource : noiseGen.getBiomeSource();
 		net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator moddedGen =
-			new net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator(moddedSource, noiseGen.generatorSettings());
+			new net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator(finalSource, settingsHolder);
 		if (updated == null) {
 			updated = new java.util.LinkedHashMap<>(original.dimensions());
 		}
@@ -2660,6 +2670,7 @@ public final class WebWorkerServer extends MinecraftServer {
 			final WorldDimensions original,
 			java.util.Map<ResourceKey<LevelStem>, LevelStem> updated,
 			final String knownBiomesStr,
+			final HolderLookup.RegistryLookup<net.minecraft.world.level.biome.Biome> biomeLookup,
 			final java.util.Map<String, net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>> biomesById,
 			final long worldSeed) {
 		Optional<LevelStem> stemOpt = original.get(LevelStem.END);
@@ -2673,51 +2684,51 @@ public final class WebWorkerServer extends MinecraftServer {
 		if (!(noiseGen.getBiomeSource() instanceof net.minecraft.world.level.biome.TheEndBiomeSource)) {
 			return updated;
 		}
+		net.minecraft.core.Holder<net.minecraft.world.level.levelgen.NoiseGeneratorSettings> settingsHolder =
+			injectModMaterialRules(noiseGen.generatorSettings(), "end", knownBiomesStr, biomeLookup, biomesById);
 		String endJson = getModEndBiomesJsonJs(knownBiomesStr);
-		if (endJson == null || endJson.isEmpty()) {
+		WebModEndBiomeSource moddedEnd = null;
+		if (endJson != null && !endJson.isEmpty()) {
+			com.google.gson.JsonElement rootEl = null;
+			try {
+				rootEl = com.google.gson.JsonParser.parseString(endJson);
+			} catch (Throwable e) {
+				System.out.println("[26.3-server] failed to parse mod End biomes JSON: " + e);
+			}
+			if (rootEl != null && rootEl.isJsonObject()) {
+				com.google.gson.JsonObject root = rootEl.getAsJsonObject();
+				net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> vEnd = biomesById.get("minecraft:the_end");
+				net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> vHighlands = biomesById.get("minecraft:end_highlands");
+				net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> vMidlands = biomesById.get("minecraft:end_midlands");
+				net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> vIslands = biomesById.get("minecraft:small_end_islands");
+				net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> vBarrens = biomesById.get("minecraft:end_barrens");
+				if (vEnd != null && vHighlands != null && vMidlands != null && vIslands != null && vBarrens != null) {
+					WeightedEndZone highlands = parseEndZone(root, "highlands", vHighlands, 10, biomesById);
+					WeightedEndZone midlands = parseEndZone(root, "midlands", vMidlands, 10, biomesById);
+					WeightedEndZone barrens = parseEndZone(root, "barrens", vBarrens, 10, biomesById);
+					WeightedEndZone islands = parseEndZone(root, "islands", vIslands, 10, biomesById);
+					int totalMod = highlands.modCount + midlands.modCount + barrens.modCount + islands.modCount;
+					if (totalMod > 0) {
+						moddedEnd = new WebModEndBiomeSource(vEnd, highlands, midlands, islands, barrens, worldSeed);
+						System.out.println("[26.3-server] injected " + totalMod + " mod End biome(s) (highlands="
+							+ highlands.modCount + ", midlands=" + midlands.modCount + ", barrens=" + barrens.modCount
+							+ ", islands=" + islands.modCount + ")");
+					}
+				}
+			}
+		}
+		if (moddedEnd == null && settingsHolder == noiseGen.generatorSettings()) {
 			return updated;
 		}
-		com.google.gson.JsonElement rootEl;
-		try {
-			rootEl = com.google.gson.JsonParser.parseString(endJson);
-		} catch (Throwable e) {
-			System.out.println("[26.3-server] failed to parse mod End biomes JSON: " + e);
-			return updated;
-		}
-		if (rootEl == null || !rootEl.isJsonObject()) {
-			return updated;
-		}
-		com.google.gson.JsonObject root = rootEl.getAsJsonObject();
-		net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> vEnd = biomesById.get("minecraft:the_end");
-		net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> vHighlands = biomesById.get("minecraft:end_highlands");
-		net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> vMidlands = biomesById.get("minecraft:end_midlands");
-		net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> vIslands = biomesById.get("minecraft:small_end_islands");
-		net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> vBarrens = biomesById.get("minecraft:end_barrens");
-		if (vEnd == null || vHighlands == null || vMidlands == null || vIslands == null || vBarrens == null) {
-			return updated;
-		}
-		WeightedEndZone highlands = parseEndZone(root, "highlands", vHighlands, 10, biomesById);
-		WeightedEndZone midlands = parseEndZone(root, "midlands", vMidlands, 10, biomesById);
-		WeightedEndZone barrens = parseEndZone(root, "barrens", vBarrens, 10, biomesById);
-		WeightedEndZone islands = parseEndZone(root, "islands", vIslands, 10, biomesById);
-		int totalMod = highlands.modCount + midlands.modCount + barrens.modCount + islands.modCount;
-		if (totalMod == 0) {
-			return updated;
-		}
-		WebModEndBiomeSource moddedEnd = new WebModEndBiomeSource(
-			vEnd, highlands, midlands, islands, barrens, worldSeed);
+		net.minecraft.world.level.biome.BiomeSource finalSource = moddedEnd != null ? moddedEnd : noiseGen.getBiomeSource();
 		net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator moddedGen =
-			new net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator(moddedEnd, noiseGen.generatorSettings());
+			new net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator(finalSource, settingsHolder);
 		if (updated == null) {
 			updated = new java.util.LinkedHashMap<>(original.dimensions());
 		}
 		updated.put(LevelStem.END, new LevelStem(stem.type(), moddedGen));
-		System.out.println("[26.3-server] injected " + totalMod + " mod End biome(s) (highlands="
-			+ highlands.modCount + ", midlands=" + midlands.modCount + ", barrens=" + barrens.modCount
-			+ ", islands=" + islands.modCount + ")");
 		return updated;
 	}
-
 	private static final class WeightedEndZone {
 		final net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>[] holders;
 		final int[] cumWeights;
@@ -2792,7 +2803,7 @@ public final class WebWorkerServer extends MinecraftServer {
 	}
 
 	private static final class WebModEndBiomeSource extends net.minecraft.world.level.biome.BiomeSource {
-		private static final int CELL_QUARTS = 80; // ~320-block coherent End biome regions
+		private static final int CELL_QUARTS = 64; // ~256-block coherent End biome regions
 		private final net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> end;
 		private final WeightedEndZone highlands;
 		private final WeightedEndZone midlands;
@@ -2874,7 +2885,15 @@ public final class WebWorkerServer extends MinecraftServer {
 					return highlands.pick(voronoiCellHash(quartX, quartZ, 0x1111111111111111L));
 				}
 				if (heightValue >= -0.0625) {
-					return midlands.pick(voronoiCellHash(quartX, quartZ, 0x2222222222222222L));
+					if (midlands.modCount > 0) {
+						return midlands.pick(voronoiCellHash(quartX, quartZ, 0x2222222222222222L));
+					}
+					// When mods only register End highlands (e.g. TerraBlender EndBiomeRegistry),
+					// keep the entire outer island coherent with its highlands biome so surface rules
+					// and features cover the whole island instead of a tiny peak surrounded by vanilla stone.
+					net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> hi =
+						highlands.pick(voronoiCellHash(quartX, quartZ, 0x1111111111111111L));
+					return hi == highlands.holders[0] ? midlands.holders[0] : hi;
 				}
 				if (heightValue < -0.21875) {
 					return islands.pick(voronoiCellHash(quartX, quartZ, 0x3333333333333333L));
@@ -2882,6 +2901,364 @@ public final class WebWorkerServer extends MinecraftServer {
 				return barrens.pick(voronoiCellHash(quartX, quartZ, 0x4444444444444444L));
 			};
 		}
+	}
+
+	private static WebModRegionBiomeSource buildNetherRegionBiomeSource(
+			final net.minecraft.world.level.biome.Climate.ParameterList<net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>> baseList,
+			final String regionsJson,
+			final long worldSeed,
+			final java.util.Map<String, net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>> biomesById) {
+		ParsedTerraBlenderPayload payload = parseTerraBlenderPayload(regionsJson, biomesById);
+		if (payload == null || payload.regions.isEmpty()) {
+			return null;
+		}
+		java.util.List<net.minecraft.world.level.biome.Climate.ParameterList<net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>>> regionLists = new java.util.ArrayList<>();
+		java.util.List<Integer> regionWeights = new java.util.ArrayList<>();
+		int totalModWeight = 0;
+		java.util.Set<String> uniqueModBiomes = new java.util.HashSet<>();
+		for (ParsedTerraBlenderRegion r : payload.regions) {
+			if (r.pointEntries.isEmpty()) {
+				continue;
+			}
+			boolean hasMod = false;
+			for (com.mojang.datafixers.util.Pair<net.minecraft.world.level.biome.Climate.ParameterPoint, net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>> entry : r.pointEntries) {
+				String bid = holderIdOf(entry.getSecond());
+				if (!bid.isEmpty() && !bid.startsWith("minecraft:")) {
+					hasMod = true;
+					uniqueModBiomes.add(bid);
+				}
+			}
+			if (!hasMod) {
+				continue;
+			}
+			regionLists.add(new net.minecraft.world.level.biome.Climate.ParameterList<>(r.pointEntries));
+			int w = Math.max(2, r.weight);
+			regionWeights.add(w);
+			totalModWeight += w;
+		}
+		if (regionLists.isEmpty()) {
+			return null;
+		}
+		// Add vanilla Nether region with balanced weight so modded Nether regions are never drowned out.
+		int vanillaW = Math.max(2, Math.min(payload.vanillaWeight, Math.max(4, totalModWeight)));
+		regionLists.add(0, baseList);
+		regionWeights.add(0, vanillaW);
+		System.out.println("[26.3-server] TerraBlender Voronoi Nether source: " + uniqueModBiomes.size()
+			+ " mod biome(s) across " + (regionLists.size() - 1) + " mod region(s) (vanillaW=" + vanillaW + ", modW=" + totalModWeight + ")");
+		return new WebModRegionBiomeSource(regionLists, regionWeights, worldSeed, 56);
+	}
+
+	private static final class WebModRegionBiomeSource extends net.minecraft.world.level.biome.BiomeSource {
+		private final java.util.List<net.minecraft.world.level.biome.Climate.ParameterList<net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>>> regions;
+		private final int[] cumWeights;
+		private final int totalWeight;
+		private final long seed;
+		private final int cellQuarts;
+
+		WebModRegionBiomeSource(
+				final java.util.List<net.minecraft.world.level.biome.Climate.ParameterList<net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>>> regions,
+				final java.util.List<Integer> weights,
+				final long seed,
+				final int cellQuarts) {
+			this.regions = regions;
+			this.cumWeights = new int[regions.size()];
+			int acc = 0;
+			for (int i = 0; i < regions.size(); i++) {
+				acc += Math.max(1, weights.get(i));
+				this.cumWeights[i] = acc;
+			}
+			this.totalWeight = Math.max(1, acc);
+			this.seed = seed;
+			this.cellQuarts = Math.max(16, cellQuarts);
+		}
+
+		@Override
+		protected com.mojang.serialization.MapCodec<? extends net.minecraft.world.level.biome.BiomeSource> codec() {
+			return net.minecraft.world.level.biome.MultiNoiseBiomeSource.CODEC;
+		}
+
+		@Override
+		protected java.util.stream.Stream<net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>> collectPossibleBiomes() {
+			java.util.List<net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>> all = new java.util.ArrayList<>();
+			for (net.minecraft.world.level.biome.Climate.ParameterList<net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>> pl : regions) {
+				for (com.mojang.datafixers.util.Pair<net.minecraft.world.level.biome.Climate.ParameterPoint, net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>> p : pl.values()) {
+					all.add(p.getSecond());
+				}
+			}
+			return all.stream();
+		}
+
+		private int pickRegionIndex(final int quartX, final int quartZ) {
+			int cx = Math.floorDiv(quartX, cellQuarts);
+			int cz = Math.floorDiv(quartZ, cellQuarts);
+			long bestDist = Long.MAX_VALUE;
+			long bestHash = 0L;
+			for (int dx = -1; dx <= 1; dx++) {
+				for (int dz = -1; dz <= 1; dz++) {
+					int nx = cx + dx;
+					int nz = cz + dz;
+					long h = mix64(seed ^ 0x517CC1B727220A95L ^ ((long) nx * 341873128712L) ^ ((long) nz * 132897987541L));
+					int jx = nx * cellQuarts + (int) Long.remainderUnsigned(h, cellQuarts);
+					int jz = nz * cellQuarts + (int) Long.remainderUnsigned(mix64(h ^ 0x9E3779B97F4A7C15L), cellQuarts);
+					long ddx = (long) quartX - jx;
+					long ddz = (long) quartZ - jz;
+					long d2 = ddx * ddx + ddz * ddz;
+					if (d2 < bestDist) {
+						bestDist = d2;
+						bestHash = h;
+					}
+				}
+			}
+			int r = (int) Long.remainderUnsigned(bestHash, totalWeight);
+			for (int i = 0; i < cumWeights.length; i++) {
+				if (r < cumWeights[i]) {
+					return i;
+				}
+			}
+			return 0;
+		}
+
+		@Override
+		public net.minecraft.world.level.biome.BiomeResolver createResolver(
+				final net.minecraft.world.level.biome.Climate.Sampler sampler) {
+			return (quartX, quartY, quartZ) -> {
+				int rIdx = pickRegionIndex(quartX, quartZ);
+				return regions.get(rIdx).findValue(sampler.sample(quartX, quartY, quartZ));
+			};
+		}
+	}
+
+	private static net.minecraft.core.Holder<net.minecraft.world.level.levelgen.NoiseGeneratorSettings> injectModMaterialRules(
+			final net.minecraft.core.Holder<net.minecraft.world.level.levelgen.NoiseGeneratorSettings> baseHolder,
+			final String dimName,
+			final String knownBiomesStr,
+			final HolderLookup.RegistryLookup<net.minecraft.world.level.biome.Biome> biomeLookup,
+			final java.util.Map<String, net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>> biomesById) {
+		if (baseHolder == null || !baseHolder.isBound()) {
+			return baseHolder;
+		}
+		String rulesJson = getModMaterialRulesJsonJs(dimName, knownBiomesStr);
+		if (rulesJson == null || rulesJson.isEmpty()) {
+			return baseHolder;
+		}
+		try {
+			com.google.gson.JsonElement rootEl = com.google.gson.JsonParser.parseString(rulesJson);
+			if (rootEl == null || !rootEl.isJsonArray()) {
+				return baseHolder;
+			}
+			com.google.gson.JsonArray arr = rootEl.getAsJsonArray();
+			java.util.List<net.minecraft.world.level.levelgen.material.rule.MaterialRule> modRules = new java.util.ArrayList<>();
+			for (int i = 0; i < arr.size(); i++) {
+				com.google.gson.JsonElement el = arr.get(i);
+				if (el == null || !el.isJsonObject()) {
+					continue;
+				}
+				com.google.gson.JsonObject entry = el.getAsJsonObject();
+				String modId = entry.has("modId") && entry.get("modId").isJsonPrimitive() ? entry.get("modId").getAsString() : "";
+				if (modId.isEmpty() || !entry.has("rule") || !entry.get("rule").isJsonObject()) {
+					continue;
+				}
+				net.minecraft.world.level.levelgen.material.rule.MaterialRule built =
+					rebuildMaterialRule(entry.getAsJsonObject("rule"), biomeLookup, biomesById);
+				if (built == null) {
+					continue;
+				}
+				// Guard each mod's rule to ONLY apply inside biomes owned by that mod's namespace,
+				// matching TerraBlender's namespaced rule dispatch so catch-all fallbacks (like NETHERRACK)
+				// never overwrite vanilla biomes.
+				java.util.List<ResourceKey<net.minecraft.world.level.biome.Biome>> nsKeys = new java.util.ArrayList<>();
+				String prefix = modId + ":";
+				for (String bid : biomesById.keySet()) {
+					if (bid.startsWith(prefix)) {
+						Identifier loc = Identifier.tryParse(bid);
+						if (loc != null) {
+							nsKeys.add(ResourceKey.create(Registries.BIOME, loc));
+						}
+					}
+				}
+				if (nsKeys.isEmpty()) {
+					continue;
+				}
+				@SuppressWarnings("unchecked")
+				ResourceKey<net.minecraft.world.level.biome.Biome>[] keyArr =
+					(ResourceKey<net.minecraft.world.level.biome.Biome>[]) nsKeys.toArray(new ResourceKey<?>[0]);
+				modRules.add(net.minecraft.world.level.levelgen.material.MaterialRules.ifTrue(
+					net.minecraft.world.level.levelgen.material.MaterialRules.isBiome(biomeLookup, keyArr), built));
+			}
+			if (modRules.isEmpty()) {
+				return baseHolder;
+			}
+			net.minecraft.world.level.levelgen.NoiseGeneratorSettings base = baseHolder.value();
+			modRules.add(base.materialRule().value());
+			net.minecraft.world.level.levelgen.material.rule.MaterialRule combined =
+				net.minecraft.world.level.levelgen.material.MaterialRules.sequence(modRules);
+			net.minecraft.world.level.levelgen.NoiseGeneratorSettings next = new net.minecraft.world.level.levelgen.NoiseGeneratorSettings(
+				base.noiseSettings(),
+				base.defaultBlock(),
+				base.defaultFluid(),
+				base.noiseRouter(),
+				net.minecraft.core.Holder.direct(combined),
+				base.spawnTarget(),
+				base.seaLevel(),
+				base.disableMobGeneration(),
+				base.aquifers(),
+				base.useLegacyRandomSource(),
+				base.debugFunctions()
+			);
+			System.out.println("[26.3-server] TerraBlender injected " + (modRules.size() - 1)
+				+ " mod MaterialRule set(s) into " + dimName);
+			return net.minecraft.core.Holder.direct(next);
+		} catch (Throwable t) {
+			System.out.println("[26.3-server] MaterialRule injection failed for " + dimName + ": " + t);
+			return baseHolder;
+		}
+	}
+
+	private static net.minecraft.world.level.levelgen.material.rule.MaterialRule rebuildMaterialRule(
+			final com.google.gson.JsonObject obj,
+			final HolderLookup.RegistryLookup<net.minecraft.world.level.biome.Biome> biomeLookup,
+			final java.util.Map<String, net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>> biomesById) {
+		if (obj == null || !obj.has("t") || !obj.get("t").isJsonPrimitive()) {
+			return null;
+		}
+		String t = obj.get("t").getAsString();
+		return switch (t) {
+			case "state" -> {
+				String bid = obj.has("id") && obj.get("id").isJsonPrimitive() ? obj.get("id").getAsString() : "";
+				Identifier loc = Identifier.tryParse(bid);
+				if (loc == null || !net.minecraft.core.registries.BuiltInRegistries.BLOCK.containsKey(loc)) {
+					yield null;
+				}
+				net.minecraft.world.level.block.Block blk = net.minecraft.core.registries.BuiltInRegistries.BLOCK.getValue(loc);
+				net.minecraft.world.level.block.state.BlockState st = blk.defaultBlockState();
+				yield net.minecraft.world.level.levelgen.material.MaterialRules.state(st);
+			}
+			case "seq" -> {
+				if (!obj.has("rules") || !obj.get("rules").isJsonArray()) {
+					yield null;
+				}
+				com.google.gson.JsonArray arr = obj.getAsJsonArray("rules");
+				java.util.List<net.minecraft.world.level.levelgen.material.rule.MaterialRule> kids = new java.util.ArrayList<>(arr.size());
+				for (int i = 0; i < arr.size(); i++) {
+					com.google.gson.JsonElement ke = arr.get(i);
+					if (ke != null && ke.isJsonObject()) {
+						net.minecraft.world.level.levelgen.material.rule.MaterialRule sub =
+							rebuildMaterialRule(ke.getAsJsonObject(), biomeLookup, biomesById);
+						if (sub != null) {
+							kids.add(sub);
+						}
+					}
+				}
+				if (kids.isEmpty()) yield null;
+				if (kids.size() == 1) yield kids.get(0);
+				yield net.minecraft.world.level.levelgen.material.MaterialRules.sequence(kids);
+			}
+			case "if" -> {
+				if (!obj.has("c") || !obj.get("c").isJsonObject() || !obj.has("r") || !obj.get("r").isJsonObject()) {
+					yield null;
+				}
+				net.minecraft.world.level.levelgen.material.condition.MaterialCondition c =
+					rebuildMaterialCondition(obj.getAsJsonObject("c"), biomeLookup, biomesById);
+				net.minecraft.world.level.levelgen.material.rule.MaterialRule r =
+					rebuildMaterialRule(obj.getAsJsonObject("r"), biomeLookup, biomesById);
+				if (c == null || r == null) yield null;
+				yield net.minecraft.world.level.levelgen.material.MaterialRules.ifTrue(c, r);
+			}
+			case "bandlands" -> net.minecraft.world.level.levelgen.material.MaterialRules.bandlands();
+			default -> null;
+		};
+	}
+
+	private static net.minecraft.world.level.levelgen.material.condition.MaterialCondition rebuildMaterialCondition(
+			final com.google.gson.JsonObject obj,
+			final HolderLookup.RegistryLookup<net.minecraft.world.level.biome.Biome> biomeLookup,
+			final java.util.Map<String, net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>> biomesById) {
+		if (obj == null || !obj.has("t") || !obj.get("t").isJsonPrimitive()) {
+			return null;
+		}
+		String t = obj.get("t").getAsString();
+		return switch (t) {
+			case "not" -> {
+				if (!obj.has("c") || !obj.get("c").isJsonObject()) yield null;
+				net.minecraft.world.level.levelgen.material.condition.MaterialCondition inner =
+					rebuildMaterialCondition(obj.getAsJsonObject("c"), biomeLookup, biomesById);
+				yield inner != null ? net.minecraft.world.level.levelgen.material.MaterialRules.not(inner) : null;
+			}
+			case "biome" -> {
+				if (!obj.has("ids") || !obj.get("ids").isJsonArray()) yield null;
+				com.google.gson.JsonArray arr = obj.getAsJsonArray("ids");
+				java.util.List<ResourceKey<net.minecraft.world.level.biome.Biome>> keys = new java.util.ArrayList<>();
+				for (int i = 0; i < arr.size(); i++) {
+					com.google.gson.JsonElement je = arr.get(i);
+					if (je != null && je.isJsonPrimitive()) {
+						String bid = je.getAsString();
+						if (biomesById.containsKey(bid)) {
+							Identifier loc = Identifier.tryParse(bid);
+							if (loc != null) {
+								keys.add(ResourceKey.create(Registries.BIOME, loc));
+							}
+						}
+					}
+				}
+				if (keys.isEmpty()) yield null;
+				@SuppressWarnings("unchecked")
+				ResourceKey<net.minecraft.world.level.biome.Biome>[] keyArr =
+					(ResourceKey<net.minecraft.world.level.biome.Biome>[]) keys.toArray(new ResourceKey<?>[0]);
+				yield net.minecraft.world.level.levelgen.material.MaterialRules.isBiome(biomeLookup, keyArr);
+			}
+			case "stone_depth" -> {
+				int off = obj.has("off") ? obj.get("off").getAsInt() : 0;
+				boolean add = obj.has("add") && obj.get("add").getAsBoolean();
+				int sec = obj.has("sec") ? obj.get("sec").getAsInt() : 0;
+				String surf = obj.has("surf") ? obj.get("surf").getAsString() : "FLOOR";
+				net.minecraft.world.level.levelgen.placement.CaveSurface cs =
+					"CEILING".equalsIgnoreCase(surf)
+						? net.minecraft.world.level.levelgen.placement.CaveSurface.CEILING
+						: net.minecraft.world.level.levelgen.placement.CaveSurface.FLOOR;
+				yield net.minecraft.world.level.levelgen.material.MaterialRules.stoneDepthCheck(off, add, sec, cs);
+			}
+			case "above_prelim" -> net.minecraft.world.level.levelgen.material.MaterialRules.abovePreliminarySurface();
+			case "steep" -> net.minecraft.world.level.levelgen.material.MaterialRules.steep();
+			case "hole" -> net.minecraft.world.level.levelgen.material.MaterialRules.hole();
+			case "temp" -> net.minecraft.world.level.levelgen.material.MaterialRules.temperature();
+			case "y_block" -> net.minecraft.world.level.levelgen.material.MaterialRules.yBlockCheck(
+				parseVerticalAnchor(obj.getAsJsonObject("a")), obj.has("m") ? obj.get("m").getAsInt() : 0);
+			case "y_start" -> net.minecraft.world.level.levelgen.material.MaterialRules.yStartCheck(
+				parseVerticalAnchor(obj.getAsJsonObject("a")), obj.has("m") ? obj.get("m").getAsInt() : 0);
+			case "water_block" -> net.minecraft.world.level.levelgen.material.MaterialRules.waterBlockCheck(
+				obj.has("off") ? obj.get("off").getAsInt() : 0, obj.has("m") ? obj.get("m").getAsInt() : 0);
+			case "water_start" -> net.minecraft.world.level.levelgen.material.MaterialRules.waterStartCheck(
+				obj.has("off") ? obj.get("off").getAsInt() : 0, obj.has("m") ? obj.get("m").getAsInt() : 0);
+			case "vgrad" -> {
+				String name = obj.has("name") ? obj.get("name").getAsString() : "gradient";
+				yield net.minecraft.world.level.levelgen.material.MaterialRules.verticalGradient(
+					name, parseVerticalAnchor(obj.getAsJsonObject("lo")), parseVerticalAnchor(obj.getAsJsonObject("hi")));
+			}
+			case "noise2d", "noise3d" -> {
+				String nid = obj.has("noise") ? obj.get("noise").getAsString() : "minecraft:surface";
+				Identifier nLoc = Identifier.tryParse(nid);
+				if (nLoc == null) nLoc = Identifier.withDefaultNamespace("surface");
+				ResourceKey<net.minecraft.world.level.levelgen.synth.NormalNoise> nk =
+					ResourceKey.create(Registries.NOISE, nLoc);
+				double lo = obj.has("min") ? obj.get("min").getAsDouble() : 0.0;
+				double hi = obj.has("max") ? obj.get("max").getAsDouble() : Double.MAX_VALUE;
+				yield "noise3d".equals(t)
+					? net.minecraft.world.level.levelgen.material.MaterialRules.noiseCondition3d(nk, lo, hi)
+					: net.minecraft.world.level.levelgen.material.MaterialRules.noiseCondition2d(nk, lo, hi);
+			}
+			default -> null;
+		};
+	}
+
+	private static net.minecraft.world.level.levelgen.VerticalAnchor parseVerticalAnchor(final com.google.gson.JsonObject a) {
+		if (a == null) {
+			return net.minecraft.world.level.levelgen.VerticalAnchor.absolute(0);
+		}
+		String k = a.has("k") ? a.get("k").getAsString() : "abs";
+		int v = a.has("v") ? a.get("v").getAsInt() : 0;
+		if ("bot".equals(k)) return net.minecraft.world.level.levelgen.VerticalAnchor.aboveBottom(v);
+		if ("top".equals(k)) return net.minecraft.world.level.levelgen.VerticalAnchor.belowTop(v);
+		return net.minecraft.world.level.levelgen.VerticalAnchor.absolute(v);
 	}
 
 	@org.teavm.jso.JSBody(params = { "knownBiomesCsv" }, script = ""
@@ -2895,6 +3272,16 @@ public final class WebWorkerServer extends MinecraftServer {
 		+ "return '';")
 	private static native String getModEndBiomesJsonJs(String knownBiomesCsv);
 
+	@org.teavm.jso.JSBody(params = { "dimType", "knownBiomesCsv" }, script = ""
+		+ "try {"
+		+ "  var b = self.EaglerJvmBridge;"
+		+ "  if (b && typeof b.getModMaterialRulesJson === 'function') {"
+		+ "    var out = b.getModMaterialRulesJson(String(dimType || 'overworld'), String(knownBiomesCsv || ''));"
+		+ "    return typeof out === 'string' ? out : '';"
+		+ "  }"
+		+ "} catch (e) { try { console.warn('[26.3-server] getModMaterialRulesJson failed:', e); } catch (e2) {} }"
+		+ "return '';")
+	private static native String getModMaterialRulesJsonJs(String dimType, String knownBiomesCsv);
 	private static int permissionLevelOf(final PermissionSet perms) {
 		if (perms == null) {
 			return 0;

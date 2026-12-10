@@ -36,7 +36,7 @@ public final class ModJarInspector {
 	private static final int MAX_NESTED_JARS = 128;
 	private static final int MAX_HEADER_SCAN_BYTES = 4096;
 	/** Format revision stamped into extracted mod datapack {@code pack.mcmeta} for cache auto-healing. */
-	public static final int DATA_PACK_REVISION = 14;
+	public static final int DATA_PACK_REVISION = 15;
 	/** Format revision stamped into extracted mod resource-pack {@code pack.mcmeta} for cache auto-healing. */
 	public static final int ASSET_PACK_REVISION = 16;
 
@@ -4717,6 +4717,9 @@ public final class ModJarInspector {
 				}
 				if ("worldgen".equals(cat)) {
 					if ("feature".equals(sub)) {
+						if (round == 0 && tryLowerCustomFeatureToVanilla(root)) {
+							modified = true;
+						}
 						if (hasUnregisteredFeatureRef(root, droppedConfigured, droppedPlaced, definedConfiguredFeatures, definedPlacedFeatures)) {
 							drop = true;
 							droppedConfigured.add(fullId);
@@ -5278,13 +5281,12 @@ public final class ModJarInspector {
 						return true;
 					}
 				} else if ("spring_feature".equals(shortType)) {
-					// MC 26.3 SpringConfiguration.state decodes a FluidState against BuiltInRegistries.FLUID,
-					// which never contains dynamic mod fluids even when a matching block exists.
 					Object stateObj = map.get("state");
 					if (stateObj == null && map.get("config") instanceof Map<?, ?> cfgMap) {
 						stateObj = cfgMap.get("state");
 					}
-					if (stateObj instanceof String fluidStr && isNonVanillaCodecId(fluidStr)) {
+					if (stateObj instanceof String fluidStr && isNonVanillaCodecId(fluidStr)
+							&& !WebModDynamicRegistry.isRegisteredFluidId(fluidStr)) {
 						return true;
 					}
 					if (stateObj instanceof Map<?, ?> sm) {
@@ -5292,7 +5294,8 @@ public final class ModJarInspector {
 						if (fId == null) {
 							fId = sm.get("Name");
 						}
-						if (fId instanceof String fluidStr && isNonVanillaCodecId(fluidStr)) {
+						if (fId instanceof String fluidStr && isNonVanillaCodecId(fluidStr)
+								&& !WebModDynamicRegistry.isRegisteredFluidId(fluidStr)) {
 							return true;
 						}
 					}
@@ -5304,8 +5307,18 @@ public final class ModJarInspector {
 					continue;
 				}
 				Object v = e.getValue();
-				if ("type".equals(k) || "predicate_type".equals(k) || "fluid".equals(k) || "entity".equals(k)) {
+				if ("type".equals(k) || "predicate_type".equals(k)) {
 					if (v instanceof String s && isNonVanillaCodecId(s)) {
+						return true;
+					}
+				} else if ("fluid".equals(k)) {
+					if (v instanceof String s && isNonVanillaCodecId(s)
+							&& !WebModDynamicRegistry.isRegisteredFluidId(s)) {
+						return true;
+					}
+				} else if ("entity".equals(k)) {
+					if (v instanceof String s && isNonVanillaCodecId(s)
+							&& !WebModDynamicRegistry.isRegisteredEntityId(s)) {
 						return true;
 					}
 				} else if ("Name".equals(k) || "id".equals(k)
@@ -5376,6 +5389,132 @@ public final class ModJarInspector {
 			}
 		}
 		return false;
+	}
+
+	/**
+	 * Generically lowers common custom mod feature JSON schemas (custom tree features that carry
+	 * {@code trunk_provider} + {@code foliage_provider}, and custom lake features that carry
+	 * {@code fluid} + {@code barrier}) into standard vanilla MC 26.3 {@code minecraft:tree} and
+	 * {@code minecraft:lake} configurations so modded biomes generate their real trees and fluid lakes.
+	 */
+	@SuppressWarnings("unchecked")
+	private static boolean tryLowerCustomFeatureToVanilla(final Map<String, Object> root) {
+		Object typeObj = root.get("type");
+		if (!(typeObj instanceof String typeStr) || !isNonVanillaCodecId(typeStr)) {
+			return false;
+		}
+		Map<String, Object> src = root;
+		if (root.get("config") instanceof Map<?, ?> cfgMap) {
+			src = (Map<String, Object>) cfgMap;
+		}
+		String lowerType = typeStr.toLowerCase(Locale.ROOT);
+		Object trunkProv = src.get("trunk_provider");
+		Object foliageProv = src.get("foliage_provider");
+		if (trunkProv instanceof Map<?, ?> && foliageProv instanceof Map<?, ?>) {
+			Map<String, Object> trunkState = unwrapStateProviderBlockState((Map<?, ?>) trunkProv);
+			Map<String, Object> foliageState = unwrapStateProviderBlockState((Map<?, ?>) foliageProv);
+			if (trunkState != null && foliageState != null) {
+				int minH = readIntField(src, "min_height", 4);
+				int maxH = readIntField(src, "max_height", Math.max(minH + 2, 7));
+				int baseH = Math.max(3, Math.min(20, minH));
+				int randA = Math.max(0, Math.min(12, maxH - baseH));
+				int radius = lowerType.contains("mega") || lowerType.contains("redwood") || lowerType.contains("giant") ? 3 : 2;
+				int fHeight = lowerType.contains("pine") || lowerType.contains("fir") || lowerType.contains("spruce") || lowerType.contains("cypress") ? 4 : 3;
+
+				Map<String, Object> trunkPlacer = new LinkedHashMap<>();
+				trunkPlacer.put("type", "minecraft:straight_trunk_placer");
+				trunkPlacer.put("base_height", baseH);
+				trunkPlacer.put("height_rand_a", randA);
+				trunkPlacer.put("height_rand_b", 0);
+
+				Map<String, Object> foliagePlacer = new LinkedHashMap<>();
+				foliagePlacer.put("type", "minecraft:blob_foliage_placer");
+				foliagePlacer.put("radius", radius);
+				foliagePlacer.put("offset", 0);
+				foliagePlacer.put("height", fHeight);
+
+				Map<String, Object> minSize = new LinkedHashMap<>();
+				minSize.put("type", "minecraft:two_layers_feature_size");
+				minSize.put("limit", 1);
+				minSize.put("lower_size", 0);
+				minSize.put("upper_size", 1);
+
+				root.clear();
+				root.put("type", "minecraft:tree");
+				root.put("below_trunk_provider", "minecraft:soil_beneath_tree");
+				root.put("decorators", new ArrayList<>());
+				root.put("foliage_placer", foliagePlacer);
+				root.put("foliage_provider", foliageState);
+				root.put("ignore_vines", Boolean.TRUE);
+				root.put("minimum_size", minSize);
+				root.put("trunk_placer", trunkPlacer);
+				root.put("trunk_provider", trunkState);
+				return true;
+			}
+		}
+		if (lowerType.contains("lake") && src.get("fluid") instanceof Map<?, ?> fluidMap
+				&& src.get("barrier") instanceof Map<?, ?> barrierMap) {
+			Map<String, Object> fluidState = unwrapStateProviderBlockState(fluidMap);
+			Map<String, Object> barrierState = unwrapStateProviderBlockState(barrierMap);
+			if (fluidState != null && barrierState != null) {
+				Map<String, Object> canPlace = new LinkedHashMap<>();
+				canPlace.put("type", "minecraft:true");
+
+				Map<String, Object> featTag = new LinkedHashMap<>();
+				featTag.put("type", "minecraft:matching_block_tag");
+				featTag.put("tag", "minecraft:features_cannot_replace");
+				Map<String, Object> canRepAir = new LinkedHashMap<>();
+				canRepAir.put("type", "minecraft:not");
+				canRepAir.put("predicate", featTag);
+
+				Map<String, Object> barTag = new LinkedHashMap<>();
+				barTag.put("type", "minecraft:matching_block_tag");
+				barTag.put("tag", "minecraft:lava_pool_stone_cannot_replace");
+				Map<String, Object> canRepBar = new LinkedHashMap<>();
+				canRepBar.put("type", "minecraft:not");
+				canRepBar.put("predicate", barTag);
+
+				root.clear();
+				root.put("type", "minecraft:lake");
+				root.put("fluid", fluidState);
+				root.put("barrier", barrierState);
+				root.put("can_place_feature", canPlace);
+				root.put("can_replace_with_air_or_fluid", canRepAir);
+				root.put("can_replace_with_barrier", canRepBar);
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static Map<String, Object> unwrapStateProviderBlockState(final Map<?, ?> m) {
+		if (m == null) {
+			return null;
+		}
+		if (m.get("id") instanceof String s && !s.isEmpty() && !isUnregisteredBlockId(s)) {
+			Map<String, Object> out = new LinkedHashMap<>();
+			out.put("id", s);
+			if (m.get("properties") instanceof Map<?, ?> props && !props.isEmpty()) {
+				Map<String, Object> cp = new LinkedHashMap<>();
+				for (Map.Entry<?, ?> pe : props.entrySet()) {
+					cp.put(String.valueOf(pe.getKey()), String.valueOf(pe.getValue()));
+				}
+				out.put("properties", cp);
+			}
+			return out;
+		}
+		if (m.get("state") instanceof Map<?, ?> inner) {
+			return unwrapStateProviderBlockState(inner);
+		}
+		return null;
+	}
+
+	private static int readIntField(final Map<String, Object> m, final String key, final int defVal) {
+		Object v = m.get(key);
+		if (v instanceof Number n) {
+			return n.intValue();
+		}
+		return defVal;
 	}
 
 	private static boolean hasUnregisteredPlacedFeatureRef(

@@ -1457,7 +1457,7 @@
         {
           "path": "port263/java/net/minecraft/client/renderer/blockentity/BlockEntityRenderDispatcher.java",
           "edits": "port263/net/minecraft/client/renderer/blockentity/BlockEntityRenderDispatcher.json",
-          "sha256": "8aa767add62e7c5acb8203a5817d6b676482aae9c0e17e2ab9681f89d91471f5"
+          "sha256": "7c27a33a02a0be5cdc5d904b89a218fe641488726e995fef1294ded596e3f824"
         }
       ]
     },
@@ -1559,7 +1559,7 @@
         {
           "path": "port263/java/net/minecraft/client/renderer/entity/EntityRenderDispatcher.java",
           "edits": "port263/net/minecraft/client/renderer/entity/EntityRenderDispatcher.json",
-          "sha256": "5cf52a7c811894f4971f47d0dbf2a7ddbb81aa10d7d323fa9061e89cf150929d"
+          "sha256": "aeab2b51906a715ebf7edc726e833876de0126a0d4c1642e0d981b1eca5502e8"
         }
       ]
     },
@@ -1770,7 +1770,7 @@
         {
           "path": "port263/java/net/minecraft/client/resources/model/ModelManager.java",
           "edits": "port263/net/minecraft/client/resources/model/ModelManager.json",
-          "sha256": "addba04f1761f9e4af37c2f77681ed337742aaa9e0808c7f178daeb73def4e24"
+          "sha256": "93c080e10129460712e475de92401741386079ab23cd165e99c20a39bd0e0590"
         }
       ]
     },

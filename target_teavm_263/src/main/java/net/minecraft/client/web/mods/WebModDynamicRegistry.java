@@ -42,25 +42,58 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntitySelector;
 import net.minecraft.world.entity.EntitySpawnReason;
 import net.minecraft.world.entity.EntityType;
+import net.minecraft.client.model.EntityModel;
+import net.minecraft.client.model.Model;
+import net.minecraft.client.model.geom.ModelLayerLocation;
+import net.minecraft.client.model.geom.ModelLayers;
+import net.minecraft.client.model.object.boat.BoatModel;
+import net.minecraft.client.model.object.boat.RaftModel;
+import net.minecraft.client.renderer.block.FluidModel;
+import net.minecraft.client.renderer.blockentity.BlockEntityRenderDispatcher;
+import net.minecraft.client.renderer.blockentity.HangingSignRenderer;
+import net.minecraft.client.renderer.blockentity.ShelfRenderer;
+import net.minecraft.client.renderer.blockentity.StandingSignRenderer;
+import net.minecraft.client.renderer.entity.AbstractBoatRenderer;
+import net.minecraft.client.renderer.entity.EntityRenderDispatcher;
+import net.minecraft.client.renderer.entity.EntityRendererProvider;
+import net.minecraft.client.renderer.entity.state.BoatRenderState;
+import net.minecraft.client.renderer.rendertype.RenderTypes;
+import net.minecraft.client.renderer.texture.OverlayTexture;
+import net.minecraft.client.resources.model.ModelManager;
+import net.minecraft.client.resources.model.sprite.Material;
+import net.minecraft.client.resources.model.sprite.MaterialBaker;
+import net.minecraft.core.particles.ParticleTypes;
+import net.minecraft.core.particles.SimpleParticleType;
+import net.minecraft.tags.BlockTags;
+import net.minecraft.util.Unit;
 import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.InsideBlockEffectApplier;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.MobCategory;
 import net.minecraft.world.entity.ai.attributes.Attribute;
 import net.minecraft.world.entity.ai.attributes.RangedAttribute;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.vehicle.boat.AbstractBoat;
+import net.minecraft.world.entity.vehicle.boat.Boat;
+import net.minecraft.world.entity.vehicle.boat.ChestBoat;
+import net.minecraft.world.entity.vehicle.boat.ChestRaft;
+import net.minecraft.world.entity.vehicle.boat.Raft;
 import net.minecraft.world.food.FoodProperties;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.BoatItem;
 import net.minecraft.world.item.BucketItem;
 import net.minecraft.world.item.CreativeModeTab;
+import net.minecraft.world.item.DoubleHighBlockItem;
+import net.minecraft.world.item.HangingSignItem;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.ItemUtils;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.JukeboxPlayable;
 import net.minecraft.world.item.JukeboxSong;
+import net.minecraft.world.item.PlaceOnWaterBlockItem;
 import net.minecraft.world.item.Rarity;
+import net.minecraft.world.item.StandingAndWallBlockItem;
 import net.minecraft.world.item.component.Consumables;
 import net.minecraft.world.item.context.BlockPlaceContext;
 import net.minecraft.world.item.context.UseOnContext;
@@ -75,14 +108,49 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.BonemealSource;
 import net.minecraft.world.level.block.BonemealableBlock;
 import net.minecraft.world.level.block.BucketPickup;
+import net.minecraft.world.level.block.ButtonBlock;
+import net.minecraft.world.level.block.CarpetBlock;
+import net.minecraft.world.level.block.CeilingHangingSignBlock;
+import net.minecraft.world.level.block.DoorBlock;
+import net.minecraft.world.level.block.DoublePlantBlock;
+import net.minecraft.world.level.block.FallingBlock;
+import net.minecraft.world.level.block.FenceBlock;
+import net.minecraft.world.level.block.FenceGateBlock;
+import net.minecraft.world.level.block.IronBarsBlock;
+import net.minecraft.world.level.block.LiquidBlock;
+import net.minecraft.world.level.block.PressurePlateBlock;
+import net.minecraft.world.level.block.RotatedPillarBlock;
+import net.minecraft.world.level.block.ShelfBlock;
+import net.minecraft.world.level.block.SignBlock;
+import net.minecraft.world.level.block.SlabBlock;
 import net.minecraft.world.level.block.SoundType;
+import net.minecraft.world.level.block.StairBlock;
+import net.minecraft.world.level.block.StandingSignBlock;
+import net.minecraft.world.level.block.TintedParticleLeavesBlock;
+import net.minecraft.world.level.block.TorchBlock;
+import net.minecraft.world.level.block.TrapDoorBlock;
+import net.minecraft.world.level.block.WallBlock;
+import net.minecraft.world.level.block.WallHangingSignBlock;
+import net.minecraft.world.level.block.WallSignBlock;
+import net.minecraft.world.level.block.WallTorchBlock;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.entity.BlockEntityType;
+import net.minecraft.world.level.block.entity.HangingSignBlockEntity;
+import net.minecraft.world.level.block.entity.ShelfBlockEntity;
+import net.minecraft.world.level.block.entity.SignBlockEntity;
+import net.minecraft.world.level.block.entity.SignText;
 import net.minecraft.world.level.block.state.BlockBehaviour;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.StateDefinition;
+import net.minecraft.world.level.block.state.properties.BlockSetType;
 import net.minecraft.world.level.block.state.properties.BooleanProperty;
 import net.minecraft.world.level.block.state.properties.IntegerProperty;
 import net.minecraft.world.level.block.state.properties.Property;
+import net.minecraft.world.level.block.state.properties.WoodType;
 import net.minecraft.world.level.gameevent.GameEvent;
+import net.minecraft.world.level.material.FlowingFluid;
+import net.minecraft.world.level.material.Fluid;
+import net.minecraft.world.level.material.FluidState;
 import net.minecraft.world.level.material.Fluids;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
@@ -106,6 +174,8 @@ import org.teavm.jso.JSBody;
 public final class WebModDynamicRegistry {
 
 	private static final Set<String> REGISTERED_SOUND_IDS = new HashSet<>();
+	private static final Set<String> REGISTERED_FLUID_IDS = new HashSet<>();
+	private static final Set<String> REGISTERED_ENTITY_IDS = new HashSet<>();
 	private static final Set<String> REGISTERED_BLOCK_IDS = new HashSet<>();
 	private static final Set<String> REGISTERED_ITEM_IDS = new HashSet<>();
 	private static final Set<String> REGISTERED_TAB_IDS = new HashSet<>();
@@ -122,10 +192,18 @@ public final class WebModDynamicRegistry {
 	private static final Map<String, Map<String, Set<String>>> BLOCKSTATE_PROPS = new HashMap<>();
 	private static final int MAX_INFERRED_BLOCK_STATES = 2048;
 	private static final Map<String, Identifier> FLUID_BLOCK_TO_BUCKET_ITEM = new HashMap<>();
+	private static final Map<String, WebModFluidPair> DYNAMIC_FLUID_PAIRS = new HashMap<>();
+	private static final Map<String, BoatEntitySpec> DYNAMIC_BOAT_SPECS = new HashMap<>();
+	private static final Set<Block> DYNAMIC_SIGN_BLOCKS = new HashSet<>();
+	private static final Set<Block> DYNAMIC_HANGING_SIGN_BLOCKS = new HashSet<>();
+	private static final Set<Block> DYNAMIC_SHELF_BLOCKS = new HashSet<>();
+	private static @Nullable BlockEntityType<WebModSignBlockEntity> webSignBeType;
+	private static @Nullable BlockEntityType<WebModHangingSignBlockEntity> webHangingSignBeType;
+	private static @Nullable BlockEntityType<WebModShelfBlockEntity> webShelfBeType;
+	private static boolean clientRenderHooksInstalled = false;
 	private static @Nullable List<Property<?>> pendingBlockProps;
 	private static int creativeTabColumnCursor = 0;
 	private static int dynamicBlockCount = 0;
-
 	/** Returns the number of dynamic mod blocks appended to {@link BuiltInRegistries#BLOCK}. */
 	public static int registeredBlockCount() {
 		return dynamicBlockCount;
@@ -213,6 +291,16 @@ public final class WebModDynamicRegistry {
 		return id != null && !id.isEmpty() && REGISTERED_TAB_IDS.contains(id);
 	}
 
+	/** Returns true when {@code id} is dynamically registered in {@link BuiltInRegistries#FLUID}. */
+	public static boolean isRegisteredFluidId(final String id) {
+		return id != null && !id.isEmpty() && REGISTERED_FLUID_IDS.contains(id);
+	}
+
+	/** Returns true when {@code id} is dynamically registered in {@link BuiltInRegistries#ENTITY_TYPE}. */
+	public static boolean isRegisteredEntityId(final String id) {
+		return id != null && !id.isEmpty() && REGISTERED_ENTITY_IDS.contains(id);
+	}
+
 	/**
 	 * Returns true when {@code id} has been dynamically registered into
 	 * {@link BuiltInRegistries#ATTRIBUTE} (kept separate from other registries
@@ -245,6 +333,8 @@ public final class WebModDynamicRegistry {
 		return switch (registryFolder) {
 			case "block", "blocks" -> REGISTERED_BLOCK_IDS.contains(id);
 			case "item", "items" -> REGISTERED_ITEM_IDS.contains(id);
+			case "fluid", "fluids" -> REGISTERED_FLUID_IDS.contains(id);
+			case "entity_type", "entity_types" -> REGISTERED_ENTITY_IDS.contains(id);
 			case "sound_event", "sound_events" -> REGISTERED_SOUND_IDS.contains(id);
 			case "attribute", "attributes" -> REGISTERED_ATTRIBUTE_IDS.contains(id);
 			case "creative_mode_tab", "creative_mode_tabs" -> REGISTERED_TAB_IDS.contains(id);
@@ -379,7 +469,7 @@ public final class WebModDynamicRegistry {
 			JsonObject props = obj.has("props") && obj.get("props").isJsonObject()
 				? obj.getAsJsonObject("props")
 				: null;
-			if (props == null && ko == 5 && obj.has("items") && obj.get("items").isJsonArray()) {
+			if (props == null && ko == 7 && obj.has("items") && obj.get("items").isJsonArray()) {
 				props = obj;
 			}
 			specs.add(new RegSpec(ko, kind, loc.toString(), loc, props));
@@ -388,16 +478,67 @@ public final class WebModDynamicRegistry {
 			return 0;
 		}
 
+		// Auto-ensure paired source/flowing fluids and dynamic boat EntityTypes when mods only register one side.
+		Set<String> seenFluidKeys = new HashSet<>();
+		Set<String> seenEntityKeys = new HashSet<>();
+		for (RegSpec s : specs) {
+			if (s.kindOrder == 1) seenFluidKeys.add(s.idStr);
+			else if (s.kindOrder == 2) seenEntityKeys.add(s.idStr);
+		}
+		List<RegSpec> synthetic = new ArrayList<>();
+		for (RegSpec s : specs) {
+			if (s.kindOrder == 1) {
+				String base = fluidBasePath(s.loc.getPath());
+				Identifier srcLoc = Identifier.fromNamespaceAndPath(s.loc.getNamespace(), base);
+				Identifier flwLoc = Identifier.fromNamespaceAndPath(s.loc.getNamespace(), "flowing_" + base);
+				if (seenFluidKeys.add(srcLoc.toString())) {
+					JsonObject p = new JsonObject();
+					p.addProperty("isSource", true);
+					synthetic.add(new RegSpec(1, "fluid", srcLoc.toString(), srcLoc, p));
+				}
+				if (seenFluidKeys.add(flwLoc.toString())) {
+					JsonObject p = new JsonObject();
+					p.addProperty("isSource", false);
+					synthetic.add(new RegSpec(1, "fluid", flwLoc.toString(), flwLoc, p));
+				}
+			} else if (s.kindOrder == 4) {
+				String ik = resolveItemKind(s.idStr, s.loc, s.props);
+				if ("boat".equals(ik)) {
+					String boatEntStr = getString(s.props, "boatEntityId", s.idStr);
+					Identifier etLoc = Identifier.tryParse(boatEntStr);
+					if (etLoc != null && !"minecraft".equals(etLoc.getNamespace()) && seenEntityKeys.add(etLoc.toString())) {
+						JsonObject p = new JsonObject();
+						boolean hasChest = getBool(s.props, "hasChest", etLoc.getPath().contains("chest_"));
+						boolean isRaft = getBool(s.props, "isRaft", etLoc.getPath().contains("raft"));
+						p.addProperty("entityKind", hasChest ? "chest_boat" : "boat");
+						p.addProperty("isRaft", isRaft);
+						p.addProperty("dropItemId", s.idStr);
+						synthetic.add(new RegSpec(2, "entity_type", etLoc.toString(), etLoc, p));
+					}
+				}
+			}
+		}
+		if (!synthetic.isEmpty()) {
+			specs.addAll(synthetic);
+		}
+
 		// Canonical order ensures identical palette numeric IDs between client and server worker.
 		specs.sort(Comparator.comparingInt((RegSpec s) -> s.kindOrder).thenComparing(s -> s.idStr));
 
+		if (!isServer) {
+			installClientRenderHooks();
+		}
+
 		boolean needSound = false;
+		boolean needFluid = false;
+		boolean needEntity = false;
 		boolean needBlock = false;
 		boolean needItem = false;
 		boolean needTab = false;
 		boolean needAttr = false;
 		boolean needCustomStat = false;
 		boolean needTriggerType = false;
+		boolean needDynamicBeTypes = false;
 		boolean hasTabUpdates = false;
 		boolean needItemComponentRepair = false;
 		for (RegSpec s : specs) {
@@ -408,10 +549,30 @@ public final class WebModDynamicRegistry {
 					else if (!isVanillaNs) REGISTERED_SOUND_IDS.add(s.idStr);
 				}
 				case 1 -> {
-					if (!BuiltInRegistries.BLOCK.containsKey(s.loc)) needBlock = true;
-					else if (!isVanillaNs) REGISTERED_BLOCK_IDS.add(s.idStr);
+					if (!isVanillaNs) {
+						if (!BuiltInRegistries.FLUID.containsKey(s.loc)) needFluid = true;
+						else REGISTERED_FLUID_IDS.add(s.idStr);
+					}
 				}
 				case 2 -> {
+					if (!isVanillaNs && isDynamicBoatEntitySpec(s.loc, s.props)) {
+						if (!BuiltInRegistries.ENTITY_TYPE.containsKey(s.loc)) needEntity = true;
+						else REGISTERED_ENTITY_IDS.add(s.idStr);
+					}
+				}
+				case 3 -> {
+					if (!BuiltInRegistries.BLOCK.containsKey(s.loc)) {
+						needBlock = true;
+						String bk = resolveBlockKind(s.idStr, s.props);
+						if ("sign".equals(bk) || "wall_sign".equals(bk) || "hanging_sign".equals(bk)
+								|| "wall_hanging_sign".equals(bk) || "shelf".equals(bk)) {
+							needDynamicBeTypes = true;
+						}
+					} else if (!isVanillaNs) {
+						REGISTERED_BLOCK_IDS.add(s.idStr);
+					}
+				}
+				case 4 -> {
 					if (!BuiltInRegistries.ITEM.containsKey(s.loc)) {
 						needItem = true;
 					} else {
@@ -425,25 +586,25 @@ public final class WebModDynamicRegistry {
 						hasTabUpdates = true;
 					}
 				}
-				case 3 -> {
+				case 5 -> {
 					if (!BuiltInRegistries.CREATIVE_MODE_TAB.containsKey(s.loc)) needTab = true;
 					else if (!isVanillaNs) REGISTERED_TAB_IDS.add(s.idStr);
 					if (s.props != null && (s.props.has("items") || s.props.has("iconId"))) {
 						hasTabUpdates = true;
 					}
 				}
-				case 4 -> {
+				case 6 -> {
 					if (!isVanillaNs) {
 						if (!BuiltInRegistries.ATTRIBUTE.containsKey(s.loc)) needAttr = true;
 						else REGISTERED_ATTRIBUTE_IDS.add(s.idStr);
 					}
 				}
-				case 5 -> hasTabUpdates = true;
-				case 6 -> {
+				case 7 -> hasTabUpdates = true;
+				case 8 -> {
 					if (!BuiltInRegistries.CUSTOM_STAT.containsKey(s.loc)) needCustomStat = true;
 					else if (!isVanillaNs) REGISTERED_CUSTOM_STAT_IDS.add(s.idStr);
 				}
-				case 7 -> {
+				case 9 -> {
 					if (!BuiltInRegistries.TRIGGER_TYPES.containsKey(s.loc)) needTriggerType = true;
 					else if (!isVanillaNs) REGISTERED_TRIGGER_TYPE_IDS.add(s.idStr);
 				}
@@ -457,11 +618,19 @@ public final class WebModDynamicRegistry {
 			needTab = true;
 		}
 
-		if (!needSound && !needBlock && !needItem && !needTab && !needAttr && !needCustomStat && !needTriggerType && !hasTabUpdates && !needItemComponentRepair) {
+		if (!needSound && !needFluid && !needEntity && !needBlock && !needItem && !needTab && !needAttr && !needCustomStat && !needTriggerType && !hasTabUpdates && !needItemComponentRepair) {
 			return 0;
 		}
 
+		if (needDynamicBeTypes) {
+			ensureDynamicBlockEntityTypes();
+		}
+
 		MappedRegistry<SoundEvent> soundReg = needSound && BuiltInRegistries.SOUND_EVENT instanceof MappedRegistry<?> mr
+			? castReg(mr) : null;
+		MappedRegistry<Fluid> fluidReg = needFluid && BuiltInRegistries.FLUID instanceof MappedRegistry<?> mr
+			? castReg(mr) : null;
+		MappedRegistry<EntityType<?>> entityReg = needEntity && BuiltInRegistries.ENTITY_TYPE instanceof MappedRegistry<?> mr
 			? castReg(mr) : null;
 		MappedRegistry<Block> blockReg = needBlock && BuiltInRegistries.BLOCK instanceof MappedRegistry<?> mr
 			? castReg(mr) : null;
@@ -481,6 +650,8 @@ public final class WebModDynamicRegistry {
 		boolean tabsChanged = false;
 		try {
 			if (soundReg != null) soundReg.webSetFrozen(false);
+			if (fluidReg != null) fluidReg.webSetFrozen(false);
+			if (entityReg != null) entityReg.webSetFrozen(false);
 			if (blockReg != null) blockReg.webSetFrozen(false);
 			if (itemReg != null) itemReg.webSetFrozen(false);
 			if (tabReg != null) tabReg.webSetFrozen(false);
@@ -499,25 +670,93 @@ public final class WebModDynamicRegistry {
 						if (!"minecraft".equals(s.loc.getNamespace())) {
 							REGISTERED_SOUND_IDS.add(s.idStr);
 						}
-					} else if (s.kindOrder == 1 && blockReg != null) {
+					} else if (s.kindOrder == 1 && fluidReg != null) {
+						if (!"minecraft".equals(s.loc.getNamespace()) && !fluidReg.containsKey(s.loc)) {
+							String base = fluidBasePath(s.loc.getPath());
+							String pairKey = s.loc.getNamespace() + ":" + base;
+							WebModFluidPair pair = DYNAMIC_FLUID_PAIRS.computeIfAbsent(pairKey,
+								k -> new WebModFluidPair(s.loc.getNamespace(), base));
+							int tickDelay = getInt(s.props, "tickDelay", 0);
+							if (tickDelay > 0) {
+								pair.tickDelay = tickDelay;
+							}
+							String bktId = getString(s.props, "bucketId", "");
+							if (!bktId.isEmpty()) {
+								Identifier bl = Identifier.tryParse(bktId);
+								if (bl != null) pair.bucketItemLoc = bl;
+							}
+							boolean isSrc = getBool(s.props, "isSource", !s.loc.getPath().startsWith("flowing_") && !s.loc.getPath().endsWith("_flowing"));
+							WebModFlowingFluid fluidObj = isSrc ? new WebModFlowingFluid.Source(pair) : new WebModFlowingFluid.Flowing(pair);
+							if (isSrc) {
+								pair.source = fluidObj;
+								pair.sourceLoc = s.loc;
+							} else {
+								pair.flowing = fluidObj;
+								pair.flowingLoc = s.loc;
+							}
+							ResourceKey<Fluid> key = ResourceKey.create(Registries.FLUID, s.loc);
+							fluidReg.register(key, fluidObj, RegistrationInfo.BUILT_IN);
+							for (FluidState fs : fluidObj.getStateDefinition().getPossibleStates()) {
+								Fluid.FLUID_STATE_REGISTRY.add(fs);
+							}
+							REGISTERED_FLUID_IDS.add(s.idStr);
+							added++;
+						}
+					} else if (s.kindOrder == 2 && entityReg != null) {
+						if (!"minecraft".equals(s.loc.getNamespace()) && isDynamicBoatEntitySpec(s.loc, s.props)
+								&& !entityReg.containsKey(s.loc)) {
+							boolean hasChest = "chest_boat".equals(getString(s.props, "entityKind", ""))
+								|| s.loc.getPath().contains("chest_");
+							boolean isRaft = getBool(s.props, "isRaft", s.loc.getPath().contains("raft"));
+							String dropStr = getString(s.props, "dropItemId", s.idStr);
+							Identifier dropLoc = Identifier.tryParse(dropStr);
+							if (dropLoc == null) dropLoc = s.loc;
+							final Identifier finalDropLoc = dropLoc;
+							ResourceKey<EntityType<?>> key = ResourceKey.create(Registries.ENTITY_TYPE, s.loc);
+							EntityType<? extends AbstractBoat> et;
+							if (isRaft) {
+								et = hasChest
+									? EntityType.Builder.<ChestRaft>of(
+										(t, lvl) -> new ChestRaft(t, lvl, () -> resolveBoatDropItem(finalDropLoc)), MobCategory.MISC)
+										.noLootTable().sized(1.375F, 0.5625F).eyeHeight(0.5625F).clientTrackingRange(10).build(key)
+									: EntityType.Builder.<Raft>of(
+										(t, lvl) -> new Raft(t, lvl, () -> resolveBoatDropItem(finalDropLoc)), MobCategory.MISC)
+										.noLootTable().sized(1.375F, 0.5625F).eyeHeight(0.5625F).clientTrackingRange(10).build(key);
+							} else {
+								et = hasChest
+									? EntityType.Builder.<ChestBoat>of(
+										(t, lvl) -> new ChestBoat(t, lvl, () -> resolveBoatDropItem(finalDropLoc)), MobCategory.MISC)
+										.noLootTable().sized(1.375F, 0.5625F).eyeHeight(0.5625F).clientTrackingRange(10).build(key)
+									: EntityType.Builder.<Boat>of(
+										(t, lvl) -> new Boat(t, lvl, () -> resolveBoatDropItem(finalDropLoc)), MobCategory.MISC)
+										.noLootTable().sized(1.375F, 0.5625F).eyeHeight(0.5625F).clientTrackingRange(10).build(key);
+							}
+							entityReg.register(key, et, RegistrationInfo.BUILT_IN);
+							DYNAMIC_BOAT_SPECS.put(s.idStr, new BoatEntitySpec(et, s.loc, hasChest, isRaft));
+							REGISTERED_ENTITY_IDS.add(s.idStr);
+							added++;
+						}
+					} else if (s.kindOrder == 3 && blockReg != null) {
 						if (!blockReg.containsKey(s.loc)) {
 							ResourceKey<Block> key = ResourceKey.create(Registries.BLOCK, s.loc);
 							String blockKind = resolveBlockKind(s.idStr, s.props);
 							BlockBehaviour.Properties bp = buildBlockProps(key, blockKind, s.props);
 							boolean noCol = isNoCollisionBlock(blockKind, s.props);
 							boolean isLiq = "liquid".equals(blockKind) || getBool(s.props, "liquid", false);
-							List<Property<?>> inferred = buildInferredProperties(s.idStr);
-							WebModBlock blk;
-							pendingBlockProps = inferred.isEmpty() ? null : inferred;
-							try {
-								blk = new WebModBlock(s.idStr, blockKind, noCol, isLiq, bp);
-							} catch (Throwable propErr) {
-								System.err.println("[WebModDynamicRegistry] Falling back to default state for "
-									+ s.idStr + ": " + propErr.getMessage());
-								pendingBlockProps = null;
-								blk = new WebModBlock(s.idStr, blockKind, noCol, isLiq, bp);
-							} finally {
-								pendingBlockProps = null;
+							Block blk = tryCreateRealVanillaBlock(s.loc, s.idStr, blockKind, isLiq, bp, s.props);
+							if (blk == null) {
+								List<Property<?>> inferred = buildInferredProperties(s.idStr);
+								pendingBlockProps = inferred.isEmpty() ? null : inferred;
+								try {
+									blk = new WebModBlock(s.idStr, blockKind, noCol, isLiq, bp);
+								} catch (Throwable propErr) {
+									System.err.println("[WebModDynamicRegistry] Falling back to default state for "
+										+ s.idStr + ": " + propErr.getMessage());
+									pendingBlockProps = null;
+									blk = new WebModBlock(s.idStr, blockKind, noCol, isLiq, bp);
+								} finally {
+									pendingBlockProps = null;
+								}
 							}
 							blockReg.register(key, blk, RegistrationInfo.BUILT_IN);
 							for (BlockState state : blk.getStateDefinition().getPossibleStates()) {
@@ -531,7 +770,7 @@ public final class WebModDynamicRegistry {
 						if (!"minecraft".equals(s.loc.getNamespace())) {
 							REGISTERED_BLOCK_IDS.add(s.idStr);
 						}
-					} else if (s.kindOrder == 2) {
+					} else if (s.kindOrder == 4) {
 						if (itemReg != null && !itemReg.containsKey(s.loc)) {
 							ResourceKey<Item> key = ResourceKey.create(Registries.ITEM, s.loc);
 							Item.Properties ip = buildItemProps(key, s.props);
@@ -552,7 +791,15 @@ public final class WebModDynamicRegistry {
 							if ("bucket".equals(itemKind)) {
 								String fluidId = getString(s.props, "fluidId", "");
 								applyDynamicItemDescription(ip, s.loc, s.props, false);
-								item = new WebModBucketItem(s.idStr, fluidId, ip);
+								FlowingFluid resolvedFluid = resolveSourceFlowingFluid(fluidId, s.loc);
+								if (resolvedFluid != null) {
+									item = new BucketItem(resolvedFluid, ip);
+									if (resolvedFluid instanceof WebModFlowingFluid wf) {
+										wf.pair.bucketItemLoc = s.loc;
+									}
+								} else {
+									item = new WebModBucketItem(s.idStr, fluidId, ip);
+								}
 								Identifier fluidBlkLoc = resolveFluidBlockId(fluidId, s.loc);
 								if (fluidBlkLoc != null) {
 									FLUID_BLOCK_TO_BUCKET_ITEM.put(fluidBlkLoc.toString(), s.loc);
@@ -560,23 +807,42 @@ public final class WebModDynamicRegistry {
 							} else if ("boat".equals(itemKind)) {
 								boolean hasChest = getBool(s.props, "hasChest", s.loc.getPath().contains("chest_"));
 								boolean isRaft = getBool(s.props, "isRaft", s.loc.getPath().contains("raft"));
-								EntityType<? extends AbstractBoat> boatType = isRaft
-									? (hasChest ? EntityTypes.BAMBOO_CHEST_RAFT : EntityTypes.BAMBOO_RAFT)
-									: (hasChest ? EntityTypes.OAK_CHEST_BOAT : EntityTypes.OAK_BOAT);
+								String boatEntStr = getString(s.props, "boatEntityId", s.idStr);
+								BoatEntitySpec dynSpec = DYNAMIC_BOAT_SPECS.get(boatEntStr);
+								if (dynSpec == null) {
+									dynSpec = DYNAMIC_BOAT_SPECS.get(s.idStr);
+								}
+								EntityType<? extends AbstractBoat> boatType = dynSpec != null
+									? dynSpec.entityType
+									: (isRaft
+										? (hasChest ? EntityTypes.BAMBOO_CHEST_RAFT : EntityTypes.BAMBOO_RAFT)
+										: (hasChest ? EntityTypes.OAK_CHEST_BOAT : EntityTypes.OAK_BOAT));
 								applyDynamicItemDescription(ip, s.loc, s.props, false);
 								item = new WebModBoatItem(s.idStr, boatType, ip);
 							} else if (targetBlock != null) {
-								Block wallBlock = null;
-								String wbStr = getString(s.props, "wallBlockId", "");
-								if (!wbStr.isEmpty()) {
-									Identifier wbLoc = Identifier.tryParse(wbStr);
-									if (wbLoc != null && BuiltInRegistries.BLOCK.containsKey(wbLoc)) {
-										wallBlock = BuiltInRegistries.BLOCK.getValue(wbLoc);
-									}
-								}
+								Block wallBlock = resolvePairedWallBlock(s.loc, targetBlock, s.props);
+								boolean isSignTarget = targetBlock instanceof SignBlock || getBool(s.props, "signText", false);
+								boolean isHangingSign = targetBlock instanceof CeilingHangingSignBlock
+									|| "hanging_sign".equals(itemKind) || s.loc.getPath().endsWith("_hanging_sign");
 								applyDynamicItemDescription(ip, s.loc, s.props, true);
-								item = new WebModBlockItem(s.idStr, targetBlock, wallBlock, ip);
+								if (isSignTarget) {
+									ip.signText();
+								}
+								if (isHangingSign && wallBlock != null) {
+									item = new HangingSignItem(targetBlock, wallBlock, ip);
+								} else if (wallBlock != null) {
+									item = new StandingAndWallBlockItem(targetBlock, wallBlock, Direction.DOWN, ip);
+								} else if ("double_high".equals(itemKind) || targetBlock instanceof DoorBlock || targetBlock instanceof DoublePlantBlock) {
+									item = new DoubleHighBlockItem(targetBlock, ip);
+								} else if ("place_on_water".equals(itemKind)) {
+									item = new PlaceOnWaterBlockItem(targetBlock, ip);
+								} else {
+									item = new WebModBlockItem(s.idStr, targetBlock, null, ip);
+								}
 								Item.BY_BLOCK.putIfAbsent(targetBlock, item);
+								if (wallBlock != null) {
+									Item.BY_BLOCK.putIfAbsent(wallBlock, item);
+								}
 							} else {
 								applyDynamicItemDescription(ip, s.loc, s.props, false);
 								item = new WebModItem(s.idStr, ip);
@@ -614,7 +880,7 @@ public final class WebModDynamicRegistry {
 								}
 							}
 						}
-					} else if (s.kindOrder == 3) {
+					} else if (s.kindOrder == 5) {
 						String iconId = getString(s.props, "iconId", "");
 						if (!iconId.isEmpty()) {
 							String prevIcon = TAB_ICON_IDS.put(s.idStr, iconId);
@@ -644,7 +910,7 @@ public final class WebModDynamicRegistry {
 								tabsChanged = true;
 							}
 						}
-					} else if (s.kindOrder == 4 && attrReg != null) {
+					} else if (s.kindOrder == 6 && attrReg != null) {
 						if (!"minecraft".equals(s.loc.getNamespace())) {
 							if (!attrReg.containsKey(s.loc)) {
 								ResourceKey<Attribute> key = ResourceKey.create(Registries.ATTRIBUTE, s.loc);
@@ -654,13 +920,13 @@ public final class WebModDynamicRegistry {
 							}
 							REGISTERED_ATTRIBUTE_IDS.add(s.idStr);
 						}
-					} else if (s.kindOrder == 5) {
+					} else if (s.kindOrder == 7) {
 						if (s.props != null && s.props.has("items") && s.props.get("items").isJsonArray()) {
 							if (ingestTabItemsArray(s.idStr, s.props.getAsJsonArray("items"))) {
 								tabsChanged = true;
 							}
 						}
-					} else if (s.kindOrder == 6 && customStatReg != null) {
+					} else if (s.kindOrder == 8 && customStatReg != null) {
 						if (!customStatReg.containsKey(s.loc)) {
 							ResourceKey<Identifier> key = ResourceKey.create(Registries.CUSTOM_STAT, s.loc);
 							customStatReg.register(key, s.loc, RegistrationInfo.BUILT_IN);
@@ -670,7 +936,7 @@ public final class WebModDynamicRegistry {
 						if (!"minecraft".equals(s.loc.getNamespace())) {
 							REGISTERED_CUSTOM_STAT_IDS.add(s.idStr);
 						}
-					} else if (s.kindOrder == 7 && triggerTypeReg != null) {
+					} else if (s.kindOrder == 9 && triggerTypeReg != null) {
 						if (!triggerTypeReg.containsKey(s.loc)) {
 							ResourceKey<CriterionTrigger<?>> key = ResourceKey.create(Registries.TRIGGER_TYPE, s.loc);
 							// Distinct ImpossibleTrigger instance per key (MappedRegistry.byValue is an IdentityHashMap);
@@ -707,6 +973,8 @@ public final class WebModDynamicRegistry {
 			}
 		} finally {
 			if (soundReg != null) soundReg.webSetFrozen(true);
+			if (fluidReg != null) fluidReg.webSetFrozen(true);
+			if (entityReg != null) entityReg.webSetFrozen(true);
 			if (blockReg != null) blockReg.webSetFrozen(true);
 			if (itemReg != null) itemReg.webSetFrozen(true);
 			if (tabReg != null) tabReg.webSetFrozen(true);
@@ -765,6 +1033,16 @@ public final class WebModDynamicRegistry {
 					cb.set(DataComponents.RARITY, rar);
 				}
 			}
+			if (getBool(props, "signText", false)
+					|| item instanceof HangingSignItem
+					|| (item instanceof StandingAndWallBlockItem sw && sw.getBlock() instanceof SignBlock)) {
+				cb.set(DataComponents.SIGN_TEXT_FRONT, SignText.EMPTY);
+				cb.set(DataComponents.SIGN_TEXT_BACK, SignText.EMPTY);
+			}
+		} else if (item instanceof HangingSignItem
+				|| (item instanceof StandingAndWallBlockItem sw && sw.getBlock() instanceof SignBlock)) {
+			cb.set(DataComponents.SIGN_TEXT_FRONT, SignText.EMPTY);
+			cb.set(DataComponents.SIGN_TEXT_BACK, SignText.EMPTY);
 		}
 		holder.bindComponents(cb.build());
 	}
@@ -1009,14 +1287,431 @@ public final class WebModDynamicRegistry {
 
 	private static int kindOrder(final String kind) {
 		if ("sound".equals(kind) || "sound_event".equals(kind)) return 0;
-		if ("block".equals(kind)) return 1;
-		if ("item".equals(kind)) return 2;
-		if ("creative_tab".equals(kind) || "item_group".equals(kind)) return 3;
-		if ("attribute".equals(kind) || "attributes".equals(kind)) return 4;
-		if ("tab_entries".equals(kind) || "creative_tab_entries".equals(kind)) return 5;
-		if ("custom_stat".equals(kind) || "custom_stats".equals(kind)) return 6;
-		if ("trigger_type".equals(kind) || "trigger_types".equals(kind)) return 7;
+		if ("fluid".equals(kind) || "fluids".equals(kind)) return 1;
+		if ("entity_type".equals(kind) || "entity_types".equals(kind)) return 2;
+		if ("block".equals(kind)) return 3;
+		if ("item".equals(kind)) return 4;
+		if ("creative_tab".equals(kind) || "item_group".equals(kind)) return 5;
+		if ("attribute".equals(kind) || "attributes".equals(kind)) return 6;
+		if ("tab_entries".equals(kind) || "creative_tab_entries".equals(kind)) return 7;
+		if ("custom_stat".equals(kind) || "custom_stats".equals(kind)) return 8;
+		if ("trigger_type".equals(kind) || "trigger_types".equals(kind)) return 9;
 		return -1;
+	}
+
+	private static String fluidBasePath(final String path) {
+		if (path.startsWith("flowing_")) return path.substring(8);
+		if (path.endsWith("_flowing")) return path.substring(0, path.length() - 8);
+		if (path.startsWith("still_")) return path.substring(6);
+		if (path.startsWith("source_")) return path.substring(7);
+		return path;
+	}
+
+	private static boolean isDynamicBoatEntitySpec(final Identifier loc, final @Nullable JsonObject props) {
+		String ek = getString(props, "entityKind", "");
+		if ("boat".equals(ek) || "chest_boat".equals(ek)) {
+			return true;
+		}
+		String p = loc.getPath();
+		return p.endsWith("_boat") || p.endsWith("_chest_boat") || p.endsWith("_raft") || p.endsWith("_chest_raft");
+	}
+
+	private static Item resolveBoatDropItem(final Identifier dropLoc) {
+		if (dropLoc != null && BuiltInRegistries.ITEM.containsKey(dropLoc)) {
+			Item it = BuiltInRegistries.ITEM.getValue(dropLoc);
+			if (it != null && it != Items.AIR) {
+				return it;
+			}
+		}
+		return Items.OAK_BOAT;
+	}
+
+	private static @Nullable FlowingFluid resolveSourceFlowingFluid(
+			final String fluidId, final @Nullable Identifier itemOrBlockLoc) {
+		if (fluidId != null && !fluidId.isEmpty()) {
+			Identifier fl = Identifier.tryParse(fluidId);
+			if (fl != null) {
+				if (BuiltInRegistries.FLUID.containsKey(fl)) {
+					Fluid f = BuiltInRegistries.FLUID.getValue(fl);
+					if (f instanceof FlowingFluid ff) {
+						Fluid src = ff.getSource();
+						return src instanceof FlowingFluid sff ? sff : ff;
+					}
+				}
+				String base = fluidBasePath(fl.getPath());
+				WebModFluidPair pair = DYNAMIC_FLUID_PAIRS.get(fl.getNamespace() + ":" + base);
+				if (pair != null && pair.source != null) {
+					return pair.source;
+				}
+			}
+		}
+		if (itemOrBlockLoc != null) {
+			String p = itemOrBlockLoc.getPath();
+			String base = p.endsWith("_bucket") && p.length() > 7 ? p.substring(0, p.length() - 7) : fluidBasePath(p);
+			WebModFluidPair pair = DYNAMIC_FLUID_PAIRS.get(itemOrBlockLoc.getNamespace() + ":" + base);
+			if (pair != null && pair.source != null) {
+				return pair.source;
+			}
+			Identifier cand = Identifier.fromNamespaceAndPath(itemOrBlockLoc.getNamespace(), base);
+			if (BuiltInRegistries.FLUID.containsKey(cand)) {
+				Fluid f = BuiltInRegistries.FLUID.getValue(cand);
+				if (f instanceof FlowingFluid ff) {
+					return ff;
+				}
+			}
+		}
+		return null;
+	}
+
+	private static @Nullable Block resolvePairedWallBlock(
+			final Identifier itemLoc, final Block targetBlock, final @Nullable JsonObject props) {
+		String wbStr = getString(props, "wallBlockId", "");
+		if (!wbStr.isEmpty()) {
+			Identifier wbLoc = Identifier.tryParse(wbStr);
+			if (wbLoc != null && BuiltInRegistries.BLOCK.containsKey(wbLoc)) {
+				return BuiltInRegistries.BLOCK.getValue(wbLoc);
+			}
+		}
+		String ns = itemLoc.getNamespace();
+		String p = itemLoc.getPath();
+		String inferredWall = null;
+		if (targetBlock instanceof CeilingHangingSignBlock || p.endsWith("_hanging_sign")) {
+			if (p.endsWith("_hanging_sign")) {
+				inferredWall = p.substring(0, p.length() - 13) + "_wall_hanging_sign";
+			}
+		} else if (targetBlock instanceof StandingSignBlock || p.endsWith("_sign")) {
+			if (p.endsWith("_sign")) {
+				inferredWall = p.substring(0, p.length() - 5) + "_wall_sign";
+			}
+		} else if (targetBlock instanceof TorchBlock || p.endsWith("_torch")) {
+			if (p.endsWith("_torch")) {
+				inferredWall = p.substring(0, p.length() - 6) + "_wall_torch";
+			}
+		}
+		if (inferredWall != null) {
+			Identifier wLoc = Identifier.fromNamespaceAndPath(ns, inferredWall);
+			if (BuiltInRegistries.BLOCK.containsKey(wLoc)) {
+				return BuiltInRegistries.BLOCK.getValue(wLoc);
+			}
+		}
+		return null;
+	}
+
+	private static BlockSetType resolveBlockSetType(final String path, final @Nullable JsonObject props) {
+		String explicit = getString(props, "blockSetType", "").trim().toLowerCase(Locale.ROOT);
+		if (!explicit.isEmpty()) {
+			if (explicit.contains("iron")) return BlockSetType.IRON;
+			if (explicit.contains("copper")) return BlockSetType.COPPER;
+			if (explicit.contains("gold")) return BlockSetType.GOLD;
+			if (explicit.contains("blackstone")) return BlockSetType.POLISHED_BLACKSTONE;
+			if (explicit.contains("stone")) return BlockSetType.STONE;
+			if (explicit.contains("cherry")) return BlockSetType.CHERRY;
+			if (explicit.contains("bamboo")) return BlockSetType.BAMBOO;
+			if (explicit.contains("crimson") || explicit.contains("hellbark")) return BlockSetType.CRIMSON;
+			if (explicit.contains("warped")) return BlockSetType.WARPED;
+		}
+		if (isStoneLikePath(path)) return BlockSetType.STONE;
+		if (path.contains("hellbark") || path.contains("crimson")) return BlockSetType.CRIMSON;
+		if (path.contains("cherry") || path.contains("jacaranda")) return BlockSetType.CHERRY;
+		if (path.contains("bamboo")) return BlockSetType.BAMBOO;
+		return BlockSetType.OAK;
+	}
+
+	private static WoodType resolveWoodType(final String path, final @Nullable JsonObject props) {
+		String explicit = getString(props, "woodType", "").trim().toLowerCase(Locale.ROOT);
+		String s = !explicit.isEmpty() ? explicit : path;
+		if (s.contains("crimson") || s.contains("hellbark")) return WoodType.CRIMSON;
+		if (s.contains("warped")) return WoodType.WARPED;
+		if (s.contains("cherry") || s.contains("jacaranda")) return WoodType.CHERRY;
+		if (s.contains("bamboo")) return WoodType.BAMBOO;
+		if (s.contains("spruce") || s.contains("fir") || s.contains("pine") || s.contains("redwood")) return WoodType.SPRUCE;
+		if (s.contains("birch") || s.contains("maple")) return WoodType.BIRCH;
+		if (s.contains("dark_oak") || s.contains("umbran") || s.contains("dead")) return WoodType.DARK_OAK;
+		if (s.contains("jungle") || s.contains("mahogany") || s.contains("palm")) return WoodType.JUNGLE;
+		if (s.contains("mangrove") || s.contains("willow")) return WoodType.MANGROVE;
+		return WoodType.OAK;
+	}
+
+	private static boolean vanillaBlockSupportsAllJsonProps(final Block candidate, final String blockId) {
+		Map<String, Set<String>> jsonProps = BLOCKSTATE_PROPS.get(blockId);
+		if (jsonProps == null || jsonProps.isEmpty()) {
+			return true;
+		}
+		StateDefinition<Block, BlockState> def = candidate.getStateDefinition();
+		for (Map.Entry<String, Set<String>> e : jsonProps.entrySet()) {
+			Property<?> prop = def.getProperty(e.getKey());
+			if (prop == null) {
+				return false;
+			}
+			for (String v : e.getValue()) {
+				if (prop.getValue(v).isEmpty()) {
+					return false;
+				}
+			}
+		}
+		return true;
+	}
+
+	private static @Nullable Block tryCreateRealVanillaBlock(
+			final Identifier loc,
+			final String idStr,
+			final String blockKind,
+			final boolean isLiquid,
+			final BlockBehaviour.Properties bp,
+			final @Nullable JsonObject props) {
+		String path = loc.getPath();
+		Block candidate = null;
+		try {
+			if (isLiquid || "liquid".equals(blockKind)) {
+				FlowingFluid ff = resolveSourceFlowingFluid(getString(props, "fluidId", ""), loc);
+				if (ff != null) {
+					candidate = new WebModLiquidBlock(ff, bp);
+					if (ff instanceof WebModFlowingFluid wf) {
+						wf.pair.blockLoc = loc;
+					}
+				}
+			} else if ("sign".equals(blockKind)) {
+				candidate = new WebModStandingSignBlock(resolveWoodType(path, props), bp);
+			} else if ("wall_sign".equals(blockKind)) {
+				candidate = new WebModWallSignBlock(resolveWoodType(path, props), bp);
+			} else if ("hanging_sign".equals(blockKind)) {
+				candidate = new WebModCeilingHangingSignBlock(resolveWoodType(path, props), bp);
+			} else if ("wall_hanging_sign".equals(blockKind)) {
+				candidate = new WebModWallHangingSignBlock(resolveWoodType(path, props), bp);
+			} else if ("shelf".equals(blockKind)) {
+				candidate = new WebModShelfBlock(bp);
+			} else if ("door".equals(blockKind)) {
+				candidate = new WebModDoorBlock(resolveBlockSetType(path, props), bp);
+			} else if ("trapdoor".equals(blockKind)) {
+				candidate = new WebModTrapDoorBlock(resolveBlockSetType(path, props), bp);
+			} else if ("stair".equals(blockKind)) {
+				candidate = new WebModStairBlock(Blocks.OAK_PLANKS.defaultBlockState(), bp);
+			} else if ("slab".equals(blockKind)) {
+				candidate = new SlabBlock(bp);
+			} else if ("fence".equals(blockKind)) {
+				candidate = new FenceBlock(bp);
+			} else if ("fence_gate".equals(blockKind)) {
+				candidate = new FenceGateBlock(resolveWoodType(path, props), bp);
+			} else if ("wall".equals(blockKind)) {
+				candidate = new WebModWallBlock(bp);
+			} else if ("button".equals(blockKind)) {
+				BlockSetType bst = resolveBlockSetType(path, props);
+				int ticks = getInt(props, "ticksToStayPressed", bst == BlockSetType.STONE || bst == BlockSetType.POLISHED_BLACKSTONE ? 20 : 30);
+				candidate = new WebModButtonBlock(bst, ticks, bp);
+			} else if ("pressure_plate".equals(blockKind)) {
+				candidate = new WebModPressurePlateBlock(resolveBlockSetType(path, props), bp);
+			} else if ("pillar".equals(blockKind)) {
+				candidate = new RotatedPillarBlock(bp);
+			} else if ("leaves".equals(blockKind)) {
+				candidate = new TintedParticleLeavesBlock(0.01F, bp);
+			} else if ("falling".equals(blockKind)) {
+				candidate = new WebModFallingBlock(bp);
+			} else if ("double_plant".equals(blockKind)) {
+				candidate = new DoublePlantBlock(bp);
+			} else if ("carpet".equals(blockKind)) {
+				candidate = new CarpetBlock(bp);
+			} else if ("pane".equals(blockKind)) {
+				candidate = new WebModPaneBlock(bp);
+			} else if ("torch".equals(blockKind)) {
+				candidate = new WebModTorchBlock(ParticleTypes.FLAME, bp);
+			} else if ("wall_torch".equals(blockKind)) {
+				candidate = new WebModWallTorchBlock(ParticleTypes.FLAME, bp);
+			}
+		} catch (Throwable t) {
+			System.err.println("[WebModDynamicRegistry] Vanilla subclass init fallback for " + idStr + ": " + t.getMessage());
+			return null;
+		}
+		if (candidate == null) {
+			return null;
+		}
+		if (!vanillaBlockSupportsAllJsonProps(candidate, idStr)) {
+			return null;
+		}
+		if (candidate instanceof WebModStandingSignBlock || candidate instanceof WebModWallSignBlock) {
+			DYNAMIC_SIGN_BLOCKS.add(candidate);
+		} else if (candidate instanceof WebModCeilingHangingSignBlock || candidate instanceof WebModWallHangingSignBlock) {
+			DYNAMIC_HANGING_SIGN_BLOCKS.add(candidate);
+		} else if (candidate instanceof WebModShelfBlock) {
+			DYNAMIC_SHELF_BLOCKS.add(candidate);
+		}
+		return candidate;
+	}
+
+	private static void ensureDynamicBlockEntityTypes() {
+		if (webSignBeType != null && webHangingSignBeType != null && webShelfBeType != null) {
+			return;
+		}
+		if (!(BuiltInRegistries.BLOCK_ENTITY_TYPE instanceof MappedRegistry<?> mr)) {
+			return;
+		}
+		MappedRegistry<BlockEntityType<?>> beReg = castReg(mr);
+		beReg.webSetFrozen(false);
+		try {
+			if (webSignBeType == null) {
+				Identifier id = Identifier.fromNamespaceAndPath("minecraft_web", "mod_sign");
+				if (beReg.containsKey(id)) {
+					@SuppressWarnings("unchecked")
+					BlockEntityType<WebModSignBlockEntity> existing = (BlockEntityType<WebModSignBlockEntity>) beReg.getValue(id);
+					webSignBeType = existing;
+				} else {
+					webSignBeType = new BlockEntityType<>(WebModSignBlockEntity::new, DYNAMIC_SIGN_BLOCKS);
+					beReg.register(ResourceKey.create(Registries.BLOCK_ENTITY_TYPE, id), webSignBeType, RegistrationInfo.BUILT_IN);
+				}
+			}
+			if (webHangingSignBeType == null) {
+				Identifier id = Identifier.fromNamespaceAndPath("minecraft_web", "mod_hanging_sign");
+				if (beReg.containsKey(id)) {
+					@SuppressWarnings("unchecked")
+					BlockEntityType<WebModHangingSignBlockEntity> existing = (BlockEntityType<WebModHangingSignBlockEntity>) beReg.getValue(id);
+					webHangingSignBeType = existing;
+				} else {
+					webHangingSignBeType = new BlockEntityType<>(WebModHangingSignBlockEntity::new, DYNAMIC_HANGING_SIGN_BLOCKS);
+					beReg.register(ResourceKey.create(Registries.BLOCK_ENTITY_TYPE, id), webHangingSignBeType, RegistrationInfo.BUILT_IN);
+				}
+			}
+			if (webShelfBeType == null) {
+				Identifier id = Identifier.fromNamespaceAndPath("minecraft_web", "mod_shelf");
+				if (beReg.containsKey(id)) {
+					@SuppressWarnings("unchecked")
+					BlockEntityType<WebModShelfBlockEntity> existing = (BlockEntityType<WebModShelfBlockEntity>) beReg.getValue(id);
+					webShelfBeType = existing;
+				} else {
+					webShelfBeType = new BlockEntityType<>(WebModShelfBlockEntity::new, DYNAMIC_SHELF_BLOCKS);
+					beReg.register(ResourceKey.create(Registries.BLOCK_ENTITY_TYPE, id), webShelfBeType, RegistrationInfo.BUILT_IN);
+				}
+			}
+		} finally {
+			beReg.webSetFrozen(true);
+		}
+	}
+
+	private static void installClientRenderHooks() {
+		if (clientRenderHooksInstalled) {
+			return;
+		}
+		clientRenderHooksInstalled = true;
+		ModelManager.webDynamicFluidModelsHook = WebModDynamicRegistry::bakeDynamicFluidModels;
+		EntityRenderDispatcher.webDynamicEntityRenderersHook = WebModDynamicRegistry::registerDynamicEntityRenderers;
+		BlockEntityRenderDispatcher.webDynamicBlockEntityRenderersHook = WebModDynamicRegistry::registerDynamicBlockEntityRenderers;
+	}
+
+	private static void bakeDynamicFluidModels(
+			final MaterialBaker baker,
+			final Map<Fluid, FluidModel> fluidModels) {
+		if (DYNAMIC_FLUID_PAIRS.isEmpty()) {
+			return;
+		}
+		net.minecraft.server.packs.resources.ResourceManager rm = null;
+		try {
+			net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
+			if (mc != null) {
+				rm = mc.getResourceManager();
+			}
+		} catch (Throwable ignored) {
+		}
+		for (WebModFluidPair pair : DYNAMIC_FLUID_PAIRS.values()) {
+			Identifier stillTex = resolveFluidSpriteId(rm, pair.namespace, pair.basePath, true);
+			Identifier flowTex = resolveFluidSpriteId(rm, pair.namespace, pair.basePath, false);
+			FluidModel.Unbaked unbaked = new FluidModel.Unbaked(
+				new Material(stillTex), new Material(flowTex), null, null);
+			FluidModel baked = unbaked.bake(baker, () -> "webmod_fluid:" + pair.namespace + ":" + pair.basePath);
+			if (pair.source != null) {
+				fluidModels.put(pair.source, baked);
+			}
+			if (pair.flowing != null) {
+				fluidModels.put(pair.flowing, baked);
+			}
+		}
+	}
+
+	private static Identifier resolveFluidSpriteId(
+			final net.minecraft.server.packs.resources.@Nullable ResourceManager rm,
+			final String ns,
+			final String basePath,
+			final boolean still) {
+		String[] candidates = still
+			? new String[] {
+				"block/" + basePath + "_still",
+				"block/" + basePath,
+				"block/still_" + basePath,
+				"fluid/" + basePath + "_still"
+			}
+			: new String[] {
+				"block/" + basePath + "_flow",
+				"block/" + basePath + "_flowing",
+				"block/flowing_" + basePath,
+				"block/" + basePath + "_still",
+				"block/" + basePath
+			};
+		if (rm != null) {
+			for (String c : candidates) {
+				Identifier texFile = Identifier.fromNamespaceAndPath(ns, "textures/" + c + ".png");
+				if (rm.getResource(texFile).isPresent()) {
+					return Identifier.fromNamespaceAndPath(ns, c);
+				}
+			}
+		}
+		return Identifier.withDefaultNamespace(still ? "block/water_still" : "block/water_flow");
+	}
+
+	private static void registerDynamicEntityRenderers(
+			final EntityRendererProvider.Context ctx,
+			final Map<EntityType<?>, net.minecraft.client.renderer.entity.EntityRenderer<?, ?>> renderers) {
+		if (DYNAMIC_BOAT_SPECS.isEmpty()) {
+			return;
+		}
+		net.minecraft.server.packs.resources.ResourceManager rm = ctx.getResourceManager();
+		for (BoatEntitySpec spec : DYNAMIC_BOAT_SPECS.values()) {
+			if (renderers.containsKey(spec.entityType)) {
+				continue;
+			}
+			Identifier tex = resolveBoatTexture(rm, spec);
+			ModelLayerLocation layer = spec.isRaft
+				? (spec.hasChest ? ModelLayers.BAMBOO_CHEST_RAFT : ModelLayers.BAMBOO_RAFT)
+				: (spec.hasChest ? ModelLayers.OAK_CHEST_BOAT : ModelLayers.OAK_BOAT);
+			renderers.put(spec.entityType, new WebModBoatRenderer(ctx, layer, tex, spec.isRaft));
+		}
+	}
+
+	private static Identifier resolveBoatTexture(
+			final net.minecraft.server.packs.resources.@Nullable ResourceManager rm,
+			final BoatEntitySpec spec) {
+		String ns = spec.entityLoc.getNamespace();
+		String p = spec.entityLoc.getPath();
+		String wood = p;
+		if (wood.endsWith("_chest_boat")) wood = wood.substring(0, wood.length() - 11);
+		else if (wood.endsWith("_chest_raft")) wood = wood.substring(0, wood.length() - 11);
+		else if (wood.endsWith("_boat")) wood = wood.substring(0, wood.length() - 5);
+		else if (wood.endsWith("_raft")) wood = wood.substring(0, wood.length() - 5);
+		String primaryDir = spec.hasChest ? "chest_boat" : "boat";
+		String secondaryDir = spec.hasChest ? "boat" : "chest_boat";
+		Identifier[] cands = new Identifier[] {
+			Identifier.fromNamespaceAndPath(ns, "textures/entity/" + primaryDir + "/" + wood + ".png"),
+			Identifier.fromNamespaceAndPath(ns, "textures/entity/" + secondaryDir + "/" + wood + ".png"),
+			Identifier.fromNamespaceAndPath(ns, "textures/entity/boat/" + p + ".png")
+		};
+		if (rm != null) {
+			for (Identifier c : cands) {
+				if (rm.getResource(c).isPresent()) {
+					return c;
+				}
+			}
+		}
+		return Identifier.withDefaultNamespace(spec.hasChest ? "textures/entity/chest_boat/oak.png" : "textures/entity/boat/oak.png");
+	}
+
+	private static void registerDynamicBlockEntityRenderers(
+			final net.minecraft.client.renderer.blockentity.BlockEntityRendererProvider.Context ctx,
+			final Map<BlockEntityType<?>, net.minecraft.client.renderer.blockentity.BlockEntityRenderer<?, ?>> renderers) {
+		if (webSignBeType != null && !renderers.containsKey(webSignBeType)) {
+			renderers.put(webSignBeType, new StandingSignRenderer(ctx));
+		}
+		if (webHangingSignBeType != null && !renderers.containsKey(webHangingSignBeType)) {
+			renderers.put(webHangingSignBeType, new HangingSignRenderer(ctx));
+		}
+		if (webShelfBeType != null && !renderers.containsKey(webShelfBeType)) {
+			renderers.put(webShelfBeType, new ShelfRenderer(ctx));
+		}
 	}
 
 	private static StatFormatter resolveStatFormatter(final @Nullable JsonObject props) {
@@ -2001,11 +2696,29 @@ public final class WebModDynamicRegistry {
 				return level.getBlockState(pos.below()).is(this);
 			}
 			return switch (this.blockKind) {
-				case "sign", "carpet", "pressure_plate", "torch", "door" ->
-					level.getBlockState(pos.below()).isSolid();
+				case "sign", "torch", "pressure_plate", "door" ->
+					Block.canSupportCenter(level, pos.below(), Direction.UP);
+				case "carpet" ->
+					!level.getBlockState(pos.below()).isAir()
+						&& Block.isFaceFull(level.getBlockState(pos.below()).getCollisionShape(level, pos.below()), Direction.UP);
 				case "bush", "double_plant", "sapling" -> {
 					BlockState below = level.getBlockState(pos.below());
-					yield !below.isAir() && below.isSolid();
+					yield isValidPlantSoil(below, this.modBlockId);
+				}
+				case "vine" -> {
+					BlockState above = level.getBlockState(pos.above());
+					if (above.is(this) || Block.isFaceFull(above.getCollisionShape(level, pos.above()), Direction.DOWN)) {
+						yield true;
+					}
+					boolean anySide = false;
+					for (Direction d : Direction.Plane.HORIZONTAL) {
+						BlockState adj = level.getBlockState(pos.relative(d));
+						if (Block.isFaceFull(adj.getCollisionShape(level, pos.relative(d)), d.getOpposite())) {
+							anySide = true;
+							break;
+						}
+					}
+					yield anySide;
 				}
 				case "wall_sign", "wall_torch" -> {
 					String f = propVal(state, "facing");
@@ -2015,11 +2728,34 @@ public final class WebModDynamicRegistry {
 						case "east" -> Direction.EAST;
 						default -> Direction.NORTH;
 					};
-					yield level.getBlockState(pos.relative(dir.getOpposite())).isSolid();
+					BlockPos sup = pos.relative(dir.getOpposite());
+					yield level.getBlockState(sup).isFaceSturdy(level, sup, dir);
 				}
-				case "hanging_sign" -> !level.getBlockState(pos.above()).isAir();
+				case "hanging_sign" -> Block.canSupportCenter(level, pos.above(), Direction.DOWN);
 				default -> true;
 			};
+		}
+
+		private static boolean isValidPlantSoil(final BlockState below, final String blockId) {
+			if (below.isAir() || below.getFluidState().isSource()) {
+				return false;
+			}
+			if (below.is(BlockTags.DIRT) || below.is(Blocks.FARMLAND) || below.is(BlockTags.SAND)
+					|| below.is(BlockTags.NYLIUM) || below.is(Blocks.SOUL_SAND) || below.is(Blocks.SOUL_SOIL)
+					|| below.is(Blocks.NETHERRACK) || below.is(Blocks.END_STONE) || below.is(Blocks.MOSS_BLOCK)) {
+				return true;
+			}
+			Identifier bLoc = BuiltInRegistries.BLOCK.getKey(below.getBlock());
+			if (bLoc != null && !"minecraft".equals(bLoc.getNamespace())) {
+				String p = bLoc.getPath();
+				if (p.contains("dirt") || p.contains("grass") || p.contains("sand") || p.contains("loam")
+						|| p.contains("mud") || p.contains("moss") || p.contains("mycelium")
+						|| p.contains("end_stone") || p.contains("flesh") || p.contains("netherrack")
+						|| p.contains("brimstone") || p.contains("orpiment") || p.contains("ash")) {
+					return true;
+				}
+			}
+			return false;
 		}
 
 		@Override
@@ -2501,6 +3237,366 @@ public final class WebModDynamicRegistry {
 				return parseResult(r);
 			}
 			return super.useOn(ctx);
+		}
+	}
+
+	private static final class BoatEntitySpec {
+		final EntityType<? extends AbstractBoat> entityType;
+		final Identifier entityLoc;
+		final boolean hasChest;
+		final boolean isRaft;
+
+		BoatEntitySpec(final EntityType<? extends AbstractBoat> entityType, final Identifier entityLoc,
+				final boolean hasChest, final boolean isRaft) {
+			this.entityType = entityType;
+			this.entityLoc = entityLoc;
+			this.hasChest = hasChest;
+			this.isRaft = isRaft;
+		}
+	}
+
+	private static final class WebModBoatRenderer extends AbstractBoatRenderer {
+		private final EntityModel<BoatRenderState> model;
+		private final Model.@Nullable Simple waterPatchModel;
+
+		WebModBoatRenderer(final EntityRendererProvider.Context ctx, final ModelLayerLocation layer,
+				final Identifier texture, final boolean isRaft) {
+			super(ctx, texture);
+			this.model = isRaft ? new RaftModel(ctx.bakeLayer(layer)) : new BoatModel(ctx.bakeLayer(layer));
+			this.waterPatchModel = isRaft
+				? null
+				: new Model.Simple(ctx.bakeLayer(ModelLayers.BOAT_WATER_PATCH), id -> RenderTypes.waterMask());
+		}
+
+		@Override
+		protected EntityModel<BoatRenderState> model() {
+			return this.model;
+		}
+
+		@Override
+		protected void submitTypeAdditions(
+				final BoatRenderState state,
+				final com.mojang.blaze3d.vertex.PoseStack poseStack,
+				final net.minecraft.client.renderer.SubmitNodeCollector submitNodeCollector,
+				final int packedLight) {
+			if (this.waterPatchModel != null && !state.isUnderWater) {
+				submitNodeCollector.submitModel(
+					this.waterPatchModel, Unit.INSTANCE, poseStack,
+					this.waterPatchModel.renderType(this.texture), packedLight,
+					OverlayTexture.NO_OVERLAY, state.outlineColor);
+			}
+		}
+	}
+
+	private static final class WebModFluidPair {
+		final String namespace;
+		final String basePath;
+		@Nullable WebModFlowingFluid source;
+		@Nullable WebModFlowingFluid flowing;
+		@Nullable Identifier sourceLoc;
+		@Nullable Identifier flowingLoc;
+		@Nullable Identifier blockLoc;
+		@Nullable Identifier bucketItemLoc;
+		int tickDelay = 5;
+
+		WebModFluidPair(final String namespace, final String basePath) {
+			this.namespace = namespace;
+			this.basePath = basePath;
+			this.blockLoc = Identifier.fromNamespaceAndPath(namespace, basePath);
+			this.bucketItemLoc = Identifier.fromNamespaceAndPath(namespace, basePath + "_bucket");
+		}
+	}
+
+	private static abstract class WebModFlowingFluid extends FlowingFluid {
+		final WebModFluidPair pair;
+
+		WebModFlowingFluid(final WebModFluidPair pair) {
+			this.pair = pair;
+		}
+
+		@Override
+		public Fluid getFlowing() {
+			return pair.flowing != null ? pair.flowing : this;
+		}
+
+		@Override
+		public Fluid getSource() {
+			return pair.source != null ? pair.source : this;
+		}
+
+		@Override
+		public Item getBucket() {
+			if (pair.bucketItemLoc != null && BuiltInRegistries.ITEM.containsKey(pair.bucketItemLoc)) {
+				return BuiltInRegistries.ITEM.getValue(pair.bucketItemLoc);
+			}
+			return Items.AIR;
+		}
+
+		@Override
+		protected boolean canConvertToSource(final ServerLevel level) {
+			return false;
+		}
+
+		@Override
+		protected void beforeDestroyingBlock(final LevelAccessor level, final BlockPos pos, final BlockState state) {
+			BlockEntity be = state.hasBlockEntity() ? level.getBlockEntity(pos) : null;
+			Block.dropResources(state, level, pos, be);
+		}
+
+		@Override
+		protected int getSlopeFindDistance(final LevelReader level) {
+			return 4;
+		}
+
+		@Override
+		protected int getDropOff(final LevelReader level) {
+			return 1;
+		}
+
+		@Override
+		public int getTickDelay(final LevelReader level) {
+			return pair.tickDelay > 0 ? pair.tickDelay : 5;
+		}
+
+		@Override
+		protected float getExplosionResistance() {
+			return 100.0F;
+		}
+
+		@Override
+		protected boolean canBeReplacedWith(
+				final FluidState state, final BlockGetter level, final BlockPos pos,
+				final Fluid fluid, final Direction direction) {
+			return direction == Direction.DOWN && !isSame(fluid);
+		}
+
+		@Override
+		public boolean isSame(final Fluid other) {
+			return other == getSource() || other == getFlowing();
+		}
+
+		@Override
+		protected BlockState createLegacyBlock(final FluidState state) {
+			if (pair.blockLoc != null && BuiltInRegistries.BLOCK.containsKey(pair.blockLoc)) {
+				Block b = BuiltInRegistries.BLOCK.getValue(pair.blockLoc);
+				if (b instanceof LiquidBlock) {
+					return b.defaultBlockState().setValue(LiquidBlock.LEVEL, Integer.valueOf(getLegacyLevel(state)));
+				}
+				return b.defaultBlockState();
+			}
+			return Blocks.AIR.defaultBlockState();
+		}
+
+		@Override
+		public Optional<SoundEvent> getPickupSound() {
+			return Optional.of(SoundEvents.BUCKET_FILL);
+		}
+
+		static final class Source extends WebModFlowingFluid {
+			Source(final WebModFluidPair pair) {
+				super(pair);
+			}
+
+			@Override
+			public int getAmount(final FluidState state) {
+				return 8;
+			}
+
+			@Override
+			public boolean isSource(final FluidState state) {
+				return true;
+			}
+		}
+
+		static final class Flowing extends WebModFlowingFluid {
+			Flowing(final WebModFluidPair pair) {
+				super(pair);
+			}
+
+			@Override
+			protected void createFluidStateDefinition(final StateDefinition.Builder<Fluid, FluidState> builder) {
+				super.createFluidStateDefinition(builder);
+				builder.add(LEVEL);
+			}
+
+			@Override
+			public int getAmount(final FluidState state) {
+				return state.getValue(LEVEL);
+			}
+
+			@Override
+			public boolean isSource(final FluidState state) {
+				return false;
+			}
+		}
+	}
+
+	private static final class WebModLiquidBlock extends LiquidBlock {
+		WebModLiquidBlock(final FlowingFluid fluid, final Properties props) {
+			super(fluid, props);
+		}
+	}
+
+	private static final class WebModStairBlock extends StairBlock {
+		WebModStairBlock(final BlockState baseState, final Properties props) {
+			super(baseState, props);
+		}
+	}
+
+	private static final class WebModDoorBlock extends DoorBlock {
+		WebModDoorBlock(final BlockSetType type, final Properties props) {
+			super(type, props);
+		}
+	}
+
+	private static final class WebModTrapDoorBlock extends TrapDoorBlock {
+		WebModTrapDoorBlock(final BlockSetType type, final Properties props) {
+			super(type, props);
+		}
+	}
+
+	private static final class WebModWallBlock extends WallBlock {
+		WebModWallBlock(final Properties props) {
+			super(props);
+		}
+	}
+
+	private static final class WebModButtonBlock extends ButtonBlock {
+		WebModButtonBlock(final BlockSetType type, final int ticksToStayPressed, final Properties props) {
+			super(type, ticksToStayPressed, props);
+		}
+	}
+
+	private static final class WebModPressurePlateBlock extends PressurePlateBlock {
+		WebModPressurePlateBlock(final BlockSetType type, final Properties props) {
+			super(type, props);
+		}
+	}
+
+	private static final class WebModFallingBlock extends FallingBlock {
+		WebModFallingBlock(final Properties props) {
+			super(props);
+		}
+
+		@Override
+		public int getDustColor(final BlockState state, final BlockGetter level, final BlockPos pos) {
+			return 0xFF888888;
+		}
+	}
+
+	private static final class WebModPaneBlock extends IronBarsBlock {
+		WebModPaneBlock(final Properties props) {
+			super(props);
+		}
+	}
+
+	private static final class WebModTorchBlock extends TorchBlock {
+		WebModTorchBlock(final SimpleParticleType particle, final Properties props) {
+			super(particle, props);
+		}
+	}
+
+	private static final class WebModWallTorchBlock extends WallTorchBlock {
+		WebModWallTorchBlock(final SimpleParticleType particle, final Properties props) {
+			super(particle, props);
+		}
+	}
+
+	private static final class WebModSignBlockEntity extends SignBlockEntity {
+		WebModSignBlockEntity(final BlockPos pos, final BlockState state) {
+			super(webSignBeType, pos, state);
+		}
+
+		@Override
+		public boolean isValidBlockState(final BlockState state) {
+			return state.getBlock() instanceof SignBlock;
+		}
+	}
+
+	private static final class WebModHangingSignBlockEntity extends HangingSignBlockEntity {
+		WebModHangingSignBlockEntity(final BlockPos pos, final BlockState state) {
+			super(pos, state);
+		}
+
+		@Override
+		public BlockEntityType<?> getType() {
+			return webHangingSignBeType != null ? webHangingSignBeType : super.getType();
+		}
+
+		@Override
+		public boolean isValidBlockState(final BlockState state) {
+			return state.getBlock() instanceof CeilingHangingSignBlock || state.getBlock() instanceof WallHangingSignBlock;
+		}
+	}
+
+	private static final class WebModShelfBlockEntity extends ShelfBlockEntity {
+		WebModShelfBlockEntity(final BlockPos pos, final BlockState state) {
+			super(pos, state);
+		}
+
+		@Override
+		public BlockEntityType<?> getType() {
+			return webShelfBeType != null ? webShelfBeType : super.getType();
+		}
+
+		@Override
+		public boolean isValidBlockState(final BlockState state) {
+			return state.getBlock() instanceof ShelfBlock;
+		}
+	}
+
+	private static final class WebModStandingSignBlock extends StandingSignBlock {
+		WebModStandingSignBlock(final WoodType woodType, final Properties props) {
+			super(woodType, props);
+		}
+
+		@Override
+		public BlockEntity newBlockEntity(final BlockPos pos, final BlockState state) {
+			return new WebModSignBlockEntity(pos, state);
+		}
+	}
+
+	private static final class WebModWallSignBlock extends WallSignBlock {
+		WebModWallSignBlock(final WoodType woodType, final Properties props) {
+			super(woodType, props);
+		}
+
+		@Override
+		public BlockEntity newBlockEntity(final BlockPos pos, final BlockState state) {
+			return new WebModSignBlockEntity(pos, state);
+		}
+	}
+
+	private static final class WebModCeilingHangingSignBlock extends CeilingHangingSignBlock {
+		WebModCeilingHangingSignBlock(final WoodType woodType, final Properties props) {
+			super(woodType, props);
+		}
+
+		@Override
+		public BlockEntity newBlockEntity(final BlockPos pos, final BlockState state) {
+			return new WebModHangingSignBlockEntity(pos, state);
+		}
+	}
+
+	private static final class WebModWallHangingSignBlock extends WallHangingSignBlock {
+		WebModWallHangingSignBlock(final WoodType woodType, final Properties props) {
+			super(woodType, props);
+		}
+
+		@Override
+		public BlockEntity newBlockEntity(final BlockPos pos, final BlockState state) {
+			return new WebModHangingSignBlockEntity(pos, state);
+		}
+	}
+
+	private static final class WebModShelfBlock extends ShelfBlock {
+		WebModShelfBlock(final Properties props) {
+			super(props);
+		}
+
+		@Override
+		public BlockEntity newBlockEntity(final BlockPos pos, final BlockState state) {
+			return new WebModShelfBlockEntity(pos, state);
 		}
 	}
 

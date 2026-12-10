@@ -1,5 +1,10 @@
 [
   {
+    "start": 3340,
+    "delete": 0,
+    "insert": "   public static java.util.function.@Nullable BiConsumer<MaterialBaker, Map<Fluid, FluidModel>> webDynamicFluidModelsHook;\n"
+  },
+  {
     "start": 4408,
     "delete": 0,
     "insert": "      if (this.web263Waiting) {\n         this.web263Await();\n      }\n\n"
@@ -117,6 +122,26 @@
         "length": 101
       }
     ]
+  },
+  {
+    "start": 11981,
+    "delete": 1,
+    "insert": ""
+  },
+  {
+    "start": 12019,
+    "delete": 0,
+    "insert": "new IdentityHashMap<>("
+  },
+  {
+    "start": 12057,
+    "delete": 0,
+    "insert": ")"
+  },
+  {
+    "start": 12058,
+    "delete": 0,
+    "insert": "\n           if (webDynamicFluidModelsHook != null) {\n              webDynamicFluidModelsHook.accept(materialBaker, fluidModels);\n           }"
   },
   {
     "start": 12382,

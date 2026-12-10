@@ -2,7 +2,24 @@
   {
     "start": 4225,
     "delete": 0,
-    "insert": "private static final boolean WEB263_LAZY = \"true\".equals(System.getProperty(\"web263.lazyModels\"));\n   public static boolean web263SkipBlobShadows;\n   private @Nullable ResourceManager web263DeferredManager;\n\n   public void web263EnsureLoaded() {\n      ResourceManager manager = this.web263DeferredManager;\n      if (manager != null) {\n         this.web263DeferredManager = null;\n         this.web263LoadRenderers(manager);\n      }\n   }\n\n   public void web263Cancel() {\n      this.web263DeferredManager = null;\n   }\n\n   "
+    "insert": [
+      "private static final boolean WEB263_LAZY = \"true\".equals(System.getProperty(\"web263.lazyModels\"));\n   public static boolean web263SkipBlobShadows;\n   private @Nullable ResourceManager web263DeferredManager;\n\n   public void web263EnsureLoaded() {\n      ResourceManager manager = this.web263DeferredManager;\n      if (manager != null) {\n         this.web263DeferredManager = null;\n         this.web263LoadRenderers(manager);\n      }\n   }\n\n   public void web263Cancel() {\n      this.web263DeferredManager = null;\n   }\n   public static java.util.function.@Nullable BiConsumer<Context, Map<",
+      {
+        "copy": 1858,
+        "length": 37
+      },
+      "<?>, EntityRenderer<?, ?>>> webDynamicEntityRenderersHook;\n   private @Nullable Context web263LastContext;\n\n   private @Nullable EntityRenderer<?, ?> web263GetOrRefreshRenderer(final",
+      {
+        "copy": 1857,
+        "length": 38
+      },
+      "<?> type) {\n      EntityRenderer<?, ?> r = this.renderers.get(type);\n      if (r == null && webDynamicEntityRenderersHook != null && this.web263LastContext != null) {\n         Map<net.minecraft.world.entity.",
+      {
+        "copy": 2159,
+        "length": 37
+      },
+      "mutable = new java.util.HashMap<>(this.renderers);\n         webDynamicEntityRenderersHook.accept(this.web263LastContext, mutable);\n         this.renderers = mutable;\n         r = this.renderers.get(type);\n      }\n      return r;\n   }\n\n   "
+    ]
   },
   {
     "start": 4309,
@@ -40,6 +57,16 @@
     "insert": ""
   },
   {
+    "start": 4670,
+    "delete": 1,
+    "insert": ""
+  },
+  {
+    "start": 4703,
+    "delete": 13,
+    "insert": "web263GetOrRefreshRenderer"
+  },
+  {
     "start": 5204,
     "delete": 0,
     "insert": "      if (this.web263DeferredManager != null) {\n         this.web263EnsureLoaded();\n      }\n"
@@ -48,6 +75,16 @@
     "start": 5529,
     "delete": 0,
     "insert": "      if (this.web263DeferredManager != null) {\n         this.web263EnsureLoaded();\n      }\n"
+  },
+  {
+    "start": 5693,
+    "delete": 1,
+    "insert": ""
+  },
+  {
+    "start": 5717,
+    "delete": 13,
+    "insert": "web263GetOrRefreshRenderer"
   },
   {
     "start": 6277,
@@ -93,5 +130,27 @@
       },
       "\n"
     ]
+  },
+  {
+    "start": 9787,
+    "delete": 0,
+    "insert": [
+      "this.web263LastContext = context;\n      Map<net.minecraft.world.entity.",
+      {
+        "copy": 2159,
+        "length": 37
+      },
+      "loaded = new java.util.HashMap<>(",
+      {
+        "copy": 9804,
+        "length": 46
+      },
+      ");\n      if (webDynamicEntityRenderersHook != null) {\n         webDynamicEntityRenderersHook.accept(context, loaded);\n      }\n      "
+    ]
+  },
+  {
+    "start": 9804,
+    "delete": 46,
+    "insert": "loaded"
   }
 ]
