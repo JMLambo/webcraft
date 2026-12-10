@@ -17,6 +17,7 @@ import java.util.Set;
 import net.minecraft.advancements.triggers.CriterionTrigger;
 import net.minecraft.advancements.triggers.ImpossibleTrigger;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.core.Holder;
 import net.minecraft.core.MappedRegistry;
 import net.minecraft.core.RegistrationInfo;
@@ -28,24 +29,43 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.sounds.SoundEvent;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.sounds.SoundSource;
 import net.minecraft.stats.StatFormatter;
 import net.minecraft.stats.Stats;
+import net.minecraft.util.Mth;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.EntityTypes;
+import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.ai.attributes.Attribute;
 import net.minecraft.world.entity.ai.attributes.RangedAttribute;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.entity.vehicle.boat.AbstractBoat;
 import net.minecraft.world.food.FoodProperties;
 import net.minecraft.world.item.BlockItem;
+import net.minecraft.world.item.BoatItem;
+import net.minecraft.world.item.BucketItem;
 import net.minecraft.world.item.CreativeModeTab;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.ItemUtils;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.item.JukeboxPlayable;
+import net.minecraft.world.item.JukeboxSong;
+import net.minecraft.world.item.Rarity;
 import net.minecraft.world.item.component.Consumables;
+import net.minecraft.world.item.context.BlockPlaceContext;
 import net.minecraft.world.item.context.UseOnContext;
+import net.minecraft.world.level.BlockGetter;
+import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.LevelAccessor;
+import net.minecraft.world.level.LevelReader;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.BucketPickup;
 import net.minecraft.world.level.block.SoundType;
 import net.minecraft.world.level.block.state.BlockBehaviour;
 import net.minecraft.world.level.block.state.BlockState;
@@ -53,7 +73,13 @@ import net.minecraft.world.level.block.state.StateDefinition;
 import net.minecraft.world.level.block.state.properties.BooleanProperty;
 import net.minecraft.world.level.block.state.properties.IntegerProperty;
 import net.minecraft.world.level.block.state.properties.Property;
+import net.minecraft.world.level.gameevent.GameEvent;
+import net.minecraft.world.level.material.Fluids;
 import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.HitResult;
+import net.minecraft.world.phys.shapes.CollisionContext;
+import net.minecraft.world.phys.shapes.Shapes;
+import net.minecraft.world.phys.shapes.VoxelShape;
 import org.jspecify.annotations.Nullable;
 import org.teavm.jso.JSBody;
 
@@ -84,6 +110,7 @@ public final class WebModDynamicRegistry {
 	private static final String FALLBACK_TAB_ID = FALLBACK_TAB_LOC.toString();
 	private static final Map<String, Map<String, Set<String>>> BLOCKSTATE_PROPS = new HashMap<>();
 	private static final int MAX_INFERRED_BLOCK_STATES = 2048;
+	private static final Map<String, Identifier> FLUID_BLOCK_TO_BUCKET_ITEM = new HashMap<>();
 	private static @Nullable List<Property<?>> pendingBlockProps;
 	private static int creativeTabColumnCursor = 0;
 	private static int dynamicBlockCount = 0;
@@ -440,17 +467,20 @@ public final class WebModDynamicRegistry {
 					} else if (s.kindOrder == 1 && blockReg != null) {
 						if (!blockReg.containsKey(s.loc)) {
 							ResourceKey<Block> key = ResourceKey.create(Registries.BLOCK, s.loc);
-							BlockBehaviour.Properties bp = buildBlockProps(key, s.props);
+							String blockKind = resolveBlockKind(s.idStr, s.props);
+							BlockBehaviour.Properties bp = buildBlockProps(key, blockKind, s.props);
+							boolean noCol = isNoCollisionBlock(blockKind, s.props);
+							boolean isLiq = "liquid".equals(blockKind) || getBool(s.props, "liquid", false);
 							List<Property<?>> inferred = buildInferredProperties(s.idStr);
 							WebModBlock blk;
 							pendingBlockProps = inferred.isEmpty() ? null : inferred;
 							try {
-								blk = new WebModBlock(s.idStr, bp);
+								blk = new WebModBlock(s.idStr, blockKind, noCol, isLiq, bp);
 							} catch (Throwable propErr) {
 								System.err.println("[WebModDynamicRegistry] Falling back to default state for "
 									+ s.idStr + ": " + propErr.getMessage());
 								pendingBlockProps = null;
-								blk = new WebModBlock(s.idStr, bp);
+								blk = new WebModBlock(s.idStr, blockKind, noCol, isLiq, bp);
 							} finally {
 								pendingBlockProps = null;
 							}
@@ -470,6 +500,7 @@ public final class WebModDynamicRegistry {
 						if (itemReg != null && !itemReg.containsKey(s.loc)) {
 							ResourceKey<Item> key = ResourceKey.create(Registries.ITEM, s.loc);
 							Item.Properties ip = buildItemProps(key, s.props);
+							String itemKind = getString(s.props, "itemKind", "");
 							boolean isBlockItem = getBool(s.props, "blockItem", false)
 								|| (s.props != null && s.props.has("blockId"));
 							Block targetBlock = null;
@@ -479,19 +510,44 @@ public final class WebModDynamicRegistry {
 								if (bLoc != null && BuiltInRegistries.BLOCK.containsKey(bLoc)) {
 									targetBlock = BuiltInRegistries.BLOCK.getValue(bLoc);
 								}
-							} else if (BuiltInRegistries.BLOCK.containsKey(s.loc) && REGISTERED_BLOCK_IDS.contains(s.idStr)) {
+							} else if (itemKind.isEmpty() && BuiltInRegistries.BLOCK.containsKey(s.loc) && REGISTERED_BLOCK_IDS.contains(s.idStr)) {
 								targetBlock = BuiltInRegistries.BLOCK.getValue(s.loc);
 							}
 							Item item;
-							if (targetBlock != null) {
+							if ("bucket".equals(itemKind)) {
+								String fluidId = getString(s.props, "fluidId", "");
+								applyDynamicItemDescription(ip, s.loc, s.props, false);
+								item = new WebModBucketItem(s.idStr, fluidId, ip);
+								Identifier fluidBlkLoc = resolveFluidBlockId(fluidId, s.loc);
+								if (fluidBlkLoc != null) {
+									FLUID_BLOCK_TO_BUCKET_ITEM.put(fluidBlkLoc.toString(), s.loc);
+								}
+							} else if ("boat".equals(itemKind)) {
+								boolean hasChest = getBool(s.props, "hasChest", false);
+								boolean isRaft = getBool(s.props, "isRaft", false);
+								EntityType<? extends AbstractBoat> boatType = isRaft
+									? (hasChest ? EntityTypes.BAMBOO_CHEST_RAFT : EntityTypes.BAMBOO_RAFT)
+									: (hasChest ? EntityTypes.OAK_CHEST_BOAT : EntityTypes.OAK_BOAT);
+								applyDynamicItemDescription(ip, s.loc, s.props, false);
+								item = new WebModBoatItem(s.idStr, boatType, ip);
+							} else if (targetBlock != null) {
+								Block wallBlock = null;
+								String wbStr = getString(s.props, "wallBlockId", "");
+								if (!wbStr.isEmpty()) {
+									Identifier wbLoc = Identifier.tryParse(wbStr);
+									if (wbLoc != null && BuiltInRegistries.BLOCK.containsKey(wbLoc)) {
+										wallBlock = BuiltInRegistries.BLOCK.getValue(wbLoc);
+									}
+								}
 								applyDynamicItemDescription(ip, s.loc, s.props, true);
-								item = new WebModBlockItem(s.idStr, targetBlock, ip);
+								item = new WebModBlockItem(s.idStr, targetBlock, wallBlock, ip);
 								Item.BY_BLOCK.putIfAbsent(targetBlock, item);
 							} else {
 								applyDynamicItemDescription(ip, s.loc, s.props, false);
 								item = new WebModItem(s.idStr, ip);
 							}
 							itemReg.register(key, item, RegistrationInfo.BUILT_IN);
+							registerSafeDelayedItemInitializers(key, s.props);
 							bindDynamicItemComponents(item, s.loc, s.props);
 							added++;
 							tabsChanged = true;
@@ -667,8 +723,74 @@ public final class WebModDynamicRegistry {
 				cb.set(DataComponents.FOOD, fb.build());
 				cb.set(DataComponents.CONSUMABLE, Consumables.DEFAULT_FOOD);
 			}
+			String rarityStr = getString(props, "rarity", "");
+			if (!rarityStr.isEmpty()) {
+				Rarity rar = resolveRarity(rarityStr);
+				if (rar != null) {
+					cb.set(DataComponents.RARITY, rar);
+				}
+			}
 		}
 		holder.bindComponents(cb.build());
+	}
+
+	private static void registerSafeDelayedItemInitializers(final ResourceKey<Item> key, final @Nullable JsonObject props) {
+		if (props == null) {
+			return;
+		}
+		String songStr = getString(props, "jukeboxSong", "");
+		if (!songStr.isEmpty()) {
+			Identifier songLoc = Identifier.tryParse(songStr);
+			if (songLoc != null) {
+				ResourceKey<JukeboxSong> songKey = ResourceKey.create(Registries.JUKEBOX_SONG, songLoc);
+				BuiltInRegistries.DATA_COMPONENT_INITIALIZERS.add(key, (builder, lookup, itemKey) ->
+					lookup.lookup(Registries.JUKEBOX_SONG)
+						.flatMap(reg -> reg.get(songKey))
+						.ifPresent(holder -> builder.set(DataComponents.JUKEBOX_PLAYABLE, new JukeboxPlayable(holder)))
+				);
+			}
+		}
+	}
+
+	private static @Nullable Rarity resolveRarity(final String s) {
+		return switch (s.trim().toUpperCase(Locale.ROOT)) {
+			case "COMMON" -> Rarity.COMMON;
+			case "UNCOMMON" -> Rarity.UNCOMMON;
+			case "RARE" -> Rarity.RARE;
+			case "EPIC" -> Rarity.EPIC;
+			default -> null;
+		};
+	}
+
+	private static @Nullable Identifier resolveFluidBlockId(final String fluidId, final Identifier bucketItemLoc) {
+		if (fluidId != null && !fluidId.isEmpty()) {
+			Identifier fl = Identifier.tryParse(fluidId);
+			if (fl != null) {
+				if (BuiltInRegistries.BLOCK.containsKey(fl)) {
+					return fl;
+				}
+				String p = fl.getPath();
+				String stripped = p.startsWith("flowing_") ? p.substring(8)
+					: (p.startsWith("source_") ? p.substring(7)
+						: (p.startsWith("still_") ? p.substring(6) : p));
+				if (!stripped.equals(p)) {
+					Identifier cand = Identifier.fromNamespaceAndPath(fl.getNamespace(), stripped);
+					if (BuiltInRegistries.BLOCK.containsKey(cand)) {
+						return cand;
+					}
+				}
+			}
+		}
+		if (bucketItemLoc != null) {
+			String p = bucketItemLoc.getPath();
+			if (p.endsWith("_bucket") && p.length() > 7) {
+				Identifier cand = Identifier.fromNamespaceAndPath(bucketItemLoc.getNamespace(), p.substring(0, p.length() - 7));
+				if (BuiltInRegistries.BLOCK.containsKey(cand)) {
+					return cand;
+				}
+			}
+		}
+		return null;
 	}
 
 	private static boolean ingestTabItemsArray(final String rawTabId, final JsonArray itemsArr) {
@@ -904,23 +1026,95 @@ public final class WebModDynamicRegistry {
 		return attr;
 	}
 
-	private static BlockBehaviour.Properties buildBlockProps(final ResourceKey<Block> key, final JsonObject props) {
-		BlockBehaviour.Properties bp = BlockBehaviour.Properties.of().setId(key);
-		if (props == null) {
-			return bp.strength(1.5F, 6.0F);
+	private static String resolveBlockKind(final String idStr, final @Nullable JsonObject props) {
+		String explicit = getString(props, "blockKind", "");
+		if (!explicit.isEmpty()) {
+			return explicit;
 		}
-		float hardness = getFloat(props, "hardness", 1.5F);
-		float resistance = getFloat(props, "resistance", Math.max(0.0F, hardness));
-		bp.strength(hardness, resistance);
+		int colon = idStr.indexOf(':');
+		String path = colon >= 0 ? idStr.substring(colon + 1) : idStr;
+		if (path.endsWith("_stairs")) return "stair";
+		if (path.endsWith("_slab")) return "slab";
+		if (path.endsWith("_fence_gate")) return "fence_gate";
+		if (path.endsWith("_fence")) return "fence";
+		if (path.endsWith("_wall")) return "wall";
+		if (path.endsWith("_trapdoor")) return "trapdoor";
+		if (path.endsWith("_door")) return "door";
+		if (path.endsWith("_button")) return "button";
+		if (path.endsWith("_pressure_plate")) return "pressure_plate";
+		if (path.endsWith("_wall_hanging_sign")) return "wall_hanging_sign";
+		if (path.endsWith("_hanging_sign")) return "hanging_sign";
+		if (path.endsWith("_wall_sign")) return "wall_sign";
+		if (path.endsWith("_sign")) return "sign";
+		if (path.endsWith("_wall_torch")) return "wall_torch";
+		if (path.endsWith("_torch")) return "torch";
+		if (path.endsWith("_carpet") || path.endsWith("_petals") || path.endsWith("_leaf_litter")) return "carpet";
+		if (path.endsWith("_leaves")) return "leaves";
+		if (path.endsWith("_sapling")) return "sapling";
+		if (path.endsWith("_pane") || path.endsWith("_bars")) return "pane";
+		if (path.endsWith("_log") || path.endsWith("_wood") || path.endsWith("_stem") || path.endsWith("_hyphae")) return "pillar";
+		if (path.startsWith("potted_")) return "bush";
+		return "";
+	}
+
+	private static boolean isNoCollisionBlock(final String blockKind, final @Nullable JsonObject props) {
+		if (getBool(props, "noCollision", false) || getBool(props, "liquid", false)) {
+			return true;
+		}
+		return switch (blockKind) {
+			case "bush", "sapling", "sign", "wall_sign", "hanging_sign", "wall_hanging_sign",
+				"torch", "wall_torch", "vine", "liquid", "web", "button", "pressure_plate" -> true;
+			default -> false;
+		};
+	}
+
+	private static boolean isNonOccludingKind(final String blockKind) {
+		return switch (blockKind) {
+			case "stair", "slab", "fence", "fence_gate", "wall", "door", "trapdoor",
+				"button", "pressure_plate", "sign", "wall_sign", "hanging_sign", "wall_hanging_sign",
+				"torch", "wall_torch", "leaves", "sapling", "carpet", "vine", "web", "bush",
+				"pane", "glass", "liquid" -> true;
+			default -> false;
+		};
+	}
+
+	private static BlockBehaviour.Properties buildBlockProps(
+			final ResourceKey<Block> key, final String blockKind, final @Nullable JsonObject props) {
+		BlockBehaviour.Properties bp = BlockBehaviour.Properties.of().setId(key);
+		if (getBool(props, "instabreak", false)
+				|| "bush".equals(blockKind) || "sapling".equals(blockKind)
+				|| "torch".equals(blockKind) || "wall_torch".equals(blockKind)) {
+			bp.instabreak();
+		} else {
+			float defHard = switch (blockKind) {
+				case "leaves", "vine" -> 0.2F;
+				case "carpet" -> 0.1F;
+				case "sign", "wall_sign", "hanging_sign", "wall_hanging_sign" -> 1.0F;
+				case "button", "pressure_plate" -> 0.5F;
+				case "glass", "pane" -> 0.3F;
+				case "falling" -> 0.5F;
+				case "pillar", "door", "trapdoor", "fence", "fence_gate" -> 2.0F;
+				default -> 1.5F;
+			};
+			float hardness = getFloat(props, "hardness", defHard);
+			float resistance = getFloat(props, "resistance", Math.max(0.0F, hardness));
+			bp.strength(hardness, resistance);
+		}
+		if (getBool(props, "requiresCorrectTool", false)) {
+			bp.requiresCorrectToolForDrops();
+		}
+		if (getBool(props, "replaceable", false) || "liquid".equals(blockKind)) {
+			bp.replaceable();
+		}
 		int light = Math.max(0, Math.min(15, getInt(props, "lightLevel", 0)));
 		if (light > 0) {
 			final int lv = light;
 			bp.lightLevel(st -> lv);
 		}
-		if (getBool(props, "noCollision", false)) {
+		if (isNoCollisionBlock(blockKind, props)) {
 			bp.noCollision();
 		}
-		if (props.has("solid")) {
+		if (props != null && props.has("solid")) {
 			if (getBool(props, "solid", true)) {
 				bp.forceSolidOn();
 			} else {
@@ -928,12 +1122,25 @@ public final class WebModDynamicRegistry {
 				bp.noOcclusion();
 			}
 		}
-		if (getBool(props, "noOcclusion", false)) {
+		if (getBool(props, "noOcclusion", false) || isNonOccludingKind(blockKind)) {
 			bp.noOcclusion();
+		}
+		if (props != null && props.has("friction")) {
+			bp.friction(getFloat(props, "friction", 0.6F));
 		}
 		String sound = getString(props, "soundType", "");
 		if (!sound.isEmpty()) {
 			bp.sound(resolveSoundType(sound));
+		} else {
+			switch (blockKind) {
+				case "leaves", "bush", "sapling", "vine" -> bp.sound(SoundType.GRASS);
+				case "pillar", "sign", "wall_sign", "hanging_sign", "wall_hanging_sign",
+					"door", "trapdoor", "fence", "fence_gate" -> bp.sound(SoundType.WOOD);
+				case "glass", "pane" -> bp.sound(SoundType.GLASS);
+				case "falling" -> bp.sound(SoundType.SAND);
+				case "carpet" -> bp.sound(SoundType.WOOL);
+				default -> { }
+			}
 		}
 		return bp;
 	}
@@ -990,6 +1197,16 @@ public final class WebModDynamicRegistry {
 				fb.alwaysEdible();
 			}
 			ip.food(fb.build());
+		}
+		if (getBool(props, "fireResistant", false)) {
+			ip.fireResistant();
+		}
+		String rarStr = getString(props, "rarity", "");
+		if (!rarStr.isEmpty()) {
+			Rarity r = resolveRarity(rarStr);
+			if (r != null) {
+				ip.rarity(r);
+			}
 		}
 		return ip;
 	}
@@ -1234,12 +1451,58 @@ public final class WebModDynamicRegistry {
 		}
 	}
 
-	public static final class WebModBlock extends Block {
-		private final String modBlockId;
+	public static final class WebModBlock extends Block implements BucketPickup {
+		private static final VoxelShape SHAPE_SLAB_BOTTOM = Block.box(0, 0, 0, 16, 8, 16);
+		private static final VoxelShape SHAPE_SLAB_TOP = Block.box(0, 8, 0, 16, 16, 16);
+		private static final VoxelShape SHAPE_CARPET = Block.box(0, 0, 0, 16, 1, 16);
+		private static final VoxelShape SHAPE_PLATE = Block.box(1, 0, 1, 15, 1, 15);
+		private static final VoxelShape SHAPE_SIGN = Block.box(4, 0, 4, 12, 16, 12);
+		private static final VoxelShape SHAPE_HANGING_SIGN = Block.box(1, 0, 7, 15, 10, 9);
+		private static final VoxelShape SHAPE_BUSH = Block.box(2, 0, 2, 14, 12, 14);
+		private static final VoxelShape SHAPE_TORCH = Block.box(6, 0, 6, 10, 10, 10);
+		private static final VoxelShape SHAPE_FENCE_POST = Block.box(6, 0, 6, 10, 16, 10);
+		private static final VoxelShape SHAPE_FENCE_COL_POST = Block.box(6, 0, 6, 10, 24, 10);
+		private static final VoxelShape SHAPE_WALL_POST = Block.box(4, 0, 4, 12, 16, 12);
+		private static final VoxelShape SHAPE_WALL_COL_POST = Block.box(4, 0, 4, 12, 24, 12);
+		private static final VoxelShape SHAPE_PANE_POST = Block.box(7, 0, 7, 9, 16, 9);
+		private static final VoxelShape SHAPE_TRAPDOOR_BOTTOM = Block.box(0, 0, 0, 16, 3, 16);
+		private static final VoxelShape SHAPE_TRAPDOOR_TOP = Block.box(0, 13, 0, 16, 16, 16);
+		private static final VoxelShape SHAPE_PANEL_NORTH = Block.box(0, 0, 13, 16, 16, 16);
+		private static final VoxelShape SHAPE_PANEL_SOUTH = Block.box(0, 0, 0, 16, 16, 3);
+		private static final VoxelShape SHAPE_PANEL_WEST = Block.box(13, 0, 0, 16, 16, 16);
+		private static final VoxelShape SHAPE_PANEL_EAST = Block.box(0, 0, 0, 3, 16, 16);
+		private static final VoxelShape SHAPE_WALL_SIGN_NORTH = Block.box(0, 4.5, 14, 16, 12.5, 16);
+		private static final VoxelShape SHAPE_WALL_SIGN_SOUTH = Block.box(0, 4.5, 0, 16, 12.5, 2);
+		private static final VoxelShape SHAPE_WALL_SIGN_WEST = Block.box(14, 4.5, 0, 16, 12.5, 16);
+		private static final VoxelShape SHAPE_WALL_SIGN_EAST = Block.box(0, 4.5, 0, 2, 12.5, 16);
+		private static final VoxelShape SHAPE_BUTTON_FLOOR = Block.box(5, 0, 6, 11, 2, 10);
+		private static final VoxelShape SHAPE_BUTTON_CEIL = Block.box(5, 14, 6, 11, 16, 10);
+		private static final VoxelShape SHAPE_BUTTON_NORTH = Block.box(5, 6, 14, 11, 10, 16);
+		private static final VoxelShape SHAPE_BUTTON_SOUTH = Block.box(5, 6, 0, 11, 10, 2);
+		private static final VoxelShape SHAPE_BUTTON_WEST = Block.box(14, 6, 5, 16, 10, 11);
+		private static final VoxelShape SHAPE_BUTTON_EAST = Block.box(0, 6, 5, 2, 10, 11);
+		private static final VoxelShape SHAPE_STAIR_BN = Shapes.or(SHAPE_SLAB_BOTTOM, Block.box(0, 8, 0, 16, 16, 8));
+		private static final VoxelShape SHAPE_STAIR_BS = Shapes.or(SHAPE_SLAB_BOTTOM, Block.box(0, 8, 8, 16, 16, 16));
+		private static final VoxelShape SHAPE_STAIR_BW = Shapes.or(SHAPE_SLAB_BOTTOM, Block.box(0, 8, 0, 8, 16, 16));
+		private static final VoxelShape SHAPE_STAIR_BE = Shapes.or(SHAPE_SLAB_BOTTOM, Block.box(8, 8, 0, 16, 16, 16));
+		private static final VoxelShape SHAPE_STAIR_TN = Shapes.or(SHAPE_SLAB_TOP, Block.box(0, 0, 0, 16, 8, 8));
+		private static final VoxelShape SHAPE_STAIR_TS = Shapes.or(SHAPE_SLAB_TOP, Block.box(0, 0, 8, 16, 8, 16));
+		private static final VoxelShape SHAPE_STAIR_TW = Shapes.or(SHAPE_SLAB_TOP, Block.box(0, 0, 0, 8, 8, 16));
+		private static final VoxelShape SHAPE_STAIR_TE = Shapes.or(SHAPE_SLAB_TOP, Block.box(8, 0, 0, 16, 8, 16));
 
-		public WebModBlock(final String modBlockId, final Properties properties) {
+		private final String modBlockId;
+		private final String blockKind;
+		private final boolean noCollision;
+		private final boolean isLiquid;
+
+		public WebModBlock(
+				final String modBlockId, final String blockKind,
+				final boolean noCollision, final boolean isLiquid, final Properties properties) {
 			super(properties);
 			this.modBlockId = modBlockId;
+			this.blockKind = blockKind != null ? blockKind : "";
+			this.noCollision = noCollision;
+			this.isLiquid = isLiquid;
 		}
 
 		@Override
@@ -1252,6 +1515,261 @@ public final class WebModDynamicRegistry {
 			}
 		}
 
+		private static @Nullable String propVal(final BlockState state, final String name) {
+			Property<?> p = state.getBlock().getStateDefinition().getProperty(name);
+			if (p == null) {
+				return null;
+			}
+			Object v = state.getValue(p);
+			return v != null ? v.toString() : null;
+		}
+
+		@SuppressWarnings({"unchecked", "rawtypes"})
+		private static BlockState trySetProp(final BlockState state, final String name, final String rawVal) {
+			if (rawVal == null || rawVal.isEmpty()) {
+				return state;
+			}
+			Property p = state.getBlock().getStateDefinition().getProperty(name);
+			if (p == null) {
+				return state;
+			}
+			Optional parsed = p.getValue(rawVal);
+			if (parsed.isPresent()) {
+				return state.setValue(p, (Comparable) parsed.get());
+			}
+			return state;
+		}
+
+		@Override
+		protected VoxelShape getShape(
+				final BlockState state, final BlockGetter level, final BlockPos pos, final CollisionContext ctx) {
+			return computeShape(state, false);
+		}
+
+		@Override
+		protected VoxelShape getCollisionShape(
+				final BlockState state, final BlockGetter level, final BlockPos pos, final CollisionContext ctx) {
+			if (this.noCollision) {
+				return Shapes.empty();
+			}
+			if ("fence_gate".equals(this.blockKind) && "true".equals(propVal(state, "open"))) {
+				return Shapes.empty();
+			}
+			return computeShape(state, true);
+		}
+
+		private VoxelShape computeShape(final BlockState state, final boolean collision) {
+			return switch (this.blockKind) {
+				case "slab" -> {
+					String t = propVal(state, "type");
+					if ("double".equals(t)) yield Shapes.block();
+					if ("top".equals(t)) yield SHAPE_SLAB_TOP;
+					yield SHAPE_SLAB_BOTTOM;
+				}
+				case "stair" -> {
+					boolean top = "top".equals(propVal(state, "half"));
+					String f = propVal(state, "facing");
+					if ("south".equals(f)) yield top ? SHAPE_STAIR_TS : SHAPE_STAIR_BS;
+					if ("west".equals(f)) yield top ? SHAPE_STAIR_TW : SHAPE_STAIR_BW;
+					if ("east".equals(f)) yield top ? SHAPE_STAIR_TE : SHAPE_STAIR_BE;
+					yield top ? SHAPE_STAIR_TN : SHAPE_STAIR_BN;
+				}
+				case "carpet" -> SHAPE_CARPET;
+				case "pressure_plate" -> SHAPE_PLATE;
+				case "sign" -> SHAPE_SIGN;
+				case "hanging_sign", "wall_hanging_sign" -> SHAPE_HANGING_SIGN;
+				case "wall_sign" -> {
+					String f = propVal(state, "facing");
+					if ("south".equals(f)) yield SHAPE_WALL_SIGN_SOUTH;
+					if ("west".equals(f)) yield SHAPE_WALL_SIGN_WEST;
+					if ("east".equals(f)) yield SHAPE_WALL_SIGN_EAST;
+					yield SHAPE_WALL_SIGN_NORTH;
+				}
+				case "bush", "sapling" -> SHAPE_BUSH;
+				case "torch", "wall_torch" -> SHAPE_TORCH;
+				case "trapdoor" -> {
+					if ("true".equals(propVal(state, "open"))) {
+						String f = propVal(state, "facing");
+						if ("south".equals(f)) yield SHAPE_PANEL_SOUTH;
+						if ("west".equals(f)) yield SHAPE_PANEL_WEST;
+						if ("east".equals(f)) yield SHAPE_PANEL_EAST;
+						yield SHAPE_PANEL_NORTH;
+					}
+					yield "top".equals(propVal(state, "half")) ? SHAPE_TRAPDOOR_TOP : SHAPE_TRAPDOOR_BOTTOM;
+				}
+				case "door" -> {
+					String f = propVal(state, "facing");
+					boolean open = "true".equals(propVal(state, "open"));
+					boolean right = "right".equals(propVal(state, "hinge"));
+					Direction dir = switch (f != null ? f : "north") {
+						case "south" -> Direction.SOUTH;
+						case "west" -> Direction.WEST;
+						case "east" -> Direction.EAST;
+						default -> Direction.NORTH;
+					};
+					if (open) {
+						dir = right ? dir.getCounterClockWise() : dir.getClockWise();
+					}
+					yield switch (dir) {
+						case SOUTH -> SHAPE_PANEL_SOUTH;
+						case WEST -> SHAPE_PANEL_WEST;
+						case EAST -> SHAPE_PANEL_EAST;
+						default -> SHAPE_PANEL_NORTH;
+					};
+				}
+				case "button" -> {
+					String face = propVal(state, "face");
+					if ("floor".equals(face)) yield SHAPE_BUTTON_FLOOR;
+					if ("ceiling".equals(face)) yield SHAPE_BUTTON_CEIL;
+					String f = propVal(state, "facing");
+					if ("south".equals(f)) yield SHAPE_BUTTON_SOUTH;
+					if ("west".equals(f)) yield SHAPE_BUTTON_WEST;
+					if ("east".equals(f)) yield SHAPE_BUTTON_EAST;
+					yield SHAPE_BUTTON_NORTH;
+				}
+				case "fence" -> collision ? SHAPE_FENCE_COL_POST : SHAPE_FENCE_POST;
+				case "fence_gate" -> {
+					String f = propVal(state, "facing");
+					double h = collision ? 24.0 : 16.0;
+					if ("east".equals(f) || "west".equals(f)) {
+						yield Block.box(6, 0, 0, 10, h, 16);
+					}
+					yield Block.box(0, 0, 6, 16, h, 10);
+				}
+				case "wall" -> collision ? SHAPE_WALL_COL_POST : SHAPE_WALL_POST;
+				case "pane" -> SHAPE_PANE_POST;
+				case "vine" -> {
+					if ("true".equals(propVal(state, "north"))) yield SHAPE_PANEL_SOUTH;
+					if ("true".equals(propVal(state, "south"))) yield SHAPE_PANEL_NORTH;
+					if ("true".equals(propVal(state, "west"))) yield SHAPE_PANEL_EAST;
+					if ("true".equals(propVal(state, "east"))) yield SHAPE_PANEL_WEST;
+					yield SHAPE_BUSH;
+				}
+				default -> Shapes.block();
+			};
+		}
+
+		@Override
+		protected boolean canBeReplaced(final BlockState state, final BlockPlaceContext ctx) {
+			if ("slab".equals(this.blockKind) && ctx.getItemInHand().is(this.asItem())) {
+				String t = propVal(state, "type");
+				if ("bottom".equals(t) || "top".equals(t)) {
+					if (ctx.replacingClickedOnBlock()) {
+						boolean topClick = ctx.getClickLocation().y - ctx.getClickedPos().getY() > 0.5;
+						Direction face = ctx.getClickedFace();
+						if ("bottom".equals(t)) {
+							return face == Direction.UP || (topClick && face.getAxis().isHorizontal());
+						}
+						return face == Direction.DOWN || (!topClick && face.getAxis().isHorizontal());
+					}
+					return true;
+				}
+			}
+			return super.canBeReplaced(state, ctx);
+		}
+
+		@Override
+		public @Nullable BlockState getStateForPlacement(final BlockPlaceContext ctx) {
+			BlockPos pos = ctx.getClickedPos();
+			BlockState existing = ctx.getLevel().getBlockState(pos);
+			if ("slab".equals(this.blockKind) && existing.is(this)) {
+				return trySetProp(trySetProp(existing, "type", "double"), "waterlogged", "false");
+			}
+			BlockState st = this.defaultBlockState();
+			Direction clickedFace = ctx.getClickedFace();
+			Direction horiz = ctx.getHorizontalDirection();
+			boolean topHalf = clickedFace == Direction.DOWN
+				|| (clickedFace != Direction.UP && (ctx.getClickLocation().y - pos.getY() > 0.5));
+			st = trySetProp(st, "axis", clickedFace.getAxis().getName());
+			if ("slab".equals(this.blockKind)) {
+				st = trySetProp(st, "type", topHalf ? "top" : "bottom");
+			}
+			if ("stair".equals(this.blockKind) || "trapdoor".equals(this.blockKind)) {
+				st = trySetProp(st, "half", topHalf ? "top" : "bottom");
+			}
+			if ("wall_sign".equals(this.blockKind) || "wall_hanging_sign".equals(this.blockKind)
+					|| "wall_torch".equals(this.blockKind)) {
+				if (!clickedFace.getAxis().isHorizontal()) {
+					return null;
+				}
+				st = trySetProp(st, "facing", clickedFace.getName());
+			} else if ("button".equals(this.blockKind)) {
+				if (clickedFace == Direction.UP) {
+					st = trySetProp(st, "face", "floor");
+					st = trySetProp(st, "facing", horiz.getName());
+				} else if (clickedFace == Direction.DOWN) {
+					st = trySetProp(st, "face", "ceiling");
+					st = trySetProp(st, "facing", horiz.getName());
+				} else {
+					st = trySetProp(st, "face", "wall");
+					st = trySetProp(st, "facing", clickedFace.getName());
+				}
+			} else if ("stair".equals(this.blockKind) || "door".equals(this.blockKind)
+					|| "fence_gate".equals(this.blockKind)) {
+				st = trySetProp(st, "facing", horiz.getName());
+			} else {
+				Property<?> fp = this.getStateDefinition().getProperty("facing");
+				if (fp != null) {
+					boolean hasVertical = fp.getValue("up").isPresent() || fp.getValue("down").isPresent();
+					Direction target = hasVertical ? ctx.getNearestLookingDirection().getOpposite() : horiz.getOpposite();
+					st = trySetProp(st, "facing", target.getName());
+				}
+			}
+			if (this.getStateDefinition().getProperty("rotation") != null) {
+				int rot = Mth.floor((double) ((180.0F + ctx.getRotation()) * 16.0F / 360.0F) + 0.5) & 15;
+				st = trySetProp(st, "rotation", Integer.toString(rot));
+			}
+			if (this.getStateDefinition().getProperty("waterlogged") != null) {
+				boolean wl = ctx.getLevel().getFluidState(pos).getType() == Fluids.WATER;
+				st = trySetProp(st, "waterlogged", wl ? "true" : "false");
+			}
+			return st;
+		}
+
+		@Override
+		protected boolean canSurvive(final BlockState state, final LevelReader level, final BlockPos pos) {
+			return switch (this.blockKind) {
+				case "sign", "carpet", "pressure_plate", "torch", "door" ->
+					level.getBlockState(pos.below()).isSolid();
+				case "bush", "sapling" -> {
+					BlockState below = level.getBlockState(pos.below());
+					yield !below.isAir() && below.isSolid();
+				}
+				case "wall_sign", "wall_torch" -> {
+					String f = propVal(state, "facing");
+					Direction dir = switch (f != null ? f : "north") {
+						case "south" -> Direction.SOUTH;
+						case "west" -> Direction.WEST;
+						case "east" -> Direction.EAST;
+						default -> Direction.NORTH;
+					};
+					yield level.getBlockState(pos.relative(dir.getOpposite())).isSolid();
+				}
+				case "hanging_sign" -> !level.getBlockState(pos.above()).isAir();
+				default -> true;
+			};
+		}
+
+		@Override
+		public ItemStack pickupBlock(
+				final @Nullable LivingEntity user, final LevelAccessor level,
+				final BlockPos pos, final BlockState state) {
+			if (!this.isLiquid) {
+				return ItemStack.EMPTY;
+			}
+			Identifier bktLoc = FLUID_BLOCK_TO_BUCKET_ITEM.get(this.modBlockId);
+			if (bktLoc == null || !BuiltInRegistries.ITEM.containsKey(bktLoc)) {
+				return ItemStack.EMPTY;
+			}
+			level.setBlock(pos, Blocks.AIR.defaultBlockState(), 11);
+			return new ItemStack(BuiltInRegistries.ITEM.getValue(bktLoc));
+		}
+
+		@Override
+		public Optional<SoundEvent> getPickupSound() {
+			return this.isLiquid ? Optional.of(SoundEvents.BUCKET_FILL) : Optional.empty();
+		}
+
 		@Override
 		protected InteractionResult useWithoutItem(
 				final BlockState state, final Level level, final BlockPos pos,
@@ -1261,7 +1779,34 @@ public final class WebModDynamicRegistry {
 				pos.getX(), pos.getY(), pos.getZ(), 0,
 				hit != null ? hit.getDirection().ordinal() : -1,
 				player != null ? player.getScoreboardName() : "");
-			return parseResult(r);
+			InteractionResult parsed = parseResult(r);
+			if (parsed != InteractionResult.PASS) {
+				return parsed;
+			}
+			if ("door".equals(this.blockKind) || "trapdoor".equals(this.blockKind) || "fence_gate".equals(this.blockKind)) {
+				Property<?> openProp = this.getStateDefinition().getProperty("open");
+				if (openProp instanceof BooleanProperty bp) {
+					boolean nextOpen = !state.getValue(bp);
+					level.setBlock(pos, state.setValue(bp, nextOpen), 10);
+					SoundEvent snd = "fence_gate".equals(this.blockKind)
+						? (nextOpen ? SoundEvents.FENCE_GATE_OPEN : SoundEvents.FENCE_GATE_CLOSE)
+						: ("trapdoor".equals(this.blockKind)
+							? (nextOpen ? SoundEvents.WOODEN_TRAPDOOR_OPEN : SoundEvents.WOODEN_TRAPDOOR_CLOSE)
+							: (nextOpen ? SoundEvents.WOODEN_DOOR_OPEN : SoundEvents.WOODEN_DOOR_CLOSE));
+					level.playSound(player, pos, snd, SoundSource.BLOCKS, 1.0F, 1.0F);
+					return InteractionResult.SUCCESS;
+				}
+			}
+			if ("button".equals(this.blockKind)) {
+				Property<?> powProp = this.getStateDefinition().getProperty("powered");
+				if (powProp instanceof BooleanProperty bp) {
+					boolean nextPow = !state.getValue(bp);
+					level.setBlock(pos, state.setValue(bp, nextPow), 3);
+					level.playSound(player, pos, nextPow ? SoundEvents.WOODEN_BUTTON_CLICK_ON : SoundEvents.WOODEN_BUTTON_CLICK_OFF, SoundSource.BLOCKS, 0.3F, 0.6F);
+					return InteractionResult.SUCCESS;
+				}
+			}
+			return InteractionResult.PASS;
 		}
 
 		@Override
@@ -1331,12 +1876,118 @@ public final class WebModDynamicRegistry {
 		}
 	}
 
-	public static final class WebModBlockItem extends BlockItem {
+	public static final class WebModBucketItem extends Item {
+		private final String modItemId;
+		private final String fluidId;
+
+		public WebModBucketItem(final String modItemId, final String fluidId, final Properties properties) {
+			super(properties);
+			this.modItemId = modItemId;
+			this.fluidId = fluidId != null ? fluidId : "";
+		}
+
+		@Override
+		public InteractionResult use(final Level level, final Player player, final InteractionHand hand) {
+			BlockPos pPos = player != null ? player.blockPosition() : BlockPos.ZERO;
+			String r = jsDispatchCustomCallback("item", modItemId, "use",
+				level != null && level.isClientSide(),
+				pPos.getX(), pPos.getY(), pPos.getZ(),
+				hand != null ? hand.ordinal() : 0, -1,
+				player != null ? player.getScoreboardName() : "");
+			InteractionResult parsed = parseResult(r);
+			if (parsed != InteractionResult.PASS) {
+				return parsed;
+			}
+			ItemStack stack = player.getItemInHand(hand);
+			BlockHitResult hit = getPlayerPOVHitResult(level, player, ClipContext.Fluid.NONE);
+			if (hit.getType() != HitResult.Type.BLOCK) {
+				return InteractionResult.PASS;
+			}
+			BlockPos hitPos = hit.getBlockPos();
+			Direction dir = hit.getDirection();
+			BlockPos targetPos = level.getBlockState(hitPos).canBeReplaced() ? hitPos : hitPos.relative(dir);
+			if (!level.mayInteract(player, hitPos) || !player.mayUseItemAt(targetPos, dir, stack)) {
+				return InteractionResult.FAIL;
+			}
+			BlockState placeState = resolveFluidBlockState();
+			if (placeState == null) {
+				return InteractionResult.FAIL;
+			}
+			BlockState existing = level.getBlockState(targetPos);
+			if (!existing.isAir() && !existing.canBeReplaced()) {
+				return InteractionResult.FAIL;
+			}
+			if (!level.isClientSide()) {
+				level.setBlock(targetPos, placeState, 11);
+				level.gameEvent(player, GameEvent.FLUID_PLACE, targetPos);
+			}
+			level.playSound(player, targetPos, SoundEvents.BUCKET_EMPTY, SoundSource.BLOCKS, 1.0F, 1.0F);
+			player.awardStat(Stats.ITEM_USED.get(this));
+			ItemStack emptyResult = ItemUtils.createFilledResult(stack, player, BucketItem.getEmptySuccessItem(stack, player));
+			return InteractionResult.SUCCESS.heldItemTransformedTo(emptyResult);
+		}
+
+		private @Nullable BlockState resolveFluidBlockState() {
+			if ("minecraft:water".equals(this.fluidId) || "minecraft:flowing_water".equals(this.fluidId)) {
+				return Blocks.WATER.defaultBlockState();
+			}
+			if ("minecraft:lava".equals(this.fluidId) || "minecraft:flowing_lava".equals(this.fluidId)) {
+				return Blocks.LAVA.defaultBlockState();
+			}
+			Identifier itemLoc = Identifier.tryParse(this.modItemId);
+			Identifier blkLoc = resolveFluidBlockId(this.fluidId, itemLoc);
+			if (blkLoc != null && BuiltInRegistries.BLOCK.containsKey(blkLoc)) {
+				return BuiltInRegistries.BLOCK.getValue(blkLoc).defaultBlockState();
+			}
+			return null;
+		}
+	}
+
+	public static final class WebModBoatItem extends BoatItem {
 		private final String modItemId;
 
-		public WebModBlockItem(final String modItemId, final Block block, final Properties properties) {
+		public WebModBoatItem(
+				final String modItemId,
+				final EntityType<? extends AbstractBoat> entityType,
+				final Properties properties) {
+			super(entityType, properties);
+			this.modItemId = modItemId;
+		}
+
+		@Override
+		public InteractionResult use(final Level level, final Player player, final InteractionHand hand) {
+			BlockPos pos = player != null ? player.blockPosition() : BlockPos.ZERO;
+			String r = jsDispatchCustomCallback("item", modItemId, "use",
+				level != null && level.isClientSide(),
+				pos.getX(), pos.getY(), pos.getZ(),
+				hand != null ? hand.ordinal() : 0, -1,
+				player != null ? player.getScoreboardName() : "");
+			InteractionResult parsed = parseResult(r);
+			return parsed != InteractionResult.PASS ? parsed : super.use(level, player, hand);
+		}
+	}
+
+	public static final class WebModBlockItem extends BlockItem {
+		private final String modItemId;
+		private final @Nullable Block wallBlock;
+
+		public WebModBlockItem(
+				final String modItemId, final Block block,
+				final @Nullable Block wallBlock, final Properties properties) {
 			super(block, properties);
 			this.modItemId = modItemId;
+			this.wallBlock = wallBlock;
+		}
+
+		@Override
+		protected @Nullable BlockState getPlacementState(final BlockPlaceContext ctx) {
+			if (this.wallBlock != null && ctx.getClickedFace().getAxis().isHorizontal()) {
+				BlockState wallState = this.wallBlock.getStateForPlacement(ctx);
+				if (wallState != null && this.canPlace(ctx, wallState)) {
+					return wallState;
+				}
+			}
+			return super.getPlacementState(ctx);
 		}
 
 		@Override

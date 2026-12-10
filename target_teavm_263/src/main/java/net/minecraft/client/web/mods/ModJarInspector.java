@@ -36,9 +36,9 @@ public final class ModJarInspector {
 	private static final int MAX_NESTED_JARS = 128;
 	private static final int MAX_HEADER_SCAN_BYTES = 4096;
 	/** Format revision stamped into extracted mod datapack {@code pack.mcmeta} for cache auto-healing. */
-	public static final int DATA_PACK_REVISION = 12;
+	public static final int DATA_PACK_REVISION = 13;
 	/** Format revision stamped into extracted mod resource-pack {@code pack.mcmeta} for cache auto-healing. */
-	public static final int ASSET_PACK_REVISION = 15;
+	public static final int ASSET_PACK_REVISION = 16;
 
 	private static boolean isNestedJarPath(final String pathLower) {
 		return pathLower != null
@@ -2905,8 +2905,12 @@ public final class ModJarInspector {
 		boolean maybeStandaloneBlockNoParticle = modelRel.startsWith("block/")
 			&& hasTexturesKey
 			&& !containsAsciiBytes(data, "\"particle\"");
+		boolean maybeParticleOnlyBlock = modelRel.startsWith("block/")
+			&& hasTexturesKey
+			&& !containsAsciiBytes(data, "\"parent\"")
+			&& !containsAsciiBytes(data, "\"elements\"");
 		boolean maybeInvalidTexRef = hasTexturesKey && maybeHasInvalidModelTextureRef(data);
-		if (!maybeCustomLoader && !maybeForgeBucketParent && !maybeStandaloneBlockNoParticle && !maybeInvalidTexRef) {
+		if (!maybeCustomLoader && !maybeForgeBucketParent && !maybeStandaloneBlockNoParticle && !maybeParticleOnlyBlock && !maybeInvalidTexRef) {
 			return null;
 		}
 		Object parsed = parseJson(new String(data, StandardCharsets.UTF_8));
@@ -2942,6 +2946,17 @@ public final class ModJarInspector {
 					}
 					texChanged = true;
 				}
+			}
+		}
+		if (maybeParticleOnlyBlock && textures != null
+				&& !root.containsKey("parent") && !root.containsKey("elements")) {
+			Object pObj = textures.get("particle");
+			if (pObj instanceof String ps && isValidConcreteTextureId(ps.trim())) {
+				root.put("parent", "minecraft:block/cube_all");
+				if (!textures.containsKey("all")) {
+					textures.put("all", ps.trim());
+				}
+				texChanged = true;
 			}
 		}
 		if (textures != null) {

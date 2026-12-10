@@ -15581,6 +15581,23 @@ foundInTheNether(){return dummyPred;},foundInTheEnd(){return dummyPred;},
 tag(){return dummyPred;},includeByKey(){return dummyPred;},
 excludeByKey(){return dummyPred;},categories(){return dummyPred;},
 spawnsOneOf(){return dummyPred;}}});
+ctx._endBiomeEntries=ctx._endBiomeEntries||{highlands:[],midlands:[],barrens:[],islands:[],mainIsland:[]};
+function _recordEndBiome(zone,rk,weight){
+if(!rk){return;}
+var idO=rk._id||rk._location||rk;
+var idS=idO&&idO._ns&&idO._path?(String(idO._ns)+":"+String(idO._path)):javaToString(rt,idO);
+if(!idS||idS.indexOf(":")<0){return;}
+var w=Number(weight);
+if(!isFinite(w)||w<=0){w=1;}
+var arr=ctx._endBiomeEntries[zone];
+if(arr){arr.push({id:idS,weight:w});}}
+_R(_FA+"biome/v1/TheEndBiomes",{
+staticMethods:{
+addMainIslandBiome(rk,w){_recordEndBiome("mainIsland",rk,w);},
+addHighlandsBiome(rk,w){_recordEndBiome("highlands",rk,w);},
+addMidlandsBiome(_h,rk,w){_recordEndBiome("midlands",rk,w);},
+addBarrensBiome(_h,rk,w){_recordEndBiome("barrens",rk,w);},
+addSmallIslandsBiome(rk,w){_recordEndBiome("islands",rk,w);}}});
 ctx._resourceConditions=ctx._resourceConditions||Object.create(null);
 _R(_FA+"resource/conditions/v1/ResourceCondition",{isInterface:true});
 _R(_FA+"resource/conditions/v1/ResourceConditionType",{
@@ -26877,10 +26894,51 @@ if(p==="attribute"||p==="attributes"){return "attribute";}
 if(p==="custom_stat"||p==="custom_stats"){return "custom_stat";}
 if(p==="trigger_type"||p==="trigger_types"){return "trigger_type";}
 return "";}
+function _inferDynBlockKind(val,vp){
+if(!val||typeof val!=="object"){return "";}
+var isInst=function(c){
+if(val.__cls===c){return true;}
+try{return !!(rt&&typeof rt.isInstanceOf==="function"&&rt.isInstanceOf(val,c));}catch(_eI){return false;}};
+if(isInst(_MB+"LiquidBlock")||(vp&&vp._liquid)){return "liquid";}
+if(isInst(_MB+"StairBlock")){return "stair";}
+if(isInst(_MB+"SlabBlock")){return "slab";}
+if(isInst(_MB+"FenceGateBlock")){return "fence_gate";}
+if(isInst(_MB+"FenceBlock")){return "fence";}
+if(isInst(_MB+"WallBlock")){return "wall";}
+if(isInst(_MB+"DoorBlock")){return "door";}
+if(isInst(_MB+"TrapDoorBlock")){return "trapdoor";}
+if(isInst(_MB+"ButtonBlock")){return "button";}
+if(isInst(_MB+"PressurePlateBlock")||isInst(_MB+"WeightedPressurePlateBlock")||isInst(_MB+"BasePressurePlateBlock")){return "pressure_plate";}
+if(isInst(_MB+"WallSignBlock")){return "wall_sign";}
+if(isInst(_MB+"WallHangingSignBlock")){return "wall_hanging_sign";}
+if(isInst(_MB+"CeilingHangingSignBlock")){return "hanging_sign";}
+if(isInst(_MB+"StandingSignBlock")||isInst(_MB+"SignBlock")){return "sign";}
+if(isInst(_MB+"WallTorchBlock")){return "wall_torch";}
+if(isInst(_MB+"TorchBlock")){return "torch";}
+if(isInst(_MB+"LeavesBlock")){return "leaves";}
+if(isInst(_MB+"SaplingBlock")){return "sapling";}
+if(isInst(_MB+"CarpetBlock")||isInst(_MB+"WoolCarpetBlock")||isInst(_MB+"PinkPetalsBlock")||isInst(_MB+"LeafLitterBlock")){return "carpet";}
+if(isInst(_MB+"VineBlock")||isInst(_MB+"GrowingPlantBlock")||isInst(_MB+"MultifaceBlock")||isInst(_MB+"LadderBlock")){return "vine";}
+if(isInst(_MB+"WebBlock")){return "web";}
+if(isInst(_MB+"VegetationBlock")||isInst(_MB+"BushBlock")||isInst(_MB+"FlowerBlock")||isInst(_MB+"DoublePlantBlock")||isInst(_MB+"TallGrassBlock")||isInst(_MB+"MushroomBlock")||isInst(_MB+"DeadBushBlock")||isInst(_MB+"RootsBlock")||isInst(_MB+"SeagrassBlock")){return "bush";}
+if(isInst(_MB+"IronBarsBlock")||isInst(_MB+"StainedGlassPaneBlock")||isInst(_MB+"CrossCollisionBlock")){return "pane";}
+if(isInst(_MB+"TransparentBlock")||isInst(_MB+"StainedGlassBlock")){return "glass";}
+if(isInst(_MB+"RotatedPillarBlock")){return "pillar";}
+if(isInst(_MB+"FallingBlock")||isInst(_MB+"ColoredFallingBlock")||isInst(_MB+"SandBlock")){return "falling";}
+return "";}
+function _soundTypeNameOf(st){
+if(!st){return "";}
+if(typeof st==="string"){return st;}
+if(typeof st._name==="string"&&st._name){return st._name;}
+if(typeof st._enumName==="string"&&st._enumName){return st._enumName;}
+return "";}
 function extractDynRegProps(kind,val,idStr){
 var props={};
 if(!val||typeof val!=="object"){return props;}
 var vp=val._props||val._properties||null;
+var isInst=function(c){
+if(val.__cls===c){return true;}
+try{return !!(rt&&typeof rt.isInstanceOf==="function"&&rt.isInstanceOf(val,c));}catch(_eI){return false;}};
 if(kind==="item"){
 if(vp){
 if(typeof vp._maxStack==="number"){props.maxStack=vp._maxStack|0;}
@@ -26888,13 +26946,32 @@ if(typeof vp._maxDamage==="number"){props.maxDamage=vp._maxDamage|0;}
 if(vp._fireResistant){props.fireResistant=true;}
 if(vp._food){props.food=vp._food;}
 if(vp._useBlockDesc){props.useBlockDescriptionPrefix=true;}
-if(vp._descOverride){props.descriptionId=String(vp._descOverride);}}
+if(vp._descOverride){props.descriptionId=String(vp._descOverride);}
+if(vp._jukeboxSong){props.jukeboxSong=String(vp._jukeboxSong);}
+if(vp._rarity){props.rarity=String(vp._rarity);}
+if(vp._craftRemainder){props.craftRemainder=String(vp._craftRemainder);}}
 if(val._block&&val._block._id){
 props.blockId=String(val._block._id);
 props.useBlockDescriptionPrefix=!!(vp&&vp._useBlockDesc);
 if(!props.descriptionId&&val._id){
 var biNp=parseIdNsPath(val._id);
 props.descriptionId=(props.useBlockDescriptionPrefix?"block.":"item.")+(biNp.ns||"minecraft")+"."+(biNp.path||"air");}}
+if(val._wallBlock&&val._wallBlock._id){
+props.wallBlockId=String(val._wallBlock._id);}
+if(isInst(_MI+"BucketItem")){
+props.itemKind="bucket";
+var fl=val.content;
+var flId=(fl&&fl._id)?String(fl._id):((fl&&fl._key&&fl._key._id)?javaToString(rt,fl._key._id):"");
+if(flId){props.fluidId=flId;}}
+else if(isInst(_MI+"BoatItem")){
+props.itemKind="boat";
+var etId=(val._entityType&&val._entityType._id)?String(val._entityType._id):"";
+props.hasChest=!!(val._hasChest||/chest_boat|chest_raft/.test(String(idStr||""))||/chest/.test(etId));
+props.isRaft=/raft/.test(String(idStr||""))||/raft/.test(etId);}
+else if(isInst(_MI+"BoneMealItem")){props.itemKind="bonemeal";}
+else if(isInst(_MI+"FlintAndSteelItem")){props.itemKind="flint_and_steel";}
+else if(isInst(_MI+"ShearsItem")){props.itemKind="shears";}
+else if(isInst(_MI+"FireChargeItem")){props.itemKind="fire_charge";}
 if(idStr){
 var regNp=parseIdNsPath(idStr);
 if(props.blockId&&/:dummy$/.test(props.blockId)&&ctx._customRegObjects&&ctx._customRegObjects["block:"+idStr]){
@@ -26903,11 +26980,22 @@ if(props.descriptionId&&/\.dummy$/.test(props.descriptionId)){
 var liveDesc=(typeof val.getDescriptionId==="function")?toJsStr(val.getDescriptionId()):"";
 if(liveDesc&&!/\.dummy$/.test(liveDesc)){props.descriptionId=liveDesc;}
 else{props.descriptionId=((props.blockId||props.useBlockDescriptionPrefix)?"block.":"item.")+(regNp.ns||"minecraft")+"."+(regNp.path||"air");}}}}else if(kind==="block"){
+var bk=_inferDynBlockKind(val,vp);
+if(bk){props.blockKind=bk;}
 if(vp){
 if(typeof vp._destroyTime==="number"){props.hardness=vp._destroyTime;}
+if(typeof vp._explosionRes==="number"){props.resistance=vp._explosionRes;}
 if(typeof vp._lightLevel==="number"){props.lightLevel=vp._lightLevel|0;}
 if(vp._noCollision){props.noCollision=true;}
-if(vp._solid!==undefined){props.solid=!!vp._solid;}}}else if(kind==="creative_tab"){
+if(vp._noOcclusion){props.noOcclusion=true;}
+if(vp._solid!==undefined){props.solid=!!vp._solid;}
+if(vp._requiresCorrectTool){props.requiresCorrectTool=true;}
+if(vp._instabreak){props.instabreak=true;}
+if(vp._replaceable){props.replaceable=true;}
+if(vp._liquid){props.liquid=true;}
+if(typeof vp._friction==="number"){props.friction=vp._friction;}
+var sName=_soundTypeNameOf(vp._soundType);
+if(sName){props.soundType=sName;}}}else if(kind==="creative_tab"){
 if(val._title){props.title=componentToText(val._title);}}else if(kind==="attribute"){
 if(val._descId||val._name){props.descriptionId=String(val._descId||val._name);}
 var aMin=(typeof val._min==="number"&&isFinite(val._min))?val._min:-1024;
@@ -34397,7 +34485,7 @@ var blockPropsMethods={
 "<init>":NOOP_FN,
 mapColor:blockPropsChain,
 noCollision(){this._noCollision=true;return this;},
-noOcclusion(){this._solid=false;return this;},
+noOcclusion(){this._noOcclusion=true;this._solid=false;return this;},
 friction(f){this._friction=toNum(f);return this;},
 bounceRestitution(r){this._bounce=toNum(r);return this;},
 speedFactor:blockPropsChain,jumpFactor:blockPropsChain,sound(st){this._soundType=st||null;return this;},
@@ -34406,20 +34494,21 @@ if(typeof fn==="number"){this._lightLevel=fn|0;}
 else if(fn){try{this._lightLevel=toInt(invokeJavaCallback(rt,fn,["applyAsInt","apply"],null,[null]));}catch(_eLl){}}
 return this;},
 strength(a,b){this._destroyTime=toNum(a);this._explosionRes=arguments.length>=2?toNum(b):toNum(a);return this;},
-instabreak(){this._destroyTime=0;return this;},
+instabreak(){this._destroyTime=0;this._instabreak=true;return this;},
 randomTicks:blockPropsChain,dynamicShape:blockPropsChain,
 noLootTable(){this._noLootTable=true;this._lootOverride=null;this._dropsDep=makeDepNameObj(function(){return optEmptyOf(ctx);});return this;},
 overrideLootTable(opt){this._lootOverride=opt||optEmptyOf(ctx);this._noLootTable=false;var o=this._lootOverride;this._dropsDep=makeDepNameObj(function(){return o;});return this;},
-ignitedByLava:blockPropsChain,liquid:blockPropsChain,
+ignitedByLava:blockPropsChain,liquid(){this._liquid=true;this._noCollision=true;this._replaceable=true;return this;},
 forceSolidOff(){this._solid=false;return this;},
 forceSolidOn(){this._solid=true;return this;},
 pushReaction:blockPropsChain,air:blockPropsChain,
 isValidSpawn:blockPropsChain,isRedstoneConductor:blockPropsChain,isSuffocating:blockPropsChain,isViewBlocking:blockPropsChain,
-hasPostProcess:blockPropsChain,emissiveRendering:blockPropsChain,requiresCorrectToolForDrops:blockPropsChain,
+hasPostProcess:blockPropsChain,emissiveRendering:blockPropsChain,
+requiresCorrectToolForDrops(){this._requiresCorrectTool=true;return this;},
 destroyTime(t){this._destroyTime=toNum(t);return this;},
 explosionResistance(r){this._explosionRes=toNum(r);return this;},
 offsetType:blockPropsChain,noTerrainParticles:blockPropsChain,
-instrument:blockPropsChain,replaceable:blockPropsChain,
+instrument:blockPropsChain,replaceable(){this._replaceable=true;return this;},
 setId(rk){this._idKey=rk;return this;},
 blockIdOrThrow(){if(!this._idKey){throw rt.makeException(_JL+"NullPointerException","Block id not set");}return this._idKey;},
 effectiveDescriptionId(){
@@ -34476,8 +34565,8 @@ set(v){this._descDep=v;}}},
 methods:Object.assign(blockPropsMethods,{blockId(){return this._idKey||makeResourceKey("minecraft:block","minecraft:air");}}),
 staticMethods:{
 of(){return _O(_MBS+"BlockBehaviour$Properties",{});},
-ofFullCopy(b){var bp=b&&b._props;return _O(_MBS+"BlockBehaviour$Properties",{_idKey:(bp&&bp._idKey)||null,_dropsDep:(bp&&bp._dropsDep)||null,_descDep:(bp&&bp._descDep)||null,_soundType:(bp&&bp._soundType)||null});},
-ofLegacyCopy(b){var bp=b&&b._props;return _O(_MBS+"BlockBehaviour$Properties",{_idKey:(bp&&bp._idKey)||null,_dropsDep:(bp&&bp._dropsDep)||null,_descDep:(bp&&bp._descDep)||null,_soundType:(bp&&bp._soundType)||null});}}});
+ofFullCopy(b){var bp=b&&b._props;return _O(_MBS+"BlockBehaviour$Properties",{_idKey:(bp&&bp._idKey)||null,_dropsDep:(bp&&bp._dropsDep)||null,_descDep:(bp&&bp._descDep)||null,_soundType:(bp&&bp._soundType)||null,_destroyTime:bp?bp._destroyTime:undefined,_explosionRes:bp?bp._explosionRes:undefined,_noCollision:!!(bp&&bp._noCollision),_noOcclusion:!!(bp&&bp._noOcclusion),_solid:bp?bp._solid:undefined,_lightLevel:bp?bp._lightLevel:undefined,_requiresCorrectTool:!!(bp&&bp._requiresCorrectTool),_instabreak:!!(bp&&bp._instabreak),_replaceable:!!(bp&&bp._replaceable),_liquid:!!(bp&&bp._liquid),_friction:bp?bp._friction:undefined});},
+ofLegacyCopy(b){var bp=b&&b._props;return _O(_MBS+"BlockBehaviour$Properties",{_idKey:(bp&&bp._idKey)||null,_dropsDep:(bp&&bp._dropsDep)||null,_descDep:(bp&&bp._descDep)||null,_soundType:(bp&&bp._soundType)||null,_destroyTime:bp?bp._destroyTime:undefined,_explosionRes:bp?bp._explosionRes:undefined,_noCollision:!!(bp&&bp._noCollision),_noOcclusion:!!(bp&&bp._noOcclusion),_solid:bp?bp._solid:undefined,_lightLevel:bp?bp._lightLevel:undefined,_requiresCorrectTool:!!(bp&&bp._requiresCorrectTool),_instabreak:!!(bp&&bp._instabreak),_replaceable:!!(bp&&bp._replaceable),_liquid:!!(bp&&bp._liquid),_friction:bp?bp._friction:undefined});}}});
 _R(_MBS+"BlockBehaviour$BlockStateBase",{
 superName:_MBS+"StateHolder",
 methods:{
@@ -37954,7 +38043,8 @@ methods:{
 "<init>"(){this._compInit=makeDcInit(null);},
 stacksTo(n){this._maxStack=toInt(n);return this;},
 durability(n){this._maxDamage=toInt(n);this._maxStack=1;return this;},
-craftRemainder:itemPropsChain,rarity:itemPropsChain,
+craftRemainder(it){if(it&&it._id){this._craftRemainder=String(it._id);}return this;},
+rarity(r){if(r){var rn=r._enumName||r._name||(typeof r==="string"?r:"");if(rn){this._rarity=String(rn).toUpperCase();}}return this;},
 fireResistant(){this._fireResistant=true;return this;},
 food(fp,cons){
 if(fp&&typeof fp==="object"){
@@ -37976,7 +38066,14 @@ setNoCombineRepair:itemPropsChain,
 useBlockDescriptionPrefix(){this._useBlockDesc=true;this._descDep=makeDefaultItemDescDep(true);return this;},useItemDescriptionPrefix(){this._useBlockDesc=false;this._descDep=makeDefaultItemDescDep(false);return this;},
 overrideDescription(s){this._descOverride=s!=null?toJsStr(s):null;var ds=this._descOverride;this._descDep=ds!=null?makeDepNameObj(function(){return ds;}):makeDefaultItemDescDep(!!this._useBlockDesc);return this;},setEffectiveDescriptionId:itemPropsChain,
 finalizeInitializer(){return this._compInit||(this._compInit=makeDcInit(null));},
-attributes:itemPropsChain,jukeboxPlayable:itemPropsChain,
+attributes:itemPropsChain,
+jukeboxPlayable(songKey){
+var sId=null;
+if(songKey&&songKey._id){sId=javaToString(rt,songKey._id);}
+else if(songKey&&typeof songKey==="string"){sId=songKey;}
+else if(songKey&&typeof songKey.identifier==="function"){sId=javaToString(rt,songKey.identifier());}
+if(sId){this._jukeboxSong=String(sId);}
+return this;},
 repairable:itemPropsChain,enchantable:itemPropsChain,
 equippable:itemPropsChain,equippableUnswappable:itemPropsChain,
 useCooldown:itemPropsChain,trimMaterial:itemPropsChain,
@@ -38154,9 +38251,33 @@ _MI+"HangingSignItem"];
 for(var bisi=0;bisi<blockItemSubclasses.length;bisi++){
 _R(blockItemSubclasses[bisi],{
 superName:_MI+"BlockItem",
-methods:{"<init>"(b,p){this._block=b;this._props=p;}}});}
+methods:{"<init>"(b,p){
+this._block=b||null;
+var pr=null,wb=null;
+for(var bi=1;bi<arguments.length;bi++){
+var a=arguments[bi];
+if(!a){continue;}
+if(a.__cls===_MI+"Item$Properties"){pr=a;}
+else if(!wb&&typeof a==="object"&&a._id&&(a.__cls===_MB+"Block"||(rt&&typeof rt.isInstanceOf==="function"&&rt.isInstanceOf(a,_MB+"Block")))){wb=a;}}
+this._props=pr||(p&&p.__cls===_MI+"Item$Properties"?p:null);
+if(wb){this._wallBlock=wb;}
+if(this._props&&this._props._idKey){this._key=this._props._idKey;this._id=this._props._idKey._id?this._props._idKey._id.toString():this._id;}}}});}
+function _scanItemSubInit(self,args){
+for(var i=0;i<args.length;i++){
+var a=args[i];
+if(a&&a.__cls===_MI+"Item$Properties"){self._props=a;break;}}
+if(self._props&&self._props._idKey){self._key=self._props._idKey;self._id=self._props._idKey._id?self._props._idKey._id.toString():self._id;}}
+_R(_MI+"BoatItem",{
+superName:_MI+"Item",
+methods:{"<init>"(){
+for(var i=0;i<arguments.length;i++){
+var a=arguments[i];
+if(!a){continue;}
+if(a.__cls===_MI+"Item$Properties"){this._props=a;}
+else if(typeof a==="boolean"){this._hasChest=a;}
+else if(typeof a==="object"&&(a._id||a._key)){this._entityType=a;}}
+if(this._props&&this._props._idKey){this._key=this._props._idKey;this._id=this._props._idKey._id?this._props._idKey._id.toString():this._id;}}}});
 var itemSubclasses=[
-_MI+"BoatItem",
 _MI+"BoneMealItem",
 _MI+"FireChargeItem",
 _MI+"FlintAndSteelItem",
@@ -38164,10 +38285,10 @@ _MI+"LeadItem"];
 for(var isi=0;isi<itemSubclasses.length;isi++){
 _R(itemSubclasses[isi],{
 superName:_MI+"Item",
-methods:{"<init>":NOOP_FN}});}
+methods:{"<init>"(){_scanItemSubInit(this,arguments);}}});}
 _R(_MI+"ShearsItem",{
 superName:_MI+"Item",
-methods:{"<init>":NOOP_FN},
+methods:{"<init>"(){_scanItemSubInit(this,arguments);}},
 staticMethods:{createToolProperties(){return _O(_MI+"component/Tool",{_rules:makeJavaList(ctx,[]),_defSpeed:1.0,_dmg:1,_canDestroy:true});}}});
 _R(_MI+"TridentItem",{
 superName:_MI+"Item",
@@ -64096,7 +64217,57 @@ if(activeBridgeCtx&&activeBridgeCtx._hasForgePendingWork&&typeof activeBridgeCtx
 activeBridgeCtx._drainForgePendingWork();}
 return activeBridgeCtx?collectTerraBlenderRegionsImpl(activeBridgeCtx):{overworld:[],nether:[]};},
 getTerraBlenderRegionsJson(dimType,knownBiomesCsv){
-return activeBridgeCtx?getTerraBlenderRegionsJsonImpl(activeBridgeCtx,dimType,knownBiomesCsv):"";}};
+return activeBridgeCtx?getTerraBlenderRegionsJsonImpl(activeBridgeCtx,dimType,knownBiomesCsv):"";},
+getModEndBiomesJson(knownBiomesCsv){
+return activeBridgeCtx?getModEndBiomesJsonImpl(activeBridgeCtx,knownBiomesCsv):"";}};
+function getModEndBiomesJsonImpl(ctx0,knownBiomesCsv){
+if(!ctx0){return "";}
+var knownSet=null;
+if(typeof knownBiomesCsv==="string"&&knownBiomesCsv.trim().length>0){
+knownSet=Object.create(null);
+var lines=knownBiomesCsv.split(/[\r\n,]+/);
+for(var ki=0;ki<lines.length;ki++){
+var ln=lines[ki].trim();
+if(ln){knownSet[ln]=true;}}}
+var out={highlands:[],midlands:[],barrens:[],islands:[],mainIsland:[]};
+var seen={highlands:Object.create(null),midlands:Object.create(null),barrens:Object.create(null),islands:Object.create(null),mainIsland:Object.create(null)};
+function pushZone(zone,idStr,weight){
+if(!idStr||idStr==="terrablender:deferred_placeholder"||idStr.indexOf("minecraft:")===0){return;}
+if(knownSet&&!knownSet[idStr]){return;}
+var w=Number(weight);
+if(!isFinite(w)||w<=0){w=1;}
+if(seen[zone][idStr]){return;}
+seen[zone][idStr]=true;
+out[zone].push({id:idStr,weight:Math.max(1,Math.round(w))});}
+function idOfKey(rk){
+if(!rk){return "";}
+var bidObj=rk._id||rk._location||rk;
+if(bidObj&&bidObj._ns&&bidObj._path){return String(bidObj._ns)+":"+String(bidObj._path);}
+return typeof rk==="string"?rk:"";}
+var rt0=ctx0.rt;
+if(rt0&&rt0.definedClasses){
+var ebCls=rt0.definedClasses.get("terrablender/api/EndBiomeRegistry");
+if(ebCls&&ebCls.staticFields){
+var zoneFields=[["highlandsBiomes","highlands"],["midlandsBiomes","midlands"],["edgeBiomes","barrens"],["islandBiomes","islands"]];
+for(var zi=0;zi<zoneFields.length;zi++){
+var lst=ebCls.staticFields[zoneFields[zi][0]];
+var arr=lst&&(lst._items||lst._arr||(Array.isArray(lst)?lst:null));
+if(!Array.isArray(arr)){continue;}
+for(var ai=0;ai<arr.length;ai++){
+var wObj=arr[ai];
+if(!wObj){continue;}
+var rk=wObj.data||wObj._data||(typeof wObj.data==="function"?wObj.data():null);
+var wRaw=wObj.weight||wObj._weight||(typeof wObj.getWeight==="function"?wObj.getWeight():null);
+var wNum=(typeof wRaw==="number")?wRaw:(wRaw&&typeof wRaw.value==="number"?wRaw.value:(wRaw&&typeof wRaw.asInt==="function"?wRaw.asInt():1));
+pushZone(zoneFields[zi][1],idOfKey(rk),wNum);}}}}
+var fEnd=ctx0._endBiomeEntries;
+if(fEnd){
+["highlands","midlands","barrens","islands","mainIsland"].forEach(function(z){
+var fa=fEnd[z];
+if(!Array.isArray(fa)){return;}
+for(var fi=0;fi<fa.length;fi++){if(fa[fi]){pushZone(z,fa[fi].id,fa[fi].weight);}}});}
+if(!out.highlands.length&&!out.midlands.length&&!out.barrens.length&&!out.islands.length&&!out.mainIsland.length){return "";}
+return JSON.stringify(out);}
 function getTerraBlenderRegionsJsonImpl(ctx0,dimType,knownBiomesCsv){
 var dim=String(dimType||"overworld").toLowerCase();
 var isOw=(dim==="overworld"||dim==="minecraft:overworld"||dim==="");

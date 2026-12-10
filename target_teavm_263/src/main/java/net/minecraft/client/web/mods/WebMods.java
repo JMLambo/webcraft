@@ -5995,7 +5995,7 @@ public final class WebMods {
 	}
 
 	private static void drainClientDynamicRegistryAndRefreshAttrPacks(final boolean reloadAlreadyImminent) {
-		int prevAttrs = WebModDynamicRegistry.registeredAttributeCount();
+		int prevTotal = WebModDynamicRegistry.registeredCount();
 		int prevBlocks = WebModDynamicRegistry.registeredBlockCount();
 		int prevItems = WebModDynamicRegistry.registeredItemCount();
 		WebModDynamicRegistry.drainAndRegisterFromBridge(false);
@@ -6004,7 +6004,7 @@ public final class WebMods {
 		if (blocksOrItemsGrew && !reloadAlreadyImminent && batchDepth == 0) {
 			scheduleCoalescedDynamicModelReload();
 		}
-		if (WebModDynamicRegistry.registeredAttributeCount() <= prevAttrs) {
+		if (WebModDynamicRegistry.registeredCount() <= prevTotal) {
 			return;
 		}
 		int dataMajor = currentPackMajor(PackType.SERVER_DATA, FALLBACK_DATA_FORMAT);

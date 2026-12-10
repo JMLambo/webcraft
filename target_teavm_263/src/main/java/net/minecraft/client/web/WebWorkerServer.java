@@ -2587,6 +2587,7 @@ public final class WebWorkerServer extends MinecraftServer {
 			updated = maybePatchDimensionBiomes(dimensions, updated, LevelStem.NETHER,
 				net.minecraft.world.level.biome.MultiNoiseBiomeSourceParameterLists.NETHER,
 				"nether", true, knownBiomesStr, biomesById, paramLookup, worldSeed);
+			updated = maybePatchEndDimensionBiomes(dimensions, updated, knownBiomesStr, biomesById, worldSeed);
 			return updated != null ? new WorldDimensions(updated) : dimensions;
 		} catch (Throwable e) {
 			System.out.println("[26.3-server] TerraBlender biome injection failed (falling back to vanilla): " + e);
@@ -2654,6 +2655,245 @@ public final class WebWorkerServer extends MinecraftServer {
 		+ "} catch (e) { try { console.warn('[26.3-server] getTerraBlenderRegionsJson failed:', e); } catch (e2) {} }"
 		+ "return '';")
 	private static native String getTerraBlenderRegionsJsonJs(String dimType, String knownBiomesCsv);
+
+	private static java.util.Map<ResourceKey<LevelStem>, LevelStem> maybePatchEndDimensionBiomes(
+			final WorldDimensions original,
+			java.util.Map<ResourceKey<LevelStem>, LevelStem> updated,
+			final String knownBiomesStr,
+			final java.util.Map<String, net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>> biomesById,
+			final long worldSeed) {
+		Optional<LevelStem> stemOpt = original.get(LevelStem.END);
+		if (stemOpt.isEmpty()) {
+			return updated;
+		}
+		LevelStem stem = stemOpt.get();
+		if (!(stem.generator() instanceof net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator noiseGen)) {
+			return updated;
+		}
+		if (!(noiseGen.getBiomeSource() instanceof net.minecraft.world.level.biome.TheEndBiomeSource)) {
+			return updated;
+		}
+		String endJson = getModEndBiomesJsonJs(knownBiomesStr);
+		if (endJson == null || endJson.isEmpty()) {
+			return updated;
+		}
+		com.google.gson.JsonElement rootEl;
+		try {
+			rootEl = com.google.gson.JsonParser.parseString(endJson);
+		} catch (Throwable e) {
+			System.out.println("[26.3-server] failed to parse mod End biomes JSON: " + e);
+			return updated;
+		}
+		if (rootEl == null || !rootEl.isJsonObject()) {
+			return updated;
+		}
+		com.google.gson.JsonObject root = rootEl.getAsJsonObject();
+		net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> vEnd = biomesById.get("minecraft:the_end");
+		net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> vHighlands = biomesById.get("minecraft:end_highlands");
+		net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> vMidlands = biomesById.get("minecraft:end_midlands");
+		net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> vIslands = biomesById.get("minecraft:small_end_islands");
+		net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> vBarrens = biomesById.get("minecraft:end_barrens");
+		if (vEnd == null || vHighlands == null || vMidlands == null || vIslands == null || vBarrens == null) {
+			return updated;
+		}
+		WeightedEndZone highlands = parseEndZone(root, "highlands", vHighlands, 10, biomesById);
+		WeightedEndZone midlands = parseEndZone(root, "midlands", vMidlands, 10, biomesById);
+		WeightedEndZone barrens = parseEndZone(root, "barrens", vBarrens, 10, biomesById);
+		WeightedEndZone islands = parseEndZone(root, "islands", vIslands, 10, biomesById);
+		int totalMod = highlands.modCount + midlands.modCount + barrens.modCount + islands.modCount;
+		if (totalMod == 0) {
+			return updated;
+		}
+		WebModEndBiomeSource moddedEnd = new WebModEndBiomeSource(
+			vEnd, highlands, midlands, islands, barrens, worldSeed);
+		net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator moddedGen =
+			new net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator(moddedEnd, noiseGen.generatorSettings());
+		if (updated == null) {
+			updated = new java.util.LinkedHashMap<>(original.dimensions());
+		}
+		updated.put(LevelStem.END, new LevelStem(stem.type(), moddedGen));
+		System.out.println("[26.3-server] injected " + totalMod + " mod End biome(s) (highlands="
+			+ highlands.modCount + ", midlands=" + midlands.modCount + ", barrens=" + barrens.modCount
+			+ ", islands=" + islands.modCount + ")");
+		return updated;
+	}
+
+	private static final class WeightedEndZone {
+		final net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>[] holders;
+		final int[] cumWeights;
+		final int totalWeight;
+		final int modCount;
+
+		WeightedEndZone(
+				final net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>[] holders,
+				final int[] cumWeights,
+				final int totalWeight,
+				final int modCount) {
+			this.holders = holders;
+			this.cumWeights = cumWeights;
+			this.totalWeight = totalWeight;
+			this.modCount = modCount;
+		}
+
+		net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> pick(final long hash) {
+			if (holders.length <= 1 || totalWeight <= 0) {
+				return holders[0];
+			}
+			int r = (int) Long.remainderUnsigned(hash, totalWeight);
+			for (int i = 0; i < cumWeights.length; i++) {
+				if (r < cumWeights[i]) {
+					return holders[i];
+				}
+			}
+			return holders[0];
+		}
+	}
+
+	@SuppressWarnings("unchecked")
+	private static WeightedEndZone parseEndZone(
+			final com.google.gson.JsonObject root,
+			final String key,
+			final net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> vanillaHolder,
+			final int vanillaWeight,
+			final java.util.Map<String, net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>> biomesById) {
+		java.util.List<net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>> hs = new java.util.ArrayList<>();
+		java.util.List<Integer> ws = new java.util.ArrayList<>();
+		hs.add(vanillaHolder);
+		ws.add(vanillaWeight);
+		int modCount = 0;
+		if (root.has(key) && root.get(key).isJsonArray()) {
+			com.google.gson.JsonArray arr = root.getAsJsonArray(key);
+			for (int i = 0; i < arr.size(); i++) {
+				com.google.gson.JsonElement el = arr.get(i);
+				if (el == null || !el.isJsonObject()) {
+					continue;
+				}
+				com.google.gson.JsonObject o = el.getAsJsonObject();
+				String id = o.has("id") && o.get("id").isJsonPrimitive() ? o.get("id").getAsString() : "";
+				int w = o.has("weight") && o.get("weight").isJsonPrimitive() ? Math.max(1, Math.min(1000, o.get("weight").getAsInt())) : 1;
+				net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> h = biomesById.get(id);
+				if (h != null) {
+					hs.add(h);
+					ws.add(w);
+					modCount++;
+				}
+			}
+		}
+		net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>[] hArr =
+			(net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>[]) new net.minecraft.core.Holder<?>[hs.size()];
+		int[] cw = new int[hs.size()];
+		int acc = 0;
+		for (int i = 0; i < hs.size(); i++) {
+			hArr[i] = hs.get(i);
+			acc += ws.get(i);
+			cw[i] = acc;
+		}
+		return new WeightedEndZone(hArr, cw, acc, modCount);
+	}
+
+	private static final class WebModEndBiomeSource extends net.minecraft.world.level.biome.BiomeSource {
+		private static final int CELL_QUARTS = 80; // ~320-block coherent End biome regions
+		private final net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> end;
+		private final WeightedEndZone highlands;
+		private final WeightedEndZone midlands;
+		private final WeightedEndZone islands;
+		private final WeightedEndZone barrens;
+		private final long seed;
+
+		WebModEndBiomeSource(
+				final net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> end,
+				final WeightedEndZone highlands,
+				final WeightedEndZone midlands,
+				final WeightedEndZone islands,
+				final WeightedEndZone barrens,
+				final long seed) {
+			this.end = end;
+			this.highlands = highlands;
+			this.midlands = midlands;
+			this.islands = islands;
+			this.barrens = barrens;
+			this.seed = seed;
+		}
+
+		@Override
+		protected com.mojang.serialization.MapCodec<? extends net.minecraft.world.level.biome.BiomeSource> codec() {
+			return net.minecraft.world.level.biome.TheEndBiomeSource.CODEC;
+		}
+
+		@Override
+		protected java.util.stream.Stream<net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>> collectPossibleBiomes() {
+			java.util.List<net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>> all = new java.util.ArrayList<>();
+			all.add(this.end);
+			for (net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> h : highlands.holders) all.add(h);
+			for (net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> h : midlands.holders) all.add(h);
+			for (net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> h : islands.holders) all.add(h);
+			for (net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> h : barrens.holders) all.add(h);
+			return all.stream();
+		}
+
+		private long voronoiCellHash(final int quartX, final int quartZ, final long salt) {
+			int cx = Math.floorDiv(quartX, CELL_QUARTS);
+			int cz = Math.floorDiv(quartZ, CELL_QUARTS);
+			long bestDist = Long.MAX_VALUE;
+			long bestHash = 0L;
+			for (int dx = -1; dx <= 1; dx++) {
+				for (int dz = -1; dz <= 1; dz++) {
+					int nx = cx + dx;
+					int nz = cz + dz;
+					long h = mix64(seed ^ salt ^ ((long) nx * 341873128712L) ^ ((long) nz * 132897987541L));
+					int jx = nx * CELL_QUARTS + (int) Long.remainderUnsigned(h, CELL_QUARTS);
+					int jz = nz * CELL_QUARTS + (int) Long.remainderUnsigned(mix64(h ^ 0x9E3779B97F4A7C15L), CELL_QUARTS);
+					long ddx = (long) quartX - jx;
+					long ddz = (long) quartZ - jz;
+					long d2 = ddx * ddx + ddz * ddz;
+					if (d2 < bestDist) {
+						bestDist = d2;
+						bestHash = h;
+					}
+				}
+			}
+			return bestHash;
+		}
+
+		@Override
+		public net.minecraft.world.level.biome.BiomeResolver createResolver(
+				final net.minecraft.world.level.biome.Climate.Sampler sampler) {
+			return (quartX, quartY, quartZ) -> {
+				int blockX = net.minecraft.core.QuartPos.toBlock(quartX);
+				int blockY = net.minecraft.core.QuartPos.toBlock(quartY);
+				int blockZ = net.minecraft.core.QuartPos.toBlock(quartZ);
+				int chunkX = net.minecraft.core.SectionPos.blockToSectionCoord(blockX);
+				int chunkZ = net.minecraft.core.SectionPos.blockToSectionCoord(blockZ);
+				if ((long) chunkX * chunkX + (long) chunkZ * chunkZ <= 4096L) {
+					return this.end;
+				}
+				int weirdBlockX = (chunkX * 2 + 1) * 8;
+				int weirdBlockZ = (chunkZ * 2 + 1) * 8;
+				double heightValue = sampler.erosion().sampleValue(weirdBlockX, blockY, weirdBlockZ);
+				if (heightValue > 0.25) {
+					return highlands.pick(voronoiCellHash(quartX, quartZ, 0x1111111111111111L));
+				}
+				if (heightValue >= -0.0625) {
+					return midlands.pick(voronoiCellHash(quartX, quartZ, 0x2222222222222222L));
+				}
+				if (heightValue < -0.21875) {
+					return islands.pick(voronoiCellHash(quartX, quartZ, 0x3333333333333333L));
+				}
+				return barrens.pick(voronoiCellHash(quartX, quartZ, 0x4444444444444444L));
+			};
+		}
+	}
+
+	@org.teavm.jso.JSBody(params = { "knownBiomesCsv" }, script = ""
+		+ "try {"
+		+ "  var b = self.EaglerJvmBridge;"
+		+ "  if (b && typeof b.getModEndBiomesJson === 'function') {"
+		+ "    var out = b.getModEndBiomesJson(String(knownBiomesCsv || ''));"
+		+ "    return typeof out === 'string' ? out : '';"
+		+ "  }"
+		+ "} catch (e) { try { console.warn('[26.3-server] getModEndBiomesJson failed:', e); } catch (e2) {} }"
+		+ "return '';")
+	private static native String getModEndBiomesJsonJs(String knownBiomesCsv);
 
 	private static int permissionLevelOf(final PermissionSet perms) {
 		if (perms == null) {
