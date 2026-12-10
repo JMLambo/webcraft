@@ -2559,6 +2559,8 @@ public final class WebWorkerServer extends MinecraftServer {
 				registries.lookup(Registries.BIOME);
 			Optional<? extends HolderLookup.RegistryLookup<net.minecraft.world.level.biome.MultiNoiseBiomeSourceParameterList>> paramLookupOpt =
 				registries.lookup(Registries.MULTI_NOISE_BIOME_SOURCE_PARAMETER_LIST);
+			HolderLookup.RegistryLookup<net.minecraft.world.level.levelgen.synth.NormalNoise> noiseLookup =
+				registries.lookup(Registries.NOISE).orElse(null);
 			if (biomeLookupOpt.isEmpty() || paramLookupOpt.isEmpty()) {
 				return dimensions;
 			}
@@ -2583,11 +2585,11 @@ public final class WebWorkerServer extends MinecraftServer {
 			java.util.Map<ResourceKey<LevelStem>, LevelStem> updated = null;
 			updated = maybePatchDimensionBiomes(dimensions, updated, LevelStem.OVERWORLD,
 				net.minecraft.world.level.biome.MultiNoiseBiomeSourceParameterLists.OVERWORLD,
-				"overworld", false, knownBiomesStr, biomeLookup, biomesById, paramLookup, worldSeed);
+				"overworld", false, knownBiomesStr, biomeLookup, noiseLookup, biomesById, paramLookup, worldSeed);
 			updated = maybePatchDimensionBiomes(dimensions, updated, LevelStem.NETHER,
 				net.minecraft.world.level.biome.MultiNoiseBiomeSourceParameterLists.NETHER,
-				"nether", true, knownBiomesStr, biomeLookup, biomesById, paramLookup, worldSeed);
-			updated = maybePatchEndDimensionBiomes(dimensions, updated, knownBiomesStr, biomeLookup, biomesById, worldSeed);
+				"nether", true, knownBiomesStr, biomeLookup, noiseLookup, biomesById, paramLookup, worldSeed);
+			updated = maybePatchEndDimensionBiomes(dimensions, updated, knownBiomesStr, biomeLookup, noiseLookup, biomesById, worldSeed);
 			return updated != null ? new WorldDimensions(updated) : dimensions;
 		} catch (Throwable e) {
 			System.out.println("[26.3-server] TerraBlender biome injection failed (falling back to vanilla): " + e);
@@ -2604,6 +2606,7 @@ public final class WebWorkerServer extends MinecraftServer {
 			final boolean isNether,
 			final String knownBiomesStr,
 			final HolderLookup.RegistryLookup<net.minecraft.world.level.biome.Biome> biomeLookup,
+			final HolderLookup.RegistryLookup<net.minecraft.world.level.levelgen.synth.NormalNoise> noiseLookup,
 			final java.util.Map<String, net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>> biomesById,
 			final HolderLookup.RegistryLookup<net.minecraft.world.level.biome.MultiNoiseBiomeSourceParameterList> paramLookup,
 			final long worldSeed) {
@@ -2641,7 +2644,7 @@ public final class WebWorkerServer extends MinecraftServer {
 			}
 		}
 		net.minecraft.core.Holder<net.minecraft.world.level.levelgen.NoiseGeneratorSettings> settingsHolder =
-			injectModMaterialRules(noiseGen.generatorSettings(), dimName, knownBiomesStr, biomeLookup, biomesById);
+			injectModMaterialRules(noiseGen.generatorSettings(), dimName, knownBiomesStr, biomeLookup, noiseLookup, biomesById);
 		if (nextSource == null && settingsHolder == noiseGen.generatorSettings()) {
 			return updated;
 		}
@@ -2671,6 +2674,7 @@ public final class WebWorkerServer extends MinecraftServer {
 			java.util.Map<ResourceKey<LevelStem>, LevelStem> updated,
 			final String knownBiomesStr,
 			final HolderLookup.RegistryLookup<net.minecraft.world.level.biome.Biome> biomeLookup,
+			final HolderLookup.RegistryLookup<net.minecraft.world.level.levelgen.synth.NormalNoise> noiseLookup,
 			final java.util.Map<String, net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>> biomesById,
 			final long worldSeed) {
 		Optional<LevelStem> stemOpt = original.get(LevelStem.END);
@@ -2685,7 +2689,7 @@ public final class WebWorkerServer extends MinecraftServer {
 			return updated;
 		}
 		net.minecraft.core.Holder<net.minecraft.world.level.levelgen.NoiseGeneratorSettings> settingsHolder =
-			injectModMaterialRules(noiseGen.generatorSettings(), "end", knownBiomesStr, biomeLookup, biomesById);
+			injectModMaterialRules(noiseGen.generatorSettings(), "end", knownBiomesStr, biomeLookup, noiseLookup, biomesById);
 		String endJson = getModEndBiomesJsonJs(knownBiomesStr);
 		WebModEndBiomeSource moddedEnd = null;
 		if (endJson != null && !endJson.isEmpty()) {
@@ -3033,6 +3037,7 @@ public final class WebWorkerServer extends MinecraftServer {
 			final String dimName,
 			final String knownBiomesStr,
 			final HolderLookup.RegistryLookup<net.minecraft.world.level.biome.Biome> biomeLookup,
+			final HolderLookup.RegistryLookup<net.minecraft.world.level.levelgen.synth.NormalNoise> noiseLookup,
 			final java.util.Map<String, net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>> biomesById) {
 		if (baseHolder == null || !baseHolder.isBound()) {
 			return baseHolder;
@@ -3059,7 +3064,7 @@ public final class WebWorkerServer extends MinecraftServer {
 					continue;
 				}
 				net.minecraft.world.level.levelgen.material.rule.MaterialRule built =
-					rebuildMaterialRule(entry.getAsJsonObject("rule"), biomeLookup, biomesById);
+					rebuildMaterialRule(entry.getAsJsonObject("rule"), biomeLookup, noiseLookup, biomesById);
 				if (built == null) {
 					continue;
 				}
@@ -3117,6 +3122,7 @@ public final class WebWorkerServer extends MinecraftServer {
 	private static net.minecraft.world.level.levelgen.material.rule.MaterialRule rebuildMaterialRule(
 			final com.google.gson.JsonObject obj,
 			final HolderLookup.RegistryLookup<net.minecraft.world.level.biome.Biome> biomeLookup,
+			final HolderLookup.RegistryLookup<net.minecraft.world.level.levelgen.synth.NormalNoise> noiseLookup,
 			final java.util.Map<String, net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>> biomesById) {
 		if (obj == null || !obj.has("t") || !obj.get("t").isJsonPrimitive()) {
 			return null;
@@ -3143,7 +3149,7 @@ public final class WebWorkerServer extends MinecraftServer {
 					com.google.gson.JsonElement ke = arr.get(i);
 					if (ke != null && ke.isJsonObject()) {
 						net.minecraft.world.level.levelgen.material.rule.MaterialRule sub =
-							rebuildMaterialRule(ke.getAsJsonObject(), biomeLookup, biomesById);
+							rebuildMaterialRule(ke.getAsJsonObject(), biomeLookup, noiseLookup, biomesById);
 						if (sub != null) {
 							kids.add(sub);
 						}
@@ -3158,9 +3164,9 @@ public final class WebWorkerServer extends MinecraftServer {
 					yield null;
 				}
 				net.minecraft.world.level.levelgen.material.condition.MaterialCondition c =
-					rebuildMaterialCondition(obj.getAsJsonObject("c"), biomeLookup, biomesById);
+					rebuildMaterialCondition(obj.getAsJsonObject("c"), biomeLookup, noiseLookup, biomesById);
 				net.minecraft.world.level.levelgen.material.rule.MaterialRule r =
-					rebuildMaterialRule(obj.getAsJsonObject("r"), biomeLookup, biomesById);
+					rebuildMaterialRule(obj.getAsJsonObject("r"), biomeLookup, noiseLookup, biomesById);
 				if (c == null || r == null) yield null;
 				yield net.minecraft.world.level.levelgen.material.MaterialRules.ifTrue(c, r);
 			}
@@ -3172,6 +3178,7 @@ public final class WebWorkerServer extends MinecraftServer {
 	private static net.minecraft.world.level.levelgen.material.condition.MaterialCondition rebuildMaterialCondition(
 			final com.google.gson.JsonObject obj,
 			final HolderLookup.RegistryLookup<net.minecraft.world.level.biome.Biome> biomeLookup,
+			final HolderLookup.RegistryLookup<net.minecraft.world.level.levelgen.synth.NormalNoise> noiseLookup,
 			final java.util.Map<String, net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>> biomesById) {
 		if (obj == null || !obj.has("t") || !obj.get("t").isJsonPrimitive()) {
 			return null;
@@ -3181,7 +3188,7 @@ public final class WebWorkerServer extends MinecraftServer {
 			case "not" -> {
 				if (!obj.has("c") || !obj.get("c").isJsonObject()) yield null;
 				net.minecraft.world.level.levelgen.material.condition.MaterialCondition inner =
-					rebuildMaterialCondition(obj.getAsJsonObject("c"), biomeLookup, biomesById);
+					rebuildMaterialCondition(obj.getAsJsonObject("c"), biomeLookup, noiseLookup, biomesById);
 				yield inner != null ? net.minecraft.world.level.levelgen.material.MaterialRules.not(inner) : null;
 			}
 			case "biome" -> {
@@ -3236,10 +3243,17 @@ public final class WebWorkerServer extends MinecraftServer {
 			}
 			case "noise2d", "noise3d" -> {
 				String nid = obj.has("noise") ? obj.get("noise").getAsString() : "minecraft:surface";
+				if ("minecraft:swamp".equals(nid)) nid = "minecraft:surface_swamp";
+				else if ("minecraft:shift".equals(nid)) nid = "minecraft:offset";
+				else if ("minecraft:temperature_nether".equals(nid)) nid = "minecraft:nether/temperature";
+				else if ("minecraft:vegetation_nether".equals(nid)) nid = "minecraft:nether/vegetation";
 				Identifier nLoc = Identifier.tryParse(nid);
 				if (nLoc == null) nLoc = Identifier.withDefaultNamespace("surface");
 				ResourceKey<net.minecraft.world.level.levelgen.synth.NormalNoise> nk =
 					ResourceKey.create(Registries.NOISE, nLoc);
+				if (noiseLookup != null && noiseLookup.get(nk).isEmpty()) {
+					nk = net.minecraft.world.level.levelgen.Noises.SURFACE;
+				}
 				double lo = obj.has("min") ? obj.get("min").getAsDouble() : 0.0;
 				double hi = obj.has("max") ? obj.get("max").getAsDouble() : Double.MAX_VALUE;
 				yield "noise3d".equals(t)

@@ -41991,9 +41991,12 @@ for(var i=0;i<arr.length;i++){var bid=_mrIdOf(arr[i]);if(bid){ids.push(bid);}}
 return _O(_ML+"levelgen/material/condition/MaterialCondition",{_mrAst:{t:"biome",ids:ids}});},
 temperature(){return _O(_ML+"levelgen/material/condition/MaterialCondition",{_mrAst:{t:"temp"}});}}});
 var noisesSeed={};
+var noiseFieldAliases={SWAMP:"surface_swamp",SHIFT:"offset",TEMPERATURE_NETHER:"nether/temperature",VEGETATION_NETHER:"nether/vegetation"};
 _R(_ML+"levelgen/Noises",{statics:noisesSeed});
 ctx.setDynamicStaticFields(_ML+"levelgen/Noises",function(prop){
-var rk=makeResourceKey("minecraft:worldgen/noise","minecraft:"+String(prop||"surface").toLowerCase());
+var p=String(prop||"SURFACE");
+var mapped=noiseFieldAliases[p]||p.toLowerCase();
+var rk=makeResourceKey("minecraft:worldgen/noise","minecraft:"+mapped);
 noisesSeed[prop]=rk;return rk;},noisesSeed);
 var wsaRootId=makeResourceKey("minecraft:root","minecraft:waypoint_style_asset");
 var wsaDefault=makeResourceKey("minecraft:waypoint_style_asset","minecraft:default");
