@@ -1185,6 +1185,13 @@ public final class WebMods {
 		explicitTickHookSeen = true;
 		tickCounter++;
 		Minecraft mc = Minecraft.getInstance();
+		if (deferredResourcePackReloadNeeded && mc != null && mc.isGameLoadFinished()
+				&& mc.getModelManager() != null && !mc.getModelManager().web263Waiting()
+				&& (mc.gui == null || mc.gui.overlay() == null)) {
+			deferredResourcePackReloadNeeded = false;
+			ModsScreen.invalidateNativeSpriteCache();
+			mc.reloadResourcePacks();
+		}
 		WebModsClientApiV2.applyInputOverrideTick(mc);
 		if (!hasJsTickListeners && !hasTickHooks && !virtualScreenOpen) {
 			return;
@@ -5517,11 +5524,11 @@ public final class WebMods {
 			if (dataPacksRefreshed) {
 				WebSaves.flush();
 			}
+			if (resourcePacksChanged && reloadResourcesIfChanged) {
+				enableExtractedResourcePacksInRepo(true);
+			}
 			if (anyJvmLoaded) {
 				drainClientDynamicRegistryAndRefreshAttrPacks(resourcePacksChanged && reloadResourcesIfChanged);
-			}
-			if (resourcePacksChanged && reloadResourcesIfChanged) {
-				enableExtractedResourcePacksInRepo();
 			}
 			if (anyJvmLoaded) {
 				dispatchMidWorldCatchUpIfNeeded(Minecraft.getInstance());
@@ -5989,7 +5996,7 @@ public final class WebMods {
 	 * work when no mod registers attributes.
 	 */
 	private static boolean pendingDynamicModelReload;
-
+	private static boolean deferredResourcePackReloadNeeded;
 	private static void drainClientDynamicRegistryAndRefreshAttrPacks() {
 		drainClientDynamicRegistryAndRefreshAttrPacks(false);
 	}
@@ -6055,10 +6062,9 @@ public final class WebMods {
 			return;
 		}
 		Minecraft mc = Minecraft.getInstance();
-		if (mc == null || !mc.isGameLoadFinished() || mc.getModelManager() == null || mc.getModelManager().web263Waiting()) {
-			return;
-		}
-		if (mc.gui != null && mc.gui.overlay() != null) {
+		if (mc == null || !mc.isGameLoadFinished() || mc.getModelManager() == null || mc.getModelManager().web263Waiting()
+				|| (mc.gui != null && mc.gui.overlay() != null)) {
+			deferredResourcePackReloadNeeded = true;
 			return;
 		}
 		pendingDynamicModelReload = true;
@@ -6070,6 +6076,8 @@ public final class WebMods {
 					&& (cur.gui == null || cur.gui.overlay() == null)) {
 				ModsScreen.invalidateNativeSpriteCache();
 				cur.reloadResourcePacks();
+			} else {
+				deferredResourcePackReloadNeeded = true;
 			}
 		});
 	}
@@ -6208,6 +6216,10 @@ public final class WebMods {
 	}
 
 	private static void enableExtractedResourcePacksInRepo() {
+		enableExtractedResourcePacksInRepo(false);
+	}
+
+	private static void enableExtractedResourcePacksInRepo(final boolean forceReload) {
 		Minecraft mc = Minecraft.getInstance();
 		if (mc == null) {
 			return;
@@ -6228,6 +6240,9 @@ public final class WebMods {
 		if (changed) {
 			repo.setSelected(selected);
 			mc.options.updateResourcePacks(repo);
+		}
+		if (changed || forceReload) {
+			scheduleCoalescedDynamicModelReload();
 		}
 	}
 

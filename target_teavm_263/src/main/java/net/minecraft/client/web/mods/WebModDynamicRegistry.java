@@ -500,7 +500,7 @@ public final class WebModDynamicRegistry {
 						if (itemReg != null && !itemReg.containsKey(s.loc)) {
 							ResourceKey<Item> key = ResourceKey.create(Registries.ITEM, s.loc);
 							Item.Properties ip = buildItemProps(key, s.props);
-							String itemKind = getString(s.props, "itemKind", "");
+							String itemKind = resolveItemKind(s.idStr, s.loc, s.props);
 							boolean isBlockItem = getBool(s.props, "blockItem", false)
 								|| (s.props != null && s.props.has("blockId"));
 							Block targetBlock = null;
@@ -523,8 +523,8 @@ public final class WebModDynamicRegistry {
 									FLUID_BLOCK_TO_BUCKET_ITEM.put(fluidBlkLoc.toString(), s.loc);
 								}
 							} else if ("boat".equals(itemKind)) {
-								boolean hasChest = getBool(s.props, "hasChest", false);
-								boolean isRaft = getBool(s.props, "isRaft", false);
+								boolean hasChest = getBool(s.props, "hasChest", s.loc.getPath().contains("chest_"));
+								boolean isRaft = getBool(s.props, "isRaft", s.loc.getPath().contains("raft"));
 								EntityType<? extends AbstractBoat> boatType = isRaft
 									? (hasChest ? EntityTypes.BAMBOO_CHEST_RAFT : EntityTypes.BAMBOO_RAFT)
 									: (hasChest ? EntityTypes.OAK_CHEST_BOAT : EntityTypes.OAK_BOAT);
@@ -1024,6 +1024,24 @@ public final class WebModDynamicRegistry {
 			attr.setSentiment(Attribute.Sentiment.NEGATIVE);
 		}
 		return attr;
+	}
+
+	private static String resolveItemKind(final String idStr, final Identifier loc, final @Nullable JsonObject props) {
+		String explicit = getString(props, "itemKind", "");
+		if (!explicit.isEmpty()) {
+			return explicit;
+		}
+		if (loc == null || (props != null && (getBool(props, "blockItem", false) || props.has("blockId")))) {
+			return "";
+		}
+		String path = loc.getPath();
+		if (path.endsWith("_boat") || path.endsWith("_chest_boat") || path.endsWith("_raft") || path.endsWith("_chest_raft")) {
+			return "boat";
+		}
+		if (path.endsWith("_bucket") && resolveFluidBlockId("", loc) != null) {
+			return "bucket";
+		}
+		return "";
 	}
 
 	private static String resolveBlockKind(final String idStr, final @Nullable JsonObject props) {
