@@ -1,0 +1,1412 @@
+package net.minecraft.client.web.mods;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import net.minecraft.advancements.triggers.CriterionTrigger;
+import net.minecraft.advancements.triggers.ImpossibleTrigger;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Holder;
+import net.minecraft.core.MappedRegistry;
+import net.minecraft.core.RegistrationInfo;
+import net.minecraft.core.component.DataComponentMap;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.sounds.SoundEvent;
+import net.minecraft.stats.StatFormatter;
+import net.minecraft.stats.Stats;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.InteractionResult;
+import net.minecraft.world.entity.ai.attributes.Attribute;
+import net.minecraft.world.entity.ai.attributes.RangedAttribute;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.food.FoodProperties;
+import net.minecraft.world.item.BlockItem;
+import net.minecraft.world.item.CreativeModeTab;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.item.component.Consumables;
+import net.minecraft.world.item.context.UseOnContext;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.LevelAccessor;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.SoundType;
+import net.minecraft.world.level.block.state.BlockBehaviour;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.StateDefinition;
+import net.minecraft.world.level.block.state.properties.BooleanProperty;
+import net.minecraft.world.level.block.state.properties.IntegerProperty;
+import net.minecraft.world.level.block.state.properties.Property;
+import net.minecraft.world.phys.BlockHitResult;
+import org.jspecify.annotations.Nullable;
+import org.teavm.jso.JSBody;
+
+/**
+ * Append-only, idempotent dynamic placeholder registration into {@link BuiltInRegistries}
+ * for JVM-translated mods.
+ *
+ * <p>Entries are drained from {@code Bridge.drainPendingRegistrationsJson()} and registered
+ * in canonical sorted {@code (kindOrder, id)} order on both client and server worker before
+ * world open so numeric palette IDs stay identical across Netty/LAN. Vanilla IDs are never
+ * overwritten or removed.
+ */
+public final class WebModDynamicRegistry {
+
+	private static final Set<String> REGISTERED_SOUND_IDS = new HashSet<>();
+	private static final Set<String> REGISTERED_BLOCK_IDS = new HashSet<>();
+	private static final Set<String> REGISTERED_ITEM_IDS = new HashSet<>();
+	private static final Set<String> REGISTERED_TAB_IDS = new HashSet<>();
+	private static final Set<String> REGISTERED_ATTRIBUTE_IDS = new HashSet<>();
+	private static final Set<String> REGISTERED_CUSTOM_STAT_IDS = new HashSet<>();
+	private static final Set<String> REGISTERED_TRIGGER_TYPE_IDS = new HashSet<>();
+	private static final Map<String, List<Identifier>> TAB_ITEMS = new HashMap<>();
+	private static final Map<String, Set<Identifier>> TAB_ITEM_SETS = new HashMap<>();
+	private static final Map<String, String> TAB_ICON_IDS = new HashMap<>();
+	private static final Map<Identifier, List<Identifier>> VANILLA_TAB_EXTRA_ITEMS = new HashMap<>();
+	private static final Map<Identifier, Set<Identifier>> VANILLA_TAB_EXTRA_SETS = new HashMap<>();
+	private static final Identifier FALLBACK_TAB_LOC = Identifier.fromNamespaceAndPath("minecraft_web", "modded_items");
+	private static final String FALLBACK_TAB_ID = FALLBACK_TAB_LOC.toString();
+	private static final Map<String, Map<String, Set<String>>> BLOCKSTATE_PROPS = new HashMap<>();
+	private static final int MAX_INFERRED_BLOCK_STATES = 2048;
+	private static @Nullable List<Property<?>> pendingBlockProps;
+	private static int creativeTabColumnCursor = 0;
+	private static int dynamicBlockCount = 0;
+
+	/** Returns the number of dynamic mod blocks appended to {@link BuiltInRegistries#BLOCK}. */
+	public static int registeredBlockCount() {
+		return dynamicBlockCount;
+	}
+
+	/** Returns the number of dynamic mod items appended to {@link BuiltInRegistries#ITEM}. */
+	public static int registeredItemCount() {
+		return REGISTERED_ITEM_IDS.size();
+	}
+
+	private WebModDynamicRegistry() {
+	}
+
+	/**
+	 * Scan a mod JAR's {@code assets/<ns>/blockstates/*.json} definitions (including nested JiJ JARs)
+	 * so placeholder {@link WebModBlock} instances register the exact sorted {@link Property} schema
+	 * expected by MC 26.3's {@code BlockModelDefinition} loader on both client and server worker.
+	 */
+	public static void recordBlockstatePropertiesFromJar(final byte[] jarBytes) {
+		if (jarBytes == null || jarBytes.length < 22) {
+			return;
+		}
+		try {
+			ModJarInspector.extractBlockstateProperties(jarBytes, BLOCKSTATE_PROPS);
+		} catch (Throwable t) {
+			System.err.println("[WebModDynamicRegistry] blockstate property scan error: " + t.getMessage());
+		}
+	}
+
+	/**
+	 * Returns true when {@code id} has been dynamically registered into {@link BuiltInRegistries#SOUND_EVENT},
+	 * {@link BuiltInRegistries#BLOCK}, {@link BuiltInRegistries#ITEM}, or {@link BuiltInRegistries#CREATIVE_MODE_TAB}.
+	 * Prefer the per-registry predicates or {@link #isRegisteredIdForTagRegistry} so IDs in one registry
+	 * never spoof entries in another registry.
+	 */
+	public static boolean isRegisteredId(final String id) {
+		return id != null && !id.isEmpty()
+			&& (REGISTERED_BLOCK_IDS.contains(id)
+				|| REGISTERED_ITEM_IDS.contains(id)
+				|| REGISTERED_SOUND_IDS.contains(id)
+				|| REGISTERED_TAB_IDS.contains(id));
+	}
+
+	/** Returns true when {@code id} is dynamically registered in {@link BuiltInRegistries#BLOCK}. */
+	public static boolean isRegisteredBlockId(final String id) {
+		return id != null && !id.isEmpty() && REGISTERED_BLOCK_IDS.contains(id);
+	}
+
+	/** Returns true when {@code id} is dynamically registered in {@link BuiltInRegistries#ITEM}. */
+	public static boolean isRegisteredItemId(final String id) {
+		return id != null && !id.isEmpty() && REGISTERED_ITEM_IDS.contains(id);
+	}
+
+	/** Returns true when {@code id} is dynamically registered in {@link BuiltInRegistries#SOUND_EVENT}. */
+	public static boolean isRegisteredSoundId(final String id) {
+		return id != null && !id.isEmpty() && REGISTERED_SOUND_IDS.contains(id);
+	}
+
+	/** Returns true when {@code id} is dynamically registered in {@link BuiltInRegistries#CREATIVE_MODE_TAB}. */
+	public static boolean isRegisteredTabId(final String id) {
+		return id != null && !id.isEmpty() && REGISTERED_TAB_IDS.contains(id);
+	}
+
+	/**
+	 * Returns true when {@code id} has been dynamically registered into
+	 * {@link BuiltInRegistries#ATTRIBUTE} (kept separate from other registries
+	 * so block/item/sound IDs never spoof attribute registry keys).
+	 */
+	public static boolean isRegisteredAttributeId(final String id) {
+		return id != null && !id.isEmpty() && REGISTERED_ATTRIBUTE_IDS.contains(id);
+	}
+
+	/** Returns true when {@code id} has been dynamically registered into {@link BuiltInRegistries#CUSTOM_STAT}. */
+	public static boolean isRegisteredCustomStatId(final String id) {
+		return id != null && !id.isEmpty() && REGISTERED_CUSTOM_STAT_IDS.contains(id);
+	}
+
+	/** Returns true when {@code id} has been dynamically registered into {@link BuiltInRegistries#TRIGGER_TYPES}. */
+	public static boolean isRegisteredTriggerTypeId(final String id) {
+		return id != null && !id.isEmpty() && REGISTERED_TRIGGER_TYPE_IDS.contains(id);
+	}
+
+	/**
+	 * Returns true only when {@code id} is dynamically registered in the exact built-in registry
+	 * corresponding to a datapack tag folder ({@code data/<ns>/tags/<registryFolder>/...}).
+	 * Registries never populated by {@link WebModDynamicRegistry} (e.g. {@code entity_type},
+	 * {@code fluid}, {@code enchantment}, {@code damage_type}, {@code worldgen/*}) always return {@code false}.
+	 */
+	public static boolean isRegisteredIdForTagRegistry(final String registryFolder, final String id) {
+		if (registryFolder == null || registryFolder.isEmpty() || id == null || id.isEmpty()) {
+			return false;
+		}
+		return switch (registryFolder) {
+			case "block", "blocks" -> REGISTERED_BLOCK_IDS.contains(id);
+			case "item", "items" -> REGISTERED_ITEM_IDS.contains(id);
+			case "sound_event", "sound_events" -> REGISTERED_SOUND_IDS.contains(id);
+			case "attribute", "attributes" -> REGISTERED_ATTRIBUTE_IDS.contains(id);
+			case "creative_mode_tab", "creative_mode_tabs" -> REGISTERED_TAB_IDS.contains(id);
+			case "custom_stat", "custom_stats" -> REGISTERED_CUSTOM_STAT_IDS.contains(id);
+			case "trigger_type", "trigger_types" -> REGISTERED_TRIGGER_TYPE_IDS.contains(id);
+			default -> false;
+		};
+	}
+
+	/** Returns the number of dynamic mod attributes tracked in {@link BuiltInRegistries#ATTRIBUTE}. */
+	public static int registeredAttributeCount() {
+		return REGISTERED_ATTRIBUTE_IDS.size();
+	}
+
+	/** Returns the number of dynamic mod custom stats tracked in {@link BuiltInRegistries#CUSTOM_STAT}. */
+	public static int registeredCustomStatCount() {
+		return REGISTERED_CUSTOM_STAT_IDS.size();
+	}
+
+	/** Returns the number of dynamic mod trigger types tracked in {@link BuiltInRegistries#TRIGGER_TYPES}. */
+	public static int registeredTriggerTypeCount() {
+		return REGISTERED_TRIGGER_TYPE_IDS.size();
+	}
+
+	public static int registeredCount() {
+		return REGISTERED_SOUND_IDS.size()
+			+ REGISTERED_BLOCK_IDS.size()
+			+ REGISTERED_ITEM_IDS.size()
+			+ REGISTERED_TAB_IDS.size()
+			+ REGISTERED_ATTRIBUTE_IDS.size()
+			+ REGISTERED_CUSTOM_STAT_IDS.size()
+			+ REGISTERED_TRIGGER_TYPE_IDS.size();
+	}
+
+	/**
+	 * Checks whether {@code id} exists in a live static {@link BuiltInRegistries} table once
+	 * bootstrapped (catching both custom-namespace IDs AND custom entries registered under the
+	 * {@code minecraft:} namespace). Before {@code Bootstrap.bootStrap()} runs (empty registry),
+	 * treats valid {@code minecraft:} / unqualified IDs as known and non-vanilla namespaces as unknown.
+	 */
+	private static boolean isKnownBuiltInKey(final net.minecraft.core.Registry<?> registry, final String id) {
+		if (id == null || id.isEmpty() || id.startsWith("#")) {
+			return true;
+		}
+		Identifier loc = Identifier.tryParse(id);
+		if (loc == null) {
+			return true;
+		}
+		if (registry.size() > 0) {
+			return registry.containsKey(loc);
+		}
+		return "minecraft".equals(loc.getNamespace());
+	}
+
+	/** Returns true when {@code id} exists in {@link BuiltInRegistries#DATA_COMPONENT_TYPE}. */
+	public static boolean isKnownDataComponentType(final String id) {
+		return isKnownBuiltInKey(BuiltInRegistries.DATA_COMPONENT_TYPE, id);
+	}
+
+	/** Returns true when {@code id} exists in {@link BuiltInRegistries#POTION}. */
+	public static boolean isKnownPotion(final String id) {
+		return isKnownBuiltInKey(BuiltInRegistries.POTION, id);
+	}
+
+	/** Returns true when {@code id} exists in {@link BuiltInRegistries#MOB_EFFECT}. */
+	public static boolean isKnownMobEffect(final String id) {
+		return isKnownBuiltInKey(BuiltInRegistries.MOB_EFFECT, id);
+	}
+
+	/** Returns true when {@code id} exists in {@link BuiltInRegistries#CONTEXT_INT_PROVIDER_TYPE}. */
+	public static boolean isKnownContextIntProviderType(final String id) {
+		return isKnownBuiltInKey(BuiltInRegistries.CONTEXT_INT_PROVIDER_TYPE, id);
+	}
+
+	/** Returns true when {@code id} exists in {@link BuiltInRegistries#CONTEXT_FLOAT_PROVIDER_TYPE}. */
+	public static boolean isKnownContextFloatProviderType(final String id) {
+		return isKnownBuiltInKey(BuiltInRegistries.CONTEXT_FLOAT_PROVIDER_TYPE, id);
+	}
+
+	/** Returns true when {@code id} exists in {@link BuiltInRegistries#LOOT_CONDITION_TYPE}. */
+	public static boolean isKnownLootConditionType(final String id) {
+		return isKnownBuiltInKey(BuiltInRegistries.LOOT_CONDITION_TYPE, id);
+	}
+
+	public static int drainAndRegisterFromBridge(final boolean isServer) {
+		String json = jsDrainPendingRegistrations();
+		if (json == null || json.isEmpty() || "[]".equals(json)) {
+			return 0;
+		}
+		return drainAndRegister(json, isServer);
+	}
+
+	public static int drainAndRegister(final String pendingJson, final boolean isServer) {
+		if (pendingJson == null || pendingJson.isEmpty()) {
+			return 0;
+		}
+		JsonArray arr;
+		try {
+			JsonElement root = JsonParser.parseString(pendingJson);
+			if (!root.isJsonArray()) {
+				return 0;
+			}
+			arr = root.getAsJsonArray();
+		} catch (Throwable t) {
+			System.err.println("[WebModDynamicRegistry] Invalid registration JSON: " + t.getMessage());
+			return 0;
+		}
+		if (arr.isEmpty()) {
+			return 0;
+		}
+
+		List<RegSpec> specs = new ArrayList<>(arr.size());
+		for (int i = 0; i < arr.size(); i++) {
+			JsonElement el = arr.get(i);
+			if (!el.isJsonObject()) {
+				continue;
+			}
+			JsonObject obj = el.getAsJsonObject();
+			String kind = getString(obj, "kind", "");
+			if (kind.isEmpty()) {
+				kind = getString(obj, "type", "");
+			}
+			String idStr = getString(obj, "id", "");
+			int ko = kindOrder(kind);
+			if (ko < 0 || idStr.isEmpty()) {
+				continue;
+			}
+			Identifier loc = Identifier.tryParse(idStr);
+			if (loc == null) {
+				continue;
+			}
+			JsonObject props = obj.has("props") && obj.get("props").isJsonObject()
+				? obj.getAsJsonObject("props")
+				: null;
+			if (props == null && ko == 5 && obj.has("items") && obj.get("items").isJsonArray()) {
+				props = obj;
+			}
+			specs.add(new RegSpec(ko, kind, loc.toString(), loc, props));
+		}
+		if (specs.isEmpty()) {
+			return 0;
+		}
+
+		// Canonical order ensures identical palette numeric IDs between client and server worker.
+		specs.sort(Comparator.comparingInt((RegSpec s) -> s.kindOrder).thenComparing(s -> s.idStr));
+
+		boolean needSound = false;
+		boolean needBlock = false;
+		boolean needItem = false;
+		boolean needTab = false;
+		boolean needAttr = false;
+		boolean needCustomStat = false;
+		boolean needTriggerType = false;
+		boolean hasTabUpdates = false;
+		boolean needItemComponentRepair = false;
+		for (RegSpec s : specs) {
+			boolean isVanillaNs = "minecraft".equals(s.loc.getNamespace());
+			switch (s.kindOrder) {
+				case 0 -> {
+					if (!BuiltInRegistries.SOUND_EVENT.containsKey(s.loc)) needSound = true;
+					else if (!isVanillaNs) REGISTERED_SOUND_IDS.add(s.idStr);
+				}
+				case 1 -> {
+					if (!BuiltInRegistries.BLOCK.containsKey(s.loc)) needBlock = true;
+					else if (!isVanillaNs) REGISTERED_BLOCK_IDS.add(s.idStr);
+				}
+				case 2 -> {
+					if (!BuiltInRegistries.ITEM.containsKey(s.loc)) {
+						needItem = true;
+					} else {
+						if (!isVanillaNs) REGISTERED_ITEM_IDS.add(s.idStr);
+						Item existing = BuiltInRegistries.ITEM.getValue(s.loc);
+						if (existing != null && !existing.builtInRegistryHolder().areComponentsBound()) {
+							needItemComponentRepair = true;
+						}
+					}
+					if (s.props != null && (s.props.has("tabId") || s.props.has("tabIds"))) {
+						hasTabUpdates = true;
+					}
+				}
+				case 3 -> {
+					if (!BuiltInRegistries.CREATIVE_MODE_TAB.containsKey(s.loc)) needTab = true;
+					else if (!isVanillaNs) REGISTERED_TAB_IDS.add(s.idStr);
+					if (s.props != null && (s.props.has("items") || s.props.has("iconId"))) {
+						hasTabUpdates = true;
+					}
+				}
+				case 4 -> {
+					if (!isVanillaNs) {
+						if (!BuiltInRegistries.ATTRIBUTE.containsKey(s.loc)) needAttr = true;
+						else REGISTERED_ATTRIBUTE_IDS.add(s.idStr);
+					}
+				}
+				case 5 -> hasTabUpdates = true;
+				case 6 -> {
+					if (!BuiltInRegistries.CUSTOM_STAT.containsKey(s.loc)) needCustomStat = true;
+					else if (!isVanillaNs) REGISTERED_CUSTOM_STAT_IDS.add(s.idStr);
+				}
+				case 7 -> {
+					if (!BuiltInRegistries.TRIGGER_TYPES.containsKey(s.loc)) needTriggerType = true;
+					else if (!isVanillaNs) REGISTERED_TRIGGER_TYPE_IDS.add(s.idStr);
+				}
+				default -> {
+				}
+			}
+		}
+
+		if (!BuiltInRegistries.CREATIVE_MODE_TAB.containsKey(FALLBACK_TAB_LOC)
+				&& (needItem || hasUntabbedDynamicItem())) {
+			needTab = true;
+		}
+
+		if (!needSound && !needBlock && !needItem && !needTab && !needAttr && !needCustomStat && !needTriggerType && !hasTabUpdates && !needItemComponentRepair) {
+			return 0;
+		}
+
+		MappedRegistry<SoundEvent> soundReg = needSound && BuiltInRegistries.SOUND_EVENT instanceof MappedRegistry<?> mr
+			? castReg(mr) : null;
+		MappedRegistry<Block> blockReg = needBlock && BuiltInRegistries.BLOCK instanceof MappedRegistry<?> mr
+			? castReg(mr) : null;
+		MappedRegistry<Item> itemReg = needItem && BuiltInRegistries.ITEM instanceof MappedRegistry<?> mr
+			? castReg(mr) : null;
+		MappedRegistry<CreativeModeTab> tabReg = needTab && BuiltInRegistries.CREATIVE_MODE_TAB instanceof MappedRegistry<?> mr
+			? castReg(mr) : null;
+		MappedRegistry<Attribute> attrReg = needAttr && BuiltInRegistries.ATTRIBUTE instanceof MappedRegistry<?> mr
+			? castReg(mr) : null;
+		MappedRegistry<Identifier> customStatReg = needCustomStat && BuiltInRegistries.CUSTOM_STAT instanceof MappedRegistry<?> mr
+			? castReg(mr) : null;
+		MappedRegistry<CriterionTrigger<?>> triggerTypeReg = needTriggerType && BuiltInRegistries.TRIGGER_TYPES instanceof MappedRegistry<?> mr
+			? castReg(mr) : null;
+
+		int added = 0;
+		int blocksAdded = 0;
+		boolean tabsChanged = false;
+		try {
+			if (soundReg != null) soundReg.webSetFrozen(false);
+			if (blockReg != null) blockReg.webSetFrozen(false);
+			if (itemReg != null) itemReg.webSetFrozen(false);
+			if (tabReg != null) tabReg.webSetFrozen(false);
+			if (attrReg != null) attrReg.webSetFrozen(false);
+			if (customStatReg != null) customStatReg.webSetFrozen(false);
+			if (triggerTypeReg != null) triggerTypeReg.webSetFrozen(false);
+
+			for (RegSpec s : specs) {
+				try {
+					if (s.kindOrder == 0 && soundReg != null) {
+						if (!soundReg.containsKey(s.loc)) {
+							ResourceKey<SoundEvent> key = ResourceKey.create(Registries.SOUND_EVENT, s.loc);
+							soundReg.register(key, SoundEvent.createVariableRangeEvent(s.loc), RegistrationInfo.BUILT_IN);
+							added++;
+						}
+						if (!"minecraft".equals(s.loc.getNamespace())) {
+							REGISTERED_SOUND_IDS.add(s.idStr);
+						}
+					} else if (s.kindOrder == 1 && blockReg != null) {
+						if (!blockReg.containsKey(s.loc)) {
+							ResourceKey<Block> key = ResourceKey.create(Registries.BLOCK, s.loc);
+							BlockBehaviour.Properties bp = buildBlockProps(key, s.props);
+							List<Property<?>> inferred = buildInferredProperties(s.idStr);
+							WebModBlock blk;
+							pendingBlockProps = inferred.isEmpty() ? null : inferred;
+							try {
+								blk = new WebModBlock(s.idStr, bp);
+							} catch (Throwable propErr) {
+								System.err.println("[WebModDynamicRegistry] Falling back to default state for "
+									+ s.idStr + ": " + propErr.getMessage());
+								pendingBlockProps = null;
+								blk = new WebModBlock(s.idStr, bp);
+							} finally {
+								pendingBlockProps = null;
+							}
+							blockReg.register(key, blk, RegistrationInfo.BUILT_IN);
+							for (BlockState state : blk.getStateDefinition().getPossibleStates()) {
+								Block.BLOCK_STATE_REGISTRY.add(state);
+								state.initCache();
+							}
+							dynamicBlockCount++;
+							blocksAdded++;
+							added++;
+						}
+						if (!"minecraft".equals(s.loc.getNamespace())) {
+							REGISTERED_BLOCK_IDS.add(s.idStr);
+						}
+					} else if (s.kindOrder == 2) {
+						if (itemReg != null && !itemReg.containsKey(s.loc)) {
+							ResourceKey<Item> key = ResourceKey.create(Registries.ITEM, s.loc);
+							Item.Properties ip = buildItemProps(key, s.props);
+							boolean isBlockItem = getBool(s.props, "blockItem", false)
+								|| (s.props != null && s.props.has("blockId"));
+							Block targetBlock = null;
+							if (isBlockItem) {
+								String bIdStr = getString(s.props, "blockId", s.idStr);
+								Identifier bLoc = Identifier.tryParse(bIdStr);
+								if (bLoc != null && BuiltInRegistries.BLOCK.containsKey(bLoc)) {
+									targetBlock = BuiltInRegistries.BLOCK.getValue(bLoc);
+								}
+							} else if (BuiltInRegistries.BLOCK.containsKey(s.loc) && REGISTERED_BLOCK_IDS.contains(s.idStr)) {
+								targetBlock = BuiltInRegistries.BLOCK.getValue(s.loc);
+							}
+							Item item;
+							if (targetBlock != null) {
+								applyDynamicItemDescription(ip, s.loc, s.props, true);
+								item = new WebModBlockItem(s.idStr, targetBlock, ip);
+								Item.BY_BLOCK.putIfAbsent(targetBlock, item);
+							} else {
+								applyDynamicItemDescription(ip, s.loc, s.props, false);
+								item = new WebModItem(s.idStr, ip);
+							}
+							itemReg.register(key, item, RegistrationInfo.BUILT_IN);
+							bindDynamicItemComponents(item, s.loc, s.props);
+							added++;
+							tabsChanged = true;
+						} else if (BuiltInRegistries.ITEM.containsKey(s.loc)) {
+							Item existing = BuiltInRegistries.ITEM.getValue(s.loc);
+							if (existing != null && !existing.builtInRegistryHolder().areComponentsBound()) {
+								bindDynamicItemComponents(existing, s.loc, s.props);
+								tabsChanged = true;
+							}
+						}
+						if (!"minecraft".equals(s.loc.getNamespace())) {
+							REGISTERED_ITEM_IDS.add(s.idStr);
+						}
+						if (s.props != null) {
+							String tabId = getString(s.props, "tabId", "");
+							if (!tabId.isEmpty() && addItemToTab(tabId, s.loc)) {
+								tabsChanged = true;
+							}
+							if (s.props.has("tabIds") && s.props.get("tabIds").isJsonArray()) {
+								JsonArray tabArr = s.props.getAsJsonArray("tabIds");
+								for (int ti = 0; ti < tabArr.size(); ti++) {
+									JsonElement te = tabArr.get(ti);
+									if (te != null && te.isJsonPrimitive()) {
+										String tid = te.getAsString();
+										if (!tid.isEmpty() && addItemToTab(tid, s.loc)) {
+											tabsChanged = true;
+										}
+									}
+								}
+							}
+						}
+					} else if (s.kindOrder == 3) {
+						String iconId = getString(s.props, "iconId", "");
+						if (!iconId.isEmpty()) {
+							String prevIcon = TAB_ICON_IDS.put(s.idStr, iconId);
+							if (!iconId.equals(prevIcon)) {
+								tabsChanged = true;
+							}
+						}
+						if (tabReg != null && !tabReg.containsKey(s.loc)) {
+							ResourceKey<CreativeModeTab> key = ResourceKey.create(Registries.CREATIVE_MODE_TAB, s.loc);
+							String title = getString(s.props, "title", s.loc.getNamespace() + "." + s.loc.getPath());
+							String tabKeyStr = s.idStr;
+							int col = creativeTabColumnCursor++ % 6;
+							CreativeModeTab tab = net.minecraft.world.item.WebModCreativeTabHelper.buildTab(
+								col,
+								title,
+								() -> resolveTabIcon(tabKeyStr),
+								() -> TAB_ITEMS.get(tabKeyStr));
+							tabReg.register(key, tab, RegistrationInfo.BUILT_IN);
+							added++;
+							tabsChanged = true;
+						}
+						if (!"minecraft".equals(s.loc.getNamespace())) {
+							REGISTERED_TAB_IDS.add(s.idStr);
+						}
+						if (s.props != null && s.props.has("items") && s.props.get("items").isJsonArray()) {
+							if (ingestTabItemsArray(s.idStr, s.props.getAsJsonArray("items"))) {
+								tabsChanged = true;
+							}
+						}
+					} else if (s.kindOrder == 4 && attrReg != null) {
+						if (!"minecraft".equals(s.loc.getNamespace())) {
+							if (!attrReg.containsKey(s.loc)) {
+								ResourceKey<Attribute> key = ResourceKey.create(Registries.ATTRIBUTE, s.loc);
+								Attribute attr = buildAttribute(s.loc, s.props);
+								attrReg.register(key, attr, RegistrationInfo.BUILT_IN);
+								added++;
+							}
+							REGISTERED_ATTRIBUTE_IDS.add(s.idStr);
+						}
+					} else if (s.kindOrder == 5) {
+						if (s.props != null && s.props.has("items") && s.props.get("items").isJsonArray()) {
+							if (ingestTabItemsArray(s.idStr, s.props.getAsJsonArray("items"))) {
+								tabsChanged = true;
+							}
+						}
+					} else if (s.kindOrder == 6 && customStatReg != null) {
+						if (!customStatReg.containsKey(s.loc)) {
+							ResourceKey<Identifier> key = ResourceKey.create(Registries.CUSTOM_STAT, s.loc);
+							customStatReg.register(key, s.loc, RegistrationInfo.BUILT_IN);
+							Stats.CUSTOM.get(s.loc, resolveStatFormatter(s.props));
+							added++;
+						}
+						if (!"minecraft".equals(s.loc.getNamespace())) {
+							REGISTERED_CUSTOM_STAT_IDS.add(s.idStr);
+						}
+					} else if (s.kindOrder == 7 && triggerTypeReg != null) {
+						if (!triggerTypeReg.containsKey(s.loc)) {
+							ResourceKey<CriterionTrigger<?>> key = ResourceKey.create(Registries.TRIGGER_TYPE, s.loc);
+							// Distinct ImpossibleTrigger instance per key (MappedRegistry.byValue is an IdentityHashMap);
+							// its TriggerInstance.CODEC uses MapCodec.unitCodec so arbitrary advancement conditions decode cleanly.
+							triggerTypeReg.register(key, new ImpossibleTrigger(), RegistrationInfo.BUILT_IN);
+							REGISTERED_TRIGGER_TYPE_IDS.add(s.idStr);
+							added++;
+						} else if (!"minecraft".equals(s.loc.getNamespace())) {
+							REGISTERED_TRIGGER_TYPE_IDS.add(s.idStr);
+						}
+					}
+				} catch (Throwable entryErr) {
+					System.err.println("[WebModDynamicRegistry] Failed to register "
+						+ s.kind + " " + s.idStr + " (" + (isServer ? "server" : "client") + "): " + entryErr.getMessage());
+				}
+			}
+
+			if (tabReg != null && !tabReg.containsKey(FALLBACK_TAB_LOC) && hasUntabbedDynamicItem()) {
+				try {
+					ResourceKey<CreativeModeTab> key = ResourceKey.create(Registries.CREATIVE_MODE_TAB, FALLBACK_TAB_LOC);
+					int col = creativeTabColumnCursor++ % 6;
+					CreativeModeTab fallbackTab = net.minecraft.world.item.WebModCreativeTabHelper.buildTab(
+						col,
+						"Modded Items",
+						WebModDynamicRegistry::resolveFallbackTabIcon,
+						WebModDynamicRegistry::collectUntabbedDynamicItems);
+					tabReg.register(key, fallbackTab, RegistrationInfo.BUILT_IN);
+					REGISTERED_TAB_IDS.add(FALLBACK_TAB_ID);
+					added++;
+					tabsChanged = true;
+				} catch (Throwable fbErr) {
+					System.err.println("[WebModDynamicRegistry] Failed to register fallback Modded Items tab: " + fbErr.getMessage());
+				}
+			}
+		} finally {
+			if (soundReg != null) soundReg.webSetFrozen(true);
+			if (blockReg != null) blockReg.webSetFrozen(true);
+			if (itemReg != null) itemReg.webSetFrozen(true);
+			if (tabReg != null) tabReg.webSetFrozen(true);
+			if (attrReg != null) attrReg.webSetFrozen(true);
+			if (customStatReg != null) customStatReg.webSetFrozen(true);
+			if (triggerTypeReg != null) triggerTypeReg.webSetFrozen(true);
+		}
+		if (tabsChanged) {
+			net.minecraft.world.item.WebModCreativeTabHelper.invalidateTabCache();
+		}
+		if (!isServer && blocksAdded > 0) {
+			net.minecraft.client.web.WebMeshWorker.bumpRegistryEpoch();
+		}
+		return added;
+	}
+
+	private static void bindDynamicItemComponents(final Item item, final Identifier loc, final @Nullable JsonObject props) {
+		if (item == null) {
+			return;
+		}
+		Holder.Reference<Item> holder = item.builtInRegistryHolder();
+		if (holder == null || holder.areComponentsBound()) {
+			return;
+		}
+		DataComponentMap.Builder cb = DataComponentMap.builder()
+			.addAll(DataComponents.COMMON_ITEM_COMPONENTS)
+			.set(DataComponents.ITEM_NAME, Component.translatable(item.getDescriptionId()))
+			.set(DataComponents.ITEM_MODEL, loc);
+		if (props != null) {
+			int maxDamage = getInt(props, "maxDamage", 0);
+			if (maxDamage > 0) {
+				cb.set(DataComponents.MAX_DAMAGE, Integer.valueOf(maxDamage));
+				cb.set(DataComponents.DAMAGE, Integer.valueOf(0));
+				cb.set(DataComponents.MAX_STACK_SIZE, Integer.valueOf(1));
+			} else {
+				int maxStack = getInt(props, "maxStack", 64);
+				if (maxStack > 0 && maxStack <= 99 && maxStack != 64) {
+					cb.set(DataComponents.MAX_STACK_SIZE, Integer.valueOf(maxStack));
+				}
+			}
+			if (props.has("food") && props.get("food").isJsonObject()) {
+				JsonObject f = props.getAsJsonObject("food");
+				FoodProperties.Builder fb = new FoodProperties.Builder()
+					.nutrition(Math.max(0, getInt(f, "nut", 2)))
+					.saturationModifier(Math.max(0.0F, getFloat(f, "sat", 0.3F)));
+				if (getBool(f, "always", false)) {
+					fb.alwaysEdible();
+				}
+				cb.set(DataComponents.FOOD, fb.build());
+				cb.set(DataComponents.CONSUMABLE, Consumables.DEFAULT_FOOD);
+			}
+		}
+		holder.bindComponents(cb.build());
+	}
+
+	private static boolean ingestTabItemsArray(final String rawTabId, final JsonArray itemsArr) {
+		if (itemsArr == null || itemsArr.isEmpty()) {
+			return false;
+		}
+		boolean anyAdded = false;
+		for (int i = 0; i < itemsArr.size(); i++) {
+			JsonElement ie = itemsArr.get(i);
+			if (ie == null || !ie.isJsonPrimitive()) {
+				continue;
+			}
+			String itemStr = ie.getAsString();
+			if (itemStr == null || itemStr.isEmpty()) {
+				continue;
+			}
+			Identifier itemLoc = Identifier.tryParse(itemStr);
+			if (itemLoc != null && addItemToTab(rawTabId, itemLoc)) {
+				anyAdded = true;
+			}
+		}
+		return anyAdded;
+	}
+
+	private static boolean addItemToTab(final String rawTabId, final Identifier itemLoc) {
+		if (rawTabId == null || rawTabId.isEmpty() || itemLoc == null) {
+			return false;
+		}
+		Identifier tabLoc = Identifier.tryParse(rawTabId);
+		if (tabLoc == null) {
+			return false;
+		}
+		String tabKey = tabLoc.toString();
+		boolean isVanillaTab = "minecraft".equals(tabLoc.getNamespace())
+			|| (BuiltInRegistries.CREATIVE_MODE_TAB.containsKey(tabLoc) && !REGISTERED_TAB_IDS.contains(tabKey));
+		if (isVanillaTab) {
+			Set<Identifier> seen = VANILLA_TAB_EXTRA_SETS.computeIfAbsent(tabLoc, k -> new LinkedHashSet<>());
+			if (!seen.add(itemLoc)) {
+				return false;
+			}
+			VANILLA_TAB_EXTRA_ITEMS.computeIfAbsent(tabLoc, k -> new ArrayList<>()).add(itemLoc);
+			net.minecraft.world.item.WebModCreativeTabHelper.installExtraItemsHook(VANILLA_TAB_EXTRA_ITEMS::get);
+			return true;
+		}
+		Set<Identifier> seen = TAB_ITEM_SETS.computeIfAbsent(tabKey, k -> new LinkedHashSet<>());
+		if (!seen.add(itemLoc)) {
+			return false;
+		}
+		TAB_ITEMS.computeIfAbsent(tabKey, k -> new ArrayList<>()).add(itemLoc);
+		return true;
+	}
+
+	private static boolean isAssignedToAnyRegisteredTab(final Identifier itemLoc) {
+		for (Set<Identifier> s : VANILLA_TAB_EXTRA_SETS.values()) {
+			if (s.contains(itemLoc)) {
+				return true;
+			}
+		}
+		for (Map.Entry<String, Set<Identifier>> e : TAB_ITEM_SETS.entrySet()) {
+			String tabKey = e.getKey();
+			if (FALLBACK_TAB_ID.equals(tabKey)) {
+				continue;
+			}
+			if (e.getValue().contains(itemLoc)) {
+				Identifier tLoc = Identifier.tryParse(tabKey);
+				if (tLoc != null && BuiltInRegistries.CREATIVE_MODE_TAB.containsKey(tLoc)) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	private static boolean isTechnicalFallbackExcluded(final Identifier loc) {
+		if (loc == null) {
+			return true;
+		}
+		String path = loc.getPath();
+		return path.startsWith("potted_")
+			|| path.endsWith("_wall_sign")
+			|| path.endsWith("_wall_hanging_sign")
+			|| path.endsWith("_wall_torch")
+			|| path.endsWith("_wall_banner")
+			|| path.endsWith("_wall_fan")
+			|| path.endsWith("_wall_skull")
+			|| path.endsWith("_wall_head");
+	}
+
+	private static boolean hasUntabbedDynamicItem() {
+		if (REGISTERED_ITEM_IDS.isEmpty()) {
+			return false;
+		}
+		for (String idStr : REGISTERED_ITEM_IDS) {
+			Identifier loc = Identifier.tryParse(idStr);
+			if (loc != null
+				&& !isTechnicalFallbackExcluded(loc)
+				&& BuiltInRegistries.ITEM.containsKey(loc)
+				&& !isAssignedToAnyRegisteredTab(loc)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static List<Identifier> collectUntabbedDynamicItems() {
+		if (REGISTERED_ITEM_IDS.isEmpty()) {
+			return List.of();
+		}
+		List<Identifier> out = new ArrayList<>();
+		for (String idStr : REGISTERED_ITEM_IDS) {
+			Identifier loc = Identifier.tryParse(idStr);
+			if (loc != null
+				&& !isTechnicalFallbackExcluded(loc)
+				&& BuiltInRegistries.ITEM.containsKey(loc)
+				&& !isAssignedToAnyRegisteredTab(loc)) {
+				out.add(loc);
+			}
+		}
+		if (out.size() > 1) {
+			out.sort(Comparator.comparing(Identifier::toString));
+		}
+		return out;
+	}
+
+	private static ItemStack resolveTabIcon(final String tabKeyStr) {
+		String iconId = TAB_ICON_IDS.get(tabKeyStr);
+		if (iconId != null && !iconId.isEmpty()) {
+			Identifier iLoc = Identifier.tryParse(iconId);
+			ItemStack st = safeItemStackFor(iLoc);
+			if (st != null) {
+				return st;
+			}
+		}
+		List<Identifier> list = TAB_ITEMS.get(tabKeyStr);
+		if (list != null) {
+			for (int i = 0; i < list.size(); i++) {
+				Identifier cand = list.get(i);
+				if (isTechnicalFallbackExcluded(cand)) {
+					continue;
+				}
+				ItemStack st = safeItemStackFor(cand);
+				if (st != null) {
+					return st;
+				}
+			}
+			for (int i = 0; i < list.size(); i++) {
+				ItemStack st = safeItemStackFor(list.get(i));
+				if (st != null) {
+					return st;
+				}
+			}
+		}
+		return new ItemStack(Items.CHEST);
+	}
+
+	private static ItemStack resolveFallbackTabIcon() {
+		ItemStack chest = safeItemStackFor(BuiltInRegistries.ITEM.getKey(Items.CHEST));
+		return chest != null ? chest : new ItemStack(Items.BOOK);
+	}
+
+	private static @Nullable ItemStack safeItemStackFor(final @Nullable Identifier itemLoc) {
+		if (itemLoc == null || !BuiltInRegistries.ITEM.containsKey(itemLoc)) {
+			return null;
+		}
+		Item it = BuiltInRegistries.ITEM.getValue(itemLoc);
+		if (it == null || it == Items.AIR) {
+			return null;
+		}
+		Holder.Reference<Item> holder = it.builtInRegistryHolder();
+		if (holder == null || !holder.areComponentsBound()) {
+			return null;
+		}
+		ItemStack st = new ItemStack(it);
+		return st.isEmpty() ? null : st;
+	}
+
+	@SuppressWarnings("unchecked")
+	private static <T> MappedRegistry<T> castReg(final MappedRegistry<?> mr) {
+		return (MappedRegistry<T>) mr;
+	}
+
+	private static int kindOrder(final String kind) {
+		if ("sound".equals(kind) || "sound_event".equals(kind)) return 0;
+		if ("block".equals(kind)) return 1;
+		if ("item".equals(kind)) return 2;
+		if ("creative_tab".equals(kind) || "item_group".equals(kind)) return 3;
+		if ("attribute".equals(kind) || "attributes".equals(kind)) return 4;
+		if ("tab_entries".equals(kind) || "creative_tab_entries".equals(kind)) return 5;
+		if ("custom_stat".equals(kind) || "custom_stats".equals(kind)) return 6;
+		if ("trigger_type".equals(kind) || "trigger_types".equals(kind)) return 7;
+		return -1;
+	}
+
+	private static StatFormatter resolveStatFormatter(final @Nullable JsonObject props) {
+		String fmt = getString(props, "formatter", "").trim().toLowerCase(Locale.ROOT);
+		return switch (fmt) {
+			case "time" -> StatFormatter.TIME;
+			case "distance" -> StatFormatter.DISTANCE;
+			case "divide_by_ten" -> StatFormatter.DIVIDE_BY_TEN;
+			default -> StatFormatter.DEFAULT;
+		};
+	}
+
+	private static Attribute buildAttribute(final Identifier loc, final @Nullable JsonObject props) {
+		String fallbackDesc = "attribute.name." + loc.getNamespace() + "." + loc.getPath();
+		String desc = getString(props, "descriptionId", fallbackDesc);
+		if (desc.isEmpty()) {
+			desc = fallbackDesc;
+		}
+		double minVal = getDouble(props, "minValue", 0.0);
+		double maxVal = getDouble(props, "maxValue", 1024.0);
+		if (minVal > maxVal) {
+			double tmp = minVal;
+			minVal = maxVal;
+			maxVal = tmp;
+		}
+		double defVal = getDouble(props, "defaultValue", minVal <= 0.0 && maxVal >= 0.0 ? 0.0 : minVal);
+		if (defVal < minVal) {
+			minVal = defVal;
+		} else if (defVal > maxVal) {
+			maxVal = defVal;
+		}
+		RangedAttribute attr = new RangedAttribute(desc, defVal, minVal, maxVal);
+		if (getBool(props, "syncable", false)) {
+			attr.setSyncable(true);
+		}
+		String sentiment = getString(props, "sentiment", "").trim().toUpperCase(Locale.ROOT);
+		if ("NEUTRAL".equals(sentiment)) {
+			attr.setSentiment(Attribute.Sentiment.NEUTRAL);
+		} else if ("NEGATIVE".equals(sentiment)) {
+			attr.setSentiment(Attribute.Sentiment.NEGATIVE);
+		}
+		return attr;
+	}
+
+	private static BlockBehaviour.Properties buildBlockProps(final ResourceKey<Block> key, final JsonObject props) {
+		BlockBehaviour.Properties bp = BlockBehaviour.Properties.of().setId(key);
+		if (props == null) {
+			return bp.strength(1.5F, 6.0F);
+		}
+		float hardness = getFloat(props, "hardness", 1.5F);
+		float resistance = getFloat(props, "resistance", Math.max(0.0F, hardness));
+		bp.strength(hardness, resistance);
+		int light = Math.max(0, Math.min(15, getInt(props, "lightLevel", 0)));
+		if (light > 0) {
+			final int lv = light;
+			bp.lightLevel(st -> lv);
+		}
+		if (getBool(props, "noCollision", false)) {
+			bp.noCollision();
+		}
+		if (props.has("solid")) {
+			if (getBool(props, "solid", true)) {
+				bp.forceSolidOn();
+			} else {
+				bp.forceSolidOff();
+				bp.noOcclusion();
+			}
+		}
+		if (getBool(props, "noOcclusion", false)) {
+			bp.noOcclusion();
+		}
+		String sound = getString(props, "soundType", "");
+		if (!sound.isEmpty()) {
+			bp.sound(resolveSoundType(sound));
+		}
+		return bp;
+	}
+
+	private static void applyDynamicItemDescription(
+			final Item.Properties ip,
+			final Identifier loc,
+			final @Nullable JsonObject props,
+			final boolean isBlockItem) {
+		String explicitDesc = getString(props, "descriptionId", "").trim();
+		if (!explicitDesc.isEmpty()) {
+			ip.overrideDescription(explicitDesc);
+			return;
+		}
+		if (!isBlockItem) {
+			return;
+		}
+		if (props != null && props.has("useBlockDescriptionPrefix")) {
+			if (getBool(props, "useBlockDescriptionPrefix", false)) {
+				ip.useBlockDescriptionPrefix();
+			}
+			return;
+		}
+		net.minecraft.locale.Language lang = net.minecraft.locale.Language.getInstance();
+		if (lang != null) {
+			String itemKey = "item." + loc.getNamespace() + "." + loc.getPath();
+			String blockKey = "block." + loc.getNamespace() + "." + loc.getPath();
+			if (!lang.has(itemKey) && lang.has(blockKey)) {
+				ip.useBlockDescriptionPrefix();
+			}
+		}
+	}
+
+	private static Item.Properties buildItemProps(final ResourceKey<Item> key, final JsonObject props) {
+		Item.Properties ip = new Item.Properties().setId(key);
+		if (props == null) {
+			return ip;
+		}
+		int maxDamage = getInt(props, "maxDamage", 0);
+		if (maxDamage > 0) {
+			ip.durability(maxDamage);
+		} else {
+			int maxStack = getInt(props, "maxStack", 64);
+			if (maxStack > 0 && maxStack <= 99 && maxStack != 64) {
+				ip.stacksTo(maxStack);
+			}
+		}
+		if (props.has("food") && props.get("food").isJsonObject()) {
+			JsonObject f = props.getAsJsonObject("food");
+			FoodProperties.Builder fb = new FoodProperties.Builder()
+				.nutrition(Math.max(0, getInt(f, "nut", 2)))
+				.saturationModifier(Math.max(0.0F, getFloat(f, "sat", 0.3F)));
+			if (getBool(f, "always", false)) {
+				fb.alwaysEdible();
+			}
+			ip.food(fb.build());
+		}
+		return ip;
+	}
+
+	private static SoundType resolveSoundType(final String name) {
+		String k = name.trim().toLowerCase(Locale.ROOT);
+		return switch (k) {
+			case "wood", "planks" -> SoundType.WOOD;
+			case "grass" -> SoundType.GRASS;
+			case "gravel", "dirt" -> SoundType.GRAVEL;
+			case "metal", "iron" -> SoundType.METAL;
+			case "glass" -> SoundType.GLASS;
+			case "wool", "cloth" -> SoundType.WOOL;
+			case "sand" -> SoundType.SAND;
+			case "snow" -> SoundType.SNOW;
+			case "ladder" -> SoundType.LADDER;
+			case "anvil" -> SoundType.ANVIL;
+			case "slime", "slime_block" -> SoundType.SLIME_BLOCK;
+			case "honey", "honey_block" -> SoundType.HONEY_BLOCK;
+			case "bamboo" -> SoundType.BAMBOO;
+			case "crop" -> SoundType.CROP;
+			case "vine" -> SoundType.VINE;
+			case "lantern" -> SoundType.LANTERN;
+			case "sponge" -> SoundType.SPONGE;
+			case "empty", "none" -> SoundType.EMPTY;
+			default -> SoundType.STONE;
+		};
+	}
+
+	private static String getString(final JsonObject obj, final String key, final String def) {
+		if (obj == null || !obj.has(key)) return def;
+		JsonElement e = obj.get(key);
+		return e != null && e.isJsonPrimitive() ? e.getAsString() : def;
+	}
+
+	private static int getInt(final JsonObject obj, final String key, final int def) {
+		if (obj == null || !obj.has(key)) return def;
+		try {
+			JsonElement e = obj.get(key);
+			return e != null && e.isJsonPrimitive() ? e.getAsInt() : def;
+		} catch (Throwable ignored) {
+			return def;
+		}
+	}
+
+	private static float getFloat(final JsonObject obj, final String key, final float def) {
+		if (obj == null || !obj.has(key)) return def;
+		try {
+			JsonElement e = obj.get(key);
+			return e != null && e.isJsonPrimitive() ? e.getAsFloat() : def;
+		} catch (Throwable ignored) {
+			return def;
+		}
+	}
+
+	private static double getDouble(final JsonObject obj, final String key, final double def) {
+		if (obj == null || !obj.has(key)) return def;
+		try {
+			JsonElement e = obj.get(key);
+			if (e != null && e.isJsonPrimitive()) {
+				double v = e.getAsDouble();
+				return Double.isFinite(v) ? v : def;
+			}
+			return def;
+		} catch (Throwable ignored) {
+			return def;
+		}
+	}
+
+	private static boolean getBool(final JsonObject obj, final String key, final boolean def) {
+		if (obj == null || !obj.has(key)) return def;
+		try {
+			JsonElement e = obj.get(key);
+			return e != null && e.isJsonPrimitive() ? e.getAsBoolean() : def;
+		} catch (Throwable ignored) {
+			return def;
+		}
+	}
+
+	private static InteractionResult parseResult(final String res) {
+		if (res == null || res.isEmpty() || "PASS".equals(res)) {
+			return InteractionResult.PASS;
+		}
+		if ("SUCCESS".equals(res) || "SUCCESS_SERVER".equals(res)) {
+			return InteractionResult.SUCCESS;
+		}
+		if ("CONSUME".equals(res)) {
+			return InteractionResult.CONSUME;
+		}
+		if ("FAIL".equals(res)) {
+			return InteractionResult.FAIL;
+		}
+		if ("TRY_EMPTY_HAND".equals(res)) {
+			return InteractionResult.TRY_WITH_EMPTY_HAND;
+		}
+		return InteractionResult.PASS;
+	}
+
+	private static final class RegSpec {
+		final int kindOrder;
+		final String kind;
+		final String idStr;
+		final Identifier loc;
+		final JsonObject props;
+
+		RegSpec(final int kindOrder, final String kind, final String idStr, final Identifier loc, final JsonObject props) {
+			this.kindOrder = kindOrder;
+			this.kind = kind;
+			this.idStr = idStr;
+			this.loc = loc;
+			this.props = props;
+		}
+	}
+
+	private static List<Property<?>> buildInferredProperties(final String blockId) {
+		Map<String, Set<String>> spec = BLOCKSTATE_PROPS.get(blockId);
+		if (spec == null || spec.isEmpty()) {
+			return List.of();
+		}
+		long product = 1L;
+		for (Set<String> vals : spec.values()) {
+			if (vals == null || vals.isEmpty()) {
+				return List.of();
+			}
+			product *= Math.max(2, vals.size());
+			if (product > MAX_INFERRED_BLOCK_STATES) {
+				System.err.println("[WebModDynamicRegistry] Skipping inferred blockstate properties for "
+					+ blockId + " (state space > " + MAX_INFERRED_BLOCK_STATES + ")");
+				return List.of();
+			}
+		}
+		List<Property<?>> out = new ArrayList<>(spec.size());
+		for (Map.Entry<String, Set<String>> e : spec.entrySet()) {
+			String name = e.getKey();
+			Set<String> vals = e.getValue();
+			if (vals.size() == 2 && vals.contains("false") && vals.contains("true")) {
+				out.add(BooleanProperty.create(name));
+				continue;
+			}
+			int min = Integer.MAX_VALUE;
+			int max = Integer.MIN_VALUE;
+			boolean allCanonInt = true;
+			for (String v : vals) {
+				if (!isCanonicalNonNegInt(v)) {
+					allCanonInt = false;
+					break;
+				}
+				int iv = Integer.parseInt(v);
+				if (iv > 64) {
+					allCanonInt = false;
+					break;
+				}
+				if (iv < min) min = iv;
+				if (iv > max) max = iv;
+			}
+			if (allCanonInt && min < max && vals.size() == (max - min + 1)) {
+				out.add(IntegerProperty.create(name, min, max));
+			} else if (allCanonInt && vals.size() == 1 && min < 64) {
+				out.add(IntegerProperty.create(name, min, min + 1));
+			} else {
+				List<String> sorted = new ArrayList<>(vals);
+				if (sorted.size() == 1) {
+					// MC 26.3 StateDefinition.Builder.validateProperty requires >= 2 possible values.
+					String only = sorted.get(0);
+					String extra = only.length() < 64
+						? (only + "_")
+						: (only.substring(0, 63) + (only.charAt(63) == '0' ? '1' : '0'));
+					sorted.add(extra);
+				}
+				sorted.sort(Comparator.naturalOrder());
+				out.add(new WebModStringProperty(name, sorted));
+			}
+		}
+		return out;
+	}
+
+	private static boolean isCanonicalNonNegInt(final String s) {
+		if (s == null || s.isEmpty() || s.length() > 3) {
+			return false;
+		}
+		if (s.length() > 1 && s.charAt(0) == '0') {
+			return false;
+		}
+		for (int i = 0; i < s.length(); i++) {
+			char c = s.charAt(i);
+			if (c < '0' || c > '9') {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private static final class WebModStringProperty extends Property<String> {
+		private final List<String> values;
+		private final Map<String, Integer> indexByValue;
+
+		WebModStringProperty(final String name, final List<String> sortedValues) {
+			super(name, String.class);
+			this.values = List.copyOf(sortedValues);
+			Map<String, Integer> map = new HashMap<>(sortedValues.size() * 2);
+			for (int i = 0; i < this.values.size(); i++) {
+				map.put(this.values.get(i), Integer.valueOf(i));
+			}
+			this.indexByValue = map;
+		}
+
+		@Override
+		public List<String> getPossibleValues() {
+			return this.values;
+		}
+
+		@Override
+		public String getName(final String value) {
+			return value;
+		}
+
+		@Override
+		public Optional<String> getValue(final String name) {
+			return this.indexByValue.containsKey(name) ? Optional.of(name) : Optional.empty();
+		}
+
+		@Override
+		public int getInternalIndex(final String value) {
+			Integer idx = this.indexByValue.get(value);
+			return idx != null ? idx.intValue() : -1;
+		}
+
+		@Override
+		public boolean equals(final Object obj) {
+			if (this == obj) {
+				return true;
+			}
+			if (obj instanceof WebModStringProperty other && super.equals(obj)) {
+				return this.values.equals(other.values);
+			}
+			return false;
+		}
+
+		@Override
+		public int generateHashCode() {
+			return 31 * super.generateHashCode() + this.values.hashCode();
+		}
+	}
+
+	public static final class WebModBlock extends Block {
+		private final String modBlockId;
+
+		public WebModBlock(final String modBlockId, final Properties properties) {
+			super(properties);
+			this.modBlockId = modBlockId;
+		}
+
+		@Override
+		protected void createBlockStateDefinition(final StateDefinition.Builder<Block, BlockState> builder) {
+			List<Property<?>> props = pendingBlockProps;
+			if (props != null) {
+				for (int i = 0; i < props.size(); i++) {
+					builder.add(props.get(i));
+				}
+			}
+		}
+
+		@Override
+		protected InteractionResult useWithoutItem(
+				final BlockState state, final Level level, final BlockPos pos,
+				final Player player, final BlockHitResult hit) {
+			String r = jsDispatchCustomCallback("block", modBlockId, "use",
+				level != null && level.isClientSide(),
+				pos.getX(), pos.getY(), pos.getZ(), 0,
+				hit != null ? hit.getDirection().ordinal() : -1,
+				player != null ? player.getScoreboardName() : "");
+			return parseResult(r);
+		}
+
+		@Override
+		protected InteractionResult useItemOn(
+				final ItemStack stack, final BlockState state, final Level level, final BlockPos pos,
+				final Player player, final InteractionHand hand, final BlockHitResult hit) {
+			String r = jsDispatchCustomCallback("block", modBlockId, "useOn",
+				level != null && level.isClientSide(),
+				pos.getX(), pos.getY(), pos.getZ(),
+				hand != null ? hand.ordinal() : 0,
+				hit != null ? hit.getDirection().ordinal() : -1,
+				player != null ? player.getScoreboardName() : "");
+			if (r == null || r.isEmpty() || "PASS".equals(r)) {
+				return InteractionResult.TRY_WITH_EMPTY_HAND;
+			}
+			return parseResult(r);
+		}
+
+		@Override
+		protected void attack(final BlockState state, final Level level, final BlockPos pos, final Player player) {
+			jsDispatchCustomCallback("block", modBlockId, "attack",
+				level != null && level.isClientSide(),
+				pos.getX(), pos.getY(), pos.getZ(), 0, -1,
+				player != null ? player.getScoreboardName() : "");
+		}
+
+		@Override
+		public void destroy(final LevelAccessor level, final BlockPos pos, final BlockState state) {
+			jsDispatchCustomCallback("block", modBlockId, "destroy",
+				level != null && level.isClientSide(),
+				pos.getX(), pos.getY(), pos.getZ(), 0, -1, "");
+		}
+	}
+
+	public static final class WebModItem extends Item {
+		private final String modItemId;
+
+		public WebModItem(final String modItemId, final Properties properties) {
+			super(properties);
+			this.modItemId = modItemId;
+		}
+
+		@Override
+		public InteractionResult use(final Level level, final Player player, final InteractionHand hand) {
+			BlockPos pos = player != null ? player.blockPosition() : BlockPos.ZERO;
+			String r = jsDispatchCustomCallback("item", modItemId, "use",
+				level != null && level.isClientSide(),
+				pos.getX(), pos.getY(), pos.getZ(),
+				hand != null ? hand.ordinal() : 0, -1,
+				player != null ? player.getScoreboardName() : "");
+			InteractionResult parsed = parseResult(r);
+			return parsed != InteractionResult.PASS ? parsed : super.use(level, player, hand);
+		}
+
+		@Override
+		public InteractionResult useOn(final UseOnContext ctx) {
+			Level level = ctx.getLevel();
+			BlockPos pos = ctx.getClickedPos();
+			Player player = ctx.getPlayer();
+			String r = jsDispatchCustomCallback("item", modItemId, "useOn",
+				level != null && level.isClientSide(),
+				pos.getX(), pos.getY(), pos.getZ(),
+				ctx.getHand() != null ? ctx.getHand().ordinal() : 0,
+				ctx.getClickedFace() != null ? ctx.getClickedFace().ordinal() : -1,
+				player != null ? player.getScoreboardName() : "");
+			return parseResult(r);
+		}
+	}
+
+	public static final class WebModBlockItem extends BlockItem {
+		private final String modItemId;
+
+		public WebModBlockItem(final String modItemId, final Block block, final Properties properties) {
+			super(block, properties);
+			this.modItemId = modItemId;
+		}
+
+		@Override
+		public Component getName(final ItemStack stack) {
+			Component base = super.getName(stack);
+			if (base != null && base.getContents() instanceof net.minecraft.network.chat.contents.TranslatableContents tc) {
+				String key = tc.getKey();
+				net.minecraft.locale.Language lang = net.minecraft.locale.Language.getInstance();
+				if (lang != null && !lang.has(key)) {
+					String alt = key.startsWith("item.")
+						? ("block." + key.substring(5))
+						: (key.startsWith("block.") ? ("item." + key.substring(6)) : null);
+					if (alt != null && lang.has(alt)) {
+						return Component.translatable(alt);
+					}
+				}
+			}
+			return base;
+		}
+
+		@Override
+		public InteractionResult useOn(final UseOnContext ctx) {
+			Level level = ctx.getLevel();
+			BlockPos pos = ctx.getClickedPos();
+			Player player = ctx.getPlayer();
+			String r = jsDispatchCustomCallback("item", modItemId, "useOn",
+				level != null && level.isClientSide(),
+				pos.getX(), pos.getY(), pos.getZ(),
+				ctx.getHand() != null ? ctx.getHand().ordinal() : 0,
+				ctx.getClickedFace() != null ? ctx.getClickedFace().ordinal() : -1,
+				player != null ? player.getScoreboardName() : "");
+			if ("FAIL".equals(r) || "CONSUME".equals(r) || "SUCCESS".equals(r)) {
+				return parseResult(r);
+			}
+			return super.useOn(ctx);
+		}
+	}
+
+	@JSBody(script = ""
+		+ "try {"
+		+ "  var b = globalThis.EaglerJvmBridge;"
+		+ "  if (b && typeof b.drainPendingRegistrationsJson === 'function') {"
+		+ "    var out = b.drainPendingRegistrationsJson();"
+		+ "    return typeof out === 'string' ? out : '';"
+		+ "  }"
+		+ "} catch (e) {"
+		+ "  if (typeof console !== 'undefined' && console.warn) { console.warn('[WebModDynamicRegistry] drain failed:', e); }"
+		+ "}"
+		+ "return '';")
+	private static native String jsDrainPendingRegistrations();
+
+	@JSBody(
+		params = {"kind", "id", "event", "isClient", "x", "y", "z", "handOrd", "dirOrd", "playerName"},
+		script = ""
+		+ "try {"
+		+ "  var b = globalThis.EaglerJvmBridge;"
+		+ "  if (b && typeof b.dispatchCustomItemOrBlock === 'function') {"
+		+ "    var out = b.dispatchCustomItemOrBlock(kind, id, event, isClient, x, y, z, handOrd, dirOrd, playerName);"
+		+ "    return typeof out === 'string' ? out : '';"
+		+ "  }"
+		+ "} catch (e) {"
+		+ "  if (!globalThis.__webModDynErrLogged) { globalThis.__webModDynErrLogged = {}; }"
+		+ "  var ek = kind + ':' + id + ':' + event;"
+		+ "  if (!globalThis.__webModDynErrLogged[ek]) {"
+		+ "    globalThis.__webModDynErrLogged[ek] = 1;"
+		+ "    if (typeof console !== 'undefined' && console.warn) { console.warn('[WebModDynamicRegistry] callback failed ' + ek + ':', e); }"
+		+ "  }"
+		+ "}"
+		+ "return '';")
+	private static native String jsDispatchCustomCallback(
+		String kind, String id, String event, boolean isClient,
+		int x, int y, int z, int handOrd, int dirOrd, String playerName);
+}

@@ -253,7 +253,7 @@ def get_limg04_decoder_wasm(zig=None, rebuild=False):
     with tempfile.TemporaryDirectory() as td:
         out_p = os.path.join(td, "limg04_decoder.wasm")
         subprocess.run([
-            zig_bin, "cc", "-target", "wasm32-freestanding", "-nostdlib", "-Oz", "-flto",
+            zig_bin, "cc", "-target", "wasm32-freestanding", "-nostdlib", "-O3", "-flto",
             "-DLIMG_WASM", LIMG04_C_PATH,
             "-Wl,--no-entry", "-Wl,--strip-all", "-Wl,--max-memory=268435456",
             "-o", out_p,
@@ -565,7 +565,7 @@ def _limg06_encode_batch(items, zig=None, cache_dir=None, workers=8):
 
 
 def get_uhex03_decoder_wasm(zig=None, rebuild=False):
-    """Return freestanding zero-WASI-import `scripts/uhex03_decoder.wasm` bytes (-Oz -flto, ~15.6 MB RAM)."""
+    """Return freestanding zero-WASI-import `scripts/uhex03_decoder.wasm` bytes (-O3 -flto, ~15.6 MB RAM)."""
     if not rebuild and os.path.isfile(UHEX03_WASM_PATH):
         with open(UHEX03_WASM_PATH, "rb") as f:
             data = f.read()
@@ -575,7 +575,7 @@ def get_uhex03_decoder_wasm(zig=None, rebuild=False):
     with tempfile.TemporaryDirectory() as td:
         out_p = os.path.join(td, "uhex03_decoder.wasm")
         subprocess.run([
-            zig_bin, "cc", "-target", "wasm32-freestanding", "-nostdlib", "-Oz", "-flto",
+            zig_bin, "cc", "-target", "wasm32-freestanding", "-nostdlib", "-O3", "-flto",
             "-DUHEX_WASM", UHEX03_C_PATH,
             "-Wl,--no-entry", "-Wl,--strip-all", "-Wl,--max-memory=67108864",
             "-o", out_p,

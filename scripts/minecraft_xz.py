@@ -22,6 +22,8 @@ from build_xz_decoder import build as build_decoder
 MAGIC = b"MCXZ001\0"
 CONTAINER_MAGIC = b"MCXC001\0"
 GZIP_CONTAINER_MAGIC = b"MCGC001\0"
+DEFLATE_CONTAINER_MAGIC = b"MCDC001\0"
+RAW_CONTAINER_MAGIC = b"MCSC001\0"
 MAX_BUFFER_BYTES = 1024 * 1024 * 1024
 
 # --- Opt-in Experiment Registry (shared across make_offline.py, stage_site.py, serve_minecraft_web.py, build.py) ---
@@ -2261,25 +2263,47 @@ def compress(data, preset=8, extreme=True, dictionary_mib=None, prefer_7z=False)
             return z7_packed
     return py_packed
 
-def container(entries, preset=8, extreme=True, dictionary_mib=None, compression="xz", prefer_7z=False):
-    if compression not in ("xz", "gzip"):
-        raise ValueError("compression must be xz or gzip")
+def container(entries, preset=8, extreme=True, dictionary_mib=None, compression="xz", prefer_7z=False, compress_level=None):
+    if compression not in ("xz", "gzip", "deflate-raw", "stored"):
+        raise ValueError("compression must be xz, gzip, deflate-raw, or stored")
     raw = archive(entries)
-    magic = GZIP_CONTAINER_MAGIC if compression == "gzip" else CONTAINER_MAGIC
-    packed = gzip.compress(raw, compresslevel=9, mtime=0) if compression == "gzip" else compress(
-        raw, preset, extreme, dictionary_mib, prefer_7z=prefer_7z
-    )
+    if compression == "deflate-raw":
+        magic = DEFLATE_CONTAINER_MAGIC
+        lvl = 6 if compress_level is None else int(compress_level)
+        cobj = zlib.compressobj(lvl, zlib.DEFLATED, -15)
+        packed = cobj.compress(raw) + cobj.flush()
+    elif compression == "stored":
+        magic = RAW_CONTAINER_MAGIC
+        packed = raw
+    elif compression == "gzip":
+        magic = GZIP_CONTAINER_MAGIC
+        lvl = 9 if compress_level is None else int(compress_level)
+        packed = gzip.compress(raw, compresslevel=lvl, mtime=0)
+    else:
+        magic = CONTAINER_MAGIC
+        packed = compress(raw, preset, extreme, dictionary_mib, prefer_7z=prefer_7z)
     if len(raw) + len(packed) > MAX_BUFFER_BYTES:
         raise ValueError("compressed and decoded data exceed the 1 GiB decoder buffer limit")
     return magic + struct.pack("<II", len(raw), len(packed)) + packed, len(raw), len(packed)
 
 def unpack_container(data):
-    if len(data) < 16 or data[:8] not in (CONTAINER_MAGIC, GZIP_CONTAINER_MAGIC):
+    valid_magics = (CONTAINER_MAGIC, GZIP_CONTAINER_MAGIC, DEFLATE_CONTAINER_MAGIC, RAW_CONTAINER_MAGIC)
+    if len(data) < 16 or data[:8] not in valid_magics:
         raise ValueError("invalid compressed container header")
     raw_size, packed_size = struct.unpack_from("<II", data, 8)
     if raw_size < 12 or packed_size != len(data) - 16 or raw_size + packed_size > MAX_BUFFER_BYTES:
         raise ValueError("invalid compressed container sizes")
-    decoder = zlib.decompressobj(31) if data[:8] == GZIP_CONTAINER_MAGIC else lzma.LZMADecompressor(memlimit=MAX_BUFFER_BYTES)
+    magic = data[:8]
+    if magic == RAW_CONTAINER_MAGIC:
+        if raw_size != packed_size:
+            raise ValueError("stored stream length differs from its container")
+        return unpack_archive(data[16:])
+    if magic == DEFLATE_CONTAINER_MAGIC:
+        decoder = zlib.decompressobj(-15)
+    elif magic == GZIP_CONTAINER_MAGIC:
+        decoder = zlib.decompressobj(31)
+    else:
+        decoder = lzma.LZMADecompressor(memlimit=MAX_BUFFER_BYTES)
     raw = decoder.decompress(data[16:], max_length=raw_size + 1)
     if len(raw) != raw_size or not decoder.eof or decoder.unused_data:
         raise ValueError("compressed stream length differs from its container")

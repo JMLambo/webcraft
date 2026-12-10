@@ -1,0 +1,1 @@
+[{"start":8490,"delete":0,"insert":"   public static java.util.function.@Nullable BiPredicate<CommandSourceStack, String> webCommandExecuteHook;\n"},{"start":16941,"delete":0,"insert":"      if (webCommandExecuteHook != null && webCommandExecuteHook.test(sender, commandString)) {\n         return;\n      }\n"},{"start":24904,"delete":68,"insert":""}]

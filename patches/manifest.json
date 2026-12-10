@@ -75,7 +75,7 @@
       "sha256": "2037be378980d3ba9333e97955f3b2cde392aa124d04ca73ce2eee6657199297"
     }
   ],
-  "jar_sources": 210,
+  "jar_sources": 228,
   "compiler": {
     "repository": "https://github.com/Eaglercraft-TeaVM-Fork/eagler-teavm.git",
     "commit": "c0bac887ae63dba929ca546f07394eca3bd09b80",
@@ -346,7 +346,7 @@
         {
           "path": "target_teavm_263/src/main/java/com/mojang/renderpearl/backend/opengl/GlCommandEncoder.java",
           "edits": "twins/com/mojang/renderpearl/backend/opengl/GlCommandEncoder.json",
-          "sha256": "69ef02185e7a9079779297c1d2ee183bb3167397937a1166e82bb7efdf62fde9"
+          "sha256": "72c93b77c12f5f44e4bc23c35ce74263cf7b613961d62670645c66787796a407"
         }
       ]
     },
@@ -595,7 +595,7 @@
         {
           "path": "port263/java/net/minecraft/client/Minecraft.java",
           "edits": "port263/net/minecraft/client/Minecraft.json",
-          "sha256": "0e2f467a5507840fc918c22cf2584f005e984e10c5dc86dd766085001f1b0d45"
+          "sha256": "16222ea37d5fd188a36e900b243469440d09d4f0e8a294e804532a39f02964f9"
         }
       ]
     },
@@ -676,7 +676,7 @@
         {
           "path": "port263/java/net/minecraft/client/gui/Gui.java",
           "edits": "port263/net/minecraft/client/gui/Gui.json",
-          "sha256": "3beead38b8a5b42ec98bfebf380d4b1c353d475ff02807bcc072edfb4c03e6dd"
+          "sha256": "79d96d1c0fe5461dc709ce29061382af899dadd4ec972b64a0304cf7883559c5"
         }
       ]
     },
@@ -697,6 +697,17 @@
           "path": "port263/java/net/minecraft/client/gui/Hud.java",
           "edits": "port263/net/minecraft/client/gui/Hud.json",
           "sha256": "5e6796a465abaa228065037d96028b91ab0d43a570ccac897e4f7d45ca9d800d"
+        }
+      ]
+    },
+    "net/minecraft/client/gui/components/ChatComponent": {
+      "raw": "35327bdcbfb57d3aa372969e79d10667f9c191cef6a4c96c154446ccf7400bf2",
+      "isolated": true,
+      "outputs": [
+        {
+          "path": "port263/java/net/minecraft/client/gui/components/ChatComponent.java",
+          "edits": "port263/net/minecraft/client/gui/components/ChatComponent.json",
+          "sha256": "63ee565a441401239c9e78a8a40406c190f87e4edf26edbe8f1b415ff992a655"
         }
       ]
     },
@@ -886,6 +897,17 @@
           "path": "target_teavm_263/src/main/java/net/minecraft/client/gui/screens/TitleScreen.java",
           "edits": "twins/net/minecraft/client/gui/screens/TitleScreen.json",
           "sha256": "40b32f34ffd42b598e8167ceeec8dbe5cef1145b2766be4c840d35728128d98a"
+        }
+      ]
+    },
+    "net/minecraft/client/gui/screens/inventory/CreativeModeInventoryScreen": {
+      "raw": "a6450b03e6590e3f2ecb5766295cbf4cf7bbaced05d209cd0ad4cb59dceef3a0",
+      "isolated": true,
+      "outputs": [
+        {
+          "path": "port263/java/net/minecraft/client/gui/screens/inventory/CreativeModeInventoryScreen.java",
+          "edits": "port263/net/minecraft/client/gui/screens/inventory/CreativeModeInventoryScreen.json",
+          "sha256": "91963228e6d894ea15924567a26a57bdd4277c42dd47cd82b11bbf364146e994"
         }
       ]
     },
@@ -1091,7 +1113,7 @@
         {
           "path": "port263/java/net/minecraft/client/multiplayer/ClientPacketListener.java",
           "edits": "port263/net/minecraft/client/multiplayer/ClientPacketListener.json",
-          "sha256": "d606cef2a35f435dfc6961727d05f15f7c7cea99cae45596275a6ed26a903c82"
+          "sha256": "9aaabfc9b685b1d0a514bffcfac2c8f46333a9062fbeb18095d552bed191d09d"
         }
       ]
     },
@@ -1112,7 +1134,7 @@
         {
           "path": "port263/java/net/minecraft/client/multiplayer/MultiPlayerGameMode.java",
           "edits": "port263/net/minecraft/client/multiplayer/MultiPlayerGameMode.json",
-          "sha256": "91bec5d21cf377b45c4792f68c17c4a4177ad27cb7898ed08f812ace4e97b26b"
+          "sha256": "b50ae79d805aa8ee893fd6942bb97f40f85785c9316b0196c3ac5d8bcece74bf"
         }
       ]
     },
@@ -1173,6 +1195,17 @@
           "path": "target_teavm_263/src/main/java/net/minecraft/client/multiplayer/resolver/ServerRedirectHandler.java",
           "edits": "twins/net/minecraft/client/multiplayer/resolver/ServerRedirectHandler.json",
           "sha256": "4ce03545cbe12201b2806c8e9124798d4fb41703bbd16b6694c4f192cef06519"
+        }
+      ]
+    },
+    "net/minecraft/client/particle/ParticleEngine": {
+      "raw": "b6d2f6c6c0dacdec044619a7894538811e0fa10caf950a295ff1adb2dad24079",
+      "isolated": true,
+      "outputs": [
+        {
+          "path": "port263/java/net/minecraft/client/particle/ParticleEngine.java",
+          "edits": "port263/net/minecraft/client/particle/ParticleEngine.json",
+          "sha256": "382e7c9fc5ee800a48fa9b4dd1faf57be2a0525edeba21b683d43bf3ce05923f"
         }
       ]
     },
@@ -1286,6 +1319,17 @@
           "path": "target_teavm_263/src/main/java/net/minecraft/client/renderer/PlayerSkinRenderCache.java",
           "edits": "twins/net/minecraft/client/renderer/PlayerSkinRenderCache.json",
           "sha256": "63920029b3ca1078ae9b763d211cbc929f6faeeb35b1a18ba53b5b954b0cf29a"
+        }
+      ]
+    },
+    "net/minecraft/client/renderer/ScreenEffectRenderer": {
+      "raw": "acdd0221d994a65e8a6e5b2105da03295fe52747343f63f85309f43ff2d1c39e",
+      "isolated": true,
+      "outputs": [
+        {
+          "path": "port263/java/net/minecraft/client/renderer/ScreenEffectRenderer.java",
+          "edits": "port263/net/minecraft/client/renderer/ScreenEffectRenderer.json",
+          "sha256": "edfcecde0539ed826ecbc0f98bc5fce6a3005b6b1d5ad47d370081b436dcab54"
         }
       ]
     },
@@ -1654,7 +1698,7 @@
         {
           "path": "port263/java/net/minecraft/client/renderer/texture/SpriteContents.java",
           "edits": "port263/net/minecraft/client/renderer/texture/SpriteContents.json",
-          "sha256": "633eb44465230bad57a38124784458e6cb56d1974aa92c2f7bba8eac180e24de"
+          "sha256": "c890d3d1f80f1dc33e78952df58080cca7359941ae9b27c20c2ec0059b996578"
         }
       ]
     },
@@ -1664,7 +1708,7 @@
         {
           "path": "port263/java/net/minecraft/client/renderer/texture/TextureAtlas.java",
           "edits": "port263/net/minecraft/client/renderer/texture/TextureAtlas.json",
-          "sha256": "d271bb682a10f859afeac72ec3f28818e33e1ce3a29ef5a49fe561fd5309d4de"
+          "sha256": "1d6c254dfcf34fe6717a725b12a450e935f5e73b38f987585384ccae55aab414"
         }
       ]
     },
@@ -1862,13 +1906,35 @@
         }
       ]
     },
+    "net/minecraft/commands/Commands": {
+      "raw": "8ada525ab8ad5b67c8bbbc69450e9384e45bf5fc94060d73199313fe16019600",
+      "isolated": true,
+      "outputs": [
+        {
+          "path": "port263/java/net/minecraft/commands/Commands.java",
+          "edits": "port263/net/minecraft/commands/Commands.json",
+          "sha256": "3c66e66039804bda48aa51dfc23c418748c32d15f4a046ac887bd841f0823f9c"
+        }
+      ]
+    },
+    "net/minecraft/core/MappedRegistry": {
+      "raw": "f7cdf97d1909fb8e2d3b1fd9226298ba62039509a2941cf6af3f87d60b2317e3",
+      "isolated": true,
+      "outputs": [
+        {
+          "path": "port263/java/net/minecraft/core/MappedRegistry.java",
+          "edits": "port263/net/minecraft/core/MappedRegistry.json",
+          "sha256": "5c189d6cdeeab773c90d99ebe3ab11b6ed3b034bff79e81f9a57c765bbf61723"
+        }
+      ]
+    },
     "net/minecraft/locale/Language": {
       "raw": "456ae1cd77cc836fcdff9cb4f63e67507d93144c90e6831003e96427ea22b0d1",
       "outputs": [
         {
           "path": "port263/java/net/minecraft/locale/Language.java",
           "edits": "port263/net/minecraft/locale/Language.json",
-          "sha256": "d86dcac9e063bcc0f9e1791f91c2deca99d9b145295880da552f234094e03063"
+          "sha256": "e20ac87eaa738ea743fa5b2cb301eb88a1cd2fda20560dd9af41c947dc6d59d3"
         }
       ]
     },
@@ -1899,6 +1965,17 @@
           "path": "port263/java/net/minecraft/network/PacketBundleUnpacker.java",
           "edits": "port263/net/minecraft/network/PacketBundleUnpacker.json",
           "sha256": "51757a5f9d959824e0c39485a9149d3c994fef9c8cd368593472bbefc64d4014"
+        }
+      ]
+    },
+    "net/minecraft/network/protocol/common/custom/DiscardedPayload": {
+      "raw": "e5647e8656eefeaf048b9747055ac02d25b6e758d7ca81d5da169dd7b50ba66b",
+      "isolated": true,
+      "outputs": [
+        {
+          "path": "port263/java/net/minecraft/network/protocol/common/custom/DiscardedPayload.java",
+          "edits": "port263/net/minecraft/network/protocol/common/custom/DiscardedPayload.json",
+          "sha256": "96f80633a190318cfbdc9f7444f50566d57589daa9bc691c0a1872860264db6f"
         }
       ]
     },
@@ -1953,6 +2030,17 @@
         }
       ]
     },
+    "net/minecraft/server/PlayerAdvancements": {
+      "raw": "bd737559c8bfc556c7c2e9972e092fed9f0aa776704d85542b578f111a95dd65",
+      "isolated": true,
+      "outputs": [
+        {
+          "path": "port263/java/net/minecraft/server/PlayerAdvancements.java",
+          "edits": "port263/net/minecraft/server/PlayerAdvancements.json",
+          "sha256": "5675ef633ae750907af43f10540176a5eca308172a74d18eeb9df800620c8402"
+        }
+      ]
+    },
     "net/minecraft/server/gui/MinecraftServerGui": {
       "raw": "62c857942a1d2351c3bfd7a9daf52df2a56e542ae5c98070ce09f3e6c184ad40",
       "outputs": [
@@ -2001,7 +2089,7 @@
         {
           "path": "port263/java/net/minecraft/server/level/ChunkMap.java",
           "edits": "port263/net/minecraft/server/level/ChunkMap.json",
-          "sha256": "dff710b4412c04d325cbe1ee8e238641862d1678e0104957853129d7bb1fae1f"
+          "sha256": "65f64b159c81968980c743b0b7ce37ce87457dca1ecdafa005ab327162e58ece"
         }
       ]
     },
@@ -2046,7 +2134,29 @@
         {
           "path": "port263/java/net/minecraft/server/level/ServerLevel.java",
           "edits": "port263/net/minecraft/server/level/ServerLevel.json",
-          "sha256": "734cc964e43ba5dc4db3f48b4b080fbc4534f6f24cc0487e1191e20f37020a5f"
+          "sha256": "405c644ddf0a278b41ba7a09d0fce170c0e11dcfcfc9de33efb6c18892d47748"
+        }
+      ]
+    },
+    "net/minecraft/server/level/ServerPlayer": {
+      "raw": "49da810d4a016ba1121bbc4354698b4e98a321a35160eafb8fafd1144deb06fc",
+      "isolated": true,
+      "outputs": [
+        {
+          "path": "port263/java/net/minecraft/server/level/ServerPlayer.java",
+          "edits": "port263/net/minecraft/server/level/ServerPlayer.json",
+          "sha256": "642a8f232d48d9677947794506646bde0e0b006c0666bfad0b5215d5386b5651"
+        }
+      ]
+    },
+    "net/minecraft/server/level/ServerPlayerGameMode": {
+      "raw": "108e201bca9b1d83f53c2e40c5bfd57068155ff95dc18bf25d2d8befbd3aa922",
+      "isolated": true,
+      "outputs": [
+        {
+          "path": "port263/java/net/minecraft/server/level/ServerPlayerGameMode.java",
+          "edits": "port263/net/minecraft/server/level/ServerPlayerGameMode.json",
+          "sha256": "bd95da4d0d0eba1debad429c42811397d78ca05f6a81adc429295a3278c1f4fd"
         }
       ]
     },
@@ -2131,6 +2241,17 @@
         }
       ]
     },
+    "net/minecraft/server/network/ServerGamePacketListenerImpl": {
+      "raw": "0a3c755a3acde4b08a29aeb2cc742b97ce2094e4ade8d425a38e45023f3f2a4b",
+      "isolated": true,
+      "outputs": [
+        {
+          "path": "port263/java/net/minecraft/server/network/ServerGamePacketListenerImpl.java",
+          "edits": "port263/net/minecraft/server/network/ServerGamePacketListenerImpl.json",
+          "sha256": "c7576747868f1e43620a0f5bad566bafafba6b698893c4ca8b6fc584f340fbe3"
+        }
+      ]
+    },
     "net/minecraft/server/network/ServerLoginPacketListenerImpl": {
       "raw": "17bcfcde92571e408cb19e6b8b9b629dc592fbdf6f5a14a1b883895126d00290",
       "outputs": [
@@ -2207,7 +2328,7 @@
         {
           "path": "port263/java/net/minecraft/server/packs/resources/ReloadableResourceManager.java",
           "edits": "port263/net/minecraft/server/packs/resources/ReloadableResourceManager.json",
-          "sha256": "39e6cadc7e9c57382b5c01f016e01f9b3e56f143797ab9590091696a11969506"
+          "sha256": "ca24dc0af210d9b4b361357e27684004ff73a1051cf0385106da6e3ec730d5ab"
         }
       ]
     },
@@ -2364,7 +2485,7 @@
         {
           "path": "target_teavm_263/src/main/java/net/minecraft/util/datafix/DataFixers.java",
           "edits": "twins/net/minecraft/util/datafix/DataFixers.json",
-          "sha256": "b75bfefdb8ab8863233e4065a9fb968f942f10ffed00b9da1f7bf08d44bbb5bc"
+          "sha256": "5f4892f34ce026ba20ee8d05dce4a60a0995afb0c79adb2a83115b1d9f90c704"
         }
       ]
     },
@@ -2479,6 +2600,17 @@
         }
       ]
     },
+    "net/minecraft/world/entity/LivingEntity": {
+      "raw": "988e4abf16f622d611046fe353f738bcbbd9867108de26cb77bc6c2c5d69cb79",
+      "isolated": true,
+      "outputs": [
+        {
+          "path": "port263/java/net/minecraft/world/entity/LivingEntity.java",
+          "edits": "port263/net/minecraft/world/entity/LivingEntity.json",
+          "sha256": "a9bfbddca9bc3834427e54170b02d6c6b9191c0649b3b38c0824f9e25e8e8113"
+        }
+      ]
+    },
     "net/minecraft/world/entity/ai/Brain": {
       "raw": "5506a365270d001e15c3a929f7953abd3c86ff8695e15d7318b69b81a391f169",
       "isolated": true,
@@ -2520,6 +2652,28 @@
         }
       ]
     },
+    "net/minecraft/world/entity/item/ItemEntity": {
+      "raw": "a82a9ab1104a6d9e8561106953fba4454aa0c2abb1e6d2972b96f75262901cbf",
+      "isolated": true,
+      "outputs": [
+        {
+          "path": "port263/java/net/minecraft/world/entity/item/ItemEntity.java",
+          "edits": "port263/net/minecraft/world/entity/item/ItemEntity.json",
+          "sha256": "660cbd3013040e154fdc80c2f72f0e7ee72e84a3be42895c79f8d7f8536c08d5"
+        }
+      ]
+    },
+    "net/minecraft/world/entity/player/Player": {
+      "raw": "de0b5cf5f74e6f9aa127d059c316661b9f4c1f358831e3bbd3a4f0124e4b0eac",
+      "isolated": true,
+      "outputs": [
+        {
+          "path": "port263/java/net/minecraft/world/entity/player/Player.java",
+          "edits": "port263/net/minecraft/world/entity/player/Player.json",
+          "sha256": "396cf9774210b774f08579676a11ae2dfa9baabcb7c6e3aa2793c73f5d8614ca"
+        }
+      ]
+    },
     "net/minecraft/world/entity/projectile/FishingHook": {
       "raw": "d1e771debccb31e8d66700fb0104333dd47e24fe82aa6ad402b03ba2ad9f4f0b",
       "outputs": [
@@ -2527,6 +2681,50 @@
           "path": "port263/java/net/minecraft/world/entity/projectile/FishingHook.java",
           "edits": "port263/net/minecraft/world/entity/projectile/FishingHook.json",
           "sha256": "4bfe0f9bee548f668908b1b6a5dda648f3028154ba736eca31c0203becfd877c"
+        }
+      ]
+    },
+    "net/minecraft/world/inventory/FurnaceResultSlot": {
+      "raw": "5269c1f83a8f126e4e8a807e6aac5d9c1b80e0726e7b8b173918c07ff59e4549",
+      "isolated": true,
+      "outputs": [
+        {
+          "path": "port263/java/net/minecraft/world/inventory/FurnaceResultSlot.java",
+          "edits": "port263/net/minecraft/world/inventory/FurnaceResultSlot.json",
+          "sha256": "39633b3877b5baebb6423da25ae52709d5b613d7a6c97103990bb6ee15ce4de5"
+        }
+      ]
+    },
+    "net/minecraft/world/inventory/ResultSlot": {
+      "raw": "44b9f517cbbe3601d100deac10e9028b61fac4c0c9de9c8d2d01b70ead7b7334",
+      "isolated": true,
+      "outputs": [
+        {
+          "path": "port263/java/net/minecraft/world/inventory/ResultSlot.java",
+          "edits": "port263/net/minecraft/world/inventory/ResultSlot.json",
+          "sha256": "76e7bb80a0bbb1a975185772a6fcb725cbadcccf87dc410a7e65b151a8aa6e49"
+        }
+      ]
+    },
+    "net/minecraft/world/item/BlockItem": {
+      "raw": "a5f8fdee45ff2eea44b304cf9426c97c351cfc1e30b08398e95a6c2d503233b0",
+      "isolated": true,
+      "outputs": [
+        {
+          "path": "port263/java/net/minecraft/world/item/BlockItem.java",
+          "edits": "port263/net/minecraft/world/item/BlockItem.json",
+          "sha256": "7debc93527e17173dcb6cd43f3448c13a5461bd5d35d10a0b5ddea671a86e236"
+        }
+      ]
+    },
+    "net/minecraft/world/item/CreativeModeTab": {
+      "raw": "32b43374cf2335f5ed3ce500f1d6aa90bbac8e90c767eb21e72b7cfedc4c2ac1",
+      "isolated": true,
+      "outputs": [
+        {
+          "path": "port263/java/net/minecraft/world/item/CreativeModeTab.java",
+          "edits": "port263/net/minecraft/world/item/CreativeModeTab.json",
+          "sha256": "5f6574cccc5bb025ae7586fe127e233c56344921b00f0309b251c1a398c9c053"
         }
       ]
     },

@@ -830,7 +830,7 @@ def _minify_js_one(node_bin, uglify_bin, name, raw_bytes, work_dir, use_cache=Tr
         proc = subprocess.run(
             [node_bin, str(uglify_bin), str(src_path), *opt_args,
              "-b", "beautify=false,inline_script=true", "-o", str(out_path)],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180,
         )
         if proc.returncode != 0 or not out_path.is_file():
             return name, raw_bytes, False
@@ -951,13 +951,18 @@ def stage_page(args, jar, out, work):
     wgsl_wasm = find_wgsl_translator_wasm(getattr(args, "wgsl_translator_wasm", None), args.engine)
     if wgsl_wasm:
         shutil.copyfile(wgsl_wasm, engine / WGSL_TRANSLATOR_WASM)
-    zig_bin = find_zig()
-    (out / "asset_pack.js").write_bytes(ap.get_js_decoder_source(minify=minify_enabled).encode("utf-8"))
-    (engine / "limg04_decoder.wasm").write_bytes(ap.get_limg04_decoder_wasm(zig=zig_bin))
-    (engine / "limg06_decoder.wasm").write_bytes(ap.get_limg06_decoder_wasm(zig=zig_bin))
-    (engine / "uhex03_decoder.wasm").write_bytes(ap.get_uhex03_decoder_wasm(zig=zig_bin))
-    (engine / "xz_loader.wasm").write_bytes(_build_xz_loader_wasm_cached(zig_bin, use_cache=use_cache))
-    (out / "wsc05_loader.js").write_bytes(_build_wsc05_loader_js(node_bin, work, do_minify=do_minify, use_cache=use_cache))
+    want_wsc = bool(getattr(args, "wsc", False) or getattr(args, "profile", "fast") == "extreme")
+    want_extreme_assets = bool(getattr(args, "extreme_assets", False) or getattr(args, "profile", "fast") == "extreme")
+    if want_wsc or want_extreme_assets:
+        zig_bin = find_zig()
+        if want_extreme_assets:
+            (out / "asset_pack.js").write_bytes(ap.get_js_decoder_source(minify=minify_enabled).encode("utf-8"))
+            (engine / "limg04_decoder.wasm").write_bytes(ap.get_limg04_decoder_wasm(zig=zig_bin))
+            (engine / "limg06_decoder.wasm").write_bytes(ap.get_limg06_decoder_wasm(zig=zig_bin))
+            (engine / "uhex03_decoder.wasm").write_bytes(ap.get_uhex03_decoder_wasm(zig=zig_bin))
+        if want_wsc:
+            (engine / "xz_loader.wasm").write_bytes(_build_xz_loader_wasm_cached(zig_bin, use_cache=use_cache))
+            (out / "wsc05_loader.js").write_bytes(_build_wsc05_loader_js(node_bin, work, do_minify=do_minify, use_cache=use_cache))
     app_ver_src = REPO / "webcraft-version.json"
     app_ver_meta = {}
     if app_ver_src.is_file():
@@ -1217,38 +1222,43 @@ def build(args, out, work):
         if experiments:
             shard_meta["experiments"] = list(experiments)
 
-        zig_bin = find_zig()
-        ap_tag = _asset_pack_tag()
-        engine_wsc05_bytes, engine_wasm_sha = _build_engine_wsc05_cached(
-            (args.engine / ENGINE_FILES[0]).read_bytes(), zig_bin, use_cache=use_cache
-        )
-        if engine_wsc05_bytes:
-            shard_meta["engineWsc"] = {
-                "url": "wasm-gc/classes263.wsc05",
-                "loaderWasm": "wasm-gc/xz_loader.wasm",
-                "loaderJs": "wsc05_loader.js",
-                "wasmSha256": engine_wasm_sha,
-                "wscSha256": sha256(engine_wsc05_bytes),
-                "format": "wsc05",
-            }
+        want_wsc = bool(getattr(args, "wsc", False) or getattr(args, "profile", "fast") == "extreme")
+        want_extreme_assets = bool(getattr(args, "extreme_assets", False) or getattr(args, "profile", "fast") == "extreme")
+        zig_bin = find_zig() if (want_wsc or want_extreme_assets) else None
+        ap_tag = _asset_pack_tag() if want_extreme_assets else ""
+        engine_wsc05_bytes = b""
+        if want_wsc:
+            engine_wsc05_bytes, engine_wasm_sha = _build_engine_wsc05_cached(
+                (args.engine / ENGINE_FILES[0]).read_bytes(), zig_bin, use_cache=use_cache
+            )
+            if engine_wsc05_bytes:
+                shard_meta["engineWsc"] = {
+                    "url": "wasm-gc/classes263.wsc05",
+                    "loaderWasm": "wasm-gc/xz_loader.wasm",
+                    "loaderJs": "wsc05_loader.js",
+                    "wasmSha256": engine_wasm_sha,
+                    "wscSha256": sha256(engine_wsc05_bytes),
+                    "format": "wsc05",
+                }
         snbt03_bytes = b""
         if struct_files:
             shard_meta["structuresIndexSha256"] = sha256(structures_index_json)
             shard_meta["structuresSha256"] = sha256(structures_bin)
-            snbt_key = sha256(structures_bin + structures_index_json + ap_tag.encode())[:24]
-            snbt_cache = STAGE_CACHE / ("site-snbt03-%s.bin" % snbt_key)
-            if use_cache and snbt_cache.is_file() and snbt_cache.read_bytes()[:6] == b"SNBT03":
-                snbt03_bytes = snbt_cache.read_bytes()
-            else:
-                snbt03_bytes, s_ok, s_fb = ap.pack_structures_snbt03(structures_bin, structures_index_json)
-                if use_cache:
-                    cache_write_bytes(snbt_cache, snbt03_bytes)
-                print("snbt03:    %d ok / %d fb -> %.2f MB raw" % (s_ok, s_fb, len(snbt03_bytes) / 1e6), flush=True)
-            shard_meta["structuresSnbt03Sha256"] = sha256(snbt03_bytes)
+            if want_extreme_assets:
+                snbt_key = sha256(structures_bin + structures_index_json + ap_tag.encode())[:24]
+                snbt_cache = STAGE_CACHE / ("site-snbt03-%s.bin" % snbt_key)
+                if use_cache and snbt_cache.is_file() and snbt_cache.read_bytes()[:6] == b"SNBT03":
+                    snbt03_bytes = snbt_cache.read_bytes()
+                else:
+                    snbt03_bytes, s_ok, s_fb = ap.pack_structures_snbt03(structures_bin, structures_index_json)
+                    if use_cache:
+                        cache_write_bytes(snbt_cache, snbt03_bytes)
+                    print("snbt03:    %d ok / %d fb -> %.2f MB raw" % (s_ok, s_fb, len(snbt03_bytes) / 1e6), flush=True)
+                shard_meta["structuresSnbt03Sha256"] = sha256(snbt03_bytes)
 
         av2_pack_bytes = b""
         av2_limg_bytes = b""
-        if "compact-textures" not in experiments:
+        if want_extreme_assets and "compact-textures" not in experiments:
             av2_key = sha256(assets + index_json + ap_tag.encode())[:24]
             av2_p_cache = STAGE_CACHE / ("site-av2p-%s.pack" % av2_key)
             av2_l_cache = STAGE_CACHE / ("site-av2l-%s.limg" % av2_key)
@@ -1290,7 +1300,7 @@ def build(args, out, work):
 
         uhex03_bytes = b""
         uhex_paths = {}
-        unifont_map = {k: v[1] for k, v in sorted(lazy_blobs.items()) if k in LAZY_UNIFONT_ASSETS}
+        unifont_map = {k: v[1] for k, v in sorted(lazy_blobs.items()) if k in LAZY_UNIFONT_ASSETS} if want_extreme_assets else {}
         if unifont_map:
             uh_hasher = hashlib.sha256(ap_tag.encode())
             for up, udata in sorted(unifont_map.items()):
@@ -1338,10 +1348,11 @@ def build(args, out, work):
         if engine_wsc05_bytes:
             outputs["wasm-gc/classes263.wsc05"] = engine_wsc05_bytes
         if not args.no_precompress:
-            br_targets = []
-            if not av2_pack_bytes:
-                br_targets.extend((("assets.bin.br", assets), ("assets_index.json.br", index_json)))
-            if struct_files and not snbt03_bytes:
+            br_targets = [
+                ("assets.bin.br", assets),
+                ("assets_index.json.br", index_json),
+            ]
+            if struct_files:
                 br_targets.extend((("structures.bin.br", structures_bin), ("structures_index.json.br", structures_index_json)))
             for br_name, br_raw in br_targets:
                 br_data = br_cached(br_raw, args.brotli_quality, use_cache)
@@ -1497,6 +1508,13 @@ def main():
                              " sends them with Content-Encoding; without them the engine is not HTTP-cached)")
     parser.add_argument("--brotli-quality", type=int, default=11, choices=range(12), metavar="0-11",
                         help="Brotli quality of the .br siblings (default 11; SHA-256 cached in build/stage-cache/)")
+    parser.add_argument("--profile", choices=("fast", "extreme"), default="fast",
+                        help="fast: native HTTP br/gzip shards + streaming WASM compile (default, fastest boot); "
+                             "extreme: also generate opt-in WSC05/assets_v2/SNBT03/UHEX03 compact shards")
+    parser.add_argument("--wsc", action="store_true",
+                        help="also generate opt-in WSC05+PPMd7 engine shard (loadable via ?wsc=1)")
+    parser.add_argument("--extreme-assets", action="store_true",
+                        help="also generate opt-in assets_v2/SNBT03/UHEX03 shards (loadable via ?av2=1)")
     parser.add_argument("--experiment", action="append", default=[], metavar="TAG[,TAG...]",
                         help="opt-in experimental lossy/altering optimizations (use --list-experiments to see tags)")
     parser.add_argument("--list-experiments", action="store_true",

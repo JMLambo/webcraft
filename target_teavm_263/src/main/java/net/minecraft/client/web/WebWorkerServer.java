@@ -1442,7 +1442,7 @@ public final class WebWorkerServer extends MinecraftServer {
 						|| (tc % 20 == 0 && getServerCommandCountJs() != lastBoundServerCmdCount)) {
 					bindServerModCommands(this);
 				}
-				dispatchServerModTick(tc, this.serverMetaJson());
+				WebWorkerServerHostV2.tickServerFast(this, tc);
 			}
 			this.tickLan();
 			this.savePlayersInTurn();
@@ -1804,28 +1804,75 @@ public final class WebWorkerServer extends MinecraftServer {
 			return;
 		}
 		ensureServerHostCallbacks();
+		WebWorkerServerHostV2.installExpandedHost();
 		if (!installServerBridgeJs()) {
 			System.out.println("[26.3-server] failed to initialize server-side mod bridge");
 			return;
 		}
-		int loaded = 0;
-		for (WebLifecycleMsg.ServerModBlob mod : spec.mods) {
-			if (mod.bytes == null || mod.bytes.length == 0) {
-				continue;
-			}
-			boolean ok = loadServerModJarJs(mod.filename, org.teavm.jso.typedarrays.Int8Array.copyFromJavaArray(mod.bytes));
-			if (ok) {
-				loadedServerModKeys.add(mod.filename);
-				if (!mod.modId.isEmpty()) {
-					loadedServerModKeys.add(mod.modId);
+		java.util.List<WebLifecycleMsg.ServerModBlob> orderedMods = spec.mods;
+		if (spec.mods.size() > 1) {
+			try {
+				java.util.List<net.minecraft.client.web.mods.ModJarInspector.ModInfo> infos =
+					new java.util.ArrayList<>(spec.mods.size());
+				for (WebLifecycleMsg.ServerModBlob b : spec.mods) {
+					infos.add((b != null && b.bytes != null && b.bytes.length > 0)
+						? net.minecraft.client.web.mods.ModJarInspector.inspect(b.filename, b.bytes) : null);
 				}
-				loaded++;
+				java.util.List<Integer> order = net.minecraft.client.web.mods.ModJarInspector.topoSortIndices(infos);
+				java.util.List<WebLifecycleMsg.ServerModBlob> sorted = new java.util.ArrayList<>(spec.mods.size());
+				for (int idx : order) {
+					if (idx >= 0 && idx < spec.mods.size()) {
+						sorted.add(spec.mods.get(idx));
+					}
+				}
+				if (sorted.size() == spec.mods.size()) {
+					orderedMods = sorted;
+				}
+			} catch (Throwable t) {
+				System.err.println("[26.3-server] server mod topo-sort warning: " + t.getMessage());
+			}
+		}
+		java.util.List<WebLifecycleMsg.ServerModBlob> validMods = new java.util.ArrayList<>(orderedMods.size());
+		for (WebLifecycleMsg.ServerModBlob mod : orderedMods) {
+			if (mod != null && mod.bytes != null && mod.bytes.length > 0) {
+				net.minecraft.client.web.mods.WebModDynamicRegistry.recordBlockstatePropertiesFromJar(mod.bytes);
+				validMods.add(mod);
+			}
+		}
+		int loaded = 0;
+		if (validMods.size() > 1 && hasServerLoadJarBatchJs()) {
+			beginServerModBatchJs();
+			for (WebLifecycleMsg.ServerModBlob mod : validMods) {
+				pushServerModBatchJs(mod.filename, org.teavm.jso.typedarrays.Int8Array.copyFromJavaArray(mod.bytes));
+			}
+			runServerModBatchJs();
+			for (WebLifecycleMsg.ServerModBlob mod : validMods) {
+				if (wasServerModBatchOkJs(mod.filename)) {
+					loadedServerModKeys.add(mod.filename);
+					if (!mod.modId.isEmpty()) {
+						loadedServerModKeys.add(mod.modId);
+					}
+					loaded++;
+				}
+			}
+		} else {
+			for (WebLifecycleMsg.ServerModBlob mod : validMods) {
+				boolean ok = loadServerModJarJs(mod.filename, org.teavm.jso.typedarrays.Int8Array.copyFromJavaArray(mod.bytes));
+				if (ok) {
+					loadedServerModKeys.add(mod.filename);
+					if (!mod.modId.isEmpty()) {
+						loadedServerModKeys.add(mod.modId);
+					}
+					loaded++;
+				}
 			}
 		}
 		if (loaded > 0) {
+			net.minecraft.client.web.mods.WebModDynamicRegistry.drainAndRegisterFromBridge(true);
 			serverModsActive = true;
 			serverModsStartedOnServer = false;
 			loadedServerModsFingerprint = nextFingerprint;
+			WebWorkerServerHostV2.refreshServerHookFlags(true);
 			System.out.println("[26.3-server] loaded " + loaded + " server-side mod(s) in worker");
 		}
 	}
@@ -1844,6 +1891,8 @@ public final class WebWorkerServer extends MinecraftServer {
 		serverModsStartedOnServer = true;
 		bindServerModCommands(server);
 		dispatchServerModStartJs(server.serverMetaJson());
+		net.minecraft.client.web.mods.WebModDynamicRegistry.drainAndRegisterFromBridge(true);
+		WebWorkerServerHostV2.refreshServerHookFlags(true);
 		// Re-bind in case any mod registered commands during SERVER_STARTING/SERVER_STARTED hooks.
 		bindServerModCommands(server);
 		for (net.minecraft.server.level.ServerPlayer p : server.getPlayerList().getPlayers()) {
@@ -1860,6 +1909,7 @@ public final class WebWorkerServer extends MinecraftServer {
 			return;
 		}
 		serverModsActive = false;
+		WebWorkerServerHostV2.clearServerHooks();
 		registeredServerCmds.clear();
 		lastBoundDispatcher = null;
 		lastBoundServerCmdCount = -1;
@@ -2794,7 +2844,7 @@ public final class WebWorkerServer extends MinecraftServer {
 		return (com.mojang.brigadier.arguments.ArgumentType<Object>) argType;
 	}
 
-	static <S> int bindModCommandsToDispatcher(
+	public static <S> int bindModCommandsToDispatcher(
 			final com.mojang.brigadier.CommandDispatcher<S> dispatcher,
 			final String treeJson,
 			final String flatNames,
@@ -3147,6 +3197,22 @@ public final class WebWorkerServer extends MinecraftServer {
 			+ ",\"console\":true}";
 	}
 
+	static WebWorkerServer currentPublic() {
+		return current;
+	}
+
+	static net.minecraft.server.level.ServerLevel resolveServerLevelPublic(final String dimId) {
+		return resolveServerLevel(current, dimId, null);
+	}
+
+	static String escapeJsonStrPublic(final String s) {
+		return escapeJsonStr(s);
+	}
+
+	void dispatchServerModTickLegacy(final int tickCount) {
+		dispatchServerModTick(tickCount, this.serverMetaJson());
+	}
+
 	private static net.minecraft.server.level.ServerLevel resolveServerLevel(
 			final WebWorkerServer s, final String dimId, final net.minecraft.server.level.ServerLevel fallback) {
 		if (s == null) {
@@ -3421,18 +3487,19 @@ public final class WebWorkerServer extends MinecraftServer {
 	}
 
 	@org.teavm.jso.JSBody(params = { "broadcast", "sendTo", "feedback", "runCmd", "getPlayers", "getMeta", "setMode", "tp", "give", "getBlk", "setBlk" }, script = ""
+		+ "function _logHostErr(m, e) { try { console.warn('[26.3-server] host.' + m + ' error:', e); } catch (e2) {} }"
 		+ "self.__webcraftServerHost = {"
-		+ "  broadcastChat: function(t) { try { broadcast(String(t == null ? '' : t)); } catch (e) {} },"
-		+ "  sendPlayerMessage: function(n, t) { try { sendTo(String(n || ''), String(t == null ? '' : t)); } catch (e) {} },"
-		+ "  sendCommandFeedback: function(t, isErr, bc) { try { feedback(String(t == null ? '' : t), !!isErr, !!bc); } catch (e) {} },"
-		+ "  runVanillaCommand: function(c, sender) { try { return runCmd(String(c || ''), String(sender || '')) | 0; } catch (e) { return 0; } },"
-		+ "  getPlayersJson: function() { try { return String(getPlayers() || '[]'); } catch (e) { return '[]'; } },"
-		+ "  getServerMetaJson: function() { try { return String(getMeta() || '{}'); } catch (e) { return '{}'; } },"
-		+ "  setPlayerGameMode: function(n, m) { try { return !!setMode(String(n || ''), String(m || '')); } catch (e) { return false; } },"
-		+ "  teleportPlayer: function(n, dim, x, y, z, yaw, pitch) { try { return !!tp(String(n || ''), String(dim || ''), +x, +y, +z, yaw == null ? NaN : +yaw, pitch == null ? NaN : +pitch); } catch (e) { return false; } },"
-		+ "  givePlayerItem: function(n, item, cnt) { try { return !!give(String(n || ''), String(item || ''), (cnt == null ? 1 : cnt) | 0); } catch (e) { return false; } },"
-		+ "  getBlockId: function(dim, x, y, z) { try { return String(getBlk(String(dim || ''), x | 0, y | 0, z | 0) || ''); } catch (e) { return ''; } },"
-		+ "  setBlockId: function(dim, x, y, z, blk) { try { return !!setBlk(String(dim || ''), x | 0, y | 0, z | 0, String(blk || '')); } catch (e) { return false; } }"
+		+ "  broadcastChat: function(t) { try { broadcast(String(t == null ? '' : t)); } catch (e) { _logHostErr('broadcastChat', e); } },"
+		+ "  sendPlayerMessage: function(n, t) { try { sendTo(String(n || ''), String(t == null ? '' : t)); } catch (e) { _logHostErr('sendPlayerMessage', e); } },"
+		+ "  sendCommandFeedback: function(t, isErr, bc) { try { feedback(String(t == null ? '' : t), !!isErr, !!bc); } catch (e) { _logHostErr('sendCommandFeedback', e); } },"
+		+ "  runVanillaCommand: function(c, sender) { try { return runCmd(String(c || ''), String(sender || '')) | 0; } catch (e) { _logHostErr('runVanillaCommand', e); return 0; } },"
+		+ "  getPlayersJson: function() { try { return String(getPlayers() || '[]'); } catch (e) { _logHostErr('getPlayersJson', e); return '[]'; } },"
+		+ "  getServerMetaJson: function() { try { return String(getMeta() || '{}'); } catch (e) { _logHostErr('getServerMetaJson', e); return '{}'; } },"
+		+ "  setPlayerGameMode: function(n, m) { try { return !!setMode(String(n || ''), String(m || '')); } catch (e) { _logHostErr('setPlayerGameMode', e); return false; } },"
+		+ "  teleportPlayer: function(n, dim, x, y, z, yaw, pitch) { try { return !!tp(String(n || ''), String(dim || ''), +x, +y, +z, yaw == null ? NaN : +yaw, pitch == null ? NaN : +pitch); } catch (e) { _logHostErr('teleportPlayer', e); return false; } },"
+		+ "  givePlayerItem: function(n, item, cnt) { try { return !!give(String(n || ''), String(item || ''), (cnt == null ? 1 : cnt) | 0); } catch (e) { _logHostErr('givePlayerItem', e); return false; } },"
+		+ "  getBlockId: function(dim, x, y, z) { try { return String(getBlk(String(dim || ''), x | 0, y | 0, z | 0) || ''); } catch (e) { _logHostErr('getBlockId', e); return ''; } },"
+		+ "  setBlockId: function(dim, x, y, z, blk) { try { return !!setBlk(String(dim || ''), x | 0, y | 0, z | 0, String(blk || '')); } catch (e) { _logHostErr('setBlockId', e); return false; } }"
 		+ "};")
 	private static native void installServerHostJs(StrConsumerFn broadcast, BiStrConsumerFn sendTo,
 			CmdFeedbackFn feedback, RunVanillaCmdFn runCmd, StrSupplierFn getPlayers, StrSupplierFn getMeta,
@@ -3471,8 +3538,49 @@ public final class WebWorkerServer extends MinecraftServer {
 		+ "    self.EaglerJvmBridge.setServerHost(host, rt);"
 		+ "  }"
 		+ "  return !!rt;"
-		+ "} catch (e) { return false; }")
+		+ "} catch (e) { try { console.warn('[26.3-server] installServerBridgeJs failed:', e); } catch (e2) {} return false; }")
 	private static native boolean installServerBridgeJs();
+
+	@org.teavm.jso.JSBody(script = "return !!(self.EaglerJvmTranslator && typeof self.EaglerJvmTranslator.loadJarBatch === 'function');")
+	private static native boolean hasServerLoadJarBatchJs();
+
+	@org.teavm.jso.JSBody(script = "self.__webcraftServerModBatch = []; self.__webcraftServerBatchOk = {};")
+	private static native void beginServerModBatchJs();
+
+	@org.teavm.jso.JSBody(params = { "filename", "bytes" }, script = ""
+		+ "var batch = self.__webcraftServerModBatch || (self.__webcraftServerModBatch = []);"
+		+ "var u8 = (bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength)"
+		+ "  ? new Uint8Array(bytes.buffer)"
+		+ "  : new Uint8Array(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));"
+		+ "batch.push({ filename: filename, bytes: u8 });")
+	private static native void pushServerModBatchJs(String filename, org.teavm.jso.typedarrays.Int8Array bytes);
+
+	@org.teavm.jso.JSBody(script = ""
+		+ "var batch = self.__webcraftServerModBatch || [];"
+		+ "self.__webcraftServerModBatch = null;"
+		+ "var okMap = {};"
+		+ "self.__webcraftServerBatchOk = okMap;"
+		+ "try {"
+		+ "  var t = self.EaglerJvmTranslator;"
+		+ "  if (!t || typeof t.loadJarBatch !== 'function') { return; }"
+		+ "  var host = self.__webcraftServerHost || null;"
+		+ "  var rt = (typeof t.getServerRuntime === 'function') ? t.getServerRuntime({ host: host }) : null;"
+		+ "  var opts = { side: 'server', host: host };"
+		+ "  if (rt) { opts.runtime = rt; }"
+		+ "  var recs = t.loadJarBatch(batch, opts) || [];"
+		+ "  for (var i = 0; i < batch.length; i++) {"
+		+ "    var fn = batch[i].filename;"
+		+ "    var res = recs[i] || null;"
+		+ "    if (res && res.errors && res.errors.length) {"
+		+ "      try { console.warn('[26.3-server] mod ' + fn + ' errors:', res.errors); } catch (e2) {}"
+		+ "    }"
+		+ "    okMap[fn] = !!(res && res.ok !== false && !res.error);"
+		+ "  }"
+		+ "} catch (e) { try { console.warn('[26.3-server] loadJarBatch failed:', e); } catch (e2) {} }")
+	private static native void runServerModBatchJs();
+
+	@org.teavm.jso.JSBody(params = { "filename" }, script = "return !!(self.__webcraftServerBatchOk && self.__webcraftServerBatchOk[filename]);")
+	private static native boolean wasServerModBatchOkJs(String filename);
 
 	@org.teavm.jso.JSBody(params = { "filename", "bytes" }, script = ""
 		+ "try {"
@@ -3526,11 +3634,11 @@ public final class WebWorkerServer extends MinecraftServer {
 	private static native String getRegisteredServerCommandTreeJsonJs();
 
 	@org.teavm.jso.JSBody(params = { "metaJson" }, script = ""
-		+ "try { var b = self.EaglerJvmBridge; if (b && typeof b.dispatchServerStart === 'function') { b.dispatchServerStart(JSON.parse(metaJson)); } } catch (e) {}")
+		+ "try { var b = self.EaglerJvmBridge; if (b && typeof b.dispatchServerStart === 'function') { b.dispatchServerStart(JSON.parse(metaJson)); } } catch (e) { try { console.warn('[26.3-server] dispatchServerStart failed:', e); } catch (e2) {} }")
 	private static native void dispatchServerModStartJs(String metaJson);
 
 	@org.teavm.jso.JSBody(params = { "tick", "metaJson" }, script = ""
-		+ "try { var b = self.EaglerJvmBridge; if (b && typeof b.dispatchServerTick === 'function') { b.dispatchServerTick(tick | 0, JSON.parse(metaJson)); } } catch (e) {}")
+		+ "try { var b = self.EaglerJvmBridge; if (b && typeof b.dispatchServerTick === 'function') { b.dispatchServerTick(tick | 0, JSON.parse(metaJson)); } } catch (e) { try { console.warn('[26.3-server] dispatchServerTick failed:', e); } catch (e2) {} }")
 	private static native void dispatchServerModTick(int tick, String metaJson);
 
 	@org.teavm.jso.JSBody(params = { "rawCmd", "senderJson" }, script = ""
@@ -3558,15 +3666,15 @@ public final class WebWorkerServer extends MinecraftServer {
 	private static native String dispatchServerModCommandExJs(String rawCmd, String senderJson);
 
 	@org.teavm.jso.JSBody(params = { "infoJson" }, script = ""
-		+ "try { var b = self.EaglerJvmBridge; if (b && typeof b.dispatchServerPlayerJoin === 'function') { b.dispatchServerPlayerJoin(JSON.parse(infoJson)); } } catch (e) {}")
+		+ "try { var b = self.EaglerJvmBridge; if (b && typeof b.dispatchServerPlayerJoin === 'function') { b.dispatchServerPlayerJoin(JSON.parse(infoJson)); } } catch (e) { try { console.warn('[26.3-server] dispatchServerPlayerJoin failed:', e); } catch (e2) {} }")
 	private static native void dispatchServerModPlayerJoinJs(String infoJson);
 
 	@org.teavm.jso.JSBody(params = { "infoJson" }, script = ""
-		+ "try { var b = self.EaglerJvmBridge; if (b && typeof b.dispatchServerPlayerLeave === 'function') { b.dispatchServerPlayerLeave(JSON.parse(infoJson)); } } catch (e) {}")
+		+ "try { var b = self.EaglerJvmBridge; if (b && typeof b.dispatchServerPlayerLeave === 'function') { b.dispatchServerPlayerLeave(JSON.parse(infoJson)); } } catch (e) { try { console.warn('[26.3-server] dispatchServerPlayerLeave failed:', e); } catch (e2) {} }")
 	private static native void dispatchServerModPlayerLeaveJs(String infoJson);
 
 	@org.teavm.jso.JSBody(script = ""
-		+ "try { var b = self.EaglerJvmBridge; if (b && typeof b.dispatchServerStop === 'function') { b.dispatchServerStop(); } } catch (e) {}")
+		+ "try { var b = self.EaglerJvmBridge; if (b && typeof b.dispatchServerStop === 'function') { b.dispatchServerStop(); } } catch (e) { try { console.warn('[26.3-server] dispatchServerStop failed:', e); } catch (e2) {} }")
 	private static native void dispatchServerModStopJs();
 
 	@org.teavm.jso.JSBody(params = { "keysCsv" }, script = ""
@@ -3580,7 +3688,7 @@ public final class WebWorkerServer extends MinecraftServer {
 		+ "  if (self.EaglerJvmBridge && typeof self.EaglerJvmBridge.onModsUnloaded === 'function') {"
 		+ "    self.EaglerJvmBridge.onModsUnloaded(keys);"
 		+ "  }"
-		+ "} catch (e) {}")
+		+ "} catch (e) { try { console.warn('[26.3-server] unloadServerModsJs failed:', e); } catch (e2) {} }")
 	private static native void unloadServerModsJs(String keysCsv);
 
 	@Override

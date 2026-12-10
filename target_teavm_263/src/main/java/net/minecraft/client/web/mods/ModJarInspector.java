@@ -16,6 +16,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.PriorityQueue;
 import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.zip.DataFormatException;
 import java.util.zip.Inflater;
 import java.util.zip.ZipEntry;
@@ -34,7 +36,60 @@ public final class ModJarInspector {
 	private static final int MAX_NESTED_JARS = 128;
 	private static final int MAX_HEADER_SCAN_BYTES = 4096;
 	/** Format revision stamped into extracted mod datapack {@code pack.mcmeta} for cache auto-healing. */
-	public static final int DATA_PACK_REVISION = 2;
+	public static final int DATA_PACK_REVISION = 12;
+	/** Format revision stamped into extracted mod resource-pack {@code pack.mcmeta} for cache auto-healing. */
+	public static final int ASSET_PACK_REVISION = 15;
+
+	private static boolean isNestedJarPath(final String pathLower) {
+		return pathLower != null
+			&& (pathLower.startsWith("meta-inf/jars/") || pathLower.startsWith("meta-inf/jarjar/"))
+			&& pathLower.endsWith(".jar");
+	}
+
+	private static final int MAX_INFERRED_BLOCK_STATES = 2048;
+
+	// Exact MC 26.3 vanilla ID_MAPPER allowlists (prevents both custom-namespace AND unqualified custom IDs).
+	private static final Set<String> VANILLA_ITEM_MODEL_TYPES = Set.of(
+		"empty", "model", "range_dispatch", "special", "composite",
+		"bundle/selected_item", "select", "condition"
+	);
+	private static final Set<String> VANILLA_ITEM_TINT_TYPES = Set.of(
+		"custom_model_data", "constant", "dye", "grass", "firework", "potion", "team"
+	);
+	private static final Set<String> VANILLA_SPECIAL_MODEL_TYPES = Set.of(
+		"bell", "banner", "book", "conduit", "chest", "copper_golem_statue",
+		"head", "player_head", "shulker_box", "shield", "trident", "decorated_pot", "end_cube"
+	);
+	private static final Set<String> VANILLA_CONDITIONAL_ITEM_PROPS = Set.of(
+		"custom_model_data", "using_item", "broken", "damaged", "fishing_rod/cast",
+		"has_component", "bundle/has_selected_item", "selected", "carried",
+		"extended_view", "keybind_down", "view_entity", "component"
+	);
+	private static final Set<String> VANILLA_RANGE_ITEM_PROPS = Set.of(
+		"custom_model_data", "bundle/fullness", "damage", "cooldown", "time",
+		"compass", "crossbow/pull", "use_cycle", "use_duration", "count"
+	);
+	private static final Set<String> VANILLA_SELECT_ITEM_PROPS = Set.of(
+		"custom_model_data", "main_hand", "charge_type", "trim_material", "block_state",
+		"display_context", "local_time", "context_entity_type", "context_dimension", "component"
+	);
+	private static final Set<String> VANILLA_SPRITE_SOURCE_TYPES = Set.of(
+		"single", "directory", "filter", "unstitch", "paletted_permutations"
+	);
+	private static final Set<String> VANILLA_SKULL_TYPES = Set.of(
+		"skeleton", "wither_skeleton", "player", "zombie", "creeper", "piglin", "dragon"
+	);
+	private static final Set<String> VANILLA_CHUNK_GENERATOR_TYPES = Set.of(
+		"noise", "flat", "debug"
+	);
+	private static final Set<String> VANILLA_BIOME_SOURCE_TYPES = Set.of(
+		"fixed", "multi_noise", "checkerboard", "the_end"
+	);
+	private static final Set<String> ADVANCEMENT_CONDITION_FIELDS = Set.of(
+		"player", "entity", "victim", "source_entity", "direct_entity",
+		"parent", "partner", "child", "villager", "zombie",
+		"bystander", "lightning", "projectile", "source", "target"
+	);
 
 	private ModJarInspector() {
 	}
@@ -45,7 +100,7 @@ public final class ModJarInspector {
 		JS_BUNDLE("[JS]", 0xFF55FF55, true),
 		DATA_ASSET_MOD("[Data/Assets]", 0xFF55FFFF, true),
 		FABRIC_NEEDS_BAKE("[Fabric - Needs Bake]", 0xFFFFAA00, false),
-		FORGE_UNSUPPORTED("[Forge - Unsupported]", 0xFFFF5555, false),
+		FORGE_JVM("[Forge/NeoForge]", 0xFFFFAA00, false),
 		UNKNOWN_JAR("[JAR - Unsupported]", 0xFFA0A0A0, false),
 		INVALID("[Invalid]", 0xFFFF5555, false);
 
@@ -232,9 +287,10 @@ public final class ModJarInspector {
 						continue;
 					}
 					String low = ep.toLowerCase(Locale.ROOT);
-					if (low.startsWith("client:") || low.startsWith("modmenu:") || low.startsWith("client_init:")) {
+					if (low.startsWith("client:") || low.startsWith("modmenu:") || low.startsWith("client_init:")
+							|| low.startsWith("yumi:client_init:")) {
 						hasClientEp = true;
-					} else if (low.startsWith("main:") || low.startsWith("server:") || low.startsWith("init:") || low.startsWith("dedicated_server:")) {
+					} else if (isMainOrServerEntrypoint(ep)) {
 						hasMainOrServerEp = true;
 					}
 				}
@@ -353,16 +409,17 @@ public final class ModJarInspector {
 
 			if (pathLower.endsWith(".class") && !isNonExecutableClass(pathLower)) {
 				classCount++;
-			} else if (path.startsWith("assets/") && path.length() > "assets/".length()) {
+			} else if ((path.startsWith("assets/") && path.length() > "assets/".length())
+					|| extractBuiltinResourcePackAssetPath(path) != null) {
 				assetCount++;
 			} else if (path.startsWith("data/") && path.length() > "data/".length()) {
 				dataCount++;
-			} else if (pathLower.startsWith("meta-inf/jars/") && pathLower.endsWith(".jar")) {
+			} else if (isNestedJarPath(pathLower)) {
 				nestedJarCountRef[0]++;
 				if (nestedJarCountRef[0] <= MAX_NESTED_JARS) {
 					byte[] nestedBytes = readLazyEntry(bytes, entry.getValue());
 					if (nestedBytes != null) {
-						inspectNestedJar(nestedBytes, nestedStats, nestedJarCountRef, 1);
+						inspectNestedJar(nestedBytes, nestedStats, nestedJarCountRef, 1, false);
 					}
 				}
 			}
@@ -407,6 +464,18 @@ public final class ModJarInspector {
 			parseMcmodInfo(mcmodInfo, meta);
 		} else if (packMcmetaBytes != null) {
 			parsePackMcmeta(packMcmetaBytes, meta);
+		}
+
+		// Umbrella JiJ bundles (e.g. outer environment "*" with only a modmenu config entrypoint,
+		// wrapping nested META-INF/jars/*.jar server/common modules) execute their nested main/server
+		// entrypoints at runtime — propagate them so isClientSideOnly() and WorldModProfile keep them
+		// on the server worker while keeping strictly client-only JiJ wrappers excluded.
+		if ((hasFabric || hasQuilt) && !"client".equals(meta.environment) && !nestedStats.serverEntrypoints.isEmpty()) {
+			for (String ep : nestedStats.serverEntrypoints) {
+				if (!meta.entrypoints.contains(ep)) {
+					meta.entrypoints.add(ep);
+				}
+			}
 		}
 
 		String loader;
@@ -458,18 +527,24 @@ public final class ModJarInspector {
 		}
 
 		if (hasNeoForge || hasForge) {
+			String forgeLoader = hasNeoForge ? "neoforge" : "forge";
 			String loaderLabel = hasNeoForge ? "NeoForge" : "Forge";
 			StringBuilder s = new StringBuilder();
 			s.append(loaderLabel).append(" mod (").append(totalClasses)
-				.append(totalClasses == 1 ? " class" : " classes")
-				.append(") - unsupported in browser WASM runtime");
+				.append(totalClasses == 1 ? " class" : " classes");
+			if (nestedJarCount > 0) {
+				s.append(", ").append(nestedJarCount).append(" nested jar").append(nestedJarCount == 1 ? "" : "s");
+			}
+			s.append(") - runs via JVM translator shim");
 			if (assetCount > 0 || dataCount > 0) {
 				s.append("; assets/data extractable");
 			}
 			return new ModInfo(
-				filename, ModKind.FORGE_UNSUPPORTED, meta.id, meta.name, meta.version, meta.description,
-				meta.author, loader, "", totalClasses, assetCount, dataCount, nestedJarCount,
-				hasPackMcmeta, hasMixins, meta.entrypoints, s.toString());
+				filename, ModKind.FORGE_JVM, meta.id, meta.name, meta.version, meta.description,
+				meta.author, forgeLoader, "", totalClasses, assetCount, dataCount, nestedJarCount,
+				hasPackMcmeta, hasMixins, meta.entrypoints, s.toString(),
+				new ArrayList<>(meta.depends), new ArrayList<>(meta.provides), new ArrayList<>(nestedStats.embeddedIds),
+				meta.environment);
 		}
 
 		if (totalClasses > 0) {
@@ -660,7 +735,7 @@ public final class ModJarInspector {
 		ModInfo info = inspect(filename, bytes);
 		return info.kind == ModKind.JS_BUNDLE
 			|| info.kind == ModKind.FABRIC_NEEDS_BAKE
-			|| info.kind == ModKind.FORGE_UNSUPPORTED
+			|| info.kind == ModKind.FORGE_JVM
 			|| (info.kind == ModKind.DATA_ASSET_MOD
 				&& !"datapack".equals(info.loader)
 				&& !"resourcepack".equals(info.loader));
@@ -805,29 +880,50 @@ public final class ModJarInspector {
 	/** Sanitize an uploaded filename for safe flat storage under {@code /config/mods/}. */
 	public static String sanitizeFilename(final String filename) {
 		String raw = filename == null ? "" : filename.trim();
+		String rawLower = raw.toLowerCase(Locale.ROOT);
+		String ext = ".jar";
+		String rawStem = raw;
+		if (rawLower.endsWith(".mcmod.zip")) {
+			ext = ".mcmod.zip";
+			rawStem = raw.substring(0, raw.length() - ext.length());
+		} else if (rawLower.endsWith(".jar")) {
+			ext = ".jar";
+			rawStem = raw.substring(0, raw.length() - ext.length());
+		} else if (rawLower.endsWith(".zip")) {
+			ext = ".zip";
+			rawStem = raw.substring(0, raw.length() - ext.length());
+		} else if (rawLower.endsWith(".mjs")) {
+			ext = ".mjs";
+			rawStem = raw.substring(0, raw.length() - ext.length());
+		} else if (rawLower.endsWith(".js")) {
+			ext = ".js";
+			rawStem = raw.substring(0, raw.length() - ext.length());
+		}
+		int maxStem = Math.max(16, 120 - ext.length());
 		StringBuilder out = new StringBuilder();
-		for (int i = 0; i < raw.length() && out.length() < 80; i++) {
-			char c = raw.charAt(i);
+		for (int i = 0; i < rawStem.length() && out.length() < maxStem; i++) {
+			char c = rawStem.charAt(i);
 			if (c == '/' || c == '\\' || c == ':' || c == '?' || c == '*' || c == '"'
-					|| c == '<' || c == '>' || c == '|' || c < ' ') {
+					|| c == '<' || c == '>' || c == '|' || c < ' ' || c == 0x7F) {
 				out.append('_');
 			} else {
 				out.append(c);
 			}
 		}
-		String name = out.toString().replace("..", "_");
-		while (name.startsWith(".")) {
-			name = name.substring(1);
+		String stem = out.toString();
+		while (stem.contains("..")) {
+			stem = stem.replace("..", "_");
 		}
-		if (name.isEmpty()) {
-			return "mod.jar";
+		while (stem.startsWith(".")) {
+			stem = stem.substring(1);
 		}
-		String lower = name.toLowerCase(Locale.ROOT);
-		if (lower.endsWith(".js") || lower.endsWith(".mjs") || lower.endsWith(".jar")
-				|| lower.endsWith(".mcmod.zip") || lower.endsWith(".zip")) {
-			return name;
+		while (stem.endsWith(".")) {
+			stem = stem.substring(0, stem.length() - 1);
 		}
-		return name + ".jar";
+		if (stem.isEmpty()) {
+			stem = "mod";
+		}
+		return stem + ext;
 	}
 
 	/** Stable filesystem-safe stem for extracted {@code mod_<stem>_assets.zip} / {@code _data.zip}. */
@@ -868,7 +964,30 @@ public final class ModJarInspector {
 	 * Returns {@code null} if the archive contains no {@code assets/} entries.
 	 */
 	public static byte[] buildResourcePackZip(final byte[] modArchive, final ModInfo info, final int resourceMajor) {
-		return buildExtractedPackZip(modArchive, info, "assets/", "Mod Assets", resourceMajor, false);
+		return buildResourcePackZip(modArchive, info, resourceMajor, true);
+	}
+
+	/**
+	 * Build a Minecraft 26.3 resource pack {@code .zip} from a mod archive's {@code assets/} files.
+	 * Always normalizes lenient JSON (UTF-8 BOM, {@code //} and {@code /* *&#47;} comments, trailing
+	 * commas, raw control characters inside strings) to strict RFC 8259 JSON. When
+	 * {@code sanitizeUnbakedMod} is true, also sanitizes unregistered custom item model definitions
+	 * ({@code assets/<ns>/items/*.json}) and unknown atlas sprite sources
+	 * ({@code assets/<ns>/atlases/*.json}) down to valid vanilla MC 26.3 schemas while preserving
+	 * the mod's real model and texture references.
+	 */
+	public static byte[] buildResourcePackZip(
+			final byte[] modArchive, final ModInfo info, final int resourceMajor, final boolean sanitizeUnbakedMod) {
+		return buildExtractedPackZip(modArchive, info, "assets/", "Mod Assets", resourceMajor, sanitizeUnbakedMod);
+	}
+
+	/**
+	 * Returns true when an extracted mod resource pack zip carries the current {@link #ASSET_PACK_REVISION}
+	 * stamp in its {@code pack.mcmeta}. Used on startup to auto-regenerate stale pre-fix packs stored
+	 * in IndexedDB.
+	 */
+	public static boolean hasCurrentResourcePackRevision(final byte[] zipBytes) {
+		return hasPackRevision(zipBytes, "mcweb_ap_rev", ASSET_PACK_REVISION);
 	}
 
 	/**
@@ -898,6 +1017,10 @@ public final class ModJarInspector {
 	 * in IndexedDB.
 	 */
 	public static boolean hasCurrentDataPackRevision(final byte[] zipBytes) {
+		return hasPackRevision(zipBytes, "mcweb_dp_rev", DATA_PACK_REVISION);
+	}
+
+	private static boolean hasPackRevision(final byte[] zipBytes, final String key, final int minRev) {
 		if (zipBytes == null || !isZipMagic(zipBytes)) {
 			return false;
 		}
@@ -916,8 +1039,8 @@ public final class ModJarInspector {
 		try {
 			Object parsed = parseJson(new String(data, StandardCharsets.UTF_8));
 			if (parsed instanceof Map<?, ?> root) {
-				Object rev = root.get("mcweb_dp_rev");
-				return rev instanceof Number num && num.intValue() >= DATA_PACK_REVISION;
+				Object rev = root.get(key);
+				return rev instanceof Number num && num.intValue() >= minRev;
 			}
 		} catch (Throwable ignored) {
 		}
@@ -926,16 +1049,24 @@ public final class ModJarInspector {
 
 	/** Build a valid Minecraft 26.3 {@code pack.mcmeta} using {@code min_format} / {@code max_format}. */
 	public static String buildPackMcmetaJson(final String description, final int formatMajor) {
-		return buildPackMcmetaJson(description, formatMajor, false);
+		return buildPackMcmetaJson(description, formatMajor, false, false);
 	}
 
 	private static String buildPackMcmetaJson(final String description, final int formatMajor, final boolean stampDataRev) {
+		return buildPackMcmetaJson(description, formatMajor, stampDataRev, false);
+	}
+
+	private static String buildPackMcmetaJson(
+			final String description, final int formatMajor, final boolean stampDataRev, final boolean stampAssetRev) {
 		int major = Math.max(1, formatMajor);
 		StringBuilder sb = new StringBuilder();
 		sb.append("{\"pack\":{\"description\":\"").append(escapeJson(description))
 			.append("\",\"min_format\":[").append(major).append(",0],\"max_format\":[").append(major).append(",999]}");
 		if (stampDataRev) {
 			sb.append(",\"mcweb_dp_rev\":").append(DATA_PACK_REVISION);
+		}
+		if (stampAssetRev) {
+			sb.append(",\"mcweb_ap_rev\":").append(ASSET_PACK_REVISION);
 		}
 		sb.append('}');
 		return sb.toString();
@@ -993,7 +1124,7 @@ public final class ModJarInspector {
 
 		boolean isDataPack = "data/".equals(folderPrefix);
 		if (!isDataPack) {
-			return buildStreamedAssetPackZip(modArchive, entries, info, folderPrefix, suffixLabel, formatMajor);
+			return buildStreamedAssetPackZip(modArchive, entries, info, folderPrefix, suffixLabel, formatMajor, sanitizeUnbakedMod);
 		}
 
 		Map<String, byte[]> outEntries = new LinkedHashMap<>();
@@ -1002,6 +1133,9 @@ public final class ModJarInspector {
 			if (path.startsWith(folderPrefix) && path.length() > folderPrefix.length()) {
 				byte[] data = readLazyEntry(modArchive, e.getValue());
 				if (data != null) {
+					if (isJsonLikePath(path)) {
+						data = normalizeStrictJsonBytes(data);
+					}
 					outEntries.put(path, data);
 				}
 			}
@@ -1009,7 +1143,7 @@ public final class ModJarInspector {
 		int[] nestedPackCount = new int[]{0};
 		for (Map.Entry<String, LazyZipEntry> e : entries.entrySet()) {
 			String pathLower = e.getKey().toLowerCase(Locale.ROOT);
-			if (pathLower.startsWith("meta-inf/jars/") && pathLower.endsWith(".jar")) {
+			if (isNestedJarPath(pathLower)) {
 				nestedPackCount[0]++;
 				if (nestedPackCount[0] <= MAX_NESTED_JARS) {
 					byte[] nestedBytes = readLazyEntry(modArchive, e.getValue());
@@ -1022,6 +1156,11 @@ public final class ModJarInspector {
 		if (outEntries.isEmpty()) {
 			return null;
 		}
+
+		// Always upgrade pre-26.3 datapack schemas (BlockState Name/Properties -> id/properties,
+		// advancement LootItemCondition arrays & "condition" -> "type") for both pure datapacks
+		// and Fabric bytecode mods.
+		upgradeLegacyDataEntries(outEntries);
 
 		if (sanitizeUnbakedMod) {
 			sanitizeUnbakedModDataEntries(outEntries);
@@ -1093,6 +1232,92 @@ public final class ModJarInspector {
 	}
 
 	/**
+	 * Maps a Fabric/Quilt builtin resource-pack entry ({@code resourcepacks/<pack>/assets/<ns>/...})
+	 * to its canonical resource-pack path ({@code assets/<ns>/...}). Returns {@code null} for
+	 * non-asset entries (such as {@code pack.mcmeta}, {@code pack.png}, {@code data/...}, or directories).
+	 */
+	private static String extractBuiltinResourcePackAssetPath(final String path) {
+		if (path == null || !path.startsWith("resourcepacks/") || path.endsWith("/")) {
+			return null;
+		}
+		int afterPrefix = "resourcepacks/".length();
+		int nextSlash = path.indexOf('/', afterPrefix);
+		if (nextSlash <= afterPrefix) {
+			return null;
+		}
+		String rel = path.substring(nextSlash + 1);
+		if (!rel.startsWith("assets/") || rel.length() <= "assets/".length()) {
+			return null;
+		}
+		int nsEnd = rel.indexOf('/', "assets/".length());
+		if (nsEnd <= "assets/".length() || nsEnd + 1 >= rel.length()) {
+			return null;
+		}
+		return rel;
+	}
+
+	private static Set<String> buildAssetKnownPaths(final Map<String, LazyZipEntry> entries) {
+		Set<String> extra = null;
+		for (String p : entries.keySet()) {
+			String mapped = extractBuiltinResourcePackAssetPath(p);
+			if (mapped != null && !entries.containsKey(mapped)) {
+				if (extra == null) {
+					extra = new HashSet<>();
+				}
+				extra.add(mapped);
+			}
+		}
+		if (extra == null) {
+			return entries.keySet();
+		}
+		Set<String> merged = new HashSet<>(entries.size() + extra.size());
+		merged.addAll(entries.keySet());
+		merged.addAll(extra);
+		return merged;
+	}
+
+	private static final class SpecialItemFallbackContext {
+		final byte[] archiveBytes;
+		final Map<String, LazyZipEntry> entries;
+		final Set<String> knownPaths;
+		Map<String, byte[]> syntheticAssets;
+
+		SpecialItemFallbackContext(
+				final byte[] archiveBytes,
+				final Map<String, LazyZipEntry> entries,
+				final Set<String> knownPaths) {
+			this.archiveBytes = archiveBytes;
+			this.entries = entries;
+			this.knownPaths = knownPaths;
+		}
+
+		void putSynthetic(final String path, final byte[] bytes) {
+			if (syntheticAssets == null) {
+				syntheticAssets = new LinkedHashMap<>();
+			}
+			syntheticAssets.putIfAbsent(path, bytes);
+		}
+	}
+
+	private static void writeSyntheticAssets(
+			final SpecialItemFallbackContext ctx,
+			final ZipOutputStream zos,
+			final Set<String> written) throws IOException {
+		if (ctx == null || ctx.syntheticAssets == null || ctx.syntheticAssets.isEmpty()) {
+			return;
+		}
+		for (Map.Entry<String, byte[]> se : ctx.syntheticAssets.entrySet()) {
+			String path = se.getKey();
+			byte[] bytes = se.getValue();
+			if (path != null && bytes != null && written.add(path)) {
+				zos.putNextEntry(new ZipEntry(path));
+				zos.write(bytes);
+				zos.closeEntry();
+			}
+		}
+	}
+
+	/**
 	 * Stream {@code assets/} entries straight from the source JAR into the output resource-pack zip
 	 * without materializing all uncompressed assets in a Map simultaneously (saves >120 MB peak RAM
 	 * on huge mods such as Cobblemon).
@@ -1103,9 +1328,14 @@ public final class ModJarInspector {
 			final ModInfo info,
 			final String folderPrefix,
 			final String suffixLabel,
-			final int formatMajor) {
+			final int formatMajor,
+			final boolean sanitizeUnbakedMod) {
 		ByteArrayOutputStream baos = new ByteArrayOutputStream();
 		Set<String> written = new HashSet<>();
+		Set<String> knownPaths = buildAssetKnownPaths(entries);
+		SpecialItemFallbackContext fallbackCtx = (sanitizeUnbakedMod && "assets/".equals(folderPrefix))
+			? new SpecialItemFallbackContext(modArchive, entries, knownPaths)
+			: null;
 		try (ZipOutputStream zos = new ZipOutputStream(baos)) {
 			zos.setLevel(1);
 			for (Map.Entry<String, LazyZipEntry> e : entries.entrySet()) {
@@ -1113,27 +1343,66 @@ public final class ModJarInspector {
 				if (path.startsWith(folderPrefix) && path.length() > folderPrefix.length()) {
 					byte[] data = readLazyEntry(modArchive, e.getValue());
 					if (data != null && written.add(path)) {
+						byte[] pngBytes = null;
+						if (path.startsWith("assets/") && path.endsWith(".png.mcmeta")
+								&& (containsAsciiBytes(data, "\"width\"") || containsAsciiBytes(data, "\"height\""))) {
+							LazyZipEntry pngEntry = entries.get(path.substring(0, path.length() - 7));
+							if (pngEntry != null) {
+								pngBytes = readLazyEntry(modArchive, pngEntry);
+							}
+						}
+						data = sanitizeAssetEntryBytes(path, data, knownPaths, sanitizeUnbakedMod, pngBytes, fallbackCtx);
 						zos.putNextEntry(new ZipEntry(path));
 						zos.write(data);
 						zos.closeEntry();
 					}
 				}
 			}
+			// Extract Fabric/Quilt builtin resource packs (resourcepacks/<pack>/assets/<ns>/... -> assets/<ns>/...)
+			// strictly after top-level assets/ so top-level entries always win on exact path collisions.
+			if ("assets/".equals(folderPrefix)) {
+				for (Map.Entry<String, LazyZipEntry> e : entries.entrySet()) {
+					String rawPath = e.getKey();
+					String mappedPath = extractBuiltinResourcePackAssetPath(rawPath);
+					if (mappedPath != null && !written.contains(mappedPath)) {
+						byte[] data = readLazyEntry(modArchive, e.getValue());
+						if (data != null && written.add(mappedPath)) {
+							byte[] pngBytes = null;
+							if (mappedPath.endsWith(".png.mcmeta")
+									&& (containsAsciiBytes(data, "\"width\"") || containsAsciiBytes(data, "\"height\""))) {
+								LazyZipEntry pngEntry = entries.get(rawPath.substring(0, rawPath.length() - 7));
+								if (pngEntry != null) {
+									pngBytes = readLazyEntry(modArchive, pngEntry);
+								}
+							}
+							data = sanitizeAssetEntryBytes(mappedPath, data, knownPaths, sanitizeUnbakedMod, pngBytes, fallbackCtx);
+							zos.putNextEntry(new ZipEntry(mappedPath));
+							zos.write(data);
+							zos.closeEntry();
+						}
+					}
+				}
+				writeSyntheticAssets(fallbackCtx, zos, written);
+			}
 			int[] nestedPackCount = new int[]{0};
 			for (Map.Entry<String, LazyZipEntry> e : entries.entrySet()) {
 				String pathLower = e.getKey().toLowerCase(Locale.ROOT);
-				if (pathLower.startsWith("meta-inf/jars/") && pathLower.endsWith(".jar")) {
+				if (isNestedJarPath(pathLower)) {
 					nestedPackCount[0]++;
 					if (nestedPackCount[0] <= MAX_NESTED_JARS) {
 						byte[] nestedBytes = readLazyEntry(modArchive, e.getValue());
 						if (nestedBytes != null) {
-							streamNestedPackEntries(nestedBytes, folderPrefix, zos, written, nestedPackCount, 1);
+							streamNestedPackEntries(nestedBytes, folderPrefix, zos, written, nestedPackCount, 1, sanitizeUnbakedMod);
 						}
 					}
 				}
 			}
 			if (written.isEmpty()) {
 				return null;
+			}
+			if ("assets/".equals(folderPrefix) && sanitizeUnbakedMod) {
+				synthesizeMissingItemDefinitions(modArchive, entries, fallbackCtx, zos, written);
+				synthesizeMissingBlockstates(modArchive, entries, zos, written);
 			}
 			LazyZipEntry iconEntry = entries.get("pack.png");
 			if (iconEntry != null) {
@@ -1147,9 +1416,11 @@ public final class ModJarInspector {
 			byte[] existingMeta = readLazyEntry(modArchive, entries.get("pack.mcmeta"));
 			String existingDesc = null;
 			boolean keepExistingMeta = false;
+			Map<?, ?> parsedExistingMeta = null;
 			if (existingMeta != null) {
 				Object parsed = parseJson(new String(existingMeta, StandardCharsets.UTF_8));
 				if (parsed instanceof Map<?, ?> root) {
+					parsedExistingMeta = root;
 					Object packObj = root.get("pack");
 					if (packObj instanceof Map<?, ?> pack) {
 						if (packFormatRangeCovers(pack.get("min_format"), pack.get("max_format"), formatMajor)) {
@@ -1160,13 +1431,18 @@ public final class ModJarInspector {
 				}
 			}
 			byte[] metaBytes;
-			if (keepExistingMeta) {
-				metaBytes = existingMeta;
+			if (keepExistingMeta && parsedExistingMeta != null) {
+				Map<String, Object> stamped = new LinkedHashMap<>();
+				for (Map.Entry<?, ?> me : parsedExistingMeta.entrySet()) {
+					stamped.put(String.valueOf(me.getKey()), me.getValue());
+				}
+				stamped.put("mcweb_ap_rev", ASSET_PACK_REVISION);
+				metaBytes = writeJson(stamped).getBytes(StandardCharsets.UTF_8);
 			} else {
 				String label = existingDesc != null
 					? existingDesc
 					: ((info != null && !info.name.isEmpty() ? info.name : "Browser Mod") + " (" + suffixLabel + ")");
-				metaBytes = buildPackMcmetaJson(label, formatMajor, false).getBytes(StandardCharsets.UTF_8);
+				metaBytes = buildPackMcmetaJson(label, formatMajor, false, true).getBytes(StandardCharsets.UTF_8);
 			}
 			zos.putNextEntry(new ZipEntry("pack.mcmeta"));
 			zos.write(metaBytes);
@@ -1175,6 +1451,235 @@ public final class ModJarInspector {
 			return null;
 		}
 		return baos.toByteArray();
+	}
+
+	/**
+	 * Synthesizes MC 26.3 {@code assets/<ns>/items/<rel>.json} client item definitions for
+	 * standalone renderable {@code assets/<ns>/models/item/<rel>.json} models (such as pre-1.21.4
+	 * item models or JarJar submod variant items like {@code handbook:book_purple}) that lack an
+	 * explicit {@code items/<rel>.json}, avoiding missing-model magenta checkerboards while
+	 * skipping {@code builtin/entity}, display-only, and textureless parent templates.
+	 */
+	private static void synthesizeMissingItemDefinitions(
+			final byte[] archiveBytes,
+			final Map<String, LazyZipEntry> entries,
+			final SpecialItemFallbackContext ctx,
+			final ZipOutputStream zos,
+			final Set<String> written) throws IOException {
+		if (ctx == null || entries == null || entries.isEmpty()) {
+			return;
+		}
+		for (Map.Entry<String, LazyZipEntry> e : entries.entrySet()) {
+			String rawPath = e.getKey();
+			String path = rawPath.startsWith("assets/") ? rawPath : extractBuiltinResourcePackAssetPath(rawPath);
+			if (path == null || !path.startsWith("assets/") || !path.endsWith(".json")) {
+				continue;
+			}
+			int nsEnd = path.indexOf('/', "assets/".length());
+			if (nsEnd <= "assets/".length()) {
+				continue;
+			}
+			String ns = path.substring("assets/".length(), nsEnd);
+			if ("minecraft".equals(ns)) {
+				continue;
+			}
+			String rest = path.substring(nsEnd + 1);
+			if (!rest.startsWith("models/item/") || rest.length() <= "models/item/.json".length()) {
+				continue;
+			}
+			String rel = rest.substring("models/item/".length(), rest.length() - ".json".length());
+			if (rel.isEmpty() || rel.endsWith("_web_fallback") || rel.endsWith("_mcweb_fallback")) {
+				continue;
+			}
+			String itemDefPath = "assets/" + ns + "/items/" + rel + ".json";
+			if (written.contains(itemDefPath)) {
+				continue;
+			}
+			byte[] raw = readLazyEntry(archiveBytes, e.getValue());
+			if (raw == null || raw.length < 2) {
+				continue;
+			}
+			Object parsed = parseJson(new String(normalizeStrictJsonBytes(raw), StandardCharsets.UTF_8));
+			if (!(parsed instanceof Map<?, ?> modelMap)) {
+				continue;
+			}
+			String modelId = ns + ":item/" + rel;
+			if (!itemBaseModelHasRenderableGeometry(modelId, ns, ctx)) {
+				continue;
+			}
+			if (!isStandaloneRenderableItemModel(modelMap, ns, ctx)) {
+				continue;
+			}
+			if (written.add(itemDefPath)) {
+				String json = "{\"model\":{\"type\":\"minecraft:model\",\"model\":\"" + escapeJson(modelId) + "\"}}";
+				zos.putNextEntry(new ZipEntry(itemDefPath));
+				zos.write(json.getBytes(StandardCharsets.UTF_8));
+				zos.closeEntry();
+			}
+		}
+	}
+
+	private static boolean isStandaloneRenderableItemModel(
+			final Map<?, ?> modelMap,
+			final String defaultNs,
+			final SpecialItemFallbackContext ctx) {
+		if (modelMap == null || ctx == null) {
+			return false;
+		}
+		if (pickUsableTextureFromModelMap(modelMap, ctx.knownPaths) != null) {
+			return true;
+		}
+		String parent = firstNonEmptyString(modelMap.get("parent"));
+		if (parent == null) {
+			return false;
+		}
+		String p = parent.trim();
+		int colon = p.indexOf(':');
+		String pNs = colon >= 0 ? p.substring(0, colon) : "minecraft";
+		String pPath = colon >= 0 ? p.substring(colon + 1) : p;
+		if ("minecraft".equals(pNs)) {
+			// Bare vanilla template parents like minecraft:item/generated without textures are templates, not standalone items.
+			return false;
+		}
+		if (pPath.startsWith("block/")) {
+			return itemBaseModelHasRenderableGeometry(pNs + ":" + pPath, defaultNs, ctx);
+		}
+		if (pPath.startsWith("item/")) {
+			Map<?, ?> parentMap = readModelJsonMapFromCtx(pNs, pPath, ctx);
+			return pickUsableTextureFromModelMap(parentMap, ctx.knownPaths) != null;
+		}
+		return false;
+	}
+
+	/**
+	 * Synthesizes minimal fallback {@code assets/<ns>/blockstates/<path>.json} entries for blocks
+	 * (such as {@code BaseEntityBlock}s) that ship an item model referencing a real mod block model
+	 * (or an {@code items/<path>.json} paired with a real {@code models/block/<path>.json}) without
+	 * shipping a {@code blockstates/<path>.json}, preventing giant magenta missing-model cubes.
+	 */
+	@SuppressWarnings("unchecked")
+	private static void synthesizeMissingBlockstates(
+			final byte[] modArchive,
+			final Map<String, LazyZipEntry> entries,
+			final ZipOutputStream zos,
+			final Set<String> written) throws IOException {
+		for (Map.Entry<String, LazyZipEntry> e : entries.entrySet()) {
+			String path = e.getKey();
+			if (!path.startsWith("assets/") || !path.endsWith(".json")) {
+				continue;
+			}
+			int nsEnd = path.indexOf('/', "assets/".length());
+			if (nsEnd <= "assets/".length()) {
+				continue;
+			}
+			String ns = path.substring("assets/".length(), nsEnd);
+			String rest = path.substring(nsEnd + 1);
+			String rel;
+			boolean isItemModelJson;
+			if (rest.startsWith("models/item/")) {
+				rel = rest.substring("models/item/".length(), rest.length() - ".json".length());
+				isItemModelJson = true;
+			} else if (rest.startsWith("items/")) {
+				rel = rest.substring("items/".length(), rest.length() - ".json".length());
+				isItemModelJson = false;
+			} else {
+				continue;
+			}
+			if (rel.isEmpty()) {
+				continue;
+			}
+			String bsPath = "assets/" + ns + "/blockstates/" + rel + ".json";
+			if (written.contains(bsPath)) {
+				continue;
+			}
+			String resolvedBlockModel = null;
+			if (isItemModelJson) {
+				byte[] raw = readLazyEntry(modArchive, e.getValue());
+				if (raw != null && containsAsciiBytes(raw, "block/")) {
+					Object parsed = parseJson(new String(raw, StandardCharsets.UTF_8));
+					if (parsed instanceof Map<?, ?> rawMap) {
+						String parent = firstNonEmptyString(rawMap.get("parent"));
+						if (parent != null) {
+							String normalized = normalizeModBlockModelRef(parent, ns);
+							if (normalized != null && modBlockModelHasGeometryOrParent(modArchive, entries, normalized)) {
+								resolvedBlockModel = normalized;
+							}
+						}
+					}
+				}
+			} else {
+				String directModel = ns + ":block/" + rel;
+				if (modBlockModelHasGeometryOrParent(modArchive, entries, directModel)) {
+					resolvedBlockModel = directModel;
+				}
+			}
+			if (resolvedBlockModel != null && written.add(bsPath)) {
+				String json = "{\"variants\":{\"\":{\"model\":\"" + escapeJson(resolvedBlockModel) + "\"}}}";
+				zos.putNextEntry(new ZipEntry(bsPath));
+				zos.write(json.getBytes(StandardCharsets.UTF_8));
+				zos.closeEntry();
+			}
+		}
+	}
+
+	private static String normalizeModBlockModelRef(final String rawParent, final String defaultNs) {
+		if (rawParent == null) {
+			return null;
+		}
+		String p = rawParent.trim();
+		if (p.isEmpty()) {
+			return null;
+		}
+		int colon = p.indexOf(':');
+		String pNs;
+		String pPath;
+		if (colon < 0) {
+			pNs = defaultNs;
+			pPath = p;
+		} else {
+			pNs = p.substring(0, colon);
+			pPath = p.substring(colon + 1);
+		}
+		if ("minecraft".equals(pNs) || !pPath.startsWith("block/") || pPath.length() <= "block/".length()) {
+			return null;
+		}
+		return pNs + ":" + pPath;
+	}
+
+	private static boolean modBlockModelHasGeometryOrParent(
+			final byte[] modArchive,
+			final Map<String, LazyZipEntry> entries,
+			final String blockModelId) {
+		int colon = blockModelId.indexOf(':');
+		if (colon <= 0) {
+			return false;
+		}
+		String mNs = blockModelId.substring(0, colon);
+		String mPath = blockModelId.substring(colon + 1);
+		LazyZipEntry target = entries.get("assets/" + mNs + "/models/" + mPath + ".json");
+		if (target == null) {
+			return false;
+		}
+		byte[] bytes = readLazyEntry(modArchive, target);
+		if (bytes == null || bytes.length == 0) {
+			return false;
+		}
+		Object parsed = parseJson(new String(bytes, StandardCharsets.UTF_8));
+		if (!(parsed instanceof Map<?, ?> map)) {
+			return false;
+		}
+		if (map.get("elements") instanceof List<?> elems && !elems.isEmpty()) {
+			return true;
+		}
+		String parent = firstNonEmptyString(map.get("parent"));
+		if (parent == null) {
+			return false;
+		}
+		String lowParent = parent.trim().toLowerCase(Locale.ROOT);
+		return !"builtin/entity".equals(lowParent)
+			&& !"minecraft:builtin/entity".equals(lowParent)
+			&& !"builtin/generated".equals(lowParent)
+			&& !"minecraft:builtin/generated".equals(lowParent);
 	}
 
 	private static boolean packFormatRangeCovers(final Object minFmt, final Object maxFmt, final int targetMajor) {
@@ -1216,7 +1721,8 @@ public final class ModJarInspector {
 			final ZipOutputStream zos,
 			final Set<String> written,
 			final int[] nestedCountRef,
-			final int depth) throws IOException {
+			final int depth,
+			final boolean sanitizeUnbakedMod) throws IOException {
 		if (jarBytes == null || !isZipMagic(jarBytes) || depth > 2) {
 			return;
 		}
@@ -1224,12 +1730,17 @@ public final class ModJarInspector {
 		if (nestedEntries == null || nestedEntries.isEmpty()) {
 			return;
 		}
+		Set<String> nestedKnown = buildAssetKnownPaths(nestedEntries);
+		SpecialItemFallbackContext nestedFallbackCtx = (sanitizeUnbakedMod && "assets/".equals(folderPrefix))
+			? new SpecialItemFallbackContext(jarBytes, nestedEntries, nestedKnown)
+			: null;
 		for (Map.Entry<String, LazyZipEntry> e : nestedEntries.entrySet()) {
 			String p = e.getKey();
 			if (p.startsWith(folderPrefix) && p.length() > folderPrefix.length()) {
 				if (!written.contains(p)) {
 					byte[] data = readLazyEntry(jarBytes, e.getValue());
 					if (data != null && written.add(p)) {
+						data = sanitizeAssetEntryBytes(p, data, nestedKnown, sanitizeUnbakedMod, null, nestedFallbackCtx);
 						zos.putNextEntry(new ZipEntry(p));
 						zos.write(data);
 						zos.closeEntry();
@@ -1237,17 +1748,2329 @@ public final class ModJarInspector {
 				}
 			} else if (depth < 2) {
 				String pLower = p.toLowerCase(Locale.ROOT);
-				if (pLower.startsWith("meta-inf/jars/") && pLower.endsWith(".jar")) {
+				if (isNestedJarPath(pLower)) {
 					nestedCountRef[0]++;
 					if (nestedCountRef[0] <= MAX_NESTED_JARS) {
 						byte[] subJar = readLazyEntry(jarBytes, e.getValue());
 						if (subJar != null) {
-							streamNestedPackEntries(subJar, folderPrefix, zos, written, nestedCountRef, depth + 1);
+							streamNestedPackEntries(subJar, folderPrefix, zos, written, nestedCountRef, depth + 1, sanitizeUnbakedMod);
 						}
 					}
 				}
 			}
 		}
+		if ("assets/".equals(folderPrefix)) {
+			for (Map.Entry<String, LazyZipEntry> e : nestedEntries.entrySet()) {
+				String mapped = extractBuiltinResourcePackAssetPath(e.getKey());
+				if (mapped != null && !written.contains(mapped)) {
+					byte[] data = readLazyEntry(jarBytes, e.getValue());
+					if (data != null && written.add(mapped)) {
+						data = sanitizeAssetEntryBytes(mapped, data, nestedKnown, sanitizeUnbakedMod, null, nestedFallbackCtx);
+						zos.putNextEntry(new ZipEntry(mapped));
+						zos.write(data);
+						zos.closeEntry();
+					}
+				}
+			}
+			writeSyntheticAssets(nestedFallbackCtx, zos, written);
+			if (sanitizeUnbakedMod) {
+				synthesizeMissingItemDefinitions(jarBytes, nestedEntries, nestedFallbackCtx, zos, written);
+				synthesizeMissingBlockstates(jarBytes, nestedEntries, zos, written);
+			}
+		}
+	}
+
+	private static boolean isJsonLikePath(final String path) {
+		if (path == null) {
+			return false;
+		}
+		String low = path.toLowerCase(Locale.ROOT);
+		return low.endsWith(".json") || low.endsWith(".mcmeta");
+	}
+
+	/**
+	 * Fast-path strict RFC 8259 JSON byte normalizer. Returns {@code data} unchanged with zero
+	 * allocations when already strict JSON; otherwise strips UTF-8 BOM, string-literal-safe
+	 * {@code //} and {@code /* *&#47;} comments, trailing commas before {@code &#125;}/{@code ]},
+	 * and escapes unescaped ASCII control chars ({@code < 0x20}) inside string literals.
+	 */
+	public static byte[] normalizeStrictJsonBytes(final byte[] data) {
+		if (data == null || data.length == 0 || !needsStrictJsonNormalization(data)) {
+			return data;
+		}
+		String normalized = normalizeStrictJsonString(new String(data, StandardCharsets.UTF_8));
+		return normalized.getBytes(StandardCharsets.UTF_8);
+	}
+
+	private static boolean needsStrictJsonNormalization(final byte[] data) {
+		int len = data.length;
+		if (len >= 3 && (data[0] & 0xFF) == 0xEF && (data[1] & 0xFF) == 0xBB && (data[2] & 0xFF) == 0xBF) {
+			return true;
+		}
+		boolean inStr = false;
+		boolean esc = false;
+		int rootOpen = 0;
+		int depth = 0;
+		for (int i = 0; i < len; i++) {
+			int b = data[i] & 0xFF;
+			if (inStr) {
+				if (esc) {
+					esc = false;
+				} else if (b == '\\') {
+					esc = true;
+				} else if (b == '"') {
+					inStr = false;
+				} else if (b < 0x20) {
+					return true;
+				}
+			} else {
+				if (b == '"') {
+					inStr = true;
+				} else if (b == '/' && i + 1 < len && (data[i + 1] == '/' || data[i + 1] == '*')) {
+					return true;
+				} else if (b == '{' || b == '[') {
+					if (rootOpen == 0) {
+						rootOpen = b;
+					}
+					depth++;
+				} else if (b == '}' || b == ']') {
+					if (depth > 0) {
+						depth--;
+						if (depth == 0 && ((rootOpen == '{' && b == '}') || (rootOpen == '[' && b == ']'))) {
+							for (int k = i + 1; k < len; k++) {
+								int tb = data[k] & 0xFF;
+								if (tb != ' ' && tb != '\t' && tb != '\r' && tb != '\n') {
+									return true;
+								}
+							}
+							return false;
+						}
+					}
+				} else if (b == ',') {
+					int j = i + 1;
+					while (j < len) {
+						int nb = data[j] & 0xFF;
+						if (nb == ' ' || nb == '\t' || nb == '\r' || nb == '\n') {
+							j++;
+						} else {
+							break;
+						}
+					}
+					if (j < len) {
+						int nb = data[j] & 0xFF;
+						if (nb == '}' || nb == ']' || nb == '/') {
+							return true;
+						}
+					}
+				}
+			}
+		}
+		return false;
+	}
+
+	private static boolean needsStrictJsonNormalization(final String text) {
+		int len = text.length();
+		if (len == 0) {
+			return false;
+		}
+		if (text.charAt(0) == '\uFEFF') {
+			return true;
+		}
+		boolean inStr = false;
+		boolean esc = false;
+		char rootOpen = 0;
+		int depth = 0;
+		for (int i = 0; i < len; i++) {
+			char c = text.charAt(i);
+			if (inStr) {
+				if (esc) {
+					esc = false;
+				} else if (c == '\\') {
+					esc = true;
+				} else if (c == '"') {
+					inStr = false;
+				} else if (c < 0x20) {
+					return true;
+				}
+			} else {
+				if (c == '"') {
+					inStr = true;
+				} else if (c == '/' && i + 1 < len && (text.charAt(i + 1) == '/' || text.charAt(i + 1) == '*')) {
+					return true;
+				} else if (c == '{' || c == '[') {
+					if (rootOpen == 0) {
+						rootOpen = c;
+					}
+					depth++;
+				} else if (c == '}' || c == ']') {
+					if (depth > 0) {
+						depth--;
+						if (depth == 0 && ((rootOpen == '{' && c == '}') || (rootOpen == '[' && c == ']'))) {
+							for (int k = i + 1; k < len; k++) {
+								char tc = text.charAt(k);
+								if (tc != ' ' && tc != '\t' && tc != '\r' && tc != '\n') {
+									return true;
+								}
+							}
+							return false;
+						}
+					}
+				} else if (c == ',') {
+					int j = i + 1;
+					while (j < len) {
+						char nc = text.charAt(j);
+						if (nc == ' ' || nc == '\t' || nc == '\r' || nc == '\n') {
+							j++;
+						} else {
+							break;
+						}
+					}
+					if (j < len) {
+						char nc = text.charAt(j);
+						if (nc == '}' || nc == ']' || nc == '/') {
+							return true;
+						}
+					}
+				}
+			}
+		}
+		return false;
+	}
+
+	public static String normalizeStrictJsonString(final String text) {
+		if (text == null || text.isEmpty()) {
+			return text == null ? "" : text;
+		}
+		int n = text.length();
+		int start = 0;
+		while (start < n && text.charAt(start) == '\uFEFF') {
+			start++;
+		}
+		StringBuilder sb = new StringBuilder(n - start + 8);
+		boolean inStr = false;
+		boolean esc = false;
+		char rootOpen = 0;
+		int depth = 0;
+		for (int i = start; i < n; i++) {
+			char c = text.charAt(i);
+			if (inStr) {
+				if (esc) {
+					sb.append(c);
+					esc = false;
+				} else if (c == '\\') {
+					sb.append(c);
+					esc = true;
+				} else if (c == '"') {
+					sb.append(c);
+					inStr = false;
+				} else if (c < 0x20) {
+					switch (c) {
+						case '\n' -> sb.append("\\n");
+						case '\r' -> sb.append("\\r");
+						case '\t' -> sb.append("\\t");
+						case '\b' -> sb.append("\\b");
+						case '\f' -> sb.append("\\f");
+						default -> {
+							sb.append("\\u00");
+							if (c < 0x10) {
+								sb.append('0');
+							}
+							sb.append(Integer.toHexString(c));
+						}
+					}
+				} else {
+					sb.append(c);
+				}
+			} else {
+				if (c == '"') {
+					sb.append(c);
+					inStr = true;
+				} else if (c == '/' && i + 1 < n && text.charAt(i + 1) == '/') {
+					i += 2;
+					while (i < n && text.charAt(i) != '\n' && text.charAt(i) != '\r') {
+						i++;
+					}
+					if (i < n) {
+						sb.append(text.charAt(i));
+					}
+				} else if (c == '/' && i + 1 < n && text.charAt(i + 1) == '*') {
+					i += 2;
+					while (i + 1 < n && !(text.charAt(i) == '*' && text.charAt(i + 1) == '/')) {
+						i++;
+					}
+					if (i + 1 < n) {
+						i++;
+					}
+					sb.append(' ');
+				} else if (c == ',') {
+					int j = skipJsonWsAndComments(text, i + 1, n);
+					if (j < n && (text.charAt(j) == '}' || text.charAt(j) == ']')) {
+						// Drop trailing comma before closing bracket/brace.
+					} else {
+						sb.append(',');
+					}
+				} else if (c == '{' || c == '[') {
+					if (rootOpen == 0) {
+						rootOpen = c;
+					}
+					depth++;
+					sb.append(c);
+				} else if (c == '}' || c == ']') {
+					sb.append(c);
+					if (depth > 0) {
+						depth--;
+						if (depth == 0 && ((rootOpen == '{' && c == '}') || (rootOpen == '[' && c == ']'))) {
+							// Trim any trailing stray characters/comments after balanced root container.
+							break;
+						}
+					}
+				} else {
+					sb.append(c);
+				}
+			}
+		}
+		return sb.toString();
+	}
+
+	private static int skipJsonWsAndComments(final String text, int j, final int n) {
+		while (j < n) {
+			char c = text.charAt(j);
+			if (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\uFEFF') {
+				j++;
+			} else if (c == '/' && j + 1 < n && text.charAt(j + 1) == '/') {
+				j += 2;
+				while (j < n && text.charAt(j) != '\n' && text.charAt(j) != '\r') {
+					j++;
+				}
+			} else if (c == '/' && j + 1 < n && text.charAt(j + 1) == '*') {
+				j += 2;
+				while (j + 1 < n && !(text.charAt(j) == '*' && text.charAt(j + 1) == '/')) {
+					j++;
+				}
+				j = (j + 1 < n) ? (j + 2) : n;
+			} else {
+				break;
+			}
+		}
+		return j;
+	}
+
+	private static byte[] sanitizeAssetEntryBytes(
+			final String path,
+			final byte[] rawData,
+			final Set<String> knownPaths,
+			final boolean sanitizeUnbakedMod) {
+		return sanitizeAssetEntryBytes(path, rawData, knownPaths, sanitizeUnbakedMod, null, null);
+	}
+
+	private static byte[] sanitizeAssetEntryBytes(
+			final String path,
+			final byte[] rawData,
+			final Set<String> knownPaths,
+			final boolean sanitizeUnbakedMod,
+			final byte[] companionPngBytes) {
+		return sanitizeAssetEntryBytes(path, rawData, knownPaths, sanitizeUnbakedMod, companionPngBytes, null);
+	}
+
+	private static byte[] sanitizeAssetEntryBytes(
+			final String path,
+			final byte[] rawData,
+			final Set<String> knownPaths,
+			final boolean sanitizeUnbakedMod,
+			final byte[] companionPngBytes,
+			final SpecialItemFallbackContext fallbackCtx) {
+		if (rawData == null || !isJsonLikePath(path)) {
+			return rawData;
+		}
+		byte[] data = normalizeStrictJsonBytes(rawData);
+		if (path.startsWith("assets/") && path.endsWith(".png.mcmeta")) {
+			byte[] cleaned = sanitizeTextureMcmetaJson(data, companionPngBytes);
+			return cleaned != null ? cleaned : data;
+		}
+		if (!sanitizeUnbakedMod || !path.endsWith(".json") || !path.startsWith("assets/")) {
+			return data;
+		}
+		int nsEnd = path.indexOf('/', 7);
+		if (nsEnd <= 7 || nsEnd + 1 >= path.length()) {
+			return data;
+		}
+		String ns = path.substring(7, nsEnd);
+		String rest = path.substring(nsEnd + 1);
+		if (rest.startsWith("items/") && rest.length() > "items/.json".length()) {
+			String itemPath = rest.substring(6, rest.length() - 5);
+			byte[] cleaned = sanitizeItemDefinitionJson(data, ns, itemPath, knownPaths, fallbackCtx);
+			return cleaned != null ? cleaned : data;
+		}
+		if (rest.startsWith("atlases/") && rest.length() > "atlases/.json".length()) {
+			byte[] cleaned = sanitizeAtlasDefinitionJson(data);
+			return cleaned != null ? cleaned : data;
+		}
+		if (rest.startsWith("models/") && rest.length() > "models/.json".length()) {
+			String modelRel = rest.substring(7, rest.length() - 5);
+			byte[] cleaned = sanitizeModelJson(data, ns, modelRel, knownPaths);
+			return cleaned != null ? cleaned : data;
+		}
+		if (rest.startsWith("blockstates/") && rest.length() > "blockstates/.json".length()) {
+			String blockPath = rest.substring(12, rest.length() - 5);
+			byte[] cleaned = sanitizeBlockstateDefinitionJson(data, ns, blockPath, knownPaths);
+			return cleaned != null ? cleaned : data;
+		}
+		if (rest.startsWith("lang/") && rest.length() > "lang/.json".length()) {
+			return repairMissingCommasInFlatLangJson(repairSmartQuotesInFlatLangJson(data));
+		}
+		return data;
+	}
+
+	/**
+	 * Repairs typographic smart-quote JSON delimiters ({@code U+201C}/{@code U+201D}) emitted outside
+	 * ASCII {@code "..."} string literals in flat {@code assets/<ns>/lang/*.json} files (e.g.
+	 * word-processor edits by translators), along with illegal {@code \“}/{@code \”} escapes inside
+	 * strings. Returns {@code data} untouched (zero allocations) when no smart quotes appear outside
+	 * ASCII strings (leaving typographic quotes inside valid {@code "..."} values intact).
+	 */
+	private static byte[] repairSmartQuotesInFlatLangJson(final byte[] data) {
+		if (data == null || data.length < 6) {
+			return data;
+		}
+		int len = data.length;
+		boolean needsRepair = false;
+		boolean inStr = false;
+		boolean esc = false;
+		for (int i = 0; i < len; i++) {
+			int b = data[i] & 0xFF;
+			if (inStr) {
+				if (esc) {
+					if (b == 0xE2 && i + 2 < len && (data[i + 1] & 0xFF) == 0x80
+							&& ((data[i + 2] & 0xFF) == 0x9C || (data[i + 2] & 0xFF) == 0x9D)) {
+						needsRepair = true;
+						break;
+					}
+					esc = false;
+				} else if (b == '\\') {
+					esc = true;
+				} else if (b == '"') {
+					inStr = false;
+				}
+			} else if (b == '"') {
+				inStr = true;
+			} else if (b == 0xE2 && i + 2 < len && (data[i + 1] & 0xFF) == 0x80
+					&& ((data[i + 2] & 0xFF) == 0x9C || (data[i + 2] & 0xFF) == 0x9D)) {
+				needsRepair = true;
+				break;
+			}
+		}
+		if (!needsRepair) {
+			return data;
+		}
+		String text = new String(data, StandardCharsets.UTF_8);
+		int n = text.length();
+		StringBuilder sb = new StringBuilder(n + 16);
+		inStr = false;
+		boolean inCurly = false;
+		boolean curlyAfterColon = false;
+		char lastDelim = 0;
+		esc = false;
+		for (int i = 0; i < n; i++) {
+			char c = text.charAt(i);
+			if (inStr) {
+				if (esc) {
+					sb.append((c == '\u201C' || c == '\u201D') ? '"' : c);
+					esc = false;
+				} else if (c == '\\') {
+					sb.append(c);
+					esc = true;
+				} else if (c == '"') {
+					sb.append(c);
+					inStr = false;
+					lastDelim = '"';
+				} else {
+					sb.append(c);
+				}
+			} else if (inCurly) {
+				if (esc) {
+					sb.append((c == '\u201C' || c == '\u201D') ? '"' : c);
+					esc = false;
+				} else if (c == '\\') {
+					sb.append(c);
+					esc = true;
+				} else if (c == '\u201D' || c == '\u201C') {
+					if (isCurlyStringClose(text, i + 1, n, curlyAfterColon)) {
+						sb.append('"');
+						inCurly = false;
+						lastDelim = '"';
+					} else {
+						sb.append(c);
+					}
+				} else if (c == '"') {
+					if (isCurlyStringClose(text, i + 1, n, curlyAfterColon)) {
+						sb.append('"');
+						inCurly = false;
+						lastDelim = '"';
+					} else {
+						sb.append("\\\"");
+					}
+				} else {
+					sb.append(c);
+				}
+			} else if (c == '"') {
+				sb.append(c);
+				inStr = true;
+			} else if (c == '\u201C' || c == '\u201D') {
+				sb.append('"');
+				curlyAfterColon = (lastDelim == ':');
+				inCurly = true;
+			} else {
+				if (c != ' ' && c != '\t' && c != '\r' && c != '\n') {
+					lastDelim = c;
+				}
+				sb.append(c);
+			}
+		}
+		return sb.toString().getBytes(StandardCharsets.UTF_8);
+	}
+
+	private static boolean isCurlyStringClose(
+			final String text, int j, final int n, final boolean isValue) {
+		boolean sawNewline = false;
+		while (j < n) {
+			char c = text.charAt(j);
+			if (c == ' ' || c == '\t') {
+				j++;
+			} else if (c == '\r' || c == '\n') {
+				sawNewline = true;
+				j++;
+			} else {
+				if (c == ':') {
+					return !isValue;
+				}
+				if (c == ',') {
+					return isCommaEndingCurlyEntry(text, j + 1, n, isValue);
+				}
+				if (c == '}' || c == ']') {
+					return isBraceEndingCurlyEntry(text, j + 1, n);
+				}
+				if (isValue && sawNewline && (c == '"' || c == '\u201C' || c == '\u201D')) {
+					return isQuotedKeyBeforeColon(text, j, n);
+				}
+				return false;
+			}
+		}
+		return false;
+	}
+
+	private static boolean isCommaEndingCurlyEntry(
+			final String text, int k, final int n, final boolean isValue) {
+		while (k < n) {
+			char c = text.charAt(k);
+			if (c == ' ' || c == '\t') {
+				k++;
+			} else {
+				if (c == '\r' || c == '\n' || c == '}' || c == ']') {
+					return true;
+				}
+				if (isValue) {
+					return (c == '"' || c == '\u201C' || c == '\u201D')
+						&& isQuotedKeyBeforeColon(text, k, n);
+				}
+				return c == '"' || c == '\u201C' || c == '\u201D'
+					|| c == '{' || c == '[' || c == '-' || (c >= '0' && c <= '9')
+					|| c == 't' || c == 'f' || c == 'n';
+			}
+		}
+		return false;
+	}
+
+	private static boolean isQuotedKeyBeforeColon(final String text, final int start, final int n) {
+		boolean esc = false;
+		int k = start + 1;
+		while (k < n) {
+			char c = text.charAt(k);
+			if (esc) {
+				esc = false;
+			} else if (c == '\\') {
+				esc = true;
+			} else if (c == '\r' || c == '\n') {
+				return false;
+			} else if (c == '"' || c == '\u201C' || c == '\u201D') {
+				int m = k + 1;
+				while (m < n && (text.charAt(m) == ' ' || text.charAt(m) == '\t')) {
+					m++;
+				}
+				if (m >= n || text.charAt(m) != ':') {
+					return false;
+				}
+				m++;
+				while (m < n && (text.charAt(m) == ' ' || text.charAt(m) == '\t')) {
+					m++;
+				}
+				if (m >= n) {
+					return false;
+				}
+				char v = text.charAt(m);
+				return v == '"' || v == '\u201C' || v == '\u201D';
+			}
+			k++;
+		}
+		return false;
+	}
+
+	private static boolean isBraceEndingCurlyEntry(final String text, int k, final int n) {
+		while (k < n) {
+			char c = text.charAt(k);
+			if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+				k++;
+			} else {
+				return c == ',' || c == '}' || c == ']';
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * Repairs missing trailing commas between adjacent {@code "key": "value"} lines in flat
+	 * {@code assets/<ns>/lang/*.json} files (e.g. upstream translator typos). Strictly requires
+	 * {@code depth == 1}, a value string directly preceded by {@code :}, a newline between the
+	 * closing {@code "} and the next {@code "}, and a {@code :} immediately after that next string
+	 * token so valid JSON and malformed single-line strings are never altered. Returns {@code data}
+	 * untouched (zero allocations) on well-formed files.
+	 */
+	private static byte[] repairMissingCommasInFlatLangJson(final byte[] data) {
+		if (data == null || data.length < 8) {
+			return data;
+		}
+		int firstInsert = findNextMissingLangComma(data, 0);
+		if (firstInsert < 0) {
+			return data;
+		}
+		ByteArrayOutputStream out = new ByteArrayOutputStream(data.length + 8);
+		int len = data.length;
+		boolean inStr = false;
+		boolean esc = false;
+		int depth = 0;
+		byte lastDelim = 0;
+		byte strPrevDelim = 0;
+		for (int i = 0; i < len; i++) {
+			byte b = data[i];
+			out.write(b);
+			if (inStr) {
+				if (esc) {
+					esc = false;
+				} else if (b == '\\') {
+					esc = true;
+				} else if (b == '"') {
+					inStr = false;
+					if (depth == 1 && strPrevDelim == ':' && isFollowedByNewlineJsonKey(data, i + 1, len)) {
+						out.write(',');
+						lastDelim = ',';
+					} else {
+						lastDelim = '"';
+					}
+				}
+			} else {
+				if (b == '"') {
+					inStr = true;
+					strPrevDelim = lastDelim;
+				} else if (b == '{' || b == '[') {
+					depth++;
+					lastDelim = b;
+				} else if (b == '}' || b == ']') {
+					if (depth > 0) {
+						depth--;
+					}
+					lastDelim = b;
+				} else if (b != ' ' && b != '\t' && b != '\r' && b != '\n') {
+					lastDelim = b;
+				}
+			}
+		}
+		return out.toByteArray();
+	}
+
+	private static int findNextMissingLangComma(final byte[] data, final int start) {
+		int len = data.length;
+		boolean inStr = false;
+		boolean esc = false;
+		int depth = 0;
+		byte lastDelim = 0;
+		byte strPrevDelim = 0;
+		for (int i = start; i < len; i++) {
+			byte b = data[i];
+			if (inStr) {
+				if (esc) {
+					esc = false;
+				} else if (b == '\\') {
+					esc = true;
+				} else if (b == '"') {
+					inStr = false;
+					if (depth == 1 && strPrevDelim == ':' && isFollowedByNewlineJsonKey(data, i + 1, len)) {
+						return i;
+					}
+					lastDelim = '"';
+				}
+			} else {
+				if (b == '"') {
+					inStr = true;
+					strPrevDelim = lastDelim;
+				} else if (b == '{' || b == '[') {
+					depth++;
+					lastDelim = b;
+				} else if (b == '}' || b == ']') {
+					if (depth > 0) {
+						depth--;
+					}
+					lastDelim = b;
+				} else if (b != ' ' && b != '\t' && b != '\r' && b != '\n') {
+					lastDelim = b;
+				}
+			}
+		}
+		return -1;
+	}
+
+	private static boolean isFollowedByNewlineJsonKey(final byte[] data, int j, final int len) {
+		boolean sawNewline = false;
+		while (j < len) {
+			byte b = data[j];
+			if (b == '\n' || b == '\r') {
+				sawNewline = true;
+				j++;
+			} else if (b == ' ' || b == '\t') {
+				j++;
+			} else {
+				break;
+			}
+		}
+		if (!sawNewline || j >= len || data[j] != '"') {
+			return false;
+		}
+		// Confirm the next line starts with a complete quoted string key followed by ':'.
+		j++;
+		boolean esc = false;
+		while (j < len) {
+			byte b = data[j];
+			if (esc) {
+				esc = false;
+			} else if (b == '\\') {
+				esc = true;
+			} else if (b == '"') {
+				j++;
+				break;
+			} else if (b == '\n' || b == '\r') {
+				return false;
+			}
+			j++;
+		}
+		while (j < len) {
+			byte b = data[j];
+			if (b == ' ' || b == '\t' || b == '\r' || b == '\n') {
+				j++;
+			} else {
+				return b == ':';
+			}
+		}
+		return false;
+	}
+
+	private static boolean containsAsciiBytes(final byte[] haystack, final String needle) {
+		int nLen = needle.length();
+		int limit = haystack.length - nLen;
+		if (limit < 0) {
+			return false;
+		}
+		char first = needle.charAt(0);
+		for (int i = 0; i <= limit; i++) {
+			if ((haystack[i] & 0xFF) == first) {
+				boolean match = true;
+				for (int j = 1; j < nLen; j++) {
+					if ((haystack[i + j] & 0xFF) != needle.charAt(j)) {
+						match = false;
+						break;
+					}
+				}
+				if (match) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	private static boolean isValidConcreteTextureId(final String s) {
+		if (s == null || s.length() < 3 || s.startsWith("#")) {
+			return false;
+		}
+		int slash = s.indexOf('/');
+		if (slash <= 0 || slash >= s.length() - 1) {
+			return false;
+		}
+		int colon = s.indexOf(':');
+		if (colon == 0 || (colon > 0 && colon > slash)) {
+			return false;
+		}
+		for (int i = 0; i < s.length(); i++) {
+			char c = s.charAt(i);
+			if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+					|| c == '_' || c == '-' || c == '.' || c == '/' || (c == ':' && i == colon))) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private static String pickTextureFromMap(final Map<?, ?> texMap) {
+		if (texMap == null || texMap.isEmpty()) {
+			return null;
+		}
+		String[] preferred = { "particle", "all", "front", "top", "side", "bottom", "0", "layer0" };
+		for (String pk : preferred) {
+			Object v = texMap.get(pk);
+			if (v instanceof String s && isValidConcreteTextureId(s)) {
+				return s;
+			}
+		}
+		for (Object v : texMap.values()) {
+			if (v instanceof String s && isValidConcreteTextureId(s)) {
+				return s;
+			}
+		}
+		return null;
+	}
+
+	private static String findNestedConcreteTexture(final Object node, final int depth) {
+		if (node == null || depth > 5) {
+			return null;
+		}
+		if (node instanceof Map<?, ?> map) {
+			Object texObj = map.get("textures");
+			if (texObj instanceof Map<?, ?> tm) {
+				String hit = pickTextureFromMap(tm);
+				if (hit != null) {
+					return hit;
+				}
+			}
+			Object partObj = map.get("particle");
+			if (partObj instanceof String ps && isValidConcreteTextureId(ps)) {
+				return ps;
+			}
+			for (Map.Entry<?, ?> e : map.entrySet()) {
+				String k = asString(e.getKey());
+				if ("textures".equals(k)) {
+					continue;
+				}
+				String hit = findNestedConcreteTexture(e.getValue(), depth + 1);
+				if (hit != null) {
+					return hit;
+				}
+			}
+		} else if (node instanceof List<?> list) {
+			for (Object item : list) {
+				String hit = findNestedConcreteTexture(item, depth + 1);
+				if (hit != null) {
+					return hit;
+				}
+			}
+		}
+		return null;
+	}
+
+	private static boolean isPngHeader(final byte[] b) {
+		return b != null && b.length >= 24
+			&& (b[0] & 0xFF) == 0x89 && b[1] == 0x50 && b[2] == 0x4E && b[3] == 0x47
+			&& b[4] == 0x0D && b[5] == 0x0A && b[6] == 0x1A && b[7] == 0x0A;
+	}
+
+	private static int readBeInt(final byte[] b, final int off) {
+		return ((b[off] & 0xFF) << 24) | ((b[off + 1] & 0xFF) << 16)
+			| ((b[off + 2] & 0xFF) << 8) | (b[off + 3] & 0xFF);
+	}
+
+	@SuppressWarnings("unchecked")
+	private static byte[] sanitizeTextureMcmetaJson(final byte[] data, final byte[] companionPngBytes) {
+		if (!containsAsciiBytes(data, "\"animation\"")) {
+			return null;
+		}
+		if (!containsAsciiBytes(data, "\"width\"") && !containsAsciiBytes(data, "\"height\"")
+				&& !containsAsciiBytes(data, "\"frametime\"") && !containsAsciiBytes(data, "\"frames\"")) {
+			return null;
+		}
+		Object parsed = parseJson(new String(data, StandardCharsets.UTF_8));
+		if (!(parsed instanceof Map<?, ?> rawRoot)) {
+			return null;
+		}
+		Map<String, Object> root = (Map<String, Object>) rawRoot;
+		if (!(root.get("animation") instanceof Map<?, ?> rawAnim)) {
+			return null;
+		}
+		Map<String, Object> anim = (Map<String, Object>) rawAnim;
+		int pngW = 0;
+		int pngH = 0;
+		if (isPngHeader(companionPngBytes)) {
+			pngW = readBeInt(companionPngBytes, 16);
+			pngH = readBeInt(companionPngBytes, 20);
+		}
+		boolean changed = false;
+		if (anim.get("width") instanceof Number wn) {
+			int w = wn.intValue();
+			if (w <= 0 || (pngW > 0 && (w > pngW || (pngW % w) != 0))) {
+				anim.remove("width");
+				changed = true;
+			}
+		}
+		if (anim.get("height") instanceof Number hn) {
+			int h = hn.intValue();
+			if (h <= 0 || (pngH > 0 && (h > pngH || (pngH % h) != 0))) {
+				anim.remove("height");
+				changed = true;
+			}
+		}
+		if (anim.get("frametime") instanceof Number fn && fn.intValue() < 1) {
+			anim.put("frametime", Integer.valueOf(1));
+			changed = true;
+		}
+		if (anim.get("frames") instanceof List<?> rawFrames) {
+			List<Object> frames = (List<Object>) rawFrames;
+			Iterator<Object> it = frames.iterator();
+			while (it.hasNext()) {
+				Object f = it.next();
+				if (f instanceof Map<?, ?> rawFm) {
+					Map<String, Object> fm = (Map<String, Object>) rawFm;
+					if (fm.get("index") instanceof Number idxN && idxN.intValue() < 0) {
+						it.remove();
+						changed = true;
+						continue;
+					}
+					if (fm.get("time") instanceof Number tN && tN.intValue() < 1) {
+						fm.put("time", Integer.valueOf(1));
+						changed = true;
+					}
+				} else if (f instanceof Number idxN && idxN.intValue() < 0) {
+					it.remove();
+					changed = true;
+				}
+			}
+			// SpriteContents treats Optional.of(List.of()) differently from Optional.empty(),
+			// leaving animatedTexture=null on multi-frame sprite sheets and breaking atlas upload.
+			if (frames.isEmpty()) {
+				anim.remove("frames");
+				changed = true;
+			}
+		}
+		return changed ? writeJson(root).getBytes(StandardCharsets.UTF_8) : null;
+	}
+
+	private static boolean isValidMcNamespaceChar(final int c) {
+		return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-';
+	}
+
+	private static boolean isValidMcPathChar(final int c) {
+		return isValidMcNamespaceChar(c) || c == '/';
+	}
+
+	private static boolean isValidMcTextureIdentifier(final String s) {
+		if (s == null || s.isEmpty() || s.charAt(s.length() - 1) == '/') {
+			return false;
+		}
+		int colon = s.indexOf(':');
+		if (colon == 0 || colon == s.length() - 1) {
+			return false;
+		}
+		int pathStart = 0;
+		if (colon > 0) {
+			for (int i = 0; i < colon; i++) {
+				if (!isValidMcNamespaceChar(s.charAt(i))) {
+					return false;
+				}
+			}
+			pathStart = colon + 1;
+		}
+		for (int i = pathStart; i < s.length(); i++) {
+			if (!isValidMcPathChar(s.charAt(i))) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * Sanitizes an invalid concrete texture {@code Identifier} string inside a model JSON's
+	 * {@code "textures"} map (lowercasing uppercase ASCII like {@code "POTATO1"} -&gt; {@code "potato1"},
+	 * normalizing backslashes/spaces, and stripping non-{@code [a-z0-9/._-]} characters) while leaving
+	 * {@code #var} texture variable references untouched. Returns {@code null} when the resulting path
+	 * is empty or ends with {@code '/'} (e.g. stray Blockbench/MCreator {@code "ns:block/"}).
+	 */
+	private static String sanitizeModelTextureRef(final String raw) {
+		if (raw == null || raw.startsWith("#")) {
+			return raw;
+		}
+		if (isValidMcTextureIdentifier(raw)) {
+			return raw;
+		}
+		String trimmed = raw.trim().toLowerCase(Locale.ROOT).replace('\\', '/');
+		if (trimmed.isEmpty()) {
+			return null;
+		}
+		int colon = trimmed.indexOf(':');
+		String rawNs = colon >= 0 ? trimmed.substring(0, colon) : "";
+		String rawPath = colon >= 0 ? trimmed.substring(colon + 1) : trimmed;
+		StringBuilder nsOut = new StringBuilder(rawNs.length());
+		for (int i = 0; i < rawNs.length(); i++) {
+			char c = rawNs.charAt(i);
+			if (c == ' ') {
+				nsOut.append('_');
+			} else if (isValidMcNamespaceChar(c)) {
+				nsOut.append(c);
+			}
+		}
+		StringBuilder pathOut = new StringBuilder(rawPath.length());
+		for (int i = 0; i < rawPath.length(); i++) {
+			char c = rawPath.charAt(i);
+			if (c == ' ') {
+				pathOut.append('_');
+			} else if (isValidMcPathChar(c)) {
+				if (c == '/' && (pathOut.length() == 0 || pathOut.charAt(pathOut.length() - 1) == '/')) {
+					continue;
+				}
+				pathOut.append(c);
+			}
+		}
+		if (pathOut.length() == 0 || pathOut.charAt(pathOut.length() - 1) == '/') {
+			return null;
+		}
+		return nsOut.length() > 0 ? (nsOut + ":" + pathOut) : pathOut.toString();
+	}
+
+	@SuppressWarnings("unchecked")
+	private static boolean sanitizeModelTextureMap(final Map<String, Object> textures) {
+		boolean changed = false;
+		Iterator<Map.Entry<String, Object>> it = textures.entrySet().iterator();
+		while (it.hasNext()) {
+			Map.Entry<String, Object> e = it.next();
+			Object val = e.getValue();
+			if (val instanceof String s) {
+				if (s.startsWith("#")) {
+					continue;
+				}
+				String cleaned = sanitizeModelTextureRef(s);
+				if (cleaned == null) {
+					it.remove();
+					changed = true;
+				} else if (!cleaned.equals(s)) {
+					e.setValue(cleaned);
+					changed = true;
+				}
+			} else if (val instanceof Map<?, ?> rawSub && rawSub.get("sprite") instanceof String sp) {
+				if (sp.startsWith("#")) {
+					continue;
+				}
+				String cleaned = sanitizeModelTextureRef(sp);
+				if (cleaned == null) {
+					it.remove();
+					changed = true;
+				} else if (!cleaned.equals(sp)) {
+					((Map<String, Object>) rawSub).put("sprite", cleaned);
+					changed = true;
+				}
+			}
+		}
+		return changed;
+	}
+
+	/** Zero-allocation fast-path scan for top-level {@code "textures": { ... }} entries violating MC Identifier rules. */
+	private static boolean maybeHasInvalidModelTextureRef(final byte[] data) {
+		int len = data.length;
+		boolean inStr = false;
+		boolean esc = false;
+		int depth = 0;
+		for (int i = 0; i < len; i++) {
+			int b = data[i] & 0xFF;
+			if (inStr) {
+				if (esc) {
+					esc = false;
+				} else if (b == '\\') {
+					esc = true;
+				} else if (b == '"') {
+					inStr = false;
+				}
+				continue;
+			}
+			if (b == '"') {
+				if (depth == 1 && i + 10 <= len
+						&& data[i + 1] == 't' && data[i + 2] == 'e' && data[i + 3] == 'x'
+						&& data[i + 4] == 't' && data[i + 5] == 'u' && data[i + 6] == 'r'
+						&& data[i + 7] == 'e' && data[i + 8] == 's' && data[i + 9] == '"') {
+					int j = i + 10;
+					while (j < len && (data[j] == ' ' || data[j] == '\t' || data[j] == '\r' || data[j] == '\n')) {
+						j++;
+					}
+					if (j < len && data[j] == ':') {
+						j++;
+						while (j < len && (data[j] == ' ' || data[j] == '\t' || data[j] == '\r' || data[j] == '\n')) {
+							j++;
+						}
+						if (j < len && data[j] == '{') {
+							return scanTexturesObjectForInvalidRef(data, j + 1, len);
+						}
+					}
+				}
+				inStr = true;
+			} else if (b == '{' || b == '[') {
+				depth++;
+			} else if (b == '}' || b == ']') {
+				if (depth > 0) {
+					depth--;
+				}
+			}
+		}
+		return false;
+	}
+
+	private static boolean scanTexturesObjectForInvalidRef(final byte[] data, int i, final int len) {
+		int tDepth = 1;
+		int lastDelim = '{';
+		while (i < len && tDepth > 0) {
+			int b = data[i] & 0xFF;
+			if (b == '"') {
+				boolean isValue = (lastDelim == ':');
+				i++;
+				int valStart = i;
+				int colons = 0;
+				int lastByte = -1;
+				boolean isRef = (i < len && data[i] == '#');
+				boolean bad = false;
+				boolean esc = false;
+				while (i < len) {
+					int sb = data[i] & 0xFF;
+					if (esc) {
+						esc = false;
+						if (isValue && !isRef) {
+							bad = true;
+						}
+					} else if (sb == '\\') {
+						esc = true;
+						if (isValue && !isRef) {
+							bad = true;
+						}
+					} else if (sb == '"') {
+						break;
+					} else if (isValue && !isRef) {
+						if (sb == ':') {
+							colons++;
+							if (colons > 1 || i == valStart) {
+								bad = true;
+							}
+						} else if (!isValidMcPathChar(sb)) {
+							bad = true;
+						}
+						lastByte = sb;
+					}
+					i++;
+				}
+				if (isValue && !isRef) {
+					if (bad || i == valStart || lastByte == '/' || lastByte == ':') {
+						return true;
+					}
+					if (colons == 1) {
+						for (int k = valStart; k < i && data[k] != ':'; k++) {
+							if (!isValidMcNamespaceChar(data[k] & 0xFF)) {
+								return true;
+							}
+						}
+					}
+				}
+				lastDelim = '"';
+			} else if (b == '{' || b == '[') {
+				tDepth++;
+				lastDelim = b;
+			} else if (b == '}' || b == ']') {
+				tDepth--;
+				lastDelim = b;
+			} else if (b != ' ' && b != '\t' && b != '\r' && b != '\n') {
+				lastDelim = b;
+			}
+			i++;
+		}
+		return false;
+	}
+
+	@SuppressWarnings("unchecked")
+	private static byte[] sanitizeModelJson(
+			final byte[] data, final String ns, final String modelRel, final Set<String> knownPaths) {
+		boolean maybeCustomLoader = containsAsciiBytes(data, "\"fabric:type\"")
+			|| containsAsciiBytes(data, "\"loader\"")
+			|| containsAsciiBytes(data, "\"neoforge:loader\"")
+			|| containsAsciiBytes(data, "\"forge:loader\"");
+		boolean maybeForgeBucketParent = containsAsciiBytes(data, "forge:item/bucket")
+			|| containsAsciiBytes(data, "neoforge:item/bucket");
+		boolean hasTexturesKey = containsAsciiBytes(data, "\"textures\"");
+		boolean maybeStandaloneBlockNoParticle = modelRel.startsWith("block/")
+			&& hasTexturesKey
+			&& !containsAsciiBytes(data, "\"particle\"");
+		boolean maybeInvalidTexRef = hasTexturesKey && maybeHasInvalidModelTextureRef(data);
+		if (!maybeCustomLoader && !maybeForgeBucketParent && !maybeStandaloneBlockNoParticle && !maybeInvalidTexRef) {
+			return null;
+		}
+		Object parsed = parseJson(new String(data, StandardCharsets.UTF_8));
+		if (!(parsed instanceof Map<?, ?> rawRoot)) {
+			return null;
+		}
+		Map<String, Object> root = (Map<String, Object>) rawRoot;
+		String loader = maybeCustomLoader ? firstNonEmptyString(
+			root.get("fabric:type"), root.get("loader"), root.get("neoforge:loader"), root.get("forge:loader")) : null;
+		boolean isCustomLoader = loader != null && isNonVanillaCodecId(loader);
+		Map<String, Object> textures = (root.get("textures") instanceof Map<?, ?> tm)
+			? (Map<String, Object>) tm : null;
+		boolean texChanged = maybeInvalidTexRef && textures != null && sanitizeModelTextureMap(textures);
+		if (maybeForgeBucketParent) {
+			String rawParent = firstNonEmptyString(root.get("parent"));
+			if (rawParent != null) {
+				String lowParent = rawParent.trim().toLowerCase(Locale.ROOT);
+				if ("forge:item/bucket".equals(lowParent) || "neoforge:item/bucket".equals(lowParent)
+						|| "forge:item/bucket_drip".equals(lowParent) || "neoforge:item/bucket_drip".equals(lowParent)) {
+					root.put("parent", "minecraft:item/generated");
+					if (textures == null) {
+						textures = new LinkedHashMap<>();
+						root.put("textures", textures);
+					}
+					Object existingLayer0 = textures.get("layer0");
+					if (!(existingLayer0 instanceof String s0) || s0.trim().isEmpty()) {
+						String ownItemTex = "assets/" + ns + "/textures/" + modelRel + ".png";
+						if (knownPaths != null && knownPaths.contains(ownItemTex)) {
+							textures.put("layer0", ns + ":" + modelRel);
+						} else {
+							textures.put("layer0", "minecraft:item/bucket");
+						}
+					}
+					texChanged = true;
+				}
+			}
+		}
+		if (textures != null) {
+			Object existingParticle = textures.get("particle");
+			if (existingParticle instanceof String ep && !ep.trim().isEmpty()) {
+				if (!ep.startsWith("#") || textures.containsKey(ep.substring(1))) {
+					return texChanged ? writeJson(root).getBytes(StandardCharsets.UTF_8) : null;
+				}
+			}
+		}
+		if (!isCustomLoader) {
+			if (!maybeStandaloneBlockNoParticle || textures == null || textures.isEmpty()) {
+				return texChanged ? writeJson(root).getBytes(StandardCharsets.UTF_8) : null;
+			}
+			String parent = firstNonEmptyString(root.get("parent"));
+			boolean parentProvidesNoTextures = parent == null
+				|| "block/block".equals(parent)
+				|| "minecraft:block/block".equals(parent);
+			if (!parentProvidesNoTextures) {
+				return texChanged ? writeJson(root).getBytes(StandardCharsets.UTF_8) : null;
+			}
+			String found = pickTextureFromMap(textures);
+			if (found == null) {
+				return texChanged ? writeJson(root).getBytes(StandardCharsets.UTF_8) : null;
+			}
+			textures.put("particle", found);
+			return writeJson(root).getBytes(StandardCharsets.UTF_8);
+		}
+		String found = null;
+		Object topParticle = root.get("particle");
+		if (topParticle instanceof String tp && isValidConcreteTextureId(tp.trim())) {
+			found = tp.trim();
+		}
+		if (found == null && textures != null) {
+			found = pickTextureFromMap(textures);
+		}
+		if (found == null) {
+			for (Map.Entry<String, Object> e : root.entrySet()) {
+				String k = asString(e.getKey());
+				if ("fabric:type".equals(k) || "loader".equals(k) || "neoforge:loader".equals(k)
+						|| "forge:loader".equals(k) || "parent".equals(k) || "render_type".equals(k)
+						|| "credit".equals(k) || "gui_light".equals(k) || "particle".equals(k)) {
+					continue;
+				}
+				if (e.getValue() instanceof String s && isValidConcreteTextureId(s.trim())) {
+					found = s.trim();
+					break;
+				}
+			}
+		}
+		if (found == null) {
+			found = findNestedConcreteTexture(root, 0);
+		}
+		if (found == null && knownPaths != null
+				&& knownPaths.contains("assets/" + ns + "/textures/" + modelRel + ".png")) {
+			found = ns + ":" + modelRel;
+		}
+		if (found == null) {
+			return texChanged ? writeJson(root).getBytes(StandardCharsets.UTF_8) : null;
+		}
+		if (textures == null) {
+			textures = new LinkedHashMap<>();
+			root.put("textures", textures);
+		}
+		textures.put("particle", found);
+		return writeJson(root).getBytes(StandardCharsets.UTF_8);
+	}
+
+	private static boolean isValidBlockModelRef(final String s) {
+		return isValidConcreteTextureId(s) && (s.startsWith("block/") || s.contains(":block/"));
+	}
+
+	private static boolean isKnownOrVanillaModelRef(final String ref, final Set<String> knownPaths) {
+		int colon = ref.indexOf(':');
+		if (colon < 0 || "minecraft".equals(ref.substring(0, colon))) {
+			return true;
+		}
+		if (knownPaths == null) {
+			return false;
+		}
+		String refNs = ref.substring(0, colon);
+		String refPath = ref.substring(colon + 1);
+		return knownPaths.contains("assets/" + refNs + "/models/" + refPath + ".json");
+	}
+
+	private static void copyVanillaVariantFields(final Map<?, ?> src, final Map<String, Object> dst) {
+		if (src == null) {
+			return;
+		}
+		String[] keys = { "x", "y", "z", "uvlock", "weight" };
+		for (String k : keys) {
+			if (!dst.containsKey(k) && src.containsKey(k) && src.get(k) != null) {
+				dst.put(k, src.get(k));
+			}
+		}
+	}
+
+	@SuppressWarnings("unchecked")
+	private static Object sanitizeBlockstateApplyNode(
+			final Object node, final String fallbackModelId, final Set<String> knownPaths, final boolean[] changed) {
+		if (node instanceof List<?> rawList) {
+			List<Object> list = (List<Object>) rawList;
+			for (int i = 0; i < list.size(); i++) {
+				list.set(i, sanitizeBlockstateApplyNode(list.get(i), fallbackModelId, knownPaths, changed));
+			}
+			return list;
+		}
+		if (!(node instanceof Map<?, ?> rawMap)) {
+			return node;
+		}
+		String customType = firstNonEmptyString(
+			rawMap.get("type"), rawMap.get("fabric:type"),
+			rawMap.get("loader"), rawMap.get("neoforge:loader"), rawMap.get("forge:loader"));
+		if (customType == null || !isNonVanillaCodecId(customType)) {
+			return node;
+		}
+		changed[0] = true;
+		Map<?, ?> stateMap = (rawMap.get("state") instanceof Map<?, ?> sm) ? sm : null;
+		Map<String, Object> clean = new LinkedHashMap<>();
+		if (rawMap.get("model") instanceof String ms && !ms.trim().isEmpty()) {
+			clean.put("model", ms.trim());
+			copyVanillaVariantFields(stateMap, clean);
+			copyVanillaVariantFields(rawMap, clean);
+			return clean;
+		}
+		Map<?, ?> nestedHit = null;
+		String[] preferredMaps = { "model", "base", "frame", "box", "knot", "overlay" };
+		for (String pk : preferredMaps) {
+			Object sub = rawMap.get(pk);
+			if (sub instanceof Map<?, ?> sm && sm.get("model") instanceof String ms && !ms.trim().isEmpty()) {
+				nestedHit = sm;
+				break;
+			}
+		}
+		if (nestedHit == null) {
+			for (Object sub : rawMap.values()) {
+				if (sub instanceof Map<?, ?> sm && sm.get("model") instanceof String ms && !ms.trim().isEmpty()) {
+					nestedHit = sm;
+					break;
+				}
+			}
+		}
+		if (nestedHit != null) {
+			clean.put("model", ((String) nestedHit.get("model")).trim());
+			copyVanillaVariantFields(nestedHit, clean);
+			copyVanillaVariantFields(stateMap, clean);
+			copyVanillaVariantFields(rawMap, clean);
+			return clean;
+		}
+		String directRef = null;
+		String firstAnyRef = null;
+		String[] preferredStrings = { "unopened", "stage_0", "base", "vanilla", "opened", "closed", "default", "overlay" };
+		for (String pk : preferredStrings) {
+			if (rawMap.get(pk) instanceof String s) {
+				String t = s.trim();
+				if (isValidBlockModelRef(t)) {
+					if (isKnownOrVanillaModelRef(t, knownPaths)) {
+						directRef = t;
+						break;
+					}
+					if (firstAnyRef == null) {
+						firstAnyRef = t;
+					}
+				}
+			}
+		}
+		if (directRef == null) {
+			for (Map.Entry<?, ?> e : rawMap.entrySet()) {
+				String k = asString(e.getKey());
+				if ("type".equals(k) || "fabric:type".equals(k) || "loader".equals(k)
+						|| "neoforge:loader".equals(k) || "forge:loader".equals(k)) {
+					continue;
+				}
+				if (e.getValue() instanceof String s) {
+					String t = s.trim();
+					if (isValidBlockModelRef(t)) {
+						if (isKnownOrVanillaModelRef(t, knownPaths)) {
+							directRef = t;
+							break;
+						}
+						if (firstAnyRef == null) {
+							firstAnyRef = t;
+						}
+					}
+				}
+			}
+		}
+		clean.put("model", directRef != null ? directRef : (firstAnyRef != null ? firstAnyRef : fallbackModelId));
+		copyVanillaVariantFields(stateMap, clean);
+		copyVanillaVariantFields(rawMap, clean);
+		return clean;
+	}
+
+	/**
+	 * Necessary (zero-false-negative, zero-allocation) byte-level prefilter for
+	 * {@link #exceedsInferredBlockStateCap}: since {@code max(2, k) <= 2^k} for all {@code k >= 1},
+	 * {@code prod(max(2, k_i)) > MAX_INFERRED_BLOCK_STATES (2048 = 2^11)} implies
+	 * {@code sum(k_i) >= 12}. Every distinct variant assignment contributes at least one
+	 * {@code '='} byte and every multipart {@code "when"} condition value contributes at least one
+	 * {@code ':'} or {@code '|'} byte.
+	 */
+	private static boolean maybeExceedsInferredBlockStates(
+			final byte[] data, final boolean maybeHasMultipart) {
+		if (data.length < 64) {
+			return false;
+		}
+		boolean countColons = maybeHasMultipart && containsAsciiBytes(data, "\"when\"");
+		int hits = 0;
+		for (int i = 0; i < data.length; i++) {
+			byte b = data[i];
+			if (b == '=' || b == '|' || (countColons && b == ':')) {
+				hits++;
+				if (hits >= 12) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	private static String extractModelFromApplyNode(final Object applyObj) {
+		if (applyObj instanceof Map<?, ?> m) {
+			if (m.get("model") instanceof String s) {
+				String t = s.trim();
+				return isValidConcreteTextureId(t) ? t : null;
+			}
+			return null;
+		}
+		if (applyObj instanceof List<?> list) {
+			for (Object item : list) {
+				String hit = extractModelFromApplyNode(item);
+				if (hit != null) {
+					return hit;
+				}
+			}
+		}
+		return null;
+	}
+
+	private static String pickFallbackBlockstateModel(
+			final Map<String, Object> root, final Set<String> knownPaths, final String fallbackModelId) {
+		String firstAny = null;
+		if (root.get("variants") instanceof Map<?, ?> vars) {
+			String defM = extractModelFromApplyNode(vars.get(""));
+			if (defM != null) {
+				if (isKnownOrVanillaModelRef(defM, knownPaths)) {
+					return defM;
+				}
+				firstAny = defM;
+			}
+			for (Object val : vars.values()) {
+				String m = extractModelFromApplyNode(val);
+				if (m != null) {
+					if (isKnownOrVanillaModelRef(m, knownPaths)) {
+						return m;
+					}
+					if (firstAny == null) {
+						firstAny = m;
+					}
+				}
+			}
+		}
+		if (root.get("multipart") instanceof List<?> mpList) {
+			for (int pass = 0; pass < 2; pass++) {
+				for (Object partObj : mpList) {
+					if (!(partObj instanceof Map<?, ?> part)) {
+						continue;
+					}
+					boolean hasWhen = part.get("when") != null;
+					if ((pass == 0) == hasWhen) {
+						continue;
+					}
+					String m = extractModelFromApplyNode(part.get("apply"));
+					if (m != null) {
+						if (isKnownOrVanillaModelRef(m, knownPaths)) {
+							return m;
+						}
+						if (firstAny == null) {
+							firstAny = m;
+						}
+					}
+				}
+			}
+		}
+		if (!"minecraft:block/air".equals(fallbackModelId)) {
+			return fallbackModelId;
+		}
+		return firstAny != null ? firstAny : "minecraft:block/air";
+	}
+
+	@SuppressWarnings("unchecked")
+	private static byte[] sanitizeBlockstateDefinitionJson(
+			final byte[] data, final String ns, final String blockPath, final Set<String> knownPaths) {
+		boolean maybeHasVariants = containsAsciiBytes(data, "\"variants\"");
+		boolean maybeHasMultipart = containsAsciiBytes(data, "\"multipart\"");
+		boolean checkStateCap = !"minecraft".equals(ns)
+			&& (maybeHasVariants || maybeHasMultipart)
+			&& maybeExceedsInferredBlockStates(data, maybeHasMultipart);
+		if ((maybeHasVariants || maybeHasMultipart)
+				&& !checkStateCap
+				&& !containsAsciiBytes(data, "\"neoforge:definition_type\"")
+				&& !containsAsciiBytes(data, "\"type\"") && !containsAsciiBytes(data, "\"fabric:type\"")
+				&& !containsAsciiBytes(data, "\"loader\"") && !containsAsciiBytes(data, "\"neoforge:loader\"")
+				&& !containsAsciiBytes(data, "\"forge:loader\"")) {
+			return null;
+		}
+		Object parsed = parseJson(new String(data, StandardCharsets.UTF_8));
+		if (!(parsed instanceof Map<?, ?> rawRoot) || rawRoot.containsKey("forge_marker")) {
+			return null;
+		}
+		Map<String, Object> root = (Map<String, Object>) rawRoot;
+		boolean hasVariants = root.get("variants") instanceof Map<?, ?>;
+		boolean hasMultipart = root.get("multipart") instanceof List<?>;
+		if (!hasVariants && !hasMultipart) {
+			// NeoForge "neoforge:definition_type" or other custom blockstate definitions lacking both
+			// "variants" and "multipart" throw JsonParseException in vanilla BlockModelDefinition.
+			// Emit a minimal valid definition pointing at minecraft:block/air so we neither crash nor
+			// reference unresolved legacy template models (e.g. {"all":"#txt"}).
+			return "{\"variants\":{\"\":{\"model\":\"minecraft:block/air\"}}}".getBytes(StandardCharsets.UTF_8);
+		}
+		String fallbackModelId = (knownPaths != null
+				&& knownPaths.contains("assets/" + ns + "/models/block/" + blockPath + ".json"))
+			? (ns + ":block/" + blockPath)
+			: "minecraft:block/air";
+		boolean[] changed = new boolean[]{false};
+		if (root.remove("neoforge:definition_type") != null) {
+			changed[0] = true;
+		}
+		if (root.get("variants") instanceof Map<?, ?> rawVars) {
+			Map<String, Object> vars = (Map<String, Object>) rawVars;
+			for (Map.Entry<String, Object> e : vars.entrySet()) {
+				e.setValue(sanitizeBlockstateApplyNode(e.getValue(), fallbackModelId, knownPaths, changed));
+			}
+			if (changed[0] && vars.isEmpty() && !hasMultipart) {
+				Map<String, Object> defApply = new LinkedHashMap<>();
+				defApply.put("model", "minecraft:block/air");
+				vars.put("", defApply);
+			}
+		}
+		if (root.get("multipart") instanceof List<?> mpList) {
+			for (Object partObj : mpList) {
+				if (partObj instanceof Map<?, ?> rawPart && rawPart.containsKey("apply")) {
+					Map<String, Object> part = (Map<String, Object>) rawPart;
+					part.put("apply", sanitizeBlockstateApplyNode(part.get("apply"), fallbackModelId, knownPaths, changed));
+				}
+			}
+		}
+		if (checkStateCap) {
+			// Placeholder WebModBlocks skip inferred properties when the Cartesian state space
+			// exceeds MAX_INFERRED_BLOCK_STATES (staying safely inside the 16-bit mesh snapshot
+			// budget and avoiding multi-thousand-state allocations). Collapse the blockstate to
+			// a single unconditional variant pointing at a valid model so BlockStateModelLoader
+			// never fails with Unknown property or logs a missing-model warning.
+			Map<String, Set<String>> inferred = new TreeMap<>();
+			collectBlockstateProperties(root, inferred);
+			if (exceedsInferredBlockStateCap(inferred)) {
+				String chosenModel = pickFallbackBlockstateModel(root, knownPaths, fallbackModelId);
+				Map<String, Object> defApply = new LinkedHashMap<>(1);
+				defApply.put("model", chosenModel);
+				Map<String, Object> singleVar = new LinkedHashMap<>(1);
+				singleVar.put("", defApply);
+				Map<String, Object> collapsed = new LinkedHashMap<>(1);
+				collapsed.put("variants", singleVar);
+				return writeJson(collapsed).getBytes(StandardCharsets.UTF_8);
+			}
+		}
+		return changed[0] ? writeJson(root).getBytes(StandardCharsets.UTF_8) : null;
+	}
+
+	private static boolean isVanillaAllowlistedId(final String raw, final Set<String> allowlist) {
+		if (raw == null || raw.isEmpty()) {
+			return false;
+		}
+		int colon = raw.indexOf(':');
+		String pathPart;
+		if (colon < 0) {
+			pathPart = raw;
+		} else if ("minecraft".equals(raw.substring(0, colon))) {
+			pathPart = raw.substring(colon + 1);
+		} else {
+			return false;
+		}
+		return allowlist.contains(pathPart);
+	}
+
+	private static String stripMinecraftPrefix(final String raw) {
+		if (raw == null) {
+			return "";
+		}
+		return raw.startsWith("minecraft:") ? raw.substring("minecraft:".length()) : raw;
+	}
+
+	private static Map<String, Object> makePlainItemModelNode(final String modelId) {
+		Map<String, Object> m = new LinkedHashMap<>();
+		m.put("type", "minecraft:model");
+		m.put("model", (modelId != null && !modelId.isEmpty()) ? modelId : "minecraft:item/generated");
+		return m;
+	}
+
+	private static Map<String, Object> makeSpecialTransform(
+			final double sx, final double sy, final double sz,
+			final double tx, final double ty, final double tz) {
+		Map<String, Object> t = new LinkedHashMap<>();
+		t.put("left_rotation", Arrays.asList(0.0, 0.0, 0.0, 1.0));
+		t.put("right_rotation", Arrays.asList(0.0, 0.0, 0.0, 1.0));
+		t.put("scale", Arrays.asList(sx, sy, sz));
+		t.put("translation", Arrays.asList(tx, ty, tz));
+		return t;
+	}
+
+	/**
+	 * Maps an unsupported custom {@code minecraft:special} renderer (whose {@code base} model
+	 * typically has 0 geometry elements and only provides display transforms) to a matching
+	 * vanilla MC 26.3 special model so custom shields/chests/tridents/banners/shulkers render
+	 * visibly instead of as invisible/blank slots.
+	 */
+	private static Map<String, Object> makeFallbackSpecialItemModelNode(
+			final String subType, final String subLoc, final String base, final String fallbackModelId) {
+		String hint = ((subType == null ? "" : subType) + " "
+			+ (subLoc == null ? "" : subLoc) + " "
+			+ (base == null ? "" : base) + " "
+			+ (fallbackModelId == null ? "" : fallbackModelId)).toLowerCase(Locale.ROOT);
+		Map<String, Object> special = new LinkedHashMap<>();
+		special.put("type", "minecraft:special");
+		Map<String, Object> model = new LinkedHashMap<>();
+		if (hint.contains("shield") || hint.contains("buckler") || hint.contains("pavese")
+				|| hint.contains("pavise") || hint.contains("targe")) {
+			special.put("base", "minecraft:item/shield");
+			model.put("type", "minecraft:shield");
+			special.put("model", model);
+			special.put("transformation", makeSpecialTransform(1.0, -1.0, -1.0, 0.0, 0.0, 0.0));
+			return special;
+		}
+		if (hint.contains("trident")) {
+			special.put("base", "minecraft:item/trident_in_hand");
+			model.put("type", "minecraft:trident");
+			special.put("model", model);
+			special.put("transformation", makeSpecialTransform(1.0, -1.0, -1.0, 0.0, 0.0, 0.0));
+			return special;
+		}
+		if (hint.contains("banner")) {
+			special.put("base", "minecraft:item/template_banner");
+			model.put("type", "minecraft:banner");
+			model.put("color", "white");
+			special.put("model", model);
+			special.put("transformation", makeSpecialTransform(0.6666667, -0.6666667, -0.6666667, 0.5, 0.0, 0.5));
+			return special;
+		}
+		if (hint.contains("shulker")) {
+			special.put("base", "minecraft:item/shulker_box");
+			model.put("type", "minecraft:shulker_box");
+			model.put("texture", "minecraft:shulker");
+			special.put("model", model);
+			special.put("transformation", makeSpecialTransform(0.9995, 0.9995, 0.9995, 0.5, 1.4995, 0.5));
+			return special;
+		}
+		if (hint.contains("chest")) {
+			special.put("base", "minecraft:item/chest");
+			model.put("type", "minecraft:chest");
+			model.put("texture", "minecraft:normal");
+			special.put("model", model);
+			return special;
+		}
+		return null;
+	}
+
+	@SuppressWarnings("unchecked")
+	private static void sanitizeItemTintsInPlace(final Map<String, Object> node, final boolean[] changed) {
+		Object tintsObj = node.get("tints");
+		if (!(tintsObj instanceof List<?> rawTints)) {
+			return;
+		}
+		List<Object> tints = (List<Object>) rawTints;
+		int before = tints.size();
+		tints.removeIf(item -> {
+			if (!(item instanceof Map<?, ?> tm)) {
+				return true;
+			}
+			String tType = asString(tm.get("type"));
+			return !isVanillaAllowlistedId(tType, VANILLA_ITEM_TINT_TYPES);
+		});
+		if (tints.size() != before) {
+			changed[0] = true;
+			if (tints.isEmpty()) {
+				node.remove("tints");
+			}
+		}
+	}
+
+	private static Map<?, ?> readModelJsonMapFromCtx(
+			final String modelNs, final String modelPath, final SpecialItemFallbackContext ctx) {
+		if (ctx == null || modelNs == null || modelPath == null) {
+			return null;
+		}
+		String entryPath = "assets/" + modelNs + "/models/" + modelPath + ".json";
+		LazyZipEntry entry = ctx.entries.get(entryPath);
+		if (entry == null && ctx.knownPaths != null && ctx.knownPaths.contains(entryPath)) {
+			for (Map.Entry<String, LazyZipEntry> e : ctx.entries.entrySet()) {
+				if (entryPath.equals(extractBuiltinResourcePackAssetPath(e.getKey()))) {
+					entry = e.getValue();
+					break;
+				}
+			}
+		}
+		if (entry == null) {
+			return null;
+		}
+		byte[] raw = readLazyEntry(ctx.archiveBytes, entry);
+		if (raw == null || raw.length < 2) {
+			return null;
+		}
+		Object parsed = parseJson(new String(normalizeStrictJsonBytes(raw), StandardCharsets.UTF_8));
+		return (parsed instanceof Map<?, ?> m) ? m : null;
+	}
+
+	private static boolean isNonGeometricVanillaModel(final String vanillaModelPath) {
+		String low = vanillaModelPath.toLowerCase(Locale.ROOT);
+		return "builtin/entity".equals(low)
+			|| "block/block".equals(low)
+			|| "item/chest".equals(low)
+			|| "item/shulker_box".equals(low)
+			|| "item/shield".equals(low)
+			|| "item/template_banner".equals(low)
+			|| "item/trident_in_hand".equals(low);
+	}
+
+	/**
+	 * Checks whether a model referenced as the {@code base} of an unsupported custom
+	 * {@code minecraft:special} item resolves to real renderable geometry (either explicit
+	 * {@code elements} or a geometric vanilla parent) rather than a removed {@code builtin/entity}
+	 * or display-only zero-element template.
+	 */
+	private static boolean itemBaseModelHasRenderableGeometry(
+			final String modelId, final String itemNs, final SpecialItemFallbackContext ctx) {
+		if (modelId == null || modelId.isEmpty() || ctx == null) {
+			return false;
+		}
+		String cur = modelId.trim();
+		Set<String> visited = null;
+		for (int depth = 0; depth < 6; depth++) {
+			if (cur.isEmpty()) {
+				return false;
+			}
+			int colon = cur.indexOf(':');
+			String mNs = colon >= 0 ? cur.substring(0, colon) : "minecraft";
+			String mPath = colon >= 0 ? cur.substring(colon + 1) : cur;
+			String canon = mNs + ":" + mPath;
+			if (visited != null && !visited.add(canon)) {
+				return false;
+			}
+			if ("minecraft".equals(mNs)) {
+				return !isNonGeometricVanillaModel(mPath);
+			}
+			Map<?, ?> modelMap = readModelJsonMapFromCtx(mNs, mPath, ctx);
+			if (modelMap == null) {
+				// Same-mod missing model cannot render; leave cross-mod dependency models untouched.
+				return itemNs != null && !mNs.equals(itemNs);
+			}
+			if (modelMap.get("elements") instanceof List<?> elems && !elems.isEmpty()) {
+				return true;
+			}
+			String parent = firstNonEmptyString(modelMap.get("parent"));
+			if (parent == null) {
+				return false;
+			}
+			if (visited == null) {
+				visited = new HashSet<>();
+				visited.add(canon);
+			}
+			cur = parent;
+		}
+		return false;
+	}
+
+	private static boolean isUsableTextureId(final String texId, final Set<String> knownPaths) {
+		if (!isValidConcreteTextureId(texId)) {
+			return false;
+		}
+		int colon = texId.indexOf(':');
+		if (colon < 0 || "minecraft".equals(texId.substring(0, colon))) {
+			return true;
+		}
+		if (knownPaths == null) {
+			return false;
+		}
+		String tNs = texId.substring(0, colon);
+		String tPath = texId.substring(colon + 1);
+		return knownPaths.contains("assets/" + tNs + "/textures/" + tPath + ".png");
+	}
+
+	private static String pickUsableTextureFromModelMap(final Map<?, ?> modelMap, final Set<String> knownPaths) {
+		if (modelMap == null) {
+			return null;
+		}
+		Object texObj = modelMap.get("textures");
+		if (!(texObj instanceof Map<?, ?> texMap) || texMap.isEmpty()) {
+			return null;
+		}
+		String[] preferred = { "particle", "all", "front", "top", "side", "bottom", "0", "layer0" };
+		for (String pk : preferred) {
+			Object v = texMap.get(pk);
+			if (v instanceof String s && isUsableTextureId(s.trim(), knownPaths)) {
+				return s.trim();
+			}
+		}
+		for (Object v : texMap.values()) {
+			if (v instanceof String s && isUsableTextureId(s.trim(), knownPaths)) {
+				return s.trim();
+			}
+		}
+		return null;
+	}
+
+	private static boolean isItemTextureId(final String texId) {
+		return texId != null && (texId.startsWith("item/") || texId.contains(":item/"));
+	}
+
+	/**
+	 * Synthesizes a valid MC 26.3 fallback item model ({@code minecraft:block/cube_all} or
+	 * {@code minecraft:item/generated}) for an unsupported custom {@code minecraft:special} item
+	 * whose {@code base} model lacks geometry (e.g. {@code builtin/entity}), falling back to
+	 * {@code minecraft:block/iron_block} when no usable texture exists in the archive.
+	 */
+	private static String synthesizeSpecialItemFallbackModel(
+			final String ns,
+			final String itemPath,
+			final String candidateBase,
+			final SpecialItemFallbackContext ctx) {
+		String blockTex = null;
+		String itemTex = null;
+		if (ctx.knownPaths != null && ctx.knownPaths.contains("assets/" + ns + "/textures/block/" + itemPath + ".png")) {
+			blockTex = ns + ":block/" + itemPath;
+		}
+		if (blockTex == null) {
+			Map<?, ?> blockModel = readModelJsonMapFromCtx(ns, "block/" + itemPath, ctx);
+			String found = pickUsableTextureFromModelMap(blockModel, ctx.knownPaths);
+			if (found != null) {
+				if (isItemTextureId(found)) {
+					itemTex = found;
+				} else {
+					blockTex = found;
+				}
+			}
+		}
+		if (blockTex == null && candidateBase != null && !candidateBase.isEmpty()) {
+			int colon = candidateBase.indexOf(':');
+			if (colon > 0) {
+				String bNs = candidateBase.substring(0, colon);
+				String bPath = candidateBase.substring(colon + 1);
+				if (!"minecraft".equals(bNs)) {
+					Map<?, ?> baseModel = readModelJsonMapFromCtx(bNs, bPath, ctx);
+					String found = pickUsableTextureFromModelMap(baseModel, ctx.knownPaths);
+					if (found != null) {
+						if (isItemTextureId(found)) {
+							if (itemTex == null) {
+								itemTex = found;
+							}
+						} else {
+							blockTex = found;
+						}
+					}
+				}
+			}
+		}
+		if (blockTex == null && itemTex == null
+				&& ctx.knownPaths != null && ctx.knownPaths.contains("assets/" + ns + "/textures/item/" + itemPath + ".png")) {
+			itemTex = ns + ":item/" + itemPath;
+		}
+		if (blockTex == null && itemTex == null) {
+			return "minecraft:block/iron_block";
+		}
+		String synthRel = itemPath + "_web_fallback";
+		String synthPath = "assets/" + ns + "/models/item/" + synthRel + ".json";
+		if (ctx.entries.containsKey(synthPath)) {
+			synthRel = itemPath + "_mcweb_fallback";
+			synthPath = "assets/" + ns + "/models/item/" + synthRel + ".json";
+		}
+		String json;
+		if (blockTex != null) {
+			json = "{\"parent\":\"minecraft:block/cube_all\",\"textures\":{\"all\":\""
+				+ escapeJson(blockTex) + "\"}}";
+		} else {
+			json = "{\"parent\":\"minecraft:item/generated\",\"textures\":{\"layer0\":\""
+				+ escapeJson(itemTex) + "\"}}";
+		}
+		ctx.putSynthetic(synthPath, json.getBytes(StandardCharsets.UTF_8));
+		return ns + ":item/" + synthRel;
+	}
+
+	@SuppressWarnings("unchecked")
+	private static Map<String, Object> sanitizeItemModelNode(
+			final Object rawNode,
+			final String fallbackModelId,
+			final boolean[] changed,
+			final String itemNs,
+			final String itemPath,
+			final SpecialItemFallbackContext fallbackCtx) {
+		if (!(rawNode instanceof Map<?, ?> rawMap)) {
+			changed[0] = true;
+			return makePlainItemModelNode(fallbackModelId);
+		}
+		Map<String, Object> node = (Map<String, Object>) rawMap;
+		String rawType = asString(node.get("type"));
+		if (!isVanillaAllowlistedId(rawType, VANILLA_ITEM_MODEL_TYPES)) {
+			changed[0] = true;
+			String picked = firstNonEmptyString(node.get("model"), node.get("base"), node.get("flat_top_model"));
+			Map<String, Object> repl = makePlainItemModelNode(picked != null ? picked : fallbackModelId);
+			if (node.get("tints") instanceof List<?> rawTints) {
+				repl.put("tints", new ArrayList<>(rawTints));
+				sanitizeItemTintsInPlace(repl, changed);
+			}
+			return repl;
+		}
+		String shortType = stripMinecraftPrefix(rawType);
+		if ("model".equals(shortType)) {
+			sanitizeItemTintsInPlace(node, changed);
+			return node;
+		}
+		if ("special".equals(shortType)) {
+			Object subObj = node.get("model");
+			String subType = (subObj instanceof Map<?, ?> sm) ? asString(sm.get("type")) : "";
+			if (!isVanillaAllowlistedId(subType, VANILLA_SPECIAL_MODEL_TYPES)) {
+				changed[0] = true;
+				String base = firstNonEmptyString(node.get("base"));
+				String subLoc = (subObj instanceof Map<?, ?> sm) ? asString(sm.get("location")) : "";
+				Map<String, Object> fallbackSpecial = makeFallbackSpecialItemModelNode(subType, subLoc, base, fallbackModelId);
+				if (fallbackSpecial != null) {
+					return fallbackSpecial;
+				}
+				String candidateModel = base != null ? base : fallbackModelId;
+				if (fallbackCtx != null
+						&& itemNs != null && itemPath != null
+						&& !itemBaseModelHasRenderableGeometry(candidateModel, itemNs, fallbackCtx)) {
+					return makePlainItemModelNode(
+						synthesizeSpecialItemFallbackModel(itemNs, itemPath, candidateModel, fallbackCtx));
+				}
+				return makePlainItemModelNode(candidateModel);
+			}
+			if ("head".equals(stripMinecraftPrefix(subType)) && subObj instanceof Map<?, ?> smRaw) {
+				String kind = asString(smRaw.get("kind"));
+				if (!kind.isEmpty() && !VANILLA_SKULL_TYPES.contains(kind)) {
+					((Map<String, Object>) smRaw).put("kind", "player");
+					changed[0] = true;
+				}
+			}
+			return node;
+		}
+		if ("condition".equals(shortType)) {
+			String prop = asString(node.get("property"));
+			String shortProp = stripMinecraftPrefix(prop);
+			boolean invalidProp = !isVanillaAllowlistedId(prop, VANILLA_CONDITIONAL_ITEM_PROPS);
+			if (!invalidProp && ("has_component".equals(shortProp) || "component".equals(shortProp))) {
+				String comp = asString(node.get("component"));
+				if (!comp.isEmpty() && isNonVanillaCodecId(comp)) {
+					invalidProp = true;
+				}
+			}
+			if (invalidProp) {
+				changed[0] = true;
+				Object chosen = node.get("on_false") instanceof Map<?, ?> ? node.get("on_false") : node.get("on_true");
+				return sanitizeItemModelNode(chosen, fallbackModelId, changed, itemNs, itemPath, fallbackCtx);
+			}
+			node.put("on_true", sanitizeItemModelNode(node.get("on_true"), fallbackModelId, changed, itemNs, itemPath, fallbackCtx));
+			node.put("on_false", sanitizeItemModelNode(node.get("on_false"), fallbackModelId, changed, itemNs, itemPath, fallbackCtx));
+			return node;
+		}
+		if ("range_dispatch".equals(shortType)) {
+			String prop = asString(node.get("property"));
+			if (!isVanillaAllowlistedId(prop, VANILLA_RANGE_ITEM_PROPS)) {
+				changed[0] = true;
+				Object chosen = node.get("fallback") instanceof Map<?, ?> ? node.get("fallback") : null;
+				if (chosen == null && node.get("entries") instanceof List<?> entries && !entries.isEmpty()) {
+					Object first = entries.get(0);
+					if (first instanceof Map<?, ?> fm) {
+						chosen = fm.get("model");
+					}
+				}
+				return sanitizeItemModelNode(chosen, fallbackModelId, changed, itemNs, itemPath, fallbackCtx);
+			}
+			if (node.get("fallback") != null) {
+				node.put("fallback", sanitizeItemModelNode(node.get("fallback"), fallbackModelId, changed, itemNs, itemPath, fallbackCtx));
+			}
+			if (node.get("entries") instanceof List<?> entries) {
+				for (Object eo : entries) {
+					if (eo instanceof Map<?, ?> emRaw) {
+						Map<String, Object> em = (Map<String, Object>) emRaw;
+						em.put("model", sanitizeItemModelNode(em.get("model"), fallbackModelId, changed, itemNs, itemPath, fallbackCtx));
+					}
+				}
+			}
+			return node;
+		}
+		if ("select".equals(shortType)) {
+			String prop = asString(node.get("property"));
+			String shortProp = stripMinecraftPrefix(prop);
+			boolean invalidProp = !isVanillaAllowlistedId(prop, VANILLA_SELECT_ITEM_PROPS);
+			if (!invalidProp && "component".equals(shortProp)) {
+				String comp = asString(node.get("component"));
+				if (!comp.isEmpty() && isNonVanillaCodecId(comp)) {
+					invalidProp = true;
+				}
+			}
+			if (invalidProp) {
+				changed[0] = true;
+				Object chosen = node.get("fallback") instanceof Map<?, ?> ? node.get("fallback") : null;
+				if (chosen == null && node.get("cases") instanceof List<?> cases && !cases.isEmpty()) {
+					Object first = cases.get(0);
+					if (first instanceof Map<?, ?> cm) {
+						chosen = cm.get("model");
+					}
+				}
+				return sanitizeItemModelNode(chosen, fallbackModelId, changed, itemNs, itemPath, fallbackCtx);
+			}
+			if (node.get("fallback") != null) {
+				node.put("fallback", sanitizeItemModelNode(node.get("fallback"), fallbackModelId, changed, itemNs, itemPath, fallbackCtx));
+			}
+			if (node.get("cases") instanceof List<?> cases) {
+				for (Object co : cases) {
+					if (co instanceof Map<?, ?> cmRaw) {
+						Map<String, Object> cm = (Map<String, Object>) cmRaw;
+						cm.put("model", sanitizeItemModelNode(cm.get("model"), fallbackModelId, changed, itemNs, itemPath, fallbackCtx));
+					}
+				}
+			}
+			return node;
+		}
+		if ("composite".equals(shortType)) {
+			if (node.get("models") instanceof List<?> rawModels) {
+				List<Object> models = (List<Object>) rawModels;
+				for (int i = 0; i < models.size(); i++) {
+					models.set(i, sanitizeItemModelNode(models.get(i), fallbackModelId, changed, itemNs, itemPath, fallbackCtx));
+				}
+			}
+			return node;
+		}
+		return node;
+	}
+
+	private static String firstNonEmptyString(final Object... values) {
+		for (Object v : values) {
+			if (v instanceof String s) {
+				String t = s.trim();
+				if (!t.isEmpty()) {
+					return t;
+				}
+			}
+		}
+		return null;
+	}
+
+	@SuppressWarnings("unchecked")
+	private static byte[] sanitizeItemDefinitionJson(
+			final byte[] data,
+			final String ns,
+			final String itemPath,
+			final Set<String> knownPaths,
+			final SpecialItemFallbackContext fallbackCtx) {
+		Object parsed = parseJson(new String(data, StandardCharsets.UTF_8));
+		if (!(parsed instanceof Map<?, ?> rawRoot)) {
+			return null;
+		}
+		Map<String, Object> root = (Map<String, Object>) rawRoot;
+		if (!root.containsKey("model")) {
+			return null;
+		}
+		String fallbackModelId = "minecraft:item/generated";
+		if (knownPaths != null) {
+			if (knownPaths.contains("assets/" + ns + "/models/item/" + itemPath + ".json")) {
+				fallbackModelId = ns + ":item/" + itemPath;
+			} else if (knownPaths.contains("assets/" + ns + "/models/block/" + itemPath + ".json")) {
+				fallbackModelId = ns + ":block/" + itemPath;
+			}
+		}
+		boolean[] changed = new boolean[]{false};
+		Map<String, Object> sanitized = sanitizeItemModelNode(
+			root.get("model"), fallbackModelId, changed, ns, itemPath, fallbackCtx);
+		if (!changed[0]) {
+			return null;
+		}
+		root.put("model", sanitized);
+		return writeJson(root).getBytes(StandardCharsets.UTF_8);
+	}
+
+	@SuppressWarnings("unchecked")
+	private static byte[] sanitizeAtlasDefinitionJson(final byte[] data) {
+		Object parsed = parseJson(new String(data, StandardCharsets.UTF_8));
+		if (!(parsed instanceof Map<?, ?> rawRoot)) {
+			return null;
+		}
+		Map<String, Object> root = (Map<String, Object>) rawRoot;
+		Object sourcesObj = root.get("sources");
+		if (!(sourcesObj instanceof List<?> rawSources)) {
+			return null;
+		}
+		List<Object> sources = (List<Object>) rawSources;
+		boolean changed = false;
+		Iterator<Object> it = sources.iterator();
+		while (it.hasNext()) {
+			Object item = it.next();
+			if (!(item instanceof Map<?, ?> rawSrc)) {
+				continue;
+			}
+			Map<String, Object> src = (Map<String, Object>) rawSrc;
+			String type = asString(src.get("type"));
+			if (isVanillaAllowlistedId(type, VANILLA_SPRITE_SOURCE_TYPES)) {
+				continue;
+			}
+			if (type.endsWith(":namespaced_directory")
+					&& src.get("source") instanceof String && src.get("prefix") instanceof String) {
+				src.put("type", "minecraft:directory");
+				changed = true;
+			} else {
+				it.remove();
+				changed = true;
+			}
+		}
+		return changed ? writeJson(root).getBytes(StandardCharsets.UTF_8) : null;
+	}
+
+	/**
+	 * Generically scan {@code assets/<ns>/blockstates/<path>.json} (including up to depth-2 nested
+	 * {@code META-INF/jars/*.jar}) and collect sorted property names and sorted values per block ID.
+	 * Skips legacy {@code forge_marker} definitions and blocks whose Cartesian state space exceeds
+	 * {@link #MAX_INFERRED_BLOCK_STATES}.
+	 */
+	public static void extractBlockstateProperties(
+			final byte[] modArchive, final Map<String, Map<String, Set<String>>> outProps) {
+		if (modArchive == null || outProps == null || !isZipMagic(modArchive)) {
+			return;
+		}
+		int[] nestedCount = new int[]{0};
+		extractBlockstatePropertiesRec(modArchive, outProps, nestedCount, 0);
+	}
+
+	private static void extractBlockstatePropertiesRec(
+			final byte[] jarBytes,
+			final Map<String, Map<String, Set<String>>> outProps,
+			final int[] nestedCountRef,
+			final int depth) {
+		if (jarBytes == null || !isZipMagic(jarBytes) || depth > 2) {
+			return;
+		}
+		Map<String, LazyZipEntry> rawEntries = indexZipSafe(jarBytes);
+		if (rawEntries == null || rawEntries.isEmpty()) {
+			return;
+		}
+		Map<String, LazyZipEntry> entries = depth == 0
+			? stripRootPrefixLazy(rawEntries, detectOptionalSingleRoot(rawEntries.keySet()))
+			: rawEntries;
+		for (Map.Entry<String, LazyZipEntry> e : entries.entrySet()) {
+			String p = e.getKey();
+			if (p.startsWith("assets/") && p.endsWith(".json")) {
+				int nsEnd = p.indexOf('/', 7);
+				if (nsEnd > 7 && p.startsWith("/blockstates/", nsEnd)) {
+					int nameStart = nsEnd + "/blockstates/".length();
+					int nameEnd = p.length() - 5;
+					if (nameEnd > nameStart) {
+						byte[] data = readLazyEntry(jarBytes, e.getValue());
+						if (data != null && data.length > 2) {
+							String blockId = p.substring(7, nsEnd) + ":" + p.substring(nameStart, nameEnd);
+							parseBlockstatePropertiesInto(blockId, data, outProps);
+						}
+					}
+				}
+			} else if (depth < 2) {
+				String pLower = p.toLowerCase(Locale.ROOT);
+				if (isNestedJarPath(pLower)) {
+					nestedCountRef[0]++;
+					if (nestedCountRef[0] <= MAX_NESTED_JARS) {
+						byte[] subJar = readLazyEntry(jarBytes, e.getValue());
+						if (subJar != null) {
+							extractBlockstatePropertiesRec(subJar, outProps, nestedCountRef, depth + 1);
+						}
+					}
+				}
+			}
+		}
+	}
+
+	private static void parseBlockstatePropertiesInto(
+			final String blockId, final byte[] rawData, final Map<String, Map<String, Set<String>>> outProps) {
+		Object parsed = parseJson(new String(normalizeStrictJsonBytes(rawData), StandardCharsets.UTF_8));
+		if (!(parsed instanceof Map<?, ?> root) || root.containsKey("forge_marker")) {
+			return;
+		}
+		Map<String, Set<String>> local = new TreeMap<>();
+		collectBlockstateProperties(root, local);
+		if (local.isEmpty() || exceedsInferredBlockStateCap(local)) {
+			return;
+		}
+		Map<String, Set<String>> target = outProps.computeIfAbsent(blockId, k -> new TreeMap<>());
+		for (Map.Entry<String, Set<String>> pe : local.entrySet()) {
+			target.computeIfAbsent(pe.getKey(), k -> new TreeSet<>()).addAll(pe.getValue());
+		}
+	}
+
+	private static void collectBlockstateProperties(
+			final Map<?, ?> root, final Map<String, Set<String>> local) {
+		Set<String> boolHintKeys = new HashSet<>();
+		Object variantsObj = root.get("variants");
+		if (variantsObj instanceof Map<?, ?> variants) {
+			for (Object keyObj : variants.keySet()) {
+				if (!(keyObj instanceof String rawKey)) {
+					continue;
+				}
+				String trimmed = rawKey.trim();
+				if (trimmed.isEmpty()) {
+					continue;
+				}
+				String[] pairs = trimmed.split(",");
+				for (String pair : pairs) {
+					int eq = pair.indexOf('=');
+					if (eq <= 0 || eq >= pair.length() - 1) {
+						continue;
+					}
+					String pk = pair.substring(0, eq).trim();
+					String pv = pair.substring(eq + 1).trim();
+					if (isValidBlockstateToken(pk) && isValidBlockstateToken(pv)) {
+						local.computeIfAbsent(pk, k -> new TreeSet<>()).add(pv);
+					}
+				}
+			}
+		}
+		Object multipartObj = root.get("multipart");
+		if (multipartObj instanceof List<?> multipart) {
+			for (Object partObj : multipart) {
+				if (partObj instanceof Map<?, ?> pm && pm.get("when") != null) {
+					collectMultipartWhenProps(pm.get("when"), local, boolHintKeys);
+				}
+			}
+		}
+		// Ensure single-value boolean properties (e.g. multipart only matching "north": true) include both values.
+		for (Map.Entry<String, Set<String>> pe : local.entrySet()) {
+			Set<String> vals = pe.getValue();
+			if (boolHintKeys.contains(pe.getKey())
+					|| (vals.size() == 1 && (vals.contains("true") || vals.contains("false")))) {
+				boolean allBool = true;
+				for (String v : vals) {
+					if (!"true".equals(v) && !"false".equals(v)) {
+						allBool = false;
+						break;
+					}
+				}
+				if (allBool) {
+					vals.add("false");
+					vals.add("true");
+				}
+			}
+		}
+	}
+
+	private static boolean exceedsInferredBlockStateCap(final Map<String, Set<String>> local) {
+		long product = 1L;
+		for (Set<String> vals : local.values()) {
+			if (vals == null || vals.isEmpty()) {
+				return false;
+			}
+			// Match WebModDynamicRegistry.buildInferredProperties() which pads single-value properties
+			// to 2 values because MC 26.3 StateDefinition.Builder.validateProperty requires >= 2 values.
+			product *= Math.max(2, vals.size());
+			if (product > MAX_INFERRED_BLOCK_STATES) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static void collectMultipartWhenProps(
+			final Object whenObj, final Map<String, Set<String>> out, final Set<String> boolHintKeys) {
+		if (whenObj instanceof List<?> list) {
+			for (Object item : list) {
+				collectMultipartWhenProps(item, out, boolHintKeys);
+			}
+			return;
+		}
+		if (!(whenObj instanceof Map<?, ?> map)) {
+			return;
+		}
+		for (Map.Entry<?, ?> e : map.entrySet()) {
+			String k = asString(e.getKey()).trim();
+			Object v = e.getValue();
+			if (k.isEmpty() || v == null) {
+				continue;
+			}
+			if ("AND".equalsIgnoreCase(k) || "OR".equalsIgnoreCase(k)) {
+				collectMultipartWhenProps(v, out, boolHintKeys);
+				continue;
+			}
+			if (!isValidBlockstateToken(k)) {
+				continue;
+			}
+			String rawVal;
+			if (v instanceof Boolean b) {
+				boolHintKeys.add(k);
+				rawVal = b.booleanValue() ? "true" : "false";
+			} else if (v instanceof Number num) {
+				double dv = num.doubleValue();
+				rawVal = (dv == Math.rint(dv) && !Double.isInfinite(dv))
+					? Long.toString((long) dv)
+					: num.toString();
+			} else if (v instanceof String s) {
+				rawVal = s;
+			} else {
+				continue;
+			}
+			String[] alts = rawVal.split("\\|");
+			for (String alt : alts) {
+				String tok = alt.trim();
+				if (tok.startsWith("!")) {
+					tok = tok.substring(1).trim();
+				}
+				if (isValidBlockstateToken(tok)) {
+					out.computeIfAbsent(k, x -> new TreeSet<>()).add(tok);
+				}
+			}
+		}
+	}
+
+	private static boolean isValidBlockstateToken(final String s) {
+		if (s == null || s.isEmpty() || s.length() > 64) {
+			return false;
+		}
+		for (int i = 0; i < s.length(); i++) {
+			char c = s.charAt(i);
+			if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	/**
@@ -1375,6 +4198,342 @@ public final class ModJarInspector {
 		return null;
 	}
 
+	private static boolean isValidBlockStateNameId(final String s) {
+		if (s == null || s.isEmpty()) {
+			return false;
+		}
+		int colon = s.indexOf(':');
+		if (colon == 0 || colon == s.length() - 1) {
+			return false;
+		}
+		for (int i = 0; i < s.length(); i++) {
+			char c = s.charAt(i);
+			if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+					|| c == '_' || c == '-' || c == '.' || c == '/' || (c == ':' && i == colon))) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private static Object deepCopyJsonValue(final Object v) {
+		if (v instanceof Map<?, ?> m) {
+			Map<String, Object> copy = new LinkedHashMap<>(m.size());
+			for (Map.Entry<?, ?> e : m.entrySet()) {
+				copy.put(asString(e.getKey()), deepCopyJsonValue(e.getValue()));
+			}
+			return copy;
+		}
+		if (v instanceof List<?> l) {
+			List<Object> copy = new ArrayList<>(l.size());
+			for (Object item : l) {
+				copy.add(deepCopyJsonValue(item));
+			}
+			return copy;
+		}
+		return v;
+	}
+
+	@SuppressWarnings("unchecked")
+	private static boolean normalizeLegacyWorldgenNodes(final Object node, final int depth) {
+		if (node == null || depth > 48) {
+			return false;
+		}
+		boolean changed = false;
+		if (node instanceof Map<?, ?> rawMap) {
+			Map<String, Object> m = (Map<String, Object>) rawMap;
+			if (!m.containsKey("id") && m.get("Name") instanceof String nameStr
+					&& (m.size() == 1 || (m.size() == 2 && m.get("Properties") instanceof Map<?, ?>))
+					&& isValidBlockStateNameId(nameStr)) {
+				Object props = m.remove("Properties");
+				m.remove("Name");
+				m.put("id", nameStr);
+				if (props != null) {
+					m.put("properties", props);
+				}
+				return true;
+			}
+			if (m.get("type") instanceof String typeStr) {
+				String shortType = stripMinecraftPrefix(typeStr);
+				if ("random_offset".equals(shortType)) {
+					m.put("type", "minecraft:offset");
+					Object xz = m.remove("xz_spread");
+					Object y = m.remove("y_spread");
+					if (!m.containsKey("x")) {
+						m.put("x", xz != null ? xz : Integer.valueOf(0));
+					}
+					if (!m.containsKey("y")) {
+						m.put("y", y != null ? y : Integer.valueOf(0));
+					}
+					if (!m.containsKey("z")) {
+						m.put("z", xz != null ? deepCopyJsonValue(xz) : Integer.valueOf(0));
+					}
+					changed = true;
+				}
+				if (!m.containsKey("count") && (m.get("minCount") instanceof Number || m.get("maxCount") instanceof Number)) {
+					Object minObj = m.remove("minCount");
+					Object maxObj = m.remove("maxCount");
+					int minC = (minObj instanceof Number n) ? Math.max(1, n.intValue())
+						: Math.max(1, ((Number) maxObj).intValue());
+					int maxC = (maxObj instanceof Number n) ? Math.max(1, n.intValue()) : minC;
+					if (maxC < minC) {
+						int tmp = minC;
+						minC = maxC;
+						maxC = tmp;
+					}
+					if (minC == maxC) {
+						m.put("count", Integer.valueOf(minC));
+					} else {
+						Map<String, Object> uniform = new LinkedHashMap<>(3);
+						uniform.put("type", "minecraft:uniform");
+						uniform.put("min_inclusive", Integer.valueOf(minC));
+						uniform.put("max_inclusive", Integer.valueOf(maxC));
+						m.put("count", uniform);
+					}
+					changed = true;
+				}
+			}
+			for (Object v : m.values()) {
+				if (normalizeLegacyWorldgenNodes(v, depth + 1)) {
+					changed = true;
+				}
+			}
+		} else if (node instanceof List<?> list) {
+			for (Object item : list) {
+				if (normalizeLegacyWorldgenNodes(item, depth + 1)) {
+					changed = true;
+				}
+			}
+		}
+		return changed;
+	}
+
+	@SuppressWarnings("unchecked")
+	private static boolean normalizeLegacyEntityPredicateMap(final Map<String, Object> pred, final int depth) {
+		if (pred == null || depth > 16) {
+			return false;
+		}
+		boolean changed = false;
+		if (pred.containsKey("type") && !pred.containsKey("entity_type")) {
+			Object t = pred.remove("type");
+			pred.put("entity_type", t);
+			changed = true;
+		}
+		String[] nestedKeys = { "vehicle", "passenger", "targeted_entity" };
+		for (String nk : nestedKeys) {
+			if (pred.get(nk) instanceof Map<?, ?> sub) {
+				if (normalizeLegacyEntityPredicateMap((Map<String, Object>) sub, depth + 1)) {
+					changed = true;
+				}
+			}
+		}
+		return changed;
+	}
+
+	@SuppressWarnings("unchecked")
+	private static boolean normalizeLegacyLootConditionMap(final Map<String, Object> cond, final int depth) {
+		if (cond == null || depth > 24) {
+			return false;
+		}
+		boolean changed = false;
+		if (!cond.containsKey("type") && cond.get("condition") instanceof String cs && !cs.isEmpty()) {
+			cond.remove("condition");
+			cond.put("type", cs);
+			changed = true;
+		}
+		String shortType = stripMinecraftPrefix(asString(cond.get("type")));
+		if (("all_of".equals(shortType) || "any_of".equals(shortType))
+				&& cond.get("terms") instanceof List<?> terms) {
+			for (Object term : terms) {
+				if (term instanceof Map<?, ?> tm) {
+					if (normalizeLegacyLootConditionMap((Map<String, Object>) tm, depth + 1)) {
+						changed = true;
+					}
+				}
+			}
+		} else if ("inverted".equals(shortType) && cond.get("term") instanceof Map<?, ?> tm) {
+			if (normalizeLegacyLootConditionMap((Map<String, Object>) tm, depth + 1)) {
+				changed = true;
+			}
+		} else if ("entity_properties".equals(shortType) && cond.get("predicate") instanceof Map<?, ?> pm) {
+			if (normalizeLegacyEntityPredicateMap((Map<String, Object>) pm, depth + 1)) {
+				changed = true;
+			}
+		}
+		return changed;
+	}
+
+	private static boolean isLegacyConditionList(final List<?> list) {
+		for (Object item : list) {
+			if (!(item instanceof Map<?, ?> m)) {
+				return false;
+			}
+			if (!(m.get("condition") instanceof String) && !(m.get("type") instanceof String)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	@SuppressWarnings("unchecked")
+	private static Object collapseLegacyConditionList(final List<?> rawList) {
+		List<Object> normalized = new ArrayList<>(rawList.size());
+		for (Object item : rawList) {
+			Map<String, Object> cm = (Map<String, Object>) item;
+			normalizeLegacyLootConditionMap(cm, 0);
+			normalized.add(cm);
+		}
+		if (normalized.size() == 1) {
+			return normalized.get(0);
+		}
+		Map<String, Object> allOf = new LinkedHashMap<>();
+		allOf.put("type", "minecraft:all_of");
+		allOf.put("terms", normalized);
+		return allOf;
+	}
+
+	@SuppressWarnings("unchecked")
+	private static boolean upgradeLegacyAdvancementMap(final Map<String, Object> root) {
+		if (!(root.get("criteria") instanceof Map<?, ?> rawCriteria)) {
+			return false;
+		}
+		boolean changed = false;
+		for (Object critObj : rawCriteria.values()) {
+			if (!(critObj instanceof Map<?, ?> critMap)) {
+				continue;
+			}
+			if (!(critMap.get("conditions") instanceof Map<?, ?> rawConds)) {
+				continue;
+			}
+			Map<String, Object> conds = (Map<String, Object>) rawConds;
+			Iterator<Map.Entry<String, Object>> it = conds.entrySet().iterator();
+			while (it.hasNext()) {
+				Map.Entry<String, Object> ce = it.next();
+				String fk = ce.getKey();
+				Object fv = ce.getValue();
+				if (ADVANCEMENT_CONDITION_FIELDS.contains(fk)) {
+					if (fv instanceof List<?> rawList) {
+						if (rawList.isEmpty()) {
+							it.remove();
+							changed = true;
+						} else if (isLegacyConditionList(rawList)) {
+							ce.setValue(collapseLegacyConditionList(rawList));
+							changed = true;
+						}
+					} else if (fv instanceof Map<?, ?> fmRaw
+							&& (fmRaw.get("condition") instanceof String || fmRaw.get("type") instanceof String)) {
+						if (normalizeLegacyLootConditionMap((Map<String, Object>) fmRaw, 0)) {
+							changed = true;
+						}
+					}
+				} else if ("victims".equals(fk) && fv instanceof List<?> rawVictims) {
+					List<Object> victims = (List<Object>) rawVictims;
+					for (int i = 0; i < victims.size(); i++) {
+						Object vi = victims.get(i);
+						if (vi instanceof List<?> vList && !vList.isEmpty() && isLegacyConditionList(vList)) {
+							victims.set(i, collapseLegacyConditionList(vList));
+							changed = true;
+						} else if (vi instanceof Map<?, ?> vmRaw
+								&& (vmRaw.get("condition") instanceof String || vmRaw.get("type") instanceof String)) {
+							if (normalizeLegacyLootConditionMap((Map<String, Object>) vmRaw, 0)) {
+								changed = true;
+							}
+						}
+					}
+				}
+			}
+		}
+		return changed;
+	}
+
+	/**
+	 * Upgrade pre-26.3 JSON datapack schemas across all extracted mod datapacks (both pure
+	 * datapacks and Fabric bytecode mods):
+	 * <ul>
+	 *   <li>{@code worldgen/**}: legacy {@code BlockState} {@code {"Name":...,"Properties":...}}
+	 *       -> MC 26.3 {@code {"id":...,"properties":...}}</li>
+	 *   <li>{@code advancement/**}: legacy {@code LootItemCondition} list predicates -> single
+	 *       object / {@code minecraft:all_of}, {@code "condition"} -> {@code "type"}, and
+	 *       {@code entity_properties.predicate.type} -> {@code entity_type}</li>
+	 * </ul>
+	 */
+	@SuppressWarnings("unchecked")
+	private static boolean remapNonVanillaExplorationMapDecorations(final Object node, final int depth) {
+		if (node == null || depth > 48) {
+			return false;
+		}
+		boolean changed = false;
+		if (node instanceof Map<?, ?> rawMap) {
+			Map<String, Object> m = (Map<String, Object>) rawMap;
+			String fnType = firstNonEmptyString(m.get("type"), m.get("function"));
+			if (fnType != null && "exploration_map".equals(stripMinecraftPrefix(fnType))
+					&& m.get("decoration") instanceof String dec && isNonVanillaCodecId(dec.trim())) {
+				m.put("decoration", "minecraft:target_x");
+				changed = true;
+			}
+			for (Object v : m.values()) {
+				if (remapNonVanillaExplorationMapDecorations(v, depth + 1)) {
+					changed = true;
+				}
+			}
+		} else if (node instanceof List<?> list) {
+			for (Object item : list) {
+				if (remapNonVanillaExplorationMapDecorations(item, depth + 1)) {
+					changed = true;
+				}
+			}
+		}
+		return changed;
+	}
+
+	@SuppressWarnings("unchecked")
+	private static void upgradeLegacyDataEntries(final Map<String, byte[]> entries) {
+		for (Map.Entry<String, byte[]> e : entries.entrySet()) {
+			String path = e.getKey();
+			if (!path.startsWith("data/") || !path.endsWith(".json")) {
+				continue;
+			}
+			int nsEnd = path.indexOf('/', 5);
+			if (nsEnd <= 5 || nsEnd + 1 >= path.length()) {
+				continue;
+			}
+			int catEnd = path.indexOf('/', nsEnd + 1);
+			if (catEnd <= nsEnd + 1) {
+				continue;
+			}
+			String cat = path.substring(nsEnd + 1, catEnd);
+			byte[] raw = e.getValue();
+			if (raw == null || raw.length < 2) {
+				continue;
+			}
+			if ("worldgen".equals(cat) && (containsAsciiBytes(raw, "\"Name\"")
+					|| containsAsciiBytes(raw, "random_offset")
+					|| containsAsciiBytes(raw, "\"minCount\"")
+					|| containsAsciiBytes(raw, "\"maxCount\""))) {
+				Object doc = parseJson(new String(raw, StandardCharsets.UTF_8));
+				if (doc != null && normalizeLegacyWorldgenNodes(doc, 0)) {
+					e.setValue(writeJson(doc).getBytes(StandardCharsets.UTF_8));
+				}
+			} else if (("advancement".equals(cat) || "advancements".equals(cat))
+					&& containsAsciiBytes(raw, "\"criteria\"")
+					&& (containsAsciiBytes(raw, "\"condition\"") || containsAsciiBytes(raw, "["))) {
+				Object doc = parseJson(new String(raw, StandardCharsets.UTF_8));
+				if (doc instanceof Map<?, ?> rawRoot && upgradeLegacyAdvancementMap((Map<String, Object>) rawRoot)) {
+					e.setValue(writeJson(rawRoot).getBytes(StandardCharsets.UTF_8));
+				}
+			} else if (("loot_table".equals(cat) || "loot_tables".equals(cat)
+					|| "item_modifier".equals(cat) || "item_modifiers".equals(cat)
+					|| "villager_trade".equals(cat))
+					&& containsAsciiBytes(raw, "exploration_map")
+					&& containsAsciiBytes(raw, "\"decoration\"")) {
+				Object doc = parseJson(new String(raw, StandardCharsets.UTF_8));
+				if (doc != null && remapNonVanillaExplorationMapDecorations(doc, 0)) {
+					e.setValue(writeJson(doc).getBytes(StandardCharsets.UTF_8));
+				}
+			}
+		}
+	}
+
 	/**
 	 * Sanitize extracted {@code data/} entries for unbaked Fabric bytecode mods running via the
 	 * page-realm JS translator (whose custom blocks, items, features, entities, and sounds are not
@@ -1392,9 +4551,20 @@ public final class ModJarInspector {
 		Set<String> definedPlacedFeatures = new HashSet<>();
 		Set<String> definedCarvers = new HashSet<>();
 		Set<String> definedBiomes = new HashSet<>();
+		Set<String> definedDensityFunctions = new HashSet<>();
+		Set<String> definedProcessorLists = new HashSet<>();
+		Set<String> definedTemplatePools = new HashSet<>();
+		Set<String> definedStructures = new HashSet<>();
+		Set<String> definedNoiseSettings = new HashSet<>();
+		Set<String> definedMultiNoisePresets = new HashSet<>();
+		Set<String> definedDimensionTypes = new HashSet<>();
+		Set<String> definedTimelines = new HashSet<>();
 		Set<String> definedRecipes = new HashSet<>();
 		Set<String> definedLootTables = new HashSet<>();
 		Set<String> definedAdvancements = new HashSet<>();
+		Set<String> definedPredicates = new HashSet<>();
+		Set<String> definedItemModifiers = new HashSet<>();
+		Set<String> definedVillagerTrades = new HashSet<>();
 
 		// Pass 1: sanitize all tag JSONs and index datapack-defined dynamic worldgen/content IDs.
 		List<String> allPaths = new ArrayList<>(entries.keySet());
@@ -1409,8 +4579,9 @@ public final class ModJarInspector {
 			String ns = parts[1];
 			String cat = parts[2];
 			if ("tags".equals(cat)) {
+				String tagRegistry = parts.length >= 5 ? parts[3] : "";
 				byte[] raw = entries.get(path);
-				byte[] cleaned = sanitizeTagJson(raw, "minecraft".equals(ns));
+				byte[] cleaned = sanitizeTagJson(raw, "minecraft".equals(ns), tagRegistry);
 				if (cleaned != null) {
 					entries.put(path, cleaned);
 				}
@@ -1418,24 +4589,49 @@ public final class ModJarInspector {
 				String sub = parts[3];
 				String id = ns + ":" + joinRange(parts, 4, parts.length);
 				id = id.substring(0, id.length() - 5); // strip ".json"
-				if ("configured_feature".equals(sub) || "feature".equals(sub)) {
+				// Only index MC 26.3 active worldgen registries ("feature" / "carver");
+				// pre-26.3 "configured_feature" / "configured_carver" directories are ignored by RegistryDataLoader.
+				if ("feature".equals(sub)) {
 					definedConfiguredFeatures.add(id);
 				} else if ("placed_feature".equals(sub)) {
 					definedPlacedFeatures.add(id);
-				} else if ("configured_carver".equals(sub) || "carver".equals(sub)) {
+				} else if ("carver".equals(sub)) {
 					definedCarvers.add(id);
 				} else if ("biome".equals(sub)) {
 					definedBiomes.add(id);
+				} else if ("density_function".equals(sub)) {
+					definedDensityFunctions.add(id);
+				} else if ("processor_list".equals(sub)) {
+					definedProcessorLists.add(id);
+				} else if ("template_pool".equals(sub)) {
+					definedTemplatePools.add(id);
+				} else if ("structure".equals(sub)) {
+					definedStructures.add(id);
+				} else if ("noise_settings".equals(sub)) {
+					definedNoiseSettings.add(id);
+				} else if ("multi_noise_biome_source_parameter_list".equals(sub)) {
+					definedMultiNoisePresets.add(id);
 				}
-			} else if ("recipe".equals(cat) || "loot_table".equals(cat) || "advancement".equals(cat)) {
+			} else if ("dimension_type".equals(cat) || "timeline".equals(cat)) {
+				String id = ns + ":" + joinRange(parts, 3, parts.length);
+				id = id.substring(0, id.length() - 5);
+				if ("dimension_type".equals(cat)) {
+					definedDimensionTypes.add(id);
+				} else {
+					definedTimelines.add(id);
+				}
+			} else if ("recipe".equals(cat) || "loot_table".equals(cat) || "advancement".equals(cat)
+					|| "predicate".equals(cat) || "item_modifier".equals(cat) || "villager_trade".equals(cat)) {
 				String id = ns + ":" + joinRange(parts, 3, parts.length);
 				id = id.substring(0, id.length() - 5); // strip ".json"
-				if ("recipe".equals(cat)) {
-					definedRecipes.add(id);
-				} else if ("loot_table".equals(cat)) {
-					definedLootTables.add(id);
-				} else {
-					definedAdvancements.add(id);
+				switch (cat) {
+					case "recipe" -> definedRecipes.add(id);
+					case "loot_table" -> definedLootTables.add(id);
+					case "advancement" -> definedAdvancements.add(id);
+					case "predicate" -> definedPredicates.add(id);
+					case "item_modifier" -> definedItemModifiers.add(id);
+					case "villager_trade" -> definedVillagerTrades.add(id);
+					default -> { }
 				}
 			}
 		}
@@ -1444,12 +4640,24 @@ public final class ModJarInspector {
 		Set<String> droppedConfigured = new HashSet<>();
 		Set<String> droppedPlaced = new HashSet<>();
 		Set<String> droppedBiomes = new HashSet<>();
+		Set<String> droppedDensityFunctions = new HashSet<>();
+		Set<String> droppedProcessorLists = new HashSet<>();
+		Set<String> droppedTemplatePools = new HashSet<>();
+		Set<String> droppedStructures = new HashSet<>();
+		Set<String> droppedNoiseSettings = new HashSet<>();
+		Set<String> droppedMultiNoisePresets = new HashSet<>();
+		Set<String> droppedDimensionTypes = new HashSet<>();
+		Set<String> droppedTimelines = new HashSet<>();
 		Set<String> droppedRecipes = new HashSet<>();
 		Set<String> droppedLootTables = new HashSet<>();
 		Set<String> droppedAdvancements = new HashSet<>();
+		Set<String> droppedPredicates = new HashSet<>();
+		Set<String> droppedItemModifiers = new HashSet<>();
+		Set<String> droppedVillagerTrades = new HashSet<>();
+		Set<String> droppedContextProviders = new HashSet<>();
 		Map<String, Object> parsedCache = new LinkedHashMap<>();
 
-		for (int round = 0; round < 6; round++) {
+		for (int round = 0; round < 8; round++) {
 			boolean changed = false;
 			Iterator<Map.Entry<String, byte[]>> it = entries.entrySet().iterator();
 			while (it.hasNext()) {
@@ -1482,63 +4690,185 @@ public final class ModJarInspector {
 					doc = parseJson(new String(e.getValue(), StandardCharsets.UTF_8));
 					parsedCache.put(path, doc);
 				}
-				if (!(doc instanceof Map<?, ?> root)) {
+				if (!(doc instanceof Map<?, ?> rawRoot)) {
 					continue;
 				}
+				Map<String, Object> root = (Map<String, Object>) rawRoot;
 
 				boolean drop = false;
+				boolean modified = false;
+				if (round == 0 && stripTopLevelLoaderConditions(root)) {
+					modified = true;
+				}
 				if ("worldgen".equals(cat)) {
-					if ("configured_feature".equals(sub) || "feature".equals(sub)) {
+					if ("feature".equals(sub)) {
 						if (hasUnregisteredFeatureRef(root, droppedConfigured, droppedPlaced, definedConfiguredFeatures, definedPlacedFeatures)) {
 							drop = true;
 							droppedConfigured.add(fullId);
+							definedConfiguredFeatures.remove(fullId);
 						}
+					} else if ("configured_feature".equals(sub)) {
+						drop = true;
+						if (!definedConfiguredFeatures.contains(fullId)) {
+							droppedConfigured.add(fullId);
+						}
+					} else if ("configured_carver".equals(sub)) {
+						drop = true;
 					} else if ("placed_feature".equals(sub)) {
 						if (hasUnregisteredPlacedFeatureRef(root, droppedConfigured, droppedPlaced, definedConfiguredFeatures, definedPlacedFeatures)) {
 							drop = true;
 							droppedPlaced.add(fullId);
+							definedPlacedFeatures.remove(fullId);
 						}
 					} else if ("biome".equals(sub)) {
-						Map<String, Object> biomeRoot = (Map<String, Object>) root;
-						boolean modifiedBiome = sanitizeBiomeOptionalRefs(biomeRoot, definedCarvers);
-						if (hasUnregisteredBiomeCoreRef(biomeRoot, definedCarvers)) {
+						if (sanitizeBiomeOptionalRefs(root, definedCarvers)) {
+							modified = true;
+						}
+						if (hasUnregisteredBiomeCoreRef(root, definedCarvers)) {
 							drop = true;
 							droppedBiomes.add(fullId);
-						} else {
-							if (pruneBiomeDroppedFeatures(biomeRoot, droppedPlaced, definedPlacedFeatures)) {
-								modifiedBiome = true;
-							}
-							if (modifiedBiome) {
-								entries.put(path, writeJson(biomeRoot).getBytes(StandardCharsets.UTF_8));
-							}
+						} else if (pruneBiomeDroppedFeatures(root, droppedPlaced, definedPlacedFeatures)) {
+							modified = true;
 						}
-					} else if ("configured_carver".equals(sub) || "carver".equals(sub) || "density_function".equals(sub)
+					} else if ("world_preset".equals(sub)) {
+						if (hasUnregisteredWorldPresetRef(root, droppedDimensionTypes, definedDimensionTypes,
+								droppedTimelines, definedTimelines, droppedNoiseSettings,
+								droppedMultiNoisePresets, definedMultiNoisePresets, droppedBiomes,
+								droppedConfigured, droppedPlaced, definedConfiguredFeatures, definedPlacedFeatures,
+								droppedDensityFunctions, definedDensityFunctions,
+								droppedProcessorLists, definedProcessorLists,
+								droppedTemplatePools, definedTemplatePools,
+								droppedStructures, definedStructures)) {
+							drop = true;
+						}
+					} else if ("flat_level_generator_preset".equals(sub)) {
+						if (hasUnregisteredFlatPresetRef(root, droppedBiomes, droppedStructures)) {
+							drop = true;
+						}
+					} else if ("carver".equals(sub) || "density_function".equals(sub)
 							|| "noise_settings".equals(sub) || "structure".equals(sub)
 							|| "structure_set".equals(sub) || "processor_list".equals(sub)
+							|| "template_pool".equals(sub)
 							|| "multi_noise_biome_source_parameter_list".equals(sub)) {
-						if (hasUnregisteredWorldgenStaticRef(root, sub, droppedBiomes)) {
+						if (hasUnregisteredWorldgenStaticRef(root, sub, droppedBiomes,
+								droppedConfigured, droppedPlaced, definedConfiguredFeatures, definedPlacedFeatures,
+								droppedDensityFunctions, definedDensityFunctions,
+								droppedProcessorLists, definedProcessorLists,
+								droppedTemplatePools, definedTemplatePools,
+								droppedStructures, definedStructures)) {
 							drop = true;
-							if ("configured_carver".equals(sub) || "carver".equals(sub)) {
-								definedCarvers.remove(fullId);
+							switch (sub) {
+								case "carver" -> definedCarvers.remove(fullId);
+								case "density_function" -> {
+									droppedDensityFunctions.add(fullId);
+									definedDensityFunctions.remove(fullId);
+								}
+								case "noise_settings" -> {
+									droppedNoiseSettings.add(fullId);
+									definedNoiseSettings.remove(fullId);
+								}
+								case "multi_noise_biome_source_parameter_list" -> {
+									droppedMultiNoisePresets.add(fullId);
+									definedMultiNoisePresets.remove(fullId);
+								}
+								case "processor_list" -> {
+									droppedProcessorLists.add(fullId);
+									definedProcessorLists.remove(fullId);
+								}
+								case "template_pool" -> {
+									droppedTemplatePools.add(fullId);
+									definedTemplatePools.remove(fullId);
+								}
+								case "structure" -> {
+									droppedStructures.add(fullId);
+									definedStructures.remove(fullId);
+								}
+								default -> { }
 							}
 						}
 					}
-				} else if ("villager_trade".equals(cat) || "jukebox_song".equals(cat) || "trim_material".equals(cat)
-						|| "enchantment".equals(cat) || "recipe".equals(cat) || "loot_table".equals(cat)
-						|| "advancement".equals(cat) || "trial_spawner".equals(cat) || "instrument".equals(cat)) {
-					if (hasUnregisteredContentStaticRef(root, cat, droppedBiomes,
-							droppedRecipes, definedRecipes, droppedLootTables, definedLootTables,
-							droppedAdvancements, definedAdvancements)) {
+				} else if ("dimension".equals(cat)) {
+					if (hasUnregisteredDimensionStemRef(root, droppedDimensionTypes, definedDimensionTypes,
+							droppedTimelines, definedTimelines, droppedNoiseSettings,
+							droppedMultiNoisePresets, definedMultiNoisePresets, droppedBiomes,
+							droppedConfigured, droppedPlaced, definedConfiguredFeatures, definedPlacedFeatures,
+							droppedDensityFunctions, definedDensityFunctions,
+							droppedProcessorLists, definedProcessorLists,
+							droppedTemplatePools, definedTemplatePools,
+							droppedStructures, definedStructures)) {
 						drop = true;
-						if ("recipe".equals(cat)) {
-							droppedRecipes.add(fullId);
-							definedRecipes.remove(fullId);
-						} else if ("loot_table".equals(cat)) {
-							droppedLootTables.add(fullId);
-							definedLootTables.remove(fullId);
-						} else if ("advancement".equals(cat)) {
-							droppedAdvancements.add(fullId);
-							definedAdvancements.remove(fullId);
+					}
+				} else if ("dimension_type".equals(cat)) {
+					if (hasUnregisteredDimensionTypeRef(root, droppedTimelines, definedTimelines)) {
+						drop = true;
+						droppedDimensionTypes.add(fullId);
+						definedDimensionTypes.remove(fullId);
+					}
+				} else if ("villager_trade".equals(cat) || "trade_set".equals(cat) || "timeline".equals(cat)
+						|| "jukebox_song".equals(cat) || "trim_material".equals(cat) || "trim_pattern".equals(cat)
+						|| "banner_pattern".equals(cat) || "damage_type".equals(cat)
+						|| "enchantment".equals(cat) || "recipe".equals(cat) || "loot_table".equals(cat)
+						|| "predicate".equals(cat) || "item_modifier".equals(cat)
+						|| "advancement".equals(cat) || "trial_spawner".equals(cat) || "instrument".equals(cat)
+						|| "context_int_provider".equals(cat) || "context_float_provider".equals(cat)
+						|| "enchantment_provider".equals(cat) || "slot_source".equals(cat)
+						|| "block_transformer".equals(cat) || "block_state_provider".equals(cat)
+						|| "sulfur_cube_archetype".equals(cat)) {
+					boolean dropRootCopyComponents = false;
+					if (round == 0) {
+						boolean[] compChanged = new boolean[]{false};
+						dropRootCopyComponents = sanitizeDataComponentsAndCopyModifiers(root, compChanged);
+						if (compChanged[0]) {
+							modified = true;
+						}
+					}
+					if ("enchantment".equals(cat) && sanitizeEnchantmentEffects(root, droppedBiomes, droppedStructures,
+							droppedRecipes, definedRecipes, droppedLootTables, definedLootTables,
+							droppedAdvancements, definedAdvancements, droppedPredicates, definedPredicates,
+							droppedItemModifiers, definedItemModifiers, droppedVillagerTrades, definedVillagerTrades)) {
+						modified = true;
+					}
+					boolean emptyShapeless = "recipe".equals(cat)
+						&& "crafting_shapeless".equals(stripMinecraftPrefix(asString(root.get("type"))))
+						&& root.get("ingredients") instanceof List<?> ingList && ingList.isEmpty();
+					if (dropRootCopyComponents || emptyShapeless
+							|| referencesAnyId(root, droppedContextProviders)
+							|| hasUnregisteredContentStaticRef(root, cat, true, droppedBiomes, droppedStructures,
+								droppedRecipes, definedRecipes, droppedLootTables, definedLootTables,
+								droppedAdvancements, definedAdvancements, droppedPredicates, definedPredicates,
+								droppedItemModifiers, definedItemModifiers, droppedVillagerTrades, definedVillagerTrades)) {
+						drop = true;
+						switch (cat) {
+							case "recipe" -> {
+								droppedRecipes.add(fullId);
+								definedRecipes.remove(fullId);
+							}
+							case "loot_table" -> {
+								droppedLootTables.add(fullId);
+								definedLootTables.remove(fullId);
+							}
+							case "advancement" -> {
+								droppedAdvancements.add(fullId);
+								definedAdvancements.remove(fullId);
+							}
+							case "predicate" -> {
+								droppedPredicates.add(fullId);
+								definedPredicates.remove(fullId);
+							}
+							case "item_modifier" -> {
+								droppedItemModifiers.add(fullId);
+								definedItemModifiers.remove(fullId);
+							}
+							case "villager_trade" -> {
+								droppedVillagerTrades.add(fullId);
+								definedVillagerTrades.remove(fullId);
+							}
+							case "context_int_provider", "context_float_provider" -> droppedContextProviders.add(fullId);
+							case "timeline" -> {
+								droppedTimelines.add(fullId);
+								definedTimelines.remove(fullId);
+							}
+							default -> { }
 						}
 					}
 				} else if (cat.endsWith("_variant")) {
@@ -1551,6 +4881,8 @@ public final class ModJarInspector {
 					it.remove();
 					parsedCache.remove(path);
 					changed = true;
+				} else if (modified) {
+					entries.put(path, writeJson(root).getBytes(StandardCharsets.UTF_8));
 				}
 			}
 			if (!changed) {
@@ -1572,7 +4904,8 @@ public final class ModJarInspector {
 	}
 
 	@SuppressWarnings("unchecked")
-	private static byte[] sanitizeTagJson(final byte[] raw, final boolean isVanillaNamespace) {
+	private static byte[] sanitizeTagJson(
+			final byte[] raw, final boolean isVanillaNamespace, final String tagRegistry) {
 		if (raw == null || raw.length == 0) {
 			return null;
 		}
@@ -1592,7 +4925,7 @@ public final class ModJarInspector {
 			for (int i = 0; i < list.size(); i++) {
 				Object item = list.get(i);
 				if (item instanceof String s) {
-					if (isNonVanillaNamespacedId(s)) {
+					if (isUnregisteredTagEntry(tagRegistry, s)) {
 						Map<String, Object> opt = new LinkedHashMap<>();
 						opt.put("id", s);
 						opt.put("required", Boolean.FALSE);
@@ -1602,7 +4935,7 @@ public final class ModJarInspector {
 				} else if (item instanceof Map<?, ?> m) {
 					Map<String, Object> entry = (Map<String, Object>) m;
 					String id = asString(entry.get("id"));
-					if (isNonVanillaNamespacedId(id) && !Boolean.FALSE.equals(entry.get("required"))) {
+					if (isUnregisteredTagEntry(tagRegistry, id) && !Boolean.FALSE.equals(entry.get("required"))) {
 						entry.put("required", Boolean.FALSE);
 						modified = true;
 					}
@@ -1612,28 +4945,65 @@ public final class ModJarInspector {
 		return modified ? writeJson(root).getBytes(StandardCharsets.UTF_8) : null;
 	}
 
-	private static boolean isNonVanillaNamespacedId(final String s) {
+	/**
+	 * Returns true when a datapack tag entry must be marked {@code "required": false}.
+	 * Non-vanilla {@code #ns:tag} references are always marked optional, and direct non-vanilla IDs
+	 * stay required only when dynamically registered in the exact target {@code tagRegistry}.
+	 */
+	private static boolean isUnregisteredTagEntry(final String tagRegistry, final String s) {
 		if (s == null || s.isEmpty()) {
 			return false;
 		}
-		String clean = s.startsWith("#") ? s.substring(1) : s;
-		int colon = clean.indexOf(':');
-		if (colon <= 0 || colon >= clean.length() - 1) {
+		boolean isTagRef = s.startsWith("#");
+		String clean = isTagRef ? s.substring(1) : s;
+		if (!isNonVanillaCodecId(clean)) {
 			return false;
 		}
-		String ns = clean.substring(0, colon);
+		if (isTagRef) {
+			return true;
+		}
+		return !WebModDynamicRegistry.isRegisteredIdForTagRegistry(tagRegistry, clean);
+	}
+
+	private static boolean isUnregisteredBlockId(final String s) {
+		return isNonVanillaCodecId(s) && !WebModDynamicRegistry.isRegisteredBlockId(s);
+	}
+
+	private static boolean isUnregisteredItemId(final String s) {
+		return isNonVanillaCodecId(s) && !WebModDynamicRegistry.isRegisteredItemId(s);
+	}
+
+	private static boolean isUnregisteredSoundId(final String s) {
+		return isNonVanillaCodecId(s) && !WebModDynamicRegistry.isRegisteredSoundId(s);
+	}
+
+	/**
+	 * Strict non-vanilla check for static codec/registry keys ({@code recipe_type},
+	 * {@code enchantment_effect_component_type}, {@code data_component_type}, loot/worldgen codecs,
+	 * advancement triggers, entities, potions, fluids) that are NEVER populated by
+	 * {@link WebModDynamicRegistry} (preventing collisions when a mod shares an ID across a block/item
+	 * and a custom codec).
+	 */
+	private static boolean isNonVanillaCodecId(final String s) {
+		if (s == null || s.isEmpty() || s.startsWith("#")) {
+			return false;
+		}
+		int colon = s.indexOf(':');
+		if (colon <= 0 || colon >= s.length() - 1) {
+			return false;
+		}
+		String ns = s.substring(0, colon);
 		if ("minecraft".equals(ns)) {
 			return false;
 		}
-		// Reject URLs or arbitrary text with spaces/uppercase
 		for (int i = 0; i < ns.length(); i++) {
 			char c = ns.charAt(i);
 			if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.')) {
 				return false;
 			}
 		}
-		for (int i = colon + 1; i < clean.length(); i++) {
-			char c = clean.charAt(i);
+		for (int i = colon + 1; i < s.length(); i++) {
+			char c = s.charAt(i);
 			if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.' || c == '/')) {
 				return false;
 			}
@@ -1641,8 +5011,178 @@ public final class ModJarInspector {
 		return true;
 	}
 
-	private static boolean isNonVanillaDirectId(final String s) {
-		return s != null && !s.startsWith("#") && isNonVanillaNamespacedId(s);
+	private static boolean isNonVanillaAttributeId(final String s) {
+		return isNonVanillaCodecId(s) && !WebModDynamicRegistry.isRegisteredAttributeId(s);
+	}
+
+	private static boolean stripTopLevelLoaderConditions(final Map<String, Object> root) {
+		boolean removed = false;
+		if (root.remove("fabric:load_conditions") != null) removed = true;
+		if (root.remove("neoforge:conditions") != null) removed = true;
+		if (root.remove("forge:conditions") != null) removed = true;
+		return removed;
+	}
+
+	private static boolean isUnregisteredDataComponentId(final String s) {
+		if (s == null || s.isEmpty() || s.startsWith("#")) {
+			return false;
+		}
+		return isNonVanillaCodecId(s) || !WebModDynamicRegistry.isKnownDataComponentType(s);
+	}
+
+	private static boolean isUnregisteredPotionId(final String s) {
+		if (s == null || s.isEmpty() || s.startsWith("#")) {
+			return false;
+		}
+		return isNonVanillaCodecId(s) || !WebModDynamicRegistry.isKnownPotion(s);
+	}
+
+	private static boolean isUnregisteredMobEffectId(final String s) {
+		if (s == null || s.isEmpty() || s.startsWith("#")) {
+			return false;
+		}
+		return isNonVanillaCodecId(s) || !WebModDynamicRegistry.isKnownMobEffect(s);
+	}
+
+	/**
+	 * Strips unregistered {@code minecraft:data_component_type} entries from {@code components} maps
+	 * and {@code minecraft:copy_components} {@code include}/{@code exclude} lists in place.
+	 *
+	 * @return {@code true} when {@code node} itself is a {@code copy_components} modifier whose
+	 *         non-empty {@code include} list became empty and should be removed from its parent.
+	 */
+	@SuppressWarnings("unchecked")
+	private static boolean sanitizeDataComponentsAndCopyModifiers(final Object node, final boolean[] changed) {
+		if (node instanceof Map<?, ?> rawMap) {
+			Map<String, Object> map = (Map<String, Object>) rawMap;
+			String fnType = stripMinecraftPrefix(firstNonEmptyString(map.get("type"), map.get("function")));
+			if ("copy_components".equals(fnType)) {
+				if (map.get("include") instanceof List<?> rawInc) {
+					List<Object> inc = (List<Object>) rawInc;
+					int before = inc.size();
+					inc.removeIf(item -> item instanceof String s && isUnregisteredDataComponentId(s));
+					if (inc.size() != before) {
+						changed[0] = true;
+						if (inc.isEmpty()) {
+							return true;
+						}
+					}
+				}
+				if (map.get("exclude") instanceof List<?> rawExc) {
+					List<Object> exc = (List<Object>) rawExc;
+					int before = exc.size();
+					exc.removeIf(item -> item instanceof String s && isUnregisteredDataComponentId(s));
+					if (exc.size() != before) {
+						changed[0] = true;
+						if (exc.isEmpty()) {
+							map.remove("exclude");
+						}
+					}
+				}
+			}
+			Iterator<Map.Entry<String, Object>> it = map.entrySet().iterator();
+			while (it.hasNext()) {
+				Map.Entry<String, Object> e = it.next();
+				String k = asString(e.getKey());
+				Object v = e.getValue();
+				if ("components".equals(k) && v instanceof Map<?, ?> rawComp) {
+					Map<String, Object> comp = (Map<String, Object>) rawComp;
+					Iterator<Map.Entry<String, Object>> cit = comp.entrySet().iterator();
+					while (cit.hasNext()) {
+						String ck = asString(cit.next().getKey());
+						String cleanCk = ck.startsWith("!") ? ck.substring(1) : ck;
+						if (isUnregisteredDataComponentId(cleanCk)) {
+							cit.remove();
+							changed[0] = true;
+						}
+					}
+				}
+				if (v instanceof Map<?, ?>) {
+					boolean dropChild = sanitizeDataComponentsAndCopyModifiers(v, changed);
+					if (dropChild && ("modifier".equals(k) || "function".equals(k)
+							|| "on_pass".equals(k) || "on_fail".equals(k))) {
+						it.remove();
+						changed[0] = true;
+					}
+				} else if (v instanceof List<?> rawList) {
+					List<Object> list = (List<Object>) rawList;
+					Iterator<Object> lit = list.iterator();
+					int before = list.size();
+					while (lit.hasNext()) {
+						Object item = lit.next();
+						if (sanitizeDataComponentsAndCopyModifiers(item, changed)) {
+							lit.remove();
+							changed[0] = true;
+						}
+					}
+					if (list.size() != before && list.isEmpty()
+							&& ("modifier".equals(k) || "functions".equals(k) || "modifiers".equals(k))) {
+						it.remove();
+						changed[0] = true;
+					}
+				}
+			}
+		} else if (node instanceof List<?> rawList) {
+			List<Object> list = (List<Object>) rawList;
+			Iterator<Object> lit = list.iterator();
+			while (lit.hasNext()) {
+				if (sanitizeDataComponentsAndCopyModifiers(lit.next(), changed)) {
+					lit.remove();
+					changed[0] = true;
+				}
+			}
+		}
+		return false;
+	}
+
+	@SuppressWarnings("unchecked")
+	private static boolean sanitizeEnchantmentEffects(
+			final Map<String, Object> root,
+			final Set<String> droppedBiomes, final Set<String> droppedStructures,
+			final Set<String> droppedRecipes, final Set<String> definedRecipes,
+			final Set<String> droppedLootTables, final Set<String> definedLootTables,
+			final Set<String> droppedAdvancements, final Set<String> definedAdvancements,
+			final Set<String> droppedPredicates, final Set<String> definedPredicates,
+			final Set<String> droppedItemModifiers, final Set<String> definedItemModifiers,
+			final Set<String> droppedVillagerTrades, final Set<String> definedVillagerTrades) {
+		Object effObj = root.get("effects");
+		if (!(effObj instanceof Map<?, ?> rawEff)) {
+			return false;
+		}
+		Map<String, Object> eff = (Map<String, Object>) rawEff;
+		boolean modified = false;
+		Iterator<Map.Entry<String, Object>> it = eff.entrySet().iterator();
+		while (it.hasNext()) {
+			Map.Entry<String, Object> e = it.next();
+			String compKey = asString(e.getKey());
+			if (isNonVanillaCodecId(compKey)) {
+				it.remove();
+				modified = true;
+				continue;
+			}
+			Object val = e.getValue();
+			if (val instanceof List<?> rawList) {
+				List<Object> list = (List<Object>) rawList;
+				int before = list.size();
+				list.removeIf(item -> hasUnregisteredContentStaticRef(item, "enchantment", false, droppedBiomes, droppedStructures,
+					droppedRecipes, definedRecipes, droppedLootTables, definedLootTables,
+					droppedAdvancements, definedAdvancements, droppedPredicates, definedPredicates,
+					droppedItemModifiers, definedItemModifiers, droppedVillagerTrades, definedVillagerTrades));
+				if (list.size() != before) {
+					modified = true;
+					if (list.isEmpty()) {
+						it.remove();
+					}
+				}
+			} else if (hasUnregisteredContentStaticRef(val, "enchantment", false, droppedBiomes, droppedStructures,
+					droppedRecipes, definedRecipes, droppedLootTables, definedLootTables,
+					droppedAdvancements, definedAdvancements, droppedPredicates, definedPredicates,
+					droppedItemModifiers, definedItemModifiers, droppedVillagerTrades, definedVillagerTrades)) {
+				it.remove();
+				modified = true;
+			}
+		}
+		return modified;
 	}
 
 	private static boolean isLoaderConditionKey(final String key) {
@@ -1656,40 +5196,59 @@ public final class ModJarInspector {
 			final Set<String> definedConfigured,
 			final Set<String> definedPlaced) {
 		if (node instanceof Map<?, ?> map) {
+			Object typeObj = map.get("type");
+			if (typeObj instanceof String typeStr && "multiface_growth".equals(stripMinecraftPrefix(typeStr))) {
+				// MC 26.3 MultifaceGrowthFeature.validateBlock rejects any Block that is not a
+				// MultifaceSpreadeableBlock, so non-vanilla dynamic WebModBlock placeholders fail codec validation.
+				Object blockObj = map.get("block");
+				if (blockObj == null && map.get("config") instanceof Map<?, ?> cfgMap) {
+					blockObj = cfgMap.get("block");
+				}
+				if (blockObj instanceof String blockStr && isNonVanillaCodecId(blockStr)) {
+					return true;
+				}
+			}
 			for (Map.Entry<?, ?> e : map.entrySet()) {
 				String k = asString(e.getKey());
 				if (isLoaderConditionKey(k) || "tag".equals(k)) {
 					continue;
 				}
 				Object v = e.getValue();
-				if ("type".equals(k) || "predicate_type".equals(k) || "Name".equals(k) || "id".equals(k)
-						|| "state".equals(k) || "block".equals(k) || "valid_blocks".equals(k)
-						|| "fluid".equals(k) || "sound".equals(k) || "entity".equals(k)) {
-					if (v instanceof String s && isNonVanillaDirectId(s)) {
+				if ("type".equals(k) || "predicate_type".equals(k) || "fluid".equals(k) || "entity".equals(k)) {
+					if (v instanceof String s && isNonVanillaCodecId(s)) {
 						return true;
 					}
-					if (v instanceof List<?> list && ("valid_blocks".equals(k) || "blocks".equals(k))) {
+				} else if ("Name".equals(k) || "id".equals(k)
+						|| "state".equals(k) || "block".equals(k) || "valid_blocks".equals(k)) {
+					if (v instanceof String s && isUnregisteredBlockId(s)) {
+						return true;
+					}
+					if (v instanceof List<?> list && "valid_blocks".equals(k)) {
 						for (Object item : list) {
-							if (item instanceof String s && isNonVanillaDirectId(s)) {
+							if (item instanceof String s && isUnregisteredBlockId(s)) {
 								return true;
 							}
 						}
 					}
+				} else if ("sound".equals(k)) {
+					if (v instanceof String s && isUnregisteredSoundId(s)) {
+						return true;
+					}
 				} else if ("data".equals(k)) {
 					// Weighted entries can hold either a block ID ("biomesoplenty:maple_leaf_litter") or a feature ref ("terralith:skylands/mega_tree").
-					if (v instanceof String s && isNonVanillaDirectId(s)) {
+					if (v instanceof String s && isUnregisteredBlockId(s)) {
 						if (droppedConfigured.contains(s) || droppedPlaced.contains(s)
 								|| (!definedConfigured.contains(s) && !definedPlaced.contains(s))) {
 							return true;
 						}
 					}
-				} else if ("blocks".equals(k)) {
-					if (v instanceof String s && isNonVanillaDirectId(s)) {
+				} else if ("blocks".equals(k) || "can_be_placed_on".equals(k)) {
+					if (v instanceof String s && isUnregisteredBlockId(s)) {
 						return true;
 					}
 					if (v instanceof List<?> list) {
 						for (Object item : list) {
-							if (item instanceof String s && isNonVanillaDirectId(s)) {
+							if (item instanceof String s && isUnregisteredBlockId(s)) {
 								return true;
 							}
 						}
@@ -1699,7 +5258,7 @@ public final class ModJarInspector {
 						if (droppedConfigured.contains(s) || droppedPlaced.contains(s)) {
 							return true;
 						}
-						if (isNonVanillaDirectId(s) && !definedConfigured.contains(s) && !definedPlaced.contains(s)) {
+						if (isNonVanillaCodecId(s) && !definedConfigured.contains(s) && !definedPlaced.contains(s)) {
 							return true;
 						}
 					}
@@ -1709,7 +5268,7 @@ public final class ModJarInspector {
 							if (droppedConfigured.contains(s) || droppedPlaced.contains(s)) {
 								return true;
 							}
-							if (isNonVanillaDirectId(s) && !definedConfigured.contains(s) && !definedPlaced.contains(s)) {
+							if (isNonVanillaCodecId(s) && !definedConfigured.contains(s) && !definedPlaced.contains(s)) {
 								return true;
 							}
 						}
@@ -1740,7 +5299,7 @@ public final class ModJarInspector {
 			if (droppedConfigured.contains(s) || droppedPlaced.contains(s)) {
 				return true;
 			}
-			if (isNonVanillaDirectId(s) && !definedConfigured.contains(s)) {
+			if (isNonVanillaCodecId(s) && !definedConfigured.contains(s)) {
 				return true;
 			}
 		} else if (feat != null && hasUnregisteredFeatureRef(feat, droppedConfigured, droppedPlaced, definedConfigured, definedPlaced)) {
@@ -1767,7 +5326,7 @@ public final class ModJarInspector {
 				Map.Entry<String, Object> ae = ait.next();
 				String attrKey = asString(ae.getKey());
 				Object attrVal = ae.getValue();
-				if (isNonVanillaDirectId(attrKey)) {
+				if (isNonVanillaCodecId(attrKey)) {
 					ait.remove();
 					modified = true;
 					continue;
@@ -1803,14 +5362,14 @@ public final class ModJarInspector {
 		// 3. Carvers (strip unregistered non-vanilla carvers instead of dropping the whole biome)
 		Object carversObj = root.get("carvers");
 		if (carversObj instanceof String cs) {
-			if (isNonVanillaDirectId(cs) && !definedCarvers.contains(cs)) {
+			if (isNonVanillaCodecId(cs) && !definedCarvers.contains(cs)) {
 				root.put("carvers", new ArrayList<>());
 				modified = true;
 			}
 		} else if (carversObj instanceof List<?> rawCarvers) {
 			List<Object> clist = (List<Object>) rawCarvers;
 			int before = clist.size();
-			clist.removeIf(item -> item instanceof String s && isNonVanillaDirectId(s) && !definedCarvers.contains(s));
+			clist.removeIf(item -> item instanceof String s && isNonVanillaCodecId(s) && !definedCarvers.contains(s));
 			if (clist.size() != before) {
 				modified = true;
 			}
@@ -1819,7 +5378,7 @@ public final class ModJarInspector {
 				if (stepVal instanceof List<?> rawStep) {
 					List<Object> step = (List<Object>) rawStep;
 					int before = step.size();
-					step.removeIf(item -> item instanceof String s && isNonVanillaDirectId(s) && !definedCarvers.contains(s));
+					step.removeIf(item -> item instanceof String s && isNonVanillaCodecId(s) && !definedCarvers.contains(s));
 					if (step.size() != before) {
 						modified = true;
 					}
@@ -1834,7 +5393,7 @@ public final class ModJarInspector {
 					List<Object> spawns = (List<Object>) rawSpawns;
 					int before = spawns.size();
 					spawns.removeIf(item -> item instanceof Map<?, ?> sm
-						&& sm.get("type") instanceof String t && isNonVanillaDirectId(t));
+						&& sm.get("type") instanceof String t && isNonVanillaCodecId(t));
 					if (spawns.size() != before) {
 						modified = true;
 					}
@@ -1846,7 +5405,7 @@ public final class ModJarInspector {
 		if (costsObj instanceof Map<?, ?> rawCosts) {
 			Map<String, Object> costs = (Map<String, Object>) rawCosts;
 			int before = costs.size();
-			costs.keySet().removeIf(ModJarInspector::isNonVanillaDirectId);
+			costs.keySet().removeIf(ModJarInspector::isNonVanillaCodecId);
 			if (costs.size() != before) {
 				modified = true;
 			}
@@ -1863,27 +5422,27 @@ public final class ModJarInspector {
 				}
 				Object v = e.getValue();
 				if ("sound".equals(k) || "sound_event".equals(k)) {
-					if (v instanceof String s && isNonVanillaDirectId(s)) {
+					if (v instanceof String s && isUnregisteredSoundId(s)) {
 						return true;
 					}
 				} else if ("carvers".equals(k)) {
-					if (v instanceof String s && isNonVanillaDirectId(s) && !definedCarvers.contains(s)) {
+					if (v instanceof String s && isNonVanillaCodecId(s) && !definedCarvers.contains(s)) {
 						return true;
 					}
 					if (v instanceof List<?> list) {
 						for (Object item : list) {
-							if (item instanceof String s && isNonVanillaDirectId(s) && !definedCarvers.contains(s)) {
+							if (item instanceof String s && isNonVanillaCodecId(s) && !definedCarvers.contains(s)) {
 								return true;
 							}
 						}
 					}
 				} else if ("type".equals(k)) {
-					if (v instanceof String s && isNonVanillaDirectId(s)) {
+					if (v instanceof String s && isNonVanillaCodecId(s)) {
 						return true;
 					}
 				} else if ("particle".equals(k) && v instanceof Map<?, ?> pm) {
 					Object pt = pm.get("type");
-					if (pt instanceof String s && isNonVanillaDirectId(s)) {
+					if (pt instanceof String s && isNonVanillaCodecId(s)) {
 						return true;
 					}
 				}
@@ -1918,7 +5477,7 @@ public final class ModJarInspector {
 			while (it.hasNext()) {
 				Object item = it.next();
 				if (item instanceof String s) {
-					if (droppedPlaced.contains(s) || (isNonVanillaDirectId(s) && !definedPlaced.contains(s))) {
+					if (droppedPlaced.contains(s) || (isNonVanillaCodecId(s) && !definedPlaced.contains(s))) {
 						it.remove();
 						modified = true;
 					}
@@ -1929,7 +5488,13 @@ public final class ModJarInspector {
 	}
 
 	private static boolean hasUnregisteredWorldgenStaticRef(
-			final Object node, final String sub, final Set<String> droppedBiomes) {
+			final Object node, final String sub, final Set<String> droppedBiomes,
+			final Set<String> droppedConfigured, final Set<String> droppedPlaced,
+			final Set<String> definedConfigured, final Set<String> definedPlaced,
+			final Set<String> droppedDensity, final Set<String> definedDensity,
+			final Set<String> droppedProcessors, final Set<String> definedProcessors,
+			final Set<String> droppedPools, final Set<String> definedPools,
+			final Set<String> droppedStructures, final Set<String> definedStructures) {
 		if (node instanceof Map<?, ?> map) {
 			for (Map.Entry<?, ?> e : map.entrySet()) {
 				String k = asString(e.getKey());
@@ -1937,12 +5502,41 @@ public final class ModJarInspector {
 					continue;
 				}
 				Object v = e.getValue();
-				if ("Name".equals(k) || "block".equals(k) || "fluid".equals(k)) {
-					if (v instanceof String s && isNonVanillaDirectId(s)) {
+				if ("Name".equals(k) || "block".equals(k)
+						|| ("id".equals(k) && (map.size() == 1 || (map.size() == 2 && map.get("properties") instanceof Map<?, ?>)))) {
+					if (v instanceof String s && isUnregisteredBlockId(s)) {
 						return true;
 					}
-				} else if ("type".equals(k) || "predicate_type".equals(k) || "processor_type".equals(k)) {
-					if (v instanceof String s && isNonVanillaDirectId(s)) {
+				} else if ("fluid".equals(k) || "entity".equals(k) || "entity_type".equals(k)) {
+					if (v instanceof String s && isNonVanillaCodecId(s)) {
+						return true;
+					}
+				} else if ("type".equals(k) || "predicate_type".equals(k) || "processor_type".equals(k)
+						|| "element_type".equals(k) || "enhanced_terrain_adaptation".equals(k)) {
+					if (v instanceof String s && isNonVanillaCodecId(s)) {
+						return true;
+					}
+				} else if ("processors".equals(k)) {
+					if (v instanceof String s && isDroppedOrMissingDynamicId(s, droppedProcessors, definedProcessors)) {
+						return true;
+					}
+				} else if ("start_pool".equals(k) || ("fallback".equals(k) && "template_pool".equals(sub)) || "pool".equals(k)) {
+					if (v instanceof String s && isDroppedOrMissingDynamicId(s, droppedPools, definedPools)) {
+						return true;
+					}
+				} else if ("structure".equals(k) && "structure_set".equals(sub)) {
+					if (v instanceof String s && isDroppedOrMissingDynamicId(s, droppedStructures, definedStructures)) {
+						return true;
+					}
+				} else if ("feature".equals(k) && "template_pool".equals(sub)) {
+					if (v instanceof String s && (droppedConfigured.contains(s) || droppedPlaced.contains(s)
+							|| (isNonVanillaCodecId(s) && !definedConfigured.contains(s) && !definedPlaced.contains(s)))) {
+						return true;
+					}
+				} else if (("argument".equals(k) || "argument1".equals(k) || "argument2".equals(k)
+						|| "input".equals(k) || "density_function".equals(k))
+						&& ("density_function".equals(sub) || "noise_settings".equals(sub))) {
+					if (v instanceof String s && droppedDensity.contains(s)) {
 						return true;
 					}
 				} else if ("biome".equals(k) || "biomes".equals(k)) {
@@ -1957,18 +5551,177 @@ public final class ModJarInspector {
 						}
 					}
 				} else if ("multi_noise_biome_source_parameter_list".equals(sub) && "preset".equals(k)) {
-					if (v instanceof String s && isNonVanillaDirectId(s)) {
+					if (v instanceof String s && isNonVanillaCodecId(s)) {
 						return true;
 					}
 				}
-				if (hasUnregisteredWorldgenStaticRef(v, sub, droppedBiomes)) {
+				if (hasUnregisteredWorldgenStaticRef(v, sub, droppedBiomes,
+						droppedConfigured, droppedPlaced, definedConfigured, definedPlaced,
+						droppedDensity, definedDensity, droppedProcessors, definedProcessors,
+						droppedPools, definedPools, droppedStructures, definedStructures)) {
 					return true;
 				}
 			}
 		} else if (node instanceof List<?> list) {
 			for (Object item : list) {
-				if (hasUnregisteredWorldgenStaticRef(item, sub, droppedBiomes)) {
+				if (hasUnregisteredWorldgenStaticRef(item, sub, droppedBiomes,
+						droppedConfigured, droppedPlaced, definedConfigured, definedPlaced,
+						droppedDensity, definedDensity, droppedProcessors, definedProcessors,
+						droppedPools, definedPools, droppedStructures, definedStructures)) {
 					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	private static boolean hasUnregisteredDimensionTypeRef(
+			final Map<?, ?> dt, final Set<String> droppedTimelines, final Set<String> definedTimelines) {
+		Object clock = dt.get("default_clock");
+		if (clock instanceof String s && isNonVanillaCodecId(s)) {
+			return true;
+		}
+		Object timelines = dt.get("timelines");
+		if (timelines instanceof String s && isDroppedOrMissingDynamicId(s, droppedTimelines, definedTimelines)) {
+			return true;
+		}
+		if (timelines instanceof List<?> list) {
+			for (Object item : list) {
+				if (item instanceof String s && isDroppedOrMissingDynamicId(s, droppedTimelines, definedTimelines)) {
+					return true;
+				}
+			}
+		}
+		Object attrs = dt.get("attributes");
+		if (attrs instanceof Map<?, ?> attrMap) {
+			for (Map.Entry<?, ?> e : attrMap.entrySet()) {
+				String key = asString(e.getKey());
+				if (isNonVanillaCodecId(key)) {
+					return true;
+				}
+				if (e.getValue() instanceof Map<?, ?> am) {
+					Object mod = am.get("modifier");
+					if (mod instanceof String ms && isNonVanillaCodecId(ms)) {
+						return true;
+					}
+				}
+			}
+		}
+		return false;
+	}
+
+	private static boolean hasUnregisteredDimensionStemRef(
+			final Map<?, ?> stem,
+			final Set<String> droppedDimensionTypes, final Set<String> definedDimensionTypes,
+			final Set<String> droppedTimelines, final Set<String> definedTimelines,
+			final Set<String> droppedNoiseSettings,
+			final Set<String> droppedMultiNoisePresets, final Set<String> definedMultiNoisePresets,
+			final Set<String> droppedBiomes,
+			final Set<String> droppedConfigured, final Set<String> droppedPlaced,
+			final Set<String> definedConfigured, final Set<String> definedPlaced,
+			final Set<String> droppedDensity, final Set<String> definedDensity,
+			final Set<String> droppedProcessors, final Set<String> definedProcessors,
+			final Set<String> droppedPools, final Set<String> definedPools,
+			final Set<String> droppedStructures, final Set<String> definedStructures) {
+		Object dimType = stem.get("type");
+		if (dimType instanceof String s) {
+			if (isDroppedOrMissingDynamicId(s, droppedDimensionTypes, definedDimensionTypes)) {
+				return true;
+			}
+		} else if (dimType instanceof Map<?, ?> inlineDt
+				&& hasUnregisteredDimensionTypeRef(inlineDt, droppedTimelines, definedTimelines)) {
+			return true;
+		}
+		Object genObj = stem.get("generator");
+		if (!(genObj instanceof Map<?, ?> gen)) {
+			return false;
+		}
+		Object genType = gen.get("type");
+		if (genType instanceof String gs && !VANILLA_CHUNK_GENERATOR_TYPES.contains(stripMinecraftPrefix(gs))) {
+			return true;
+		}
+		Object settings = gen.get("settings");
+		if (settings instanceof String ss && droppedNoiseSettings.contains(ss)) {
+			return true;
+		}
+		Object bsObj = gen.get("biome_source");
+		if (bsObj instanceof Map<?, ?> bs) {
+			Object bsType = bs.get("type");
+			if (bsType instanceof String bst && !VANILLA_BIOME_SOURCE_TYPES.contains(stripMinecraftPrefix(bst))) {
+				return true;
+			}
+			Object preset = bs.get("preset");
+			if (preset instanceof String ps
+					&& isDroppedOrMissingDynamicId(ps, droppedMultiNoisePresets, definedMultiNoisePresets)) {
+				return true;
+			}
+		}
+		return hasUnregisteredWorldgenStaticRef(gen, "dimension", droppedBiomes,
+			droppedConfigured, droppedPlaced, definedConfigured, definedPlaced,
+			droppedDensity, definedDensity, droppedProcessors, definedProcessors,
+			droppedPools, definedPools, droppedStructures, definedStructures);
+	}
+
+	private static boolean hasUnregisteredWorldPresetRef(
+			final Map<?, ?> root,
+			final Set<String> droppedDimensionTypes, final Set<String> definedDimensionTypes,
+			final Set<String> droppedTimelines, final Set<String> definedTimelines,
+			final Set<String> droppedNoiseSettings,
+			final Set<String> droppedMultiNoisePresets, final Set<String> definedMultiNoisePresets,
+			final Set<String> droppedBiomes,
+			final Set<String> droppedConfigured, final Set<String> droppedPlaced,
+			final Set<String> definedConfigured, final Set<String> definedPlaced,
+			final Set<String> droppedDensity, final Set<String> definedDensity,
+			final Set<String> droppedProcessors, final Set<String> definedProcessors,
+			final Set<String> droppedPools, final Set<String> definedPools,
+			final Set<String> droppedStructures, final Set<String> definedStructures) {
+		Object dimsObj = root.get("dimensions");
+		if (!(dimsObj instanceof Map<?, ?> dims)) {
+			return false;
+		}
+		for (Object dv : dims.values()) {
+			if (dv instanceof Map<?, ?> stem && hasUnregisteredDimensionStemRef(
+					stem, droppedDimensionTypes, definedDimensionTypes,
+					droppedTimelines, definedTimelines, droppedNoiseSettings,
+					droppedMultiNoisePresets, definedMultiNoisePresets, droppedBiomes,
+					droppedConfigured, droppedPlaced, definedConfigured, definedPlaced,
+					droppedDensity, definedDensity, droppedProcessors, definedProcessors,
+					droppedPools, definedPools, droppedStructures, definedStructures)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static boolean hasUnregisteredFlatPresetRef(
+			final Map<?, ?> root, final Set<String> droppedBiomes, final Set<String> droppedStructures) {
+		Object disp = root.get("display");
+		if (disp instanceof String s && isUnregisteredItemId(s)) {
+			return true;
+		}
+		Object settingsObj = root.get("settings");
+		if (settingsObj instanceof Map<?, ?> st) {
+			Object biome = st.get("biome");
+			if (biome instanceof String s && droppedBiomes.contains(s)) {
+				return true;
+			}
+			Object layers = st.get("layers");
+			if (layers instanceof List<?> list) {
+				for (Object item : list) {
+					if (item instanceof Map<?, ?> lm && lm.get("block") instanceof String bs && isUnregisteredBlockId(bs)) {
+						return true;
+					}
+				}
+			}
+			Object overrides = st.get("structure_overrides");
+			if (overrides instanceof String s && droppedStructures.contains(s)) {
+				return true;
+			}
+			if (overrides instanceof List<?> list) {
+				for (Object item : list) {
+					if (item instanceof String s && droppedStructures.contains(s)) {
+						return true;
+					}
 				}
 			}
 		}
@@ -1977,14 +5730,18 @@ public final class ModJarInspector {
 
 	private static boolean isDroppedOrMissingDynamicId(
 			final String id, final Set<String> dropped, final Set<String> defined) {
-		return dropped.contains(id) || (isNonVanillaDirectId(id) && !defined.contains(id));
+		return dropped.contains(id) || (isNonVanillaCodecId(id) && !defined.contains(id));
 	}
 
 	private static boolean hasUnregisteredContentStaticRef(
-			final Object node, final String cat, final Set<String> droppedBiomes,
+			final Object node, final String cat, final boolean isRoot,
+			final Set<String> droppedBiomes, final Set<String> droppedStructures,
 			final Set<String> droppedRecipes, final Set<String> definedRecipes,
 			final Set<String> droppedLootTables, final Set<String> definedLootTables,
-			final Set<String> droppedAdvancements, final Set<String> definedAdvancements) {
+			final Set<String> droppedAdvancements, final Set<String> definedAdvancements,
+			final Set<String> droppedPredicates, final Set<String> definedPredicates,
+			final Set<String> droppedItemModifiers, final Set<String> definedItemModifiers,
+			final Set<String> droppedVillagerTrades, final Set<String> definedVillagerTrades) {
 		if (node instanceof Map<?, ?> map) {
 			String parentType = asString(map.get("type"));
 			for (Map.Entry<?, ?> e : map.entrySet()) {
@@ -2027,27 +5784,119 @@ public final class ModJarInspector {
 							}
 						}
 					}
-				} else if ("sound_event".equals(k) || "sound".equals(k) || "item".equals(k) || "block".equals(k)
-						|| "Name".equals(k) || "state".equals(k) || "entity".equals(k) || "entity_type".equals(k)
-						|| "minecraft:entity_type".equals(k) || "trigger".equals(k) || "fabric:type".equals(k)
-						|| "effect".equals(k) || "potion".equals(k) || "fluid".equals(k)
-						|| "ingredient".equals(k) || "base".equals(k) || "template".equals(k) || "addition".equals(k)) {
-					if (v instanceof String s && isNonVanillaDirectId(s)) {
+				} else if ("predicate".equals(k) && ("loot_table".equals(cat) || "predicate".equals(cat)
+						|| "item_modifier".equals(cat) || "enchantment".equals(cat))) {
+					if (v instanceof String s && isDroppedOrMissingDynamicId(s, droppedPredicates, definedPredicates)) {
 						return true;
 					}
-				} else if ("items".equals(k) || "blocks".equals(k) || "ingredients".equals(k)) {
-					if (v instanceof String s && isNonVanillaDirectId(s)) {
+				} else if ("modifier".equals(k) && ("loot_table".equals(cat) || "item_modifier".equals(cat))) {
+					if (v instanceof String s && isDroppedOrMissingDynamicId(s, droppedItemModifiers, definedItemModifiers)) {
+						return true;
+					}
+				} else if ("trades".equals(k) && "trade_set".equals(cat)) {
+					if (v instanceof String s && !s.startsWith("#")
+							&& isDroppedOrMissingDynamicId(s, droppedVillagerTrades, definedVillagerTrades)) {
 						return true;
 					}
 					if (v instanceof List<?> list) {
 						for (Object item : list) {
-							if (item instanceof String s && isNonVanillaDirectId(s)) {
+							if (item instanceof String s && !s.startsWith("#")
+									&& isDroppedOrMissingDynamicId(s, droppedVillagerTrades, definedVillagerTrades)) {
+								return true;
+							}
+						}
+					}
+				} else if ("sound_event".equals(k) || "sound".equals(k)) {
+					if (v instanceof String s && isUnregisteredSoundId(s)) {
+						return true;
+					}
+					if (v instanceof List<?> list) {
+						for (Object item : list) {
+							if (item instanceof String s && isUnregisteredSoundId(s)) {
+								return true;
+							}
+						}
+					}
+				} else if ("block".equals(k) || "blocks".equals(k) || "Name".equals(k) || "state".equals(k)) {
+					if (v instanceof String s && isUnregisteredBlockId(s)) {
+						return true;
+					}
+					if (v instanceof List<?> list && "blocks".equals(k)) {
+						for (Object item : list) {
+							if (item instanceof String s && isUnregisteredBlockId(s)) {
+								return true;
+							}
+						}
+					}
+				} else if ("item".equals(k) || "items".equals(k)
+						|| "ingredient".equals(k) || "ingredients".equals(k)
+						|| "base".equals(k) || "template".equals(k) || "addition".equals(k)
+						|| "supported_items".equals(k) || "primary_items".equals(k)) {
+					if (v instanceof String s && isUnregisteredItemId(s)) {
+						return true;
+					}
+					if (v instanceof List<?> list && ("supported_items".equals(k) || "primary_items".equals(k)
+							|| "items".equals(k) || "ingredients".equals(k))) {
+						for (Object item : list) {
+							if (item instanceof String s && isUnregisteredItemId(s)) {
+								return true;
+							}
+						}
+					}
+				} else if ("attribute".equals(k)) {
+					if (v instanceof String s && isNonVanillaAttributeId(s)) {
+						return true;
+					}
+				} else if ("to_apply".equals(k) && "enchantment".equals(cat)) {
+					if (v instanceof String s && isUnregisteredMobEffectId(s)) {
+						return true;
+					}
+					if (v instanceof List<?> list) {
+						for (Object item : list) {
+							if (item instanceof String s && isUnregisteredMobEffectId(s)) {
+								return true;
+							}
+						}
+					}
+				} else if ("effects".equals(k) && v instanceof Map<?, ?> effMap
+						&& !(isRoot && "enchantment".equals(cat))) {
+					for (Object ek : effMap.keySet()) {
+						if (ek instanceof String s && isUnregisteredMobEffectId(s)) {
+							return true;
+						}
+					}
+				} else if ("potion".equals(k) || "potions".equals(k)) {
+					if (v instanceof String s && isUnregisteredPotionId(s)) {
+						return true;
+					}
+					if (v instanceof List<?> list && "potions".equals(k)) {
+						for (Object item : list) {
+							if (item instanceof String s && isUnregisteredPotionId(s)) {
+								return true;
+							}
+						}
+					}
+				} else if ("effect".equals(k)) {
+					if (v instanceof String s && isUnregisteredMobEffectId(s)) {
+						return true;
+					}
+				} else if ("entity".equals(k) || "entity_type".equals(k) || "minecraft:entity_type".equals(k)
+						|| "trigger".equals(k) || "fabric:type".equals(k)
+						|| "neoforge:ingredient_type".equals(k) || "forge:type".equals(k)
+						|| "condition".equals(k) || "function".equals(k)
+						|| "fluid".equals(k)) {
+					if (v instanceof String s && isNonVanillaCodecId(s)) {
+						return true;
+					}
+					if (v instanceof List<?> list && "entity".equals(k)) {
+						for (Object item : list) {
+							if (item instanceof String s && isNonVanillaCodecId(s)) {
 								return true;
 							}
 						}
 					}
 				} else if ("key".equals(k) && "recipe".equals(cat) && v instanceof Map<?, ?> keyMap) {
-					if (containsAnyNonVanillaDirectId(keyMap)) {
+					if (containsAnyUnregisteredItemId(keyMap)) {
 						return true;
 					}
 				} else if ("biomes".equals(k) && !droppedBiomes.isEmpty()) {
@@ -2061,14 +5910,37 @@ public final class ModJarInspector {
 							}
 						}
 					}
+				} else if ("structures".equals(k) && !droppedStructures.isEmpty()) {
+					if (v instanceof String s && droppedStructures.contains(s)) {
+						return true;
+					}
+					if (v instanceof List<?> list) {
+						for (Object item : list) {
+							if (item instanceof String s && droppedStructures.contains(s)) {
+								return true;
+							}
+						}
+					}
 				} else if ("id".equals(k) && ("villager_trade".equals(cat) || "recipe".equals(cat)
 						|| "advancement".equals(cat) || "loot_table".equals(cat) || "trial_spawner".equals(cat))) {
-					if (v instanceof String s && isNonVanillaDirectId(s)) {
-						return true;
+					if (v instanceof String s) {
+						if (map.containsKey("operation") && map.containsKey("amount")) {
+							// AttributeModifier id is an arbitrary unique identifier; attribute/type is validated separately.
+						} else if ("trial_spawner".equals(cat) || map.containsKey("duration") || map.containsKey("amplifier")) {
+							if (isNonVanillaCodecId(s)) {
+								return true;
+							}
+						} else if (map.get("properties") instanceof Map<?, ?>) {
+							if (isUnregisteredBlockId(s)) {
+								return true;
+							}
+						} else if (isUnregisteredItemId(s)) {
+							return true;
+						}
 					}
 				} else if ("name".equals(k) && "loot_table".equals(cat)) {
 					if (parentType.isEmpty() || "minecraft:item".equals(parentType) || "item".equals(parentType)) {
-						if (v instanceof String s && isNonVanillaDirectId(s)) {
+						if (v instanceof String s && isUnregisteredItemId(s)) {
 							return true;
 						}
 					} else if ("minecraft:loot_table".equals(parentType) || "loot_table".equals(parentType)) {
@@ -2077,22 +5949,47 @@ public final class ModJarInspector {
 						}
 					}
 				} else if ("type".equals(k) && ("recipe".equals(cat) || "enchantment".equals(cat)
-						|| "loot_table".equals(cat) || "villager_trade".equals(cat))) {
-					if (v instanceof String s && isNonVanillaDirectId(s)) {
-						return true;
+						|| "loot_table".equals(cat) || "villager_trade".equals(cat) || "trade_set".equals(cat)
+						|| "predicate".equals(cat) || "item_modifier".equals(cat) || "timeline".equals(cat)
+						|| "advancement".equals(cat)
+						|| "context_int_provider".equals(cat) || "context_float_provider".equals(cat)
+						|| "enchantment_provider".equals(cat) || "slot_source".equals(cat)
+						|| "block_transformer".equals(cat) || "block_state_provider".equals(cat)
+						|| "sulfur_cube_archetype".equals(cat))) {
+					boolean isAttrModEntry = map.containsKey("operation") && map.containsKey("amount");
+					if (v instanceof String s) {
+						if ("context_int_provider".equals(cat)) {
+							if (isNonVanillaCodecId(s)
+									|| (!WebModDynamicRegistry.isKnownContextIntProviderType(s)
+										&& !WebModDynamicRegistry.isKnownContextFloatProviderType(s)
+										&& !WebModDynamicRegistry.isKnownLootConditionType(s))) {
+								return true;
+							}
+						} else if ("context_float_provider".equals(cat)) {
+							if (isNonVanillaCodecId(s)
+									|| (!WebModDynamicRegistry.isKnownContextFloatProviderType(s)
+										&& !WebModDynamicRegistry.isKnownContextIntProviderType(s)
+										&& !WebModDynamicRegistry.isKnownLootConditionType(s))) {
+								return true;
+							}
+						} else if (isAttrModEntry ? isNonVanillaAttributeId(s) : isNonVanillaCodecId(s)) {
+							return true;
+						}
 					}
 				}
-				if (hasUnregisteredContentStaticRef(v, cat, droppedBiomes,
+				if (hasUnregisteredContentStaticRef(v, cat, false, droppedBiomes, droppedStructures,
 						droppedRecipes, definedRecipes, droppedLootTables, definedLootTables,
-						droppedAdvancements, definedAdvancements)) {
+						droppedAdvancements, definedAdvancements, droppedPredicates, definedPredicates,
+						droppedItemModifiers, definedItemModifiers, droppedVillagerTrades, definedVillagerTrades)) {
 					return true;
 				}
 			}
 		} else if (node instanceof List<?> list) {
 			for (Object item : list) {
-				if (hasUnregisteredContentStaticRef(item, cat, droppedBiomes,
+				if (hasUnregisteredContentStaticRef(item, cat, false, droppedBiomes, droppedStructures,
 						droppedRecipes, definedRecipes, droppedLootTables, definedLootTables,
-						droppedAdvancements, definedAdvancements)) {
+						droppedAdvancements, definedAdvancements, droppedPredicates, definedPredicates,
+						droppedItemModifiers, definedItemModifiers, droppedVillagerTrades, definedVillagerTrades)) {
 					return true;
 				}
 			}
@@ -2100,19 +5997,19 @@ public final class ModJarInspector {
 		return false;
 	}
 
-	private static boolean containsAnyNonVanillaDirectId(final Object node) {
+	private static boolean containsAnyUnregisteredItemId(final Object node) {
 		if (node instanceof String s) {
-			return isNonVanillaDirectId(s);
+			return isUnregisteredItemId(s);
 		}
 		if (node instanceof List<?> list) {
 			for (Object item : list) {
-				if (containsAnyNonVanillaDirectId(item)) {
+				if (containsAnyUnregisteredItemId(item)) {
 					return true;
 				}
 			}
 		} else if (node instanceof Map<?, ?> map) {
 			for (Object v : map.values()) {
-				if (containsAnyNonVanillaDirectId(v)) {
+				if (containsAnyUnregisteredItemId(v)) {
 					return true;
 				}
 			}
@@ -2610,6 +6507,9 @@ public final class ModJarInspector {
 		String[] lines = text.split("\\r?\\n");
 		boolean inModsSection = false;
 		boolean parsedFirstMod = false;
+		boolean inDepSection = false;
+		String depModId = "";
+		boolean depRequired = false;
 		String multilineKey = null;
 		String multilineDelim = null;
 		StringBuilder multilineVal = null;
@@ -2637,28 +6537,41 @@ public final class ModJarInspector {
 				continue;
 			}
 			if (line.startsWith("[[") && line.endsWith("]]")) {
+				if (inDepSection) {
+					recordTomlDependency(depModId, depRequired, out);
+					inDepSection = false;
+					depModId = "";
+					depRequired = false;
+				}
 				String sec = line.substring(2, line.length() - 2).trim();
 				if ("mods".equals(sec)) {
-					if (parsedFirstMod) {
-						break;
+					if (!parsedFirstMod) {
+						inModsSection = true;
+					} else {
+						inModsSection = false;
 					}
-					inModsSection = true;
 				} else {
 					if (inModsSection) {
 						parsedFirstMod = true;
 					}
 					inModsSection = false;
+					if (sec.startsWith("dependencies.")) {
+						inDepSection = true;
+					}
 				}
 				continue;
 			}
 			if (line.startsWith("[") && line.endsWith("]")) {
+				if (inDepSection) {
+					recordTomlDependency(depModId, depRequired, out);
+					inDepSection = false;
+					depModId = "";
+					depRequired = false;
+				}
 				if (inModsSection) {
 					parsedFirstMod = true;
 				}
 				inModsSection = false;
-				continue;
-			}
-			if (!inModsSection) {
 				continue;
 			}
 			int eq = line.indexOf('=');
@@ -2667,6 +6580,20 @@ public final class ModJarInspector {
 			}
 			String key = line.substring(0, eq).trim();
 			String val = line.substring(eq + 1).trim();
+			if (inDepSection) {
+				String cleanVal = unquoteToml(val);
+				if ("modId".equals(key)) {
+					depModId = cleanVal;
+				} else if ("mandatory".equals(key)) {
+					depRequired = "true".equalsIgnoreCase(cleanVal);
+				} else if ("type".equals(key)) {
+					depRequired = "required".equalsIgnoreCase(cleanVal);
+				}
+				continue;
+			}
+			if (!inModsSection) {
+				continue;
+			}
 			if (val.startsWith("'''") || val.startsWith("\"\"\"")) {
 				String delim = val.substring(0, 3);
 				String rest = val.substring(3);
@@ -2682,6 +6609,21 @@ public final class ModJarInspector {
 				applyTomlField(key, unquoteToml(val), out);
 			}
 		}
+		if (inDepSection) {
+			recordTomlDependency(depModId, depRequired, out);
+		}
+	}
+
+	private static void recordTomlDependency(final String depModId, final boolean required, final ParsedMeta out) {
+		if (!required || depModId == null || depModId.isEmpty()) {
+			return;
+		}
+		String norm = depModId.trim().toLowerCase(Locale.ROOT);
+		if (norm.isEmpty() || "minecraft".equals(norm) || "neoforge".equals(norm)
+				|| "forge".equals(norm) || "java".equals(norm) || norm.equalsIgnoreCase(out.id)) {
+			return;
+		}
+		out.depends.add(norm);
 	}
 
 	private static void applyTomlField(final String key, final String value, final ParsedMeta out) {
@@ -2983,6 +6925,8 @@ public final class ModJarInspector {
 		return entries;
 	}
 
+	private static Inflater pooledRawInflater;
+
 	private static byte[] readLazyEntry(final byte[] archive, final LazyZipEntry entry) {
 		if (entry == null) {
 			return null;
@@ -3013,7 +6957,14 @@ public final class ModJarInspector {
 		if (entry.method != 8) {
 			return null;
 		}
-		Inflater inf = new Inflater(true);
+		Inflater inf = pooledRawInflater;
+		pooledRawInflater = null;
+		if (inf == null) {
+			inf = new Inflater(true);
+		} else {
+			inf.reset();
+		}
+		boolean returnToPool = true;
 		try {
 			inf.setInput(archive, dataOff, entry.compSize);
 			boolean fedTrailer = false;
@@ -3057,9 +7008,15 @@ public final class ModJarInspector {
 			}
 			return finishInflateToStream(inf, new ByteArrayOutputStream(), 0, false);
 		} catch (DataFormatException e) {
+			returnToPool = false;
 			return null;
 		} finally {
-			inf.end();
+			if (returnToPool && pooledRawInflater == null) {
+				inf.reset();
+				pooledRawInflater = inf;
+			} else {
+				inf.end();
+			}
 		}
 	}
 
@@ -3089,19 +7046,42 @@ public final class ModJarInspector {
 		return out.toByteArray();
 	}
 
+	private static boolean isMainOrServerEntrypoint(final String ep) {
+		if (ep == null) {
+			return false;
+		}
+		String low = ep.trim().toLowerCase(Locale.ROOT);
+		return low.startsWith("main:") || low.startsWith("server:")
+			|| low.startsWith("init:") || low.startsWith("dedicated_server:")
+			|| low.startsWith("yumi:init:") || low.startsWith("yumi:dedicated_server:");
+	}
+
+	private static void collectNestedServerEntrypoints(final ParsedMeta nestedMeta, final NestedJarStats stats) {
+		if (nestedMeta == null || "client".equals(nestedMeta.environment)) {
+			return;
+		}
+		for (String ep : nestedMeta.entrypoints) {
+			if (isMainOrServerEntrypoint(ep)) {
+				stats.serverEntrypoints.add(ep);
+			}
+		}
+	}
+
 	private static final class NestedJarStats {
 		int classCount;
 		int assetCount;
 		int dataCount;
 		boolean hasMixins;
 		final Set<String> embeddedIds = new LinkedHashSet<>();
+		final Set<String> serverEntrypoints = new LinkedHashSet<>();
 	}
 
 	private static void inspectNestedJar(
 			final byte[] jarBytes,
 			final NestedJarStats stats,
 			final int[] nestedCountRef,
-			final int depth) {
+			final int depth,
+			final boolean parentIsClient) {
 		if (jarBytes == null || !isZipMagic(jarBytes) || depth > 3) {
 			return;
 		}
@@ -3109,42 +7089,74 @@ public final class ModJarInspector {
 		if (nestedIndex == null || nestedIndex.isEmpty()) {
 			return;
 		}
+		// Resolve nested descriptor environment BEFORE iterating entries so parentIsClient propagation
+		// into depth+1 META-INF/jars/*.jar is independent of ZIP central-directory entry order.
+		ParsedMeta fabricMeta = null;
+		LazyZipEntry fEntry = nestedIndex.get("fabric.mod.json");
+		if (fEntry != null) {
+			byte[] fBytes = readLazyEntry(jarBytes, fEntry);
+			if (fBytes != null) {
+				fabricMeta = new ParsedMeta("", "");
+				parseFabricJson(fBytes, fabricMeta);
+				addNormalizedProvide(stats.embeddedIds, fabricMeta.id);
+				for (String prov : fabricMeta.provides) {
+					addNormalizedProvide(stats.embeddedIds, prov);
+				}
+			}
+		}
+		ParsedMeta quiltMeta = null;
+		LazyZipEntry qEntry = nestedIndex.get("quilt.mod.json");
+		if (qEntry != null) {
+			byte[] qBytes = readLazyEntry(jarBytes, qEntry);
+			if (qBytes != null) {
+				quiltMeta = new ParsedMeta("", "");
+				parseQuiltJson(qBytes, quiltMeta);
+				addNormalizedProvide(stats.embeddedIds, quiltMeta.id);
+				for (String prov : quiltMeta.provides) {
+					addNormalizedProvide(stats.embeddedIds, prov);
+				}
+			}
+		}
+		LazyZipEntry tomlEntry = nestedIndex.get("META-INF/neoforge.mods.toml");
+		if (tomlEntry == null) {
+			tomlEntry = nestedIndex.get("META-INF/mods.toml");
+		}
+		if (tomlEntry != null) {
+			byte[] tBytes = readLazyEntry(jarBytes, tomlEntry);
+			if (tBytes != null) {
+				ParsedMeta tomlMeta = new ParsedMeta("", "");
+				parseModsToml(tBytes, tomlMeta);
+				addNormalizedProvide(stats.embeddedIds, tomlMeta.id);
+			}
+		}
+		boolean selfIsClient = fabricMeta != null
+			? "client".equals(fabricMeta.environment)
+			: (quiltMeta != null && "client".equals(quiltMeta.environment));
+		boolean effectiveIsClient = parentIsClient || selfIsClient;
+		if (!effectiveIsClient) {
+			if (fabricMeta != null) {
+				collectNestedServerEntrypoints(fabricMeta, stats);
+			}
+			if (quiltMeta != null) {
+				collectNestedServerEntrypoints(quiltMeta, stats);
+			}
+		}
 		for (Map.Entry<String, LazyZipEntry> entry : nestedIndex.entrySet()) {
 			String p = entry.getKey();
 			String pLower = p.toLowerCase(Locale.ROOT);
-			if (p.equals("fabric.mod.json")) {
-				byte[] fBytes = readLazyEntry(jarBytes, entry.getValue());
-				if (fBytes != null) {
-					ParsedMeta nestedMeta = new ParsedMeta("", "");
-					parseFabricJson(fBytes, nestedMeta);
-					addNormalizedProvide(stats.embeddedIds, nestedMeta.id);
-					for (String prov : nestedMeta.provides) {
-						addNormalizedProvide(stats.embeddedIds, prov);
-					}
-				}
-			} else if (p.equals("quilt.mod.json")) {
-				byte[] qBytes = readLazyEntry(jarBytes, entry.getValue());
-				if (qBytes != null) {
-					ParsedMeta nestedMeta = new ParsedMeta("", "");
-					parseQuiltJson(qBytes, nestedMeta);
-					addNormalizedProvide(stats.embeddedIds, nestedMeta.id);
-					for (String prov : nestedMeta.provides) {
-						addNormalizedProvide(stats.embeddedIds, prov);
-					}
-				}
-			}
 			if (pLower.endsWith(".class") && !isNonExecutableClass(pLower)) {
 				stats.classCount++;
-			} else if (p.startsWith("assets/") && p.length() > "assets/".length()) {
+			} else if ((p.startsWith("assets/") && p.length() > "assets/".length())
+					|| extractBuiltinResourcePackAssetPath(p) != null) {
 				stats.assetCount++;
 			} else if (p.startsWith("data/") && p.length() > "data/".length()) {
 				stats.dataCount++;
-			} else if (depth < 3 && pLower.startsWith("meta-inf/jars/") && pLower.endsWith(".jar")) {
+			} else if (depth < 3 && isNestedJarPath(pLower)) {
 				nestedCountRef[0]++;
 				if (nestedCountRef[0] <= MAX_NESTED_JARS) {
 					byte[] subJar = readLazyEntry(jarBytes, entry.getValue());
 					if (subJar != null) {
-						inspectNestedJar(subJar, stats, nestedCountRef, depth + 1);
+						inspectNestedJar(subJar, stats, nestedCountRef, depth + 1, effectiveIsClient);
 					}
 				}
 			}
@@ -3581,12 +7593,15 @@ public final class ModJarInspector {
 				if (!outEntries.containsKey(p)) {
 					byte[] data = readLazyEntry(jarBytes, e.getValue());
 					if (data != null) {
+						if (isJsonLikePath(p)) {
+							data = normalizeStrictJsonBytes(data);
+						}
 						outEntries.put(p, data);
 					}
 				}
 			} else if (depth < 2) {
 				String pLower = p.toLowerCase(Locale.ROOT);
-				if (pLower.startsWith("meta-inf/jars/") && pLower.endsWith(".jar")) {
+				if (isNestedJarPath(pLower)) {
 					nestedCountRef[0]++;
 					if (nestedCountRef[0] <= MAX_NESTED_JARS) {
 						byte[] subJar = readLazyEntry(jarBytes, e.getValue());
@@ -3802,7 +7817,8 @@ public final class ModJarInspector {
 		if (text == null) {
 			return null;
 		}
-		JsonReader r = new JsonReader(text);
+		String clean = needsStrictJsonNormalization(text) ? normalizeStrictJsonString(text) : text;
+		JsonReader r = new JsonReader(clean);
 		try {
 			return r.readValue();
 		} catch (RuntimeException e) {

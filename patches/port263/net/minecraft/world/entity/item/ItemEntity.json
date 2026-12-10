@@ -1,0 +1,1 @@
+[{"start":1843,"delete":0,"insert":"   public static java.util.function.@Nullable BiPredicate<Player, ItemEntity> webItemPickupHook;\n"},{"start":12854,"delete":0,"insert":["         ",{"copy":12863,"length":90},") {\n            if (webItemPickupHook != null && webItemPickupHook.test(player, this)) {\n               return;\n            }\n         }\n"]}]

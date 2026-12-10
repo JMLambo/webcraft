@@ -155,7 +155,7 @@ def build_wasm_decoder(zig="zig", force_rebuild=False):
             [
                 zig_bin, "cc",
                 "-target", "wasm32-wasi", "-mexec-model=reactor",
-                "-msimd128", "-Oz", "-flto",
+                "-msimd128", "-O3", "-flto",
                 "-DOGVP_V5_WASM", "-DV5_DECODER_ONLY",
                 SOURCE_C,
                 "-Wl,--export=ogvp_prior_size",
@@ -175,7 +175,7 @@ def build_wasm_decoder(zig="zig", force_rebuild=False):
         if wasm_opt:
             subprocess.run(
                 [
-                    wasm_opt, "-Oz",
+                    wasm_opt, "-O3",
                     "--enable-simd", "--enable-bulk-memory",
                     "--enable-nontrapping-float-to-int",
                     "--enable-sign-ext", "--enable-mutable-globals",

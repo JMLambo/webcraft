@@ -612,6 +612,7 @@ public class WebMain {
 						+ " attempts. The canvas is frozen from here; reload to recover.", e);
 				return;
 			}
+			recoverAfterFrameFailure();
 			scheduleFrame();
 			return;
 		}
@@ -633,6 +634,31 @@ public class WebMain {
 			armWorkPump();
 		} else {
 			System.out.println("[26.3-web] client stopped after " + frames + " frames");
+		}
+	}
+
+	private static void recoverAfterFrameFailure() {
+		try {
+			if (!com.mojang.blaze3d.webgpu.WebGpuBackend.live()) {
+				com.mojang.renderpearl.backend.opengl.GlStateManager._glBindFramebuffer(36160, 0);
+				com.mojang.renderpearl.backend.opengl.GlStateManager._disableScissorTest();
+			}
+		} catch (Throwable ignored) {
+		}
+		if (consecutiveFrameFailures >= 2 && minecraft != null && minecraft.gui != null) {
+			Object scr = minecraft.gui.screen();
+			if (scr instanceof net.minecraft.client.web.mods.ModsScreen.ModConfigHostScreen hostScr) {
+				try {
+					System.err.println("[26.3-web] Closing crashing ModConfigHostScreen after "
+						+ consecutiveFrameFailures + " failed frames");
+					hostScr.onClose();
+				} catch (Throwable ignored) {
+					try {
+						minecraft.gui.setScreen(null);
+					} catch (Throwable ignored2) {
+					}
+				}
+			}
 		}
 	}
 

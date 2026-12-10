@@ -2219,7 +2219,160 @@ public final class GlApi {
 	public static void glFramebufferTexture2D(int target, int attachment, int textarget, int texture, int level) {
 		gl.framebufferTexture2D(target, attachment, textarget, texture == 0 ? null : textures.get(texture), level);
 	}
+	@JSBody(params = {
+		"gl", "tex", "copyW", "copyH", "destY", "needClear",
+		"prevProg", "prevVao", "prevTex0", "prevActiveUnit", "prevSampler0",
+		"prevBlend", "prevCull", "prevDepth", "prevScissor"
+	}, script =
+		"var p = gl.__mcPresent;"
+		+ " if (!p) {"
+		+ "   if (gl.__mcPresentFailed) return false;"
+		+ "   var vs = gl.createShader(35633);"
+		+ "   gl.shaderSource(vs, '#version 300 es\\nvoid main(){gl_Position=vec4(gl_VertexID==1?3.0:-1.0,gl_VertexID==2?3.0:-1.0,0.0,1.0);}');"
+		+ "   gl.compileShader(vs);"
+		+ "   var fs = gl.createShader(35632);"
+		+ "   gl.shaderSource(fs, '#version 300 es\\nprecision mediump float;uniform highp sampler2D uTex;uniform ivec2 uOff;out vec4 oCol;void main(){oCol=texelFetch(uTex,ivec2(gl_FragCoord.xy)-uOff,0);}');"
+		+ "   gl.compileShader(fs);"
+		+ "   var prog = gl.createProgram();"
+		+ "   gl.attachShader(prog, vs); gl.attachShader(prog, fs); gl.linkProgram(prog);"
+		+ "   var ok = gl.getProgramParameter(prog, 35714);"
+		+ "   gl.deleteShader(vs); gl.deleteShader(fs);"
+		+ "   if (!ok) { gl.deleteProgram(prog); gl.__mcPresentFailed = true; return false; }"
+		+ "   gl.useProgram(prog);"
+		+ "   gl.uniform1i(gl.getUniformLocation(prog, 'uTex'), 0);"
+		+ "   p = gl.__mcPresent = { prog: prog, uOff: gl.getUniformLocation(prog, 'uOff'), vao: gl.createVertexArray() };"
+		+ " }"
+		+ " gl.bindFramebuffer(36160, null);"
+		+ " gl.disable(3042); gl.disable(2884); gl.disable(2929); gl.disable(3089);"
+		+ " if (needClear) { gl.clearColor(0, 0, 0, 1); gl.clear(16384); }"
+		+ " gl.viewport(0, destY, copyW, copyH);"
+		+ " gl.useProgram(p.prog);"
+		+ " gl.uniform2i(p.uOff, 0, destY);"
+		+ " gl.bindVertexArray(p.vao);"
+		+ " gl.activeTexture(33984);"
+		+ " if (prevSampler0) gl.bindSampler(0, null);"
+		+ " gl.bindTexture(3553, tex);"
+		+ " gl.drawArrays(4, 0, 3);"
+		+ " gl.bindTexture(3553, prevTex0);"
+		+ " if (prevSampler0) gl.bindSampler(0, prevSampler0);"
+		+ " if (prevActiveUnit !== 0) gl.activeTexture(33984 + prevActiveUnit);"
+		+ " gl.bindVertexArray(prevVao);"
+		+ " gl.useProgram(prevProg);"
+		+ " if (prevBlend) gl.enable(3042);"
+		+ " if (prevCull) gl.enable(2884);"
+		+ " if (prevDepth) gl.enable(2929);"
+		+ " if (prevScissor) gl.enable(3089);"
+		+ " return true;")
+	private static native boolean jsPresentColorTexture(
+		WebGL2RenderingContext gl, WebGLTexture tex, int copyW, int copyH, int destY, boolean needClear,
+		WebGLProgram prevProg, WebGLVertexArrayObject prevVao, WebGLTexture prevTex0, int prevActiveUnit, WebGLSampler prevSampler0,
+		boolean prevBlend, boolean prevCull, boolean prevDepth, boolean prevScissor);
+
+	/**
+	 * Presents an offscreen color texture directly onto the default canvas backbuffer via a
+	 * vertexless fullscreen triangle ({@code texelFetch}), avoiding Chromium/ANGLE
+	 * {@code glBlitFramebuffer} default-backbuffer {@code ClearIfComposited} feedback-loop errors.
+	 */
+	public static boolean presentColorTextureToDefault(
+			final int colorTexId, final int copyW, final int copyH, final int destY, final int swapW, final int swapH) {
+		if (gl == null || colorTexId <= 0 || colorTexId >= textures.size() || copyW <= 0 || copyH <= 0) {
+			return false;
+		}
+		WebGLTexture tex = textures.get(colorTexId);
+		if (tex == null) {
+			return false;
+		}
+		WebGLProgram prevProg = (currentProgram > 0 && currentProgram < programs.size()) ? programs.get(currentProgram) : null;
+		WebGLVertexArrayObject prevVao = (currentVertexArray > 0 && currentVertexArray < vertexArrays.size()) ? vertexArrays.get(currentVertexArray) : null;
+		int prevTex0Id = boundTexture2D[0];
+		WebGLTexture prevTex0 = (prevTex0Id > 0 && prevTex0Id < textures.size()) ? textures.get(prevTex0Id) : null;
+		int prevAct = (activeUnit >= 0 && activeUnit < TEXTURE_UNITS) ? activeUnit : 0;
+		int prevSamp0Id = samplerByUnit[0];
+		WebGLSampler prevSamp0 = (prevSamp0Id > 0 && prevSamp0Id < samplers.size()) ? samplers.get(prevSamp0Id) : null;
+		boolean prevBlend = (capKnownMask & 1) != 0 && (capEnabledMask & 1) != 0;
+		boolean prevCull = (capKnownMask & 2) != 0 && (capEnabledMask & 2) != 0;
+		boolean prevDepth = (capKnownMask & 4) != 0 && (capEnabledMask & 4) != 0;
+		boolean prevScissor = (capKnownMask & 8) != 0 && (capEnabledMask & 8) != 0;
+		boolean needClear = destY > 0 || copyW < swapW || copyH < swapH;
+		boolean ok = jsPresentColorTexture(
+			gl, tex, copyW, copyH, destY, needClear,
+			prevProg, prevVao, prevTex0, prevAct, prevSamp0,
+			prevBlend, prevCull, prevDepth, prevScissor);
+		if (!ok) {
+			return false;
+		}
+		readFramebuffer = 0;
+		drawFramebuffer = 0;
+		viewportShadow[0] = 0;
+		viewportShadow[1] = destY;
+		viewportShadow[2] = copyW;
+		viewportShadow[3] = copyH;
+		if (currentProgram < 0) currentProgram = 0;
+		if (currentVertexArray < 0) currentVertexArray = 0;
+		if (boundTexture2D[0] < 0) boundTexture2D[0] = 0;
+		if (activeUnit < 0 || activeUnit >= TEXTURE_UNITS) activeUnit = 0;
+		// Any cap whose state was previously unknown was left disabled after draw.
+		int unknownCaps = (~capKnownMask) & 15;
+		if (unknownCaps != 0) {
+			capKnownMask |= unknownCaps;
+			capEnabledMask &= ~unknownCaps;
+		}
+		if (needClear) {
+			clearColorKnown = true;
+			clearColorRBits = 0;
+			clearColorGBits = 0;
+			clearColorBBits = 0;
+			clearColorABits = 0x3F800000;
+		}
+		return true;
+	}
+
+	private static boolean loggedSameFboBlit;
+
 	public static void glBlitFramebuffer(int srcX0, int srcY0, int srcX1, int srcY1, int dstX0, int dstY0, int dstX1, int dstY1, int mask, int filter) {
+		WebGLFramebuffer rf = (readFramebuffer > 0 && readFramebuffer < framebuffers.size()) ? framebuffers.get(readFramebuffer) : null;
+		WebGLFramebuffer df = (drawFramebuffer > 0 && drawFramebuffer < framebuffers.size()) ? framebuffers.get(drawFramebuffer) : null;
+		if (rf == df) {
+			if (!loggedSameFboBlit) {
+				loggedSameFboBlit = true;
+				System.err.println("[gl] skipped glBlitFramebuffer feedback loop (readFbo=" + readFramebuffer + ", drawFbo=" + drawFramebuffer + ")");
+			}
+			return;
+		}
+		if (df == null && (mask & 16384) != 0) {
+			// Work around Chromium 158 WebGL2 ClearIfComposited leaving DrawingBuffer's internal
+			// FBO bound to READ_FRAMEBUFFER after compositor swap/screenshot capture (feedback loop).
+			int scissorBit = capBit(3089);
+			boolean scissorWasKnown = (capKnownMask & scissorBit) != 0;
+			boolean restoreScissor = !scissorWasKnown || (capEnabledMask & scissorBit) != 0;
+			int prevColorMask = colorMaskShadow;
+			boolean restoreColorMask = prevColorMask != 15;
+			if (restoreScissor) {
+				gl.disable(3089);
+			}
+			if (restoreColorMask) {
+				gl.colorMask(true, true, true, true);
+			}
+			gl.bindFramebuffer(36160, null);
+			gl.clear(16384);
+			gl.bindFramebuffer(36008, rf);
+			gl.bindFramebuffer(36009, null);
+			if (restoreColorMask) {
+				if (prevColorMask >= 0) {
+					gl.colorMask((prevColorMask & 1) != 0, (prevColorMask & 2) != 0, (prevColorMask & 4) != 0, (prevColorMask & 8) != 0);
+				} else {
+					colorMaskShadow = 15;
+				}
+			}
+			if (restoreScissor) {
+				if (scissorWasKnown) {
+					gl.enable(3089);
+				} else {
+					capKnownMask |= scissorBit;
+					capEnabledMask &= ~scissorBit;
+				}
+			}
+		}
 		gl.blitFramebuffer(srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1, mask, filter);
 		if (DEBUG_GL_ERRORS) probe("glBlitFramebuffer(" + srcX0 + "," + srcY0 + "," + srcX1 + "," + srcY1 + " -> " + dstX0 + "," + dstY0 + "," + dstX1 + "," + dstY1 + ")");
 	}

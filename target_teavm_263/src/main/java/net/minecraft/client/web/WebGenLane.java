@@ -82,6 +82,11 @@ public final class WebGenLane implements Web263GenOffload.Handler {
 			return false;
 		}
 		Web263GenOffload.debugState = () -> stats() + " deferred=" + org.teavm.classlib.impl.Trampoline.hasDeferred();
+		int dynBlocks = net.minecraft.client.web.mods.WebModDynamicRegistry.registeredBlockCount();
+		if (dynBlocks > 0) {
+			notice("dynamic mod blocks registered (" + dynBlocks + "); chunks generate on the server thread");
+			return false;
+		}
 		int n = requestedWorkers();
 		if (n <= 0) {
 			notice("no worker threads (genworkers=" + n + "); chunks generate on the server thread");
@@ -266,7 +271,7 @@ public final class WebGenLane implements Web263GenOffload.Handler {
 	}
 
 	private void maybeRespawnForBacklog() {
-		if (disabled || workers.size() >= maxWorkers) {
+		if (disabled || failureRespawns >= MAX_FAILURE_RESPAWNS || workers.size() >= maxWorkers) {
 			return;
 		}
 		if (pending.size() < workers.size() * 2) {
@@ -297,6 +302,10 @@ public final class WebGenLane implements Web263GenOffload.Handler {
 	// (tags, recipes, loot: e.g. a mod's extracted data) are left out of what the worker loads.
 	// The worker's biome-registry fingerprint check stays as the safety net.
 	private static WorldDataConfiguration workerDataConfiguration(final ServerLevel level) {
+		int dynBlocks = net.minecraft.client.web.mods.WebModDynamicRegistry.registeredBlockCount();
+		if (dynBlocks > 0) {
+			throw new IllegalStateException("dynamic mod blocks registered (" + dynBlocks + ")");
+		}
 		WorldDataConfiguration config = level.getServer().getWorldData().getDataConfiguration();
 		List<String> enabled = config.dataPacks().getEnabled();
 		List<String> kept = new ArrayList<>(enabled.size());
@@ -427,7 +436,17 @@ public final class WebGenLane implements Web263GenOffload.Handler {
 		}
 		if (!ok) {
 			String reason = buf.readUtf();
-			System.out.println("[26.3-server] gen worker declined job " + id + " (" + reason + "); running inline");
+			boolean permanent = reason.startsWith("registry fingerprint ")
+				|| reason.startsWith("worldgen registries ")
+				|| reason.startsWith("generator ");
+			ResourceKey<Level> dim = p.context.level().dimension();
+			if (permanent) {
+				if (dimensionsDeclined.add(dim)) {
+					notice("worker declined " + dim.identifier() + " (" + reason + "); using the server thread");
+				}
+			} else {
+				System.out.println("[26.3-server] gen worker declined job " + id + " (" + reason + "); running inline");
+			}
 			fallbacks++;
 			runInline(p);
 			return;

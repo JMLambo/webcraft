@@ -841,10 +841,11 @@ public final class WorldModProfile {
 				}
 				String low = ep.trim().toLowerCase(Locale.ROOT);
 				if (low.startsWith("client:") || low.startsWith("modmenu:") || low.startsWith("client_init:")
-						|| "client".equals(low) || "modmenu".equals(low)) {
+						|| low.startsWith("yumi:client_init:") || "client".equals(low) || "modmenu".equals(low)) {
 					hasClientEp = true;
 				} else if (low.startsWith("main:") || low.startsWith("server:") || low.startsWith("init:")
-						|| low.startsWith("dedicated_server:") || "main".equals(low) || "server".equals(low)) {
+						|| low.startsWith("dedicated_server:") || low.startsWith("yumi:init:")
+						|| low.startsWith("yumi:dedicated_server:") || "main".equals(low) || "server".equals(low)) {
 					hasMainOrServerEp = true;
 				}
 			}
@@ -1771,7 +1772,7 @@ public final class WorldModProfile {
 						continue;
 					}
 					WebMods.InstalledMod depMod = byFileLower.get(depFile.toLowerCase(Locale.ROOT));
-					if (depMod != null && !isClientSideOnly(depMod)) {
+					if (depMod != null && (!isClientSideOnly(depMod) || isRequiredServerDepAllowed(depMod))) {
 						expandedFiles.add(depMod.file);
 					}
 				}
@@ -1812,6 +1813,18 @@ public final class WorldModProfile {
 			}
 		}
 		return sortedFiles;
+	}
+
+	private static boolean isRequiredServerDepAllowed(final WebMods.InstalledMod depMod) {
+		if (depMod == null || depMod.info == null) {
+			return false;
+		}
+		if ("client".equalsIgnoreCase(depMod.info.environment)
+				|| ModrinthClient.isModrinthServerUnsupported(depMod.file, depMod.info.id)) {
+			return false;
+		}
+		String lowFile = depMod.file == null ? "" : depMod.file.toLowerCase(Locale.ROOT);
+		return lowFile.endsWith(".jar") || lowFile.endsWith(".js") || lowFile.endsWith(".mjs");
 	}
 
 	public static List<String> getActiveServerModFiles() {

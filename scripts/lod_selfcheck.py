@@ -128,13 +128,29 @@ def run_static_checks() -> None:
         "private static volatile boolean proceduralGenEnabled = false;",
         'STORAGE_KEY_GEN = "webcraft.lod.approx"',
         'STORAGE_KEY_GEN_LEGACY = "webcraft.lod.gen"',
-        "ClientLevel.webBlockChangeHook = WebLodEngine::onBlockChanged;",
+        "WebMods.syncBlockChangeHook();",
+        "public static boolean wantsBlockChangeHook()",
         "blockChangeHookInstalled",
         "Options.web263LodApproxChangedHook = WebLodEngine::onOptionsLodApproxChanged;",
         "purgeProceduralChunks()",
     ):
         assert req in engine_src, f"Missing real-chunk-first contract in WebLodEngine.java: {req}"
-    print("  [PASS] WebLodEngine.java: real-chunk-first default, legacy migration, block/option hooks, purge wired")
+    assert "ClientLevel.webBlockChangeHook =" not in engine_src, (
+        "WebLodEngine.java must delegate ClientLevel.webBlockChangeHook to WebMods.syncBlockChangeHook() "
+        "so mod block-change hooks are not clobbered"
+    )
+    print("  [PASS] WebLodEngine.java: real-chunk-first default, legacy migration, multiplexed block/option hooks, purge wired")
+
+    web_mods_src = (WEB_DIR / "mods" / "WebMods.java").read_text(encoding="utf-8")
+    for req in (
+        "public static void syncBlockChangeHook()",
+        "WebLodEngine.wantsBlockChangeHook()",
+        "ClientLevel.webBlockChangeHook = WebMods::onMultiplexedBlockChanged;",
+        "ClientLevel.webBlockChangeHook = null;",
+        "WebLodEngine.onBlockChanged(x, y, z);",
+    ):
+        assert req in web_mods_src, f"Missing multiplexed block-change hook contract in WebMods.java: {req}"
+    print("  [PASS] WebMods.java: ClientLevel.webBlockChangeHook multiplexed to WebLodEngine.onBlockChanged + mod hooks")
 
     client_level_src = (PORT_DIR / "net" / "minecraft" / "client" / "multiplayer" / "ClientLevel.java").read_text(encoding="utf-8")
     for req in ("public interface WebBlockChangeHook", "public static @Nullable WebBlockChangeHook webBlockChangeHook", "hook.onBlockChanged(pos.getX(), pos.getY(), pos.getZ())"):

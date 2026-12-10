@@ -216,7 +216,7 @@
 			if (location.protocol !== "file:") {
 				if (typeof WebAssembly === "object" && typeof WebAssembly.compileStreaming === "function"
 					&& !/[?&]deobf=1(?:[&]|$)/.test(location.search || "")
-					&& /[?&]nowsc=1(?:[&]|$)/.test(location.search || "")) {
+					&& !/[?&]wsc=1(?:[&]|$)/.test(location.search || "")) {
 					var earlyQueryProf = (/[?&]modprofile=([^&]*)/.exec(location.search || "") || [])[1];
 					var earlyProf = "";
 					if (earlyQueryProf !== undefined) {
@@ -268,7 +268,6 @@
 	<script src="minecraft-web-shell.js"></script>
 	<script defer src="minecraft-web-mesh.js"></script>
 	<script defer src="minecraft-web-simd-kernels.js"></script>
-	<script defer src="asset_pack.js"></script>
 </head>
 <body>
 	<canvas id="game_frame" width="854" height="480"></canvas>
@@ -797,17 +796,18 @@
 								+ 'var out=[],xfer=[];'
 								+ 'for(var i=0;i<d.tasks.length;i++){'
 								+ 'var t=d.tasks[i],enc=new Uint8Array(t.buf),png,w,h,pix;'
-								+ 'if(d.codec==="limg06"&&ap.decodeLimg6ToPng){var r6=ap.decodeLimg6ToPng(ex,enc);w=r6.w;h=r6.h;pix=r6.pixels.slice();png=r6.png.slice();}'
+								+ 'if(d.codec==="limg06"&&ap.decodeLimg6ToPng){var r6=ap.decodeLimg6ToPng(ex,enc);w=r6.w;h=r6.h;pix=d.wantPix?r6.pixels.slice():null;png=r6.png.slice();}'
 								+ 'else{var dec=d.codec==="limg05"?ap.decodeLimg5(ex,enc):ap.decodeLimg(ex,enc);w=dec.w;h=dec.h;var rb=w*3,scan=new Uint8Array((rb+1)*h);'
 								+ 'for(var y=0;y<h;y++){scan.set(dec.pixels.subarray(y*rb,(y+1)*rb),y*(rb+1)+1);}'
-								+ 'pix=dec.pixels.slice();png=ap.makeStoredPng(w,h,8,2,null,null,scan).slice();}'
-								+ 'out.push({path:t.path,w:w,h:h,pix:pix.buffer,png:png.buffer});'
-								+ 'xfer.push(pix.buffer,png.buffer);'
+								+ 'pix=d.wantPix?dec.pixels.slice():null;png=ap.makeStoredPng(w,h,8,2,null,null,scan).slice();}'
+								+ 'out.push({path:t.path,w:w,h:h,pix:pix?pix.buffer:null,png:png.buffer});'
+								+ 'if(pix){xfer.push(pix.buffer);}xfer.push(png.buffer);'
 								+ '}'
 								+ 'self.postMessage({ok:true,out:out},xfer);'
 								+ '}catch(err){self.postMessage({ok:false,error:String(err&&(err.stack||err.message)||err)});}};';
 							var wUrl = URL.createObjectURL(new Blob([wSrc], { type: "text/javascript" }));
-							var nw = Math.min(items.length, Math.max(2, Math.min((typeof navigator !== "undefined" && navigator.hardwareConcurrency) || 4, 6)));
+							var panoLowEnd = typeof navigator !== "undefined" && (/\bCrOS\b/.test(navigator.userAgent || "") || (navigator.deviceMemory > 0 && navigator.deviceMemory <= 4) || (navigator.hardwareConcurrency > 0 && navigator.hardwareConcurrency <= 4));
+							var nw = Math.min(items.length, panoLowEnd ? 2 : Math.max(2, Math.min((typeof navigator !== "undefined" && navigator.hardwareConcurrency) || 4, 4)));
 							var buckets = [];
 							for (var bi = 0; bi < nw; bi++) { buckets.push([]); }
 							for (var ii = 0; ii < items.length; ii++) { buckets[ii % nw].push(items[ii]); }
@@ -836,7 +836,7 @@
 											tasks.push({ path: bucket[ti].path, buf: cp.buffer });
 											xfer.push(cp.buffer);
 										}
-										wk.postMessage({ mod: mod, codec: codec, tasks: tasks }, xfer);
+										wk.postMessage({ mod: mod, codec: codec, wantPix: !!wantPanoBmp, tasks: tasks }, xfer);
 									});
 								}));
 							} finally {
@@ -848,7 +848,7 @@
 								for (var rj = 0; rj < arr.length; rj++) {
 									var it = arr[rj];
 									pngs[it.path] = new Uint8Array(it.png);
-									rawMap[it.path] = { w: it.w, h: it.h, pixels: new Uint8Array(it.pix) };
+									if (it.pix) { rawMap[it.path] = { w: it.w, h: it.h, pixels: new Uint8Array(it.pix) }; }
 								}
 							}
 							if (wantPanoBmp && apLib.installPanoramaBitmaps) {
@@ -882,7 +882,8 @@
 						var fLimg = fetchBin("assets_v2.limg");
 						var fW4 = fetchBin("wasm-gc/limg04_decoder.wasm");
 						var fW6 = fetchBin("wasm-gc/limg06_decoder.wasm");
-						var got = await Promise.all([fPack, fLimg, fW4, fW6, domReady]);
+						var fAp = window.__minecraftAssetPack ? Promise.resolve() : loadScriptsOrdered(["asset_pack.js"]);
+						var got = await Promise.all([fPack, fLimg, fW4, fW6, fAp]);
 						var apLib = window.__minecraftAssetPack;
 						if (!apLib) { throw new Error("asset_pack.js did not load"); }
 						var packBuf = got[0], limgBuf = got[1], w4 = got[2], w6 = got[3];
@@ -942,28 +943,60 @@
 						return { indexBytes: idxBytes, assetsBytes: outAssets, parsedIndex: parsedIdx };
 					}
 					var unifontLoadedPromise = null;
+					var wantExtremeAssets = /[?&](?:av2|extreme)=1(?:[&]|$)/.test(location.search || "") && !/[?&]noav2=1(?:[&]|$)/.test(location.search || "");
 					function ensureUnifontUhex03(meta) {
 						if (!meta || !meta.unifontUhex03 || !meta.unifontUhex03.sha256 || !meta.unifontUhex03.paths) {
 							return Promise.resolve();
 						}
 						if (!unifontLoadedPromise) {
 							var uMeta = meta.unifontUhex03;
-							unifontLoadedPromise = Promise.all([
-								window.__minecraftFetchThenCache(store, uMeta.sha256, ["unifont.uhex03"], { decompress: false }),
-								fetchBin("wasm-gc/uhex03_decoder.wasm"),
-								domReady
-							]).then(async function (got) {
+							var uPaths = uMeta.paths;
+							var uKeys = Object.keys(uPaths);
+							var cacheKeys = uKeys.map(function (p) { return "uhex:" + uMeta.sha256 + ":" + p; });
+							unifontLoadedPromise = (async function () {
+								if (store && uKeys.length && (!window.__minecraftHasCacheHints || window.__minecraftHasCacheHints(store, cacheKeys))) {
+									var cached = await Promise.all(cacheKeys.map(function (ck) {
+										return Promise.resolve(store.get(ck)).catch(function () { return null; });
+									}));
+									var allHit = true;
+									for (var ci = 0; ci < cached.length; ci++) {
+										if (!cached[ci] || !cached[ci].byteLength) {
+											allHit = false;
+											if (window.__minecraftRemoveCacheHint) { window.__minecraftRemoveCacheHint(store, cacheKeys[ci]); }
+										}
+									}
+									if (allHit) {
+										for (var cj = 0; cj < uKeys.length; cj++) {
+											var cSha = uPaths[uKeys[cj]];
+											if (cSha) { extraShas[cSha] = cached[cj]; }
+										}
+										return;
+									}
+								}
+								var got = await Promise.all([
+									fetchBin("unifont.uhex03"),
+									fetchBin("wasm-gc/uhex03_decoder.wasm"),
+									window.__minecraftAssetPack ? Promise.resolve() : loadScriptsOrdered(["asset_pack.js"])
+								]);
 								var apLib = window.__minecraftAssetPack;
 								if (!apLib || !apLib.initUhex3 || !apLib.unpackUhex03) { return; }
 								var uEx = await apLib.initUhex3(got[1]);
 								var unpacked = await apLib.unpackUhex03(got[0], uEx);
-								var paths = uMeta.paths;
-								var ks = Object.keys(paths);
-								for (var i = 0; i < ks.length; i++) {
-									var p = ks[i], sha = paths[p];
-									if (sha && unpacked[p]) { extraShas[sha] = unpacked[p]; }
+								got = null;
+								for (var i = 0; i < uKeys.length; i++) {
+									var p = uKeys[i], sha = uPaths[p], raw = unpacked[p];
+									if (sha && raw) {
+										extraShas[sha] = raw;
+										if (store) {
+											(function (ck, bytes) {
+												Promise.resolve(store.put(ck, bytes)).then(function () {
+													if (window.__minecraftAddCacheHint) { window.__minecraftAddCacheHint(store, ck); }
+												}).catch(function () {});
+											})(cacheKeys[i], raw);
+										}
+									}
 								}
-							}).catch(function (err) {
+							})().catch(function (err) {
 								console.warn("[26.3-web] lazy uhex03 unifont fallback to objects/", err);
 							});
 						}
@@ -977,9 +1010,9 @@
 						var emptyObjects = meta.objectsEmpty === true;
 						var objectsShard = emptyObjects ? Promise.resolve(new Uint8Array(0)) : get(store, meta.objectsSha256, "objects.bin.gz", true);
 						var objectsMapShard = emptyObjects ? Promise.resolve(null) : get(store, meta.objectsMapSha256, "objects_sha.json", false);
-						var eagerUniP = (eagerUnifont && meta.unifontUhex03) ? ensureUnifontUhex03(meta) : Promise.resolve();
+						var eagerUniP = (wantExtremeAssets && eagerUnifont && meta.unifontUhex03) ? ensureUnifontUhex03(meta) : Promise.resolve();
 						var corePromise;
-						if (meta && meta.assetsV2) {
+						if (meta && meta.assetsV2 && (wantExtremeAssets || !meta.assetsSha256)) {
 							corePromise = loadAssetsV2(meta).catch(function (v2Err) {
 								console.warn("[26.3-web] assets_v2 load failed, falling back to legacy shard", v2Err);
 								var idxS = get(store, meta.indexSha256, "assets_index.json.gz", true, true);
@@ -1160,9 +1193,9 @@
 							stage(notice, null);
 						}
 					}
-					var skipWscEngine = wantDeobf || /[?&]nowsc=1(?:[&]|$)/.test(location.search || "");
+					var wantWscEngine = !wantDeobf && /[?&]wsc=1(?:[&]|$)/.test(location.search || "") && !/[?&]nowsc=1(?:[&]|$)/.test(location.search || "");
 					var engineWsc04Promise = null;
-					if (!requestedProfile && !skipWscEngine) {
+					if (!requestedProfile && wantWscEngine) {
 						engineWsc04Promise = metaPromise.then(async function (meta) {
 							var ew = meta && (meta.engineWsc || meta.engineWsc04);
 							if (!ew || !ew.url || !ew.wasmSha256 || !ew.loaderWasm || !ew.loaderJs) { return null; }
@@ -1299,16 +1332,22 @@
 					if (!shardPack.emptyObjects) {
 						keepShards.push(meta.objectsSha256, meta.objectsMapSha256);
 					}
-					if (meta.unifontUhex03 && meta.unifontUhex03.sha256) {
-						keepShards.push(meta.unifontUhex03.sha256);
+					if (wantExtremeAssets && meta.unifontUhex03 && meta.unifontUhex03.sha256 && meta.unifontUhex03.paths) {
+						var uKeepKs = Object.keys(meta.unifontUhex03.paths);
+						for (var uki = 0; uki < uKeepKs.length; uki++) {
+							keepShards.push("uhex:" + meta.unifontUhex03.sha256 + ":" + uKeepKs[uki]);
+						}
 					}
 					var ewKeep = meta.engineWsc || meta.engineWsc04;
-					if (ewKeep && ewKeep.wasmSha256) {
+					if (wantWscEngine && ewKeep && ewKeep.wasmSha256) {
 						keepShards.push("engine:" + ewKeep.wasmSha256);
 					}
 					var structuresReleased = false;
+					var useSnbt03 = !!(meta.structuresSnbt03Sha256 && (wantExtremeAssets || !(meta.structuresIndexSha256 && meta.structuresSha256)));
 					if (meta.structuresSnbt03Sha256 || (meta.structuresIndexSha256 && meta.structuresSha256)) {
-						if (meta.structuresSnbt03Sha256) { keepShards.push(meta.structuresSnbt03Sha256); }
+						var snbtIdxKey = meta.structuresSnbt03Sha256 ? ("snbt-idx:" + meta.structuresSnbt03Sha256) : "";
+						var snbtBinKey = meta.structuresSnbt03Sha256 ? ("snbt-bin:" + meta.structuresSnbt03Sha256) : "";
+						if (useSnbt03) { keepShards.push(snbtIdxKey, snbtBinKey); }
 						else { keepShards.push(meta.structuresIndexSha256, meta.structuresSha256); }
 						var structuresPromise = null;
 						window.__minecraftStructuresReady = null;
@@ -1317,14 +1356,41 @@
 								return Promise.resolve(window.__minecraftStructuresReady);
 							}
 							if (!structuresPromise) {
-								if (meta.structuresSnbt03Sha256 && window.__minecraftAssetPack && window.__minecraftAssetPack.unpackSnbt03) {
-									structuresPromise = window.__minecraftFetchThenCache(
-										store, meta.structuresSnbt03Sha256, ["structures.snbt03"], { decompress: false }
-									).then(function (snbtBuf) {
-										var res = window.__minecraftAssetPack.unpackSnbt03(snbtBuf, true);
+								if (useSnbt03) {
+									structuresPromise = (async function () {
+										if (store && (!window.__minecraftHasCacheHints || window.__minecraftHasCacheHints(store, [snbtIdxKey, snbtBinKey]))) {
+											var sc = await Promise.all([
+												Promise.resolve(store.get(snbtIdxKey)).catch(function () { return null; }),
+												Promise.resolve(store.get(snbtBinKey)).catch(function () { return null; })
+											]);
+											if (sc[0] && sc[0].byteLength && sc[1] && sc[1].byteLength) {
+												var cachedRes = { index: td.decode(sc[0]), bin: sc[1] };
+												window.__minecraftStructuresReady = cachedRes;
+												return cachedRes;
+											}
+											if (window.__minecraftRemoveCacheHint) {
+												if (!sc[0]) { window.__minecraftRemoveCacheHint(store, snbtIdxKey); }
+												if (!sc[1]) { window.__minecraftRemoveCacheHint(store, snbtBinKey); }
+											}
+										}
+										var got = await Promise.all([
+											fetchBin("structures.snbt03"),
+											window.__minecraftAssetPack ? Promise.resolve() : loadScriptsOrdered(["asset_pack.js"])
+										]);
+										var res = window.__minecraftAssetPack.unpackSnbt03(got[0], true);
+										got = null;
 										window.__minecraftStructuresReady = res;
+										if (store && res && res.bin) {
+											var idxB = new TextEncoder().encode(typeof res.index === "string" ? res.index : JSON.stringify(res.index));
+											Promise.resolve(store.put(snbtIdxKey, idxB)).then(function () {
+												if (window.__minecraftAddCacheHint) { window.__minecraftAddCacheHint(store, snbtIdxKey); }
+												return store.put(snbtBinKey, res.bin);
+											}).then(function () {
+												if (window.__minecraftAddCacheHint) { window.__minecraftAddCacheHint(store, snbtBinKey); }
+											}).catch(function () {});
+										}
 										return res;
-									}, function (err) {
+									})().catch(function (err) {
 										structuresPromise = null;
 										console.warn("[26.3-web] lazy SNBT03 structures fetch failed", err);
 										return null;
@@ -1421,7 +1487,8 @@
 						if (!structuresReleased && typeof window.__minecraftEnsureStructures === "function" && typeof window.__minecraftDeliverWorkerStructures !== "function") {
 							window.__minecraftEnsureStructures();
 						}
-						if (meta.unifontUhex03 && !eagerUnifont) {
+						var navLang = (typeof navigator !== "undefined" && navigator.language) ? navigator.language : "en";
+						if (wantExtremeAssets && meta.unifontUhex03 && !eagerUnifont && !/^en(?:[-_]|$)/i.test(navLang)) {
 							var idleUni = function () { ensureUnifontUhex03(meta); };
 							if (typeof requestIdleCallback === "function") {
 								requestIdleCallback(idleUni, { timeout: 3000 });

@@ -187,6 +187,11 @@ static int ppmd7_alloc(CPpmd7 *p, uint32_t size) {
 #ifdef __wasm__
     uint32_t need = size2 + UNIT_SIZE;
     if (need > g_ppmd_cap) {
+        if (g_ppmd_buf) {
+            free(g_ppmd_buf);
+            g_ppmd_buf = NULL;
+            g_ppmd_cap = 0;
+        }
         uint8_t *nb = (uint8_t *)malloc(need);
         if (!nb) return 0;
         g_ppmd_buf = nb;

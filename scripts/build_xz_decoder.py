@@ -33,8 +33,8 @@ def build(zig="zig"):
     with tempfile.TemporaryDirectory(prefix="xz-decoder-") as temporary:
         output = Path(temporary) / "decoder.wasm"
         subprocess.run([zig, "cc", "-target", "wasm32-wasi", "-mexec-model=reactor",
-                        "-O2", "-flto", "-DXZ_DEC_SINGLE", "-I" + str(library), *map(str, sources),
-                        "-Wl,--export=decode", "-Wl,--export=malloc",
+                        "-O3", "-flto", "-DXZ_DEC_SINGLE", "-I" + str(library), *map(str, sources),
+                        "-Wl,--export=decode", "-Wl,--export=malloc", "-Wl,--export=free",
                         "-Wl,--export=u4_inbuf", "-Wl,--export=u4_init",
                         "-Wl,--export=u4_feed", "-Wl,--export=u4_finish",
                         "-Wl,--export=ppmd7_decode",
@@ -44,12 +44,12 @@ def build(zig="zig"):
         if wasm_opt:
             opt_out = Path(temporary) / "decoder.opt.wasm"
             r = subprocess.run(
-                [wasm_opt, "-Oz", "--enable-bulk-memory", "--enable-sign-ext",
+                [wasm_opt, "-O3", "--enable-bulk-memory", "--enable-sign-ext",
                  "--strip-debug", "--strip-producers", "--strip-target-features",
                  str(output), "-o", str(opt_out)],
                 capture_output=True, text=True, timeout=60,
             )
-            if r.returncode == 0 and opt_out.is_file() and opt_out.stat().st_size < output.stat().st_size:
+            if r.returncode == 0 and opt_out.is_file() and opt_out.stat().st_size > 0:
                 return opt_out.read_bytes()
         return output.read_bytes()
 

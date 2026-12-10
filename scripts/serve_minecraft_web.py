@@ -497,13 +497,18 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         return "http://" + host
 
     def end_headers(self):
-        req_path = urllib.parse.urlsplit(getattr(self, "path", "") or "").path
-        if req_path == "/__mod_proxy":
-            self.send_header("Cache-Control", "no-store")
-        elif req_path.startswith("/objects/") and not self.audio_spec and getattr(self, "_status_code", 200) in (200, 304):
-            self.send_header("Cache-Control", "public, max-age=31536000, immutable")
-        else:
-            self.send_header("Cache-Control", "no-cache")
+        has_cc = any(
+            h.lower().startswith(b"cache-control:")
+            for h in getattr(self, "_headers_buffer", ())
+        )
+        if not has_cc:
+            req_path = urllib.parse.urlsplit(getattr(self, "path", "") or "").path
+            if req_path == "/__mod_proxy" or req_path == "/shard_meta.json":
+                self.send_header("Cache-Control", "no-store")
+            elif req_path.startswith("/objects/") and not self.audio_spec and getattr(self, "_status_code", 200) in (200, 304):
+                self.send_header("Cache-Control", "public, max-age=31536000, immutable")
+            else:
+                self.send_header("Cache-Control", "no-cache")
         self.send_header("X-Content-Type-Options", "nosniff")
         super().end_headers()
 
@@ -824,8 +829,12 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if not os.path.isfile(local):
             return False
         accepted = self._accepted_encodings()
-        has_br = ("br" in accepted) and os.path.isfile(os.path.join(WEB, "assets.bin.br"))
-        if not has_br:
+        has_native_shard = (
+            ("zstd" in accepted and os.path.isfile(os.path.join(WEB, "assets.bin.zst")))
+            or ("br" in accepted and os.path.isfile(os.path.join(WEB, "assets.bin.br")))
+            or ("gzip" in accepted and os.path.isfile(os.path.join(WEB, "assets.bin.gz")))
+        )
+        if not has_native_shard:
             return False
         try:
             with open(local, "r", encoding="utf-8") as f:
@@ -848,10 +857,17 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         local = self.translate_path(path)
         if path in ("/assets.bin", "/assets_index.json", "/structures.bin", "/structures_index.json"):
             accepted = self._accepted_encodings()
-            packed = local + ".br"
-            if "br" in accepted and os.path.isfile(packed):
+            chosen = None
+            for suffix, enc_name in ((".zst", "zstd"), (".br", "br"), (".gz", "gzip")):
+                if enc_name in accepted:
+                    cand = local + suffix
+                    if os.path.isfile(cand):
+                        chosen = (cand, enc_name)
+                        break
+            if chosen is not None:
+                packed, enc_name = chosen
                 st = os.stat(packed)
-                etag = self._etag(st, "br")
+                etag = self._etag(st, enc_name)
                 stamp = email.utils.formatdate(st.st_mtime, usegmt=True)
                 inm = self.headers.get("If-None-Match")
                 if self._if_none_match(etag) or (not inm and self.headers.get("If-Modified-Since") == stamp):
@@ -863,7 +879,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                     return True
                 self.send_response(200)
                 self.send_header("Content-Type", self.guess_type(local))
-                self.send_header("Content-Encoding", "br")
+                self.send_header("Content-Encoding", enc_name)
                 self.send_header("Vary", "Accept-Encoding")
                 self.send_header("Content-Length", str(st.st_size))
                 self.send_header("Last-Modified", stamp)

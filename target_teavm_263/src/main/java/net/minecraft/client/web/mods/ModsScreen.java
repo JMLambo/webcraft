@@ -1580,6 +1580,11 @@ public class ModsScreen extends Screen {
 		if (WebMods.isBuilding()) {
 			return Component.literal(liveBuild.isEmpty() ? "Building..." : liveBuild).withColor(COLOR_AMBER);
 		}
+		if (this.transientStatus != null && !this.transientStatus.isEmpty()) {
+			int col = (this.transientStatus.startsWith("Config unavailable") || this.transientStatus.startsWith("Could not open"))
+				? COLOR_ERROR : COLOR_LIGHT_GRAY;
+			return Component.literal(this.transientStatus).withColor(col);
+		}
 		if (WebMods.buildReadyForReload() || WebMods.profileNeedsReload()) {
 			return Component.literal("Reload required to apply changes").withColor(COLOR_ACTIVE_SOFT);
 		}
@@ -1608,9 +1613,6 @@ public class ModsScreen extends Screen {
 				msg = togN == 1 ? "1 pending change (applied on Done)" : (togN + " pending changes (applied on Done)");
 			}
 			return Component.literal(msg).withColor((packN > 0 || remN > 0) ? COLOR_ERROR : COLOR_AMBER);
-		}
-		if (this.transientStatus != null && !this.transientStatus.isEmpty()) {
-			return Component.literal(this.transientStatus).withColor(COLOR_LIGHT_GRAY);
 		}
 		return null;
 	}
@@ -2556,6 +2558,132 @@ public class ModsScreen extends Screen {
 	private static final int NATIVE_OP_MENU_LIST_BG = 14;
 	private static final int NATIVE_OP_ITEM = 15;
 	private static final int NATIVE_OP_ITEM_DECORATIONS = 16;
+	private static final int NATIVE_OP_POSE_ROTATE = 17;
+	private static final int NATIVE_OP_DYN_TEX = 18;
+	private static final int NATIVE_OP_LINE = 19;
+	private static final int NATIVE_OP_BLEND_MODE = 20;
+
+	private static com.mojang.renderpearl.api.pipeline.RenderPipeline guiFillAddPipeline;
+	private static com.mojang.renderpearl.api.pipeline.RenderPipeline guiFillMulPipeline;
+	private static com.mojang.renderpearl.api.pipeline.RenderPipeline guiFillOpaquePipeline;
+	private static com.mojang.renderpearl.api.pipeline.RenderPipeline guiTexAddPipeline;
+	private static com.mojang.renderpearl.api.pipeline.RenderPipeline guiTexMulPipeline;
+
+	private static com.mojang.renderpearl.api.pipeline.RenderPipeline resolveNativeFillPipeline(final int mode) {
+		return switch (mode) {
+			case 1 -> {
+				if (guiFillAddPipeline == null) {
+					guiFillAddPipeline = com.mojang.renderpearl.api.pipeline.RenderPipeline.builder()
+						.withLocation("pipeline/webmods_gui_fill_add")
+						.withBindGroupLayout(net.minecraft.client.renderer.BindGroupLayouts.GLOBALS)
+						.withBindGroupLayout(net.minecraft.client.renderer.BindGroupLayouts.PROJECTION)
+						.withBindGroupLayout(net.minecraft.client.renderer.BindGroupLayouts.DYNAMIC_TRANSFORMS)
+						.withVertexShader("core/gui")
+						.withFragmentShader("core/gui")
+						.withColorTargetState(new com.mojang.renderpearl.api.pipeline.ColorTargetState(
+							com.mojang.renderpearl.api.pipeline.BlendFunction.ADDITIVE))
+						.withVertexBinding(0, com.mojang.blaze3d.vertex.DefaultVertexFormat.POSITION_COLOR)
+						.withPrimitiveTopology(com.mojang.renderpearl.api.pipeline.PrimitiveTopology.QUADS)
+						.build();
+				}
+				yield guiFillAddPipeline;
+			}
+			case 2 -> {
+				if (guiFillMulPipeline == null) {
+					guiFillMulPipeline = com.mojang.renderpearl.api.pipeline.RenderPipeline.builder()
+						.withLocation("pipeline/webmods_gui_fill_mul")
+						.withBindGroupLayout(net.minecraft.client.renderer.BindGroupLayouts.GLOBALS)
+						.withBindGroupLayout(net.minecraft.client.renderer.BindGroupLayouts.PROJECTION)
+						.withBindGroupLayout(net.minecraft.client.renderer.BindGroupLayouts.DYNAMIC_TRANSFORMS)
+						.withVertexShader("core/gui")
+						.withFragmentShader("core/gui")
+						.withColorTargetState(new com.mojang.renderpearl.api.pipeline.ColorTargetState(
+							new com.mojang.renderpearl.api.pipeline.BlendFunction(
+								com.mojang.renderpearl.api.pipeline.BlendFactor.DST_COLOR,
+								com.mojang.renderpearl.api.pipeline.BlendFactor.ONE_MINUS_SRC_ALPHA,
+								com.mojang.renderpearl.api.pipeline.BlendFactor.ZERO,
+								com.mojang.renderpearl.api.pipeline.BlendFactor.ONE)))
+						.withVertexBinding(0, com.mojang.blaze3d.vertex.DefaultVertexFormat.POSITION_COLOR)
+						.withPrimitiveTopology(com.mojang.renderpearl.api.pipeline.PrimitiveTopology.QUADS)
+						.build();
+				}
+				yield guiFillMulPipeline;
+			}
+			case 3 -> {
+				if (guiFillOpaquePipeline == null) {
+					guiFillOpaquePipeline = com.mojang.renderpearl.api.pipeline.RenderPipeline.builder()
+						.withLocation("pipeline/webmods_gui_fill_opaque")
+						.withBindGroupLayout(net.minecraft.client.renderer.BindGroupLayouts.GLOBALS)
+						.withBindGroupLayout(net.minecraft.client.renderer.BindGroupLayouts.PROJECTION)
+						.withBindGroupLayout(net.minecraft.client.renderer.BindGroupLayouts.DYNAMIC_TRANSFORMS)
+						.withVertexShader("core/gui")
+						.withFragmentShader("core/gui")
+						.withColorTargetState(com.mojang.renderpearl.api.pipeline.ColorTargetState.DEFAULT)
+						.withVertexBinding(0, com.mojang.blaze3d.vertex.DefaultVertexFormat.POSITION_COLOR)
+						.withPrimitiveTopology(com.mojang.renderpearl.api.pipeline.PrimitiveTopology.QUADS)
+						.build();
+				}
+				yield guiFillOpaquePipeline;
+			}
+			case 4 -> RenderPipelines.GUI_INVERT;
+			default -> RenderPipelines.GUI;
+		};
+	}
+
+	private static com.mojang.renderpearl.api.pipeline.RenderPipeline resolveNativeTexPipeline(final int mode) {
+		return switch (mode) {
+			case 1 -> {
+				if (guiTexAddPipeline == null) {
+					guiTexAddPipeline = com.mojang.renderpearl.api.pipeline.RenderPipeline.builder()
+						.withLocation("pipeline/webmods_gui_tex_add")
+						.withBindGroupLayout(net.minecraft.client.renderer.BindGroupLayouts.GLOBALS)
+						.withBindGroupLayout(net.minecraft.client.renderer.BindGroupLayouts.PROJECTION)
+						.withBindGroupLayout(net.minecraft.client.renderer.BindGroupLayouts.DYNAMIC_TRANSFORMS)
+						.withBindGroupLayout(net.minecraft.client.renderer.BindGroupLayouts.SAMPLER0)
+						.withVertexShader("core/position_tex_color")
+						.withFragmentShader("core/position_tex_color")
+						.withColorTargetState(new com.mojang.renderpearl.api.pipeline.ColorTargetState(
+							com.mojang.renderpearl.api.pipeline.BlendFunction.ADDITIVE))
+						.withVertexBinding(0, com.mojang.blaze3d.vertex.DefaultVertexFormat.POSITION_TEX_COLOR)
+						.withPrimitiveTopology(com.mojang.renderpearl.api.pipeline.PrimitiveTopology.QUADS)
+						.build();
+				}
+				yield guiTexAddPipeline;
+			}
+			case 2 -> {
+				if (guiTexMulPipeline == null) {
+					guiTexMulPipeline = com.mojang.renderpearl.api.pipeline.RenderPipeline.builder()
+						.withLocation("pipeline/webmods_gui_tex_mul")
+						.withBindGroupLayout(net.minecraft.client.renderer.BindGroupLayouts.GLOBALS)
+						.withBindGroupLayout(net.minecraft.client.renderer.BindGroupLayouts.PROJECTION)
+						.withBindGroupLayout(net.minecraft.client.renderer.BindGroupLayouts.DYNAMIC_TRANSFORMS)
+						.withBindGroupLayout(net.minecraft.client.renderer.BindGroupLayouts.SAMPLER0)
+						.withVertexShader("core/position_tex_color")
+						.withFragmentShader("core/position_tex_color")
+						.withColorTargetState(new com.mojang.renderpearl.api.pipeline.ColorTargetState(
+							new com.mojang.renderpearl.api.pipeline.BlendFunction(
+								com.mojang.renderpearl.api.pipeline.BlendFactor.DST_COLOR,
+								com.mojang.renderpearl.api.pipeline.BlendFactor.ONE_MINUS_SRC_ALPHA,
+								com.mojang.renderpearl.api.pipeline.BlendFactor.ZERO,
+								com.mojang.renderpearl.api.pipeline.BlendFactor.ONE)))
+						.withVertexBinding(0, com.mojang.blaze3d.vertex.DefaultVertexFormat.POSITION_TEX_COLOR)
+						.withPrimitiveTopology(com.mojang.renderpearl.api.pipeline.PrimitiveTopology.QUADS)
+						.build();
+				}
+				yield guiTexMulPipeline;
+			}
+			case 3 -> RenderPipelines.GUI_OPAQUE_TEXTURED_BACKGROUND;
+			case 4 -> RenderPipelines.CROSSHAIR;
+			default -> RenderPipelines.GUI_TEXTURED;
+		};
+	}
+
+	private static String cmdStrAt(final @Nullable String[] packed, final int index) {
+		if (packed != null) {
+			return (index >= 0 && index < packed.length) ? packed[index] : "";
+		}
+		return WebMods.getModScreenCmdStr(index);
+	}
 
 	private static final Identifier NATIVE_MENU_LIST_BG =
 		Identifier.withDefaultNamespace("textures/gui/menu_list_background.png");
@@ -3152,96 +3280,108 @@ public class ModsScreen extends Screen {
 		if (count <= 0) {
 			return false;
 		}
+		double[] buf = WebModsDynamicTextures.copyDoublesBulk(num, count * NATIVE_CMD_STRIDE);
+		if (buf.length < count * NATIVE_CMD_STRIDE) {
+			count = buf.length / NATIVE_CMD_STRIDE;
+		}
+		String packedRaw = WebMods.getModScreenCmdStrPacked();
+		String[] packedStrs = packedRaw != null ? packedRaw.split("\0", -1) : null;
 		int scissorDepth = 0;
 		int poseDepth = 0;
+		int activeBlendMode = 0;
 		boolean emittedTooltip = false;
 		try {
 			for (int i = 0; i < count; i++) {
 				int base = i * NATIVE_CMD_STRIDE;
-				int op = (int) num.get(base);
+				int op = (int) buf[base];
 				switch (op) {
 					case NATIVE_OP_FILL -> {
-						int x = nativeFloorInt(num.get(base + 1));
-						int y = nativeFloorInt(num.get(base + 2));
-						int w = nativeRoundInt(num.get(base + 3));
-						int h = nativeRoundInt(num.get(base + 4));
+						int x = nativeFloorInt(buf[base + 1]);
+						int y = nativeFloorInt(buf[base + 2]);
+						int w = nativeRoundInt(buf[base + 3]);
+						int h = nativeRoundInt(buf[base + 4]);
 						if (w > 0 && h > 0) {
-							graphics.fill(x, y, x + w, y + h, nativeToArgbInt(num.get(base + 5)));
+							int col = nativeToArgbInt(buf[base + 5]);
+							if (activeBlendMode == 0) {
+								graphics.fill(x, y, x + w, y + h, col);
+							} else {
+								graphics.fill(resolveNativeFillPipeline(activeBlendMode), x, y, x + w, y + h, col);
+							}
 						}
 					}
 					case NATIVE_OP_FILL_GRAD -> {
-						int x = nativeFloorInt(num.get(base + 1));
-						int y = nativeFloorInt(num.get(base + 2));
-						int w = nativeRoundInt(num.get(base + 3));
-						int h = nativeRoundInt(num.get(base + 4));
+						int x = nativeFloorInt(buf[base + 1]);
+						int y = nativeFloorInt(buf[base + 2]);
+						int w = nativeRoundInt(buf[base + 3]);
+						int h = nativeRoundInt(buf[base + 4]);
 						if (w > 0 && h > 0) {
 							graphics.fillGradient(
 								x, y, x + w, y + h,
-								nativeToArgbInt(num.get(base + 5)),
-								nativeToArgbInt(num.get(base + 6)));
+								nativeToArgbInt(buf[base + 5]),
+								nativeToArgbInt(buf[base + 6]));
 						}
 					}
 					case NATIVE_OP_OUTLINE -> {
-						int x = nativeFloorInt(num.get(base + 1));
-						int y = nativeFloorInt(num.get(base + 2));
-						int w = nativeRoundInt(num.get(base + 3));
-						int h = nativeRoundInt(num.get(base + 4));
+						int x = nativeFloorInt(buf[base + 1]);
+						int y = nativeFloorInt(buf[base + 2]);
+						int w = nativeRoundInt(buf[base + 3]);
+						int h = nativeRoundInt(buf[base + 4]);
 						if (w > 0 && h > 0) {
-							graphics.outline(x, y, w, h, nativeToArgbInt(num.get(base + 5)));
+							graphics.outline(x, y, w, h, nativeToArgbInt(buf[base + 5]));
 						}
 					}
 					case NATIVE_OP_TEXT -> {
-						String text = WebMods.getModScreenCmdStr(i);
+						String text = cmdStrAt(packedStrs, i);
 						if (!text.isEmpty()) {
-							int x = nativeFloorInt(num.get(base + 1));
-							int y = nativeFloorInt(num.get(base + 2));
-							int col = nativeToTextArgb(num.get(base + 3));
-							boolean shadow = num.get(base + 4) != 0.0;
-							boolean centered = num.get(base + 5) != 0.0;
-							int maxW = nativeRoundInt(num.get(base + 6));
+							int x = nativeFloorInt(buf[base + 1]);
+							int y = nativeFloorInt(buf[base + 2]);
+							int col = nativeToTextArgb(buf[base + 3]);
+							boolean shadow = buf[base + 4] != 0.0;
+							boolean centered = buf[base + 5] != 0.0;
+							int maxW = nativeRoundInt(buf[base + 6]);
 							drawNativeFormattedText(graphics, font, text, x, y, col, shadow, centered, maxW);
 						}
 					}
 					case NATIVE_OP_SPRITE -> {
-						int x = nativeFloorInt(num.get(base + 1));
-						int y = nativeFloorInt(num.get(base + 2));
-						int w = nativeRoundInt(num.get(base + 3));
-						int h = nativeRoundInt(num.get(base + 4));
+						int x = nativeFloorInt(buf[base + 1]);
+						int y = nativeFloorInt(buf[base + 2]);
+						int w = nativeRoundInt(buf[base + 3]);
+						int h = nativeRoundInt(buf[base + 4]);
 						if (w > 0 && h > 0) {
-							Identifier id = resolveNativeCachedId(WebMods.getModScreenCmdStr(i));
+							Identifier id = resolveNativeCachedId(cmdStrAt(packedStrs, i));
 							if (id != null) {
-								double rawTint = num.get(base + 5);
+								double rawTint = buf[base + 5];
 								int tint = rawTint == 0.0 ? -1 : nativeToArgbInt(rawTint);
-								int texW = nativeRoundInt(num.get(base + 6));
-								int texH = nativeRoundInt(num.get(base + 7));
-								int u = nativeRoundInt(num.get(base + 8));
-								int v = nativeRoundInt(num.get(base + 9));
+								int texW = nativeRoundInt(buf[base + 6]);
+								int texH = nativeRoundInt(buf[base + 7]);
+								int u = nativeRoundInt(buf[base + 8]);
+								int v = nativeRoundInt(buf[base + 9]);
 								Minecraft mc = Minecraft.getInstance();
-								if (mc != null) {
+								if (activeBlendMode == 0 && mc != null) {
 									drawResolvedNativeSprite(graphics, mc, id, x, y, w, h, tint, texW, texH, u, v);
 								} else if (texW > 0 && texH > 0) {
-									graphics.blitSprite(RenderPipelines.GUI_TEXTURED, id, texW, texH, u, v, x, y, w, h, tint);
+									graphics.blitSprite(resolveNativeTexPipeline(activeBlendMode), id, texW, texH, u, v, x, y, w, h, tint);
 								} else {
-									graphics.blitSprite(RenderPipelines.GUI_TEXTURED, id, x, y, w, h, tint);
+									graphics.blitSprite(resolveNativeTexPipeline(activeBlendMode), id, x, y, w, h, tint);
 								}
 							}
 						}
 					}
 					case NATIVE_OP_TEXTURE -> {
-						int x = nativeFloorInt(num.get(base + 1));
-						int y = nativeFloorInt(num.get(base + 2));
-						int w = nativeRoundInt(num.get(base + 3));
-						int h = nativeRoundInt(num.get(base + 4));
+						int x = nativeFloorInt(buf[base + 1]);
+						int y = nativeFloorInt(buf[base + 2]);
+						int w = nativeRoundInt(buf[base + 3]);
+						int h = nativeRoundInt(buf[base + 4]);
 						if (w > 0 && h > 0) {
-							Identifier id = resolveNativeCachedId(WebMods.getModScreenCmdStr(i));
+							Identifier id = resolveNativeCachedId(cmdStrAt(packedStrs, i));
 							if (id != null) {
-								float u = (float) num.get(base + 5);
-								float v = (float) num.get(base + 6);
-								int regW = nativeRoundInt(num.get(base + 7));
-								int regH = nativeRoundInt(num.get(base + 8));
-								int texW = nativeRoundInt(num.get(base + 9));
-								int texH = nativeRoundInt(num.get(base + 10));
-								double rawTint = num.get(base + 11);
+								float u = (float) buf[base + 5];
+								float v = (float) buf[base + 6];
+								int regW = nativeRoundInt(buf[base + 7]);
+								int regH = nativeRoundInt(buf[base + 8]);
+								int texW = nativeRoundInt(buf[base + 9]);
+								int texH = nativeRoundInt(buf[base + 10]);
+								double rawTint = buf[base + 11];
 								if (regW <= 0) regW = w;
 								if (regH <= 0) regH = h;
 								if (texW <= 0) texW = 256;
@@ -3249,15 +3389,15 @@ public class ModsScreen extends Screen {
 								int tint = rawTint == 0.0 ? -1 : nativeToArgbInt(rawTint);
 								Minecraft mc = Minecraft.getInstance();
 								Identifier resolvedTex = mc != null ? resolveNativeTextureId(mc, id) : id;
-								graphics.blit(RenderPipelines.GUI_TEXTURED, resolvedTex, x, y, u, v, w, h, regW, regH, texW, texH, tint);
+								graphics.blit(resolveNativeTexPipeline(activeBlendMode), resolvedTex, x, y, u, v, w, h, regW, regH, texW, texH, tint);
 							}
 						}
 					}
 					case NATIVE_OP_SCISSOR_PUSH -> {
-						int x = nativeFloorInt(num.get(base + 1));
-						int y = nativeFloorInt(num.get(base + 2));
-						int w = Math.max(0, nativeRoundInt(num.get(base + 3)));
-						int h = Math.max(0, nativeRoundInt(num.get(base + 4)));
+						int x = nativeFloorInt(buf[base + 1]);
+						int y = nativeFloorInt(buf[base + 2]);
+						int w = Math.max(0, nativeRoundInt(buf[base + 3]));
+						int h = Math.max(0, nativeRoundInt(buf[base + 4]));
 						graphics.enableScissor(x, y, x + w, y + h);
 						scissorDepth++;
 					}
@@ -3278,38 +3418,46 @@ public class ModsScreen extends Screen {
 						}
 					}
 					case NATIVE_OP_POSE_TRANSLATE -> {
-						double tx = num.get(base + 1);
-						double ty = num.get(base + 2);
+						double tx = buf[base + 1];
+						double ty = buf[base + 2];
 						if (Double.isFinite(tx) && Double.isFinite(ty)) {
 							graphics.pose().translate((float) tx, (float) ty);
 						}
 					}
 					case NATIVE_OP_POSE_SCALE -> {
-						double sx = num.get(base + 1);
-						double sy = num.get(base + 2);
+						double sx = buf[base + 1];
+						double sy = buf[base + 2];
 						if (Double.isFinite(sx) && Double.isFinite(sy)) {
 							graphics.pose().scale((float) sx, (float) sy);
 						}
 					}
 					case NATIVE_OP_TOOLTIP -> {
-						String rawTip = WebMods.getModScreenCmdStr(i);
+						String rawTip = cmdStrAt(packedStrs, i);
 						if (!rawTip.isEmpty()) {
-							int tx = nativeFloorInt(num.get(base + 1));
-							int ty = nativeFloorInt(num.get(base + 2));
+							int tx = nativeFloorInt(buf[base + 1]);
+							int ty = nativeFloorInt(buf[base + 2]);
 							String[] parts = rawTip.split("\n", -1);
 							List<Component> lines = new ArrayList<>(parts.length);
+							Minecraft mc = Minecraft.getInstance();
+							net.minecraft.core.RegistryAccess access = (mc != null && mc.level != null) ? mc.level.registryAccess() : null;
 							for (String line : parts) {
-								lines.add(parseLegacyText(line));
+								if (line.startsWith(WebModsDynamicTextures.JSON_COMPONENT_PREFIX)) {
+									String rawJson = line.substring(WebModsDynamicTextures.JSON_COMPONENT_PREFIX.length());
+									Component parsed = WebModsDynamicTextures.decodeComponentJsonOrNull(rawJson, access);
+									lines.add(parsed != null ? parsed : parseLegacyText(rawJson));
+								} else {
+									lines.add(parseLegacyText(line));
+								}
 							}
 							graphics.setComponentTooltipForNextFrame(font, lines, tx, ty);
 							emittedTooltip = true;
 						}
 					}
 					case NATIVE_OP_MENU_LIST_BG -> {
-						int x = nativeFloorInt(num.get(base + 1));
-						int y = nativeFloorInt(num.get(base + 2));
-						int w = nativeRoundInt(num.get(base + 3));
-						int h = nativeRoundInt(num.get(base + 4));
+						int x = nativeFloorInt(buf[base + 1]);
+						int y = nativeFloorInt(buf[base + 2]);
+						int w = nativeRoundInt(buf[base + 3]);
+						int h = nativeRoundInt(buf[base + 4]);
 						if (w > 0 && h > 0) {
 							Identifier listBg = inWorld ? NATIVE_INWORLD_MENU_LIST_BG : NATIVE_MENU_LIST_BG;
 							Identifier headSep = inWorld ? Screen.INWORLD_HEADER_SEPARATOR : Screen.HEADER_SEPARATOR;
@@ -3320,7 +3468,7 @@ public class ModsScreen extends Screen {
 						}
 					}
 					case NATIVE_OP_ITEM -> {
-						String raw = WebMods.getModScreenCmdStr(i);
+						String raw = cmdStrAt(packedStrs, i);
 						if (!raw.isEmpty()) {
 							int tabIdx = raw.indexOf('\t');
 							String idStr = tabIdx >= 0 ? raw.substring(0, tabIdx) : raw;
@@ -3329,21 +3477,27 @@ public class ModsScreen extends Screen {
 							if (itemId != null) {
 								Item item = BuiltInRegistries.ITEM.getValue(itemId);
 								if (item != null && item != Items.AIR) {
-									int ix = nativeFloorInt(num.get(base + 1));
-									int iy = nativeFloorInt(num.get(base + 2));
-									int cnt = Math.max(1, nativeRoundInt(num.get(base + 3)));
-									int dmg = Math.max(0, nativeRoundInt(num.get(base + 4)));
-									int maxDmg = Math.max(0, nativeRoundInt(num.get(base + 5)));
-									int flags = nativeRoundInt(num.get(base + 6));
+									int ix = nativeFloorInt(buf[base + 1]);
+									int iy = nativeFloorInt(buf[base + 2]);
+									int cnt = Math.max(1, nativeRoundInt(buf[base + 3]));
+									int dmg = Math.max(0, nativeRoundInt(buf[base + 4]));
+									int maxDmg = Math.max(0, nativeRoundInt(buf[base + 5]));
+									int flags = nativeRoundInt(buf[base + 6]);
 									boolean enchanted = (flags & 1) != 0;
 									boolean drawDeco = (flags & 2) != 0;
 									ItemStack stack = buildNativeOverlayItemStack(item, cnt, dmg, maxDmg, enchanted);
-									graphics.item(stack, ix, iy);
-									if (drawDeco || customLabel != null || (flags == 0 && dmg == 0 && maxDmg == 0 && cnt > 1)) {
-										if (customLabel != null) {
-											graphics.itemDecorations(font, stack, ix, iy, customLabel);
-										} else {
-											graphics.itemDecorations(font, stack, ix, iy);
+									if (stack != null && !stack.isEmpty()) {
+										try {
+											graphics.item(stack, ix, iy);
+											if (drawDeco || customLabel != null || (flags == 0 && dmg == 0 && maxDmg == 0 && cnt > 1)) {
+												if (customLabel != null) {
+													graphics.itemDecorations(font, stack, ix, iy, customLabel);
+												} else {
+													graphics.itemDecorations(font, stack, ix, iy);
+												}
+											}
+										} catch (Throwable itemErr) {
+											logNativeItemErrorOnce(idStr, itemErr);
 										}
 									}
 								}
@@ -3351,7 +3505,7 @@ public class ModsScreen extends Screen {
 						}
 					}
 					case NATIVE_OP_ITEM_DECORATIONS -> {
-						String raw = WebMods.getModScreenCmdStr(i);
+						String raw = cmdStrAt(packedStrs, i);
 						if (!raw.isEmpty()) {
 							int tabIdx = raw.indexOf('\t');
 							String idStr = tabIdx >= 0 ? raw.substring(0, tabIdx) : raw;
@@ -3360,28 +3514,112 @@ public class ModsScreen extends Screen {
 							if (itemId != null) {
 								Item item = BuiltInRegistries.ITEM.getValue(itemId);
 								if (item != null && item != Items.AIR) {
-									int ix = nativeFloorInt(num.get(base + 1));
-									int iy = nativeFloorInt(num.get(base + 2));
-									int cnt = Math.max(1, nativeRoundInt(num.get(base + 3)));
-									int dmg = Math.max(0, nativeRoundInt(num.get(base + 4)));
-									int maxDmg = Math.max(0, nativeRoundInt(num.get(base + 5)));
-									int flags = nativeRoundInt(num.get(base + 6));
+									int ix = nativeFloorInt(buf[base + 1]);
+									int iy = nativeFloorInt(buf[base + 2]);
+									int cnt = Math.max(1, nativeRoundInt(buf[base + 3]));
+									int dmg = Math.max(0, nativeRoundInt(buf[base + 4]));
+									int maxDmg = Math.max(0, nativeRoundInt(buf[base + 5]));
+									int flags = nativeRoundInt(buf[base + 6]);
 									boolean enchanted = (flags & 1) != 0;
 									ItemStack stack = buildNativeOverlayItemStack(item, cnt, dmg, maxDmg, enchanted);
-									if (customLabel != null) {
-										graphics.itemDecorations(font, stack, ix, iy, customLabel);
-									} else {
-										graphics.itemDecorations(font, stack, ix, iy);
+									if (stack != null && !stack.isEmpty()) {
+										try {
+											if (customLabel != null) {
+												graphics.itemDecorations(font, stack, ix, iy, customLabel);
+											} else {
+												graphics.itemDecorations(font, stack, ix, iy);
+											}
+										} catch (Throwable itemErr) {
+											logNativeItemErrorOnce(idStr, itemErr);
+										}
 									}
 								}
 							}
 						}
+					}
+					case NATIVE_OP_POSE_ROTATE -> {
+						double rad = buf[base + 1];
+						double px = buf[base + 2];
+						double py = buf[base + 3];
+						if (Double.isFinite(rad) && Double.isFinite(px) && Double.isFinite(py)) {
+							graphics.pose().rotateAbout((float) rad, (float) px, (float) py);
+						}
+					}
+					case NATIVE_OP_DYN_TEX -> {
+						int handle = nativeRoundInt(buf[base + 1]);
+						int x = nativeFloorInt(buf[base + 2]);
+						int y = nativeFloorInt(buf[base + 3]);
+						int w = nativeRoundInt(buf[base + 4]);
+						int h = nativeRoundInt(buf[base + 5]);
+						WebModsDynamicTextures.Entry entry = (w > 0 && h > 0) ? WebModsDynamicTextures.get(handle) : null;
+						if (entry != null) {
+							double u0 = Double.isFinite(buf[base + 6]) ? buf[base + 6] : 0.0;
+							double v0 = Double.isFinite(buf[base + 7]) ? buf[base + 7] : 0.0;
+							double u1 = Double.isFinite(buf[base + 8]) ? buf[base + 8] : 1.0;
+							double v1 = Double.isFinite(buf[base + 9]) ? buf[base + 9] : 1.0;
+							if (u0 == 0.0 && v0 == 0.0 && u1 == 0.0 && v1 == 0.0) {
+								u1 = 1.0;
+								v1 = 1.0;
+							}
+							double rawTint = buf[base + 10];
+							int tint = rawTint == 0.0 ? -1 : nativeToArgbInt(rawTint);
+							int cmdBlend = nativeRoundInt(buf[base + 11]);
+							int effBlend = (cmdBlend >= 1 && cmdBlend <= 4) ? cmdBlend : activeBlendMode;
+							if (entry.linear && tint == -1 && effBlend == 0 && entry.texture.getTextureView() != null) {
+								com.mojang.renderpearl.api.textures.GpuSampler samp =
+									com.mojang.blaze3d.systems.RenderSystem.getSamplerCache()
+										.getClampToEdge(com.mojang.renderpearl.api.textures.FilterMode.LINEAR);
+								graphics.blit(entry.texture.getTextureView(), samp, x, y, x + w, y + h,
+									(float) u0, (float) u1, (float) v0, (float) v1);
+							} else {
+								float pxU = (float) (u0 * entry.width);
+								float pxV = (float) (v0 * entry.height);
+								int regW = Math.max(1, (int) Math.round((u1 - u0) * entry.width));
+								int regH = Math.max(1, (int) Math.round((v1 - v0) * entry.height));
+								graphics.blit(resolveNativeTexPipeline(effBlend), entry.location,
+									x, y, pxU, pxV, w, h, regW, regH, entry.width, entry.height, tint);
+							}
+						}
+					}
+					case NATIVE_OP_LINE -> {
+						double x1 = buf[base + 1];
+						double y1 = buf[base + 2];
+						double x2 = buf[base + 3];
+						double y2 = buf[base + 4];
+						int col = nativeToArgbInt(buf[base + 5]);
+						double lineW = Double.isFinite(buf[base + 6]) && buf[base + 6] > 0.0 ? buf[base + 6] : 1.0;
+						if (Double.isFinite(x1) && Double.isFinite(y1) && Double.isFinite(x2) && Double.isFinite(y2)) {
+							double dx = x2 - x1;
+							double dy = y2 - y1;
+							double len = Math.hypot(dx, dy);
+							if (len > 0.001) {
+								float ang = (float) Math.atan2(dy, dx);
+								int iLen = Math.max(1, (int) Math.ceil(len));
+								float halfW = (float) (lineW * 0.5);
+								graphics.pose().pushMatrix();
+								graphics.pose().translate((float) x1, (float) y1);
+								graphics.pose().rotate(ang);
+								graphics.pose().translate(0.0F, -halfW);
+								int iThick = Math.max(1, (int) Math.round(lineW));
+								if (activeBlendMode == 0) {
+									graphics.fill(0, 0, iLen, iThick, col);
+								} else {
+									graphics.fill(resolveNativeFillPipeline(activeBlendMode), 0, 0, iLen, iThick, col);
+								}
+								graphics.pose().popMatrix();
+							}
+						}
+					}
+					case NATIVE_OP_BLEND_MODE -> {
+						int m = nativeRoundInt(buf[base + 1]);
+						activeBlendMode = (m >= 0 && m <= 4) ? m : 0;
 					}
 					default -> {
 					}
 				}
 			}
 		} finally {
+			activeBlendMode = 0;
 			while (scissorDepth > 0) {
 				graphics.disableScissor();
 				scissorDepth--;
@@ -3394,23 +3632,43 @@ public class ModsScreen extends Screen {
 		return emittedTooltip;
 	}
 
-	private static ItemStack buildNativeOverlayItemStack(
+	private static boolean loggedNativeItemError;
+
+	private static void logNativeItemErrorOnce(final String idStr, final Throwable err) {
+		if (!loggedNativeItemError) {
+			loggedNativeItemError = true;
+			System.err.println("[webmods] Skipped native overlay item draw (" + idStr + "): " + err);
+		}
+	}
+
+	private static @Nullable ItemStack buildNativeOverlayItemStack(
 			final Item item,
 			final int count,
 			final int damage,
 			final int maxDamage,
 			final boolean enchanted) {
-		ItemStack stack = new ItemStack(item, count);
-		if (maxDamage > 0 && maxDamage != stack.getMaxDamage()) {
-			stack.set(DataComponents.MAX_DAMAGE, Integer.valueOf(maxDamage));
+		if (item == null || item == Items.AIR) {
+			return null;
 		}
-		if (damage > 0) {
-			stack.set(DataComponents.DAMAGE, Integer.valueOf(damage));
+		net.minecraft.core.Holder.Reference<Item> holder = item.builtInRegistryHolder();
+		if (holder == null || !holder.areComponentsBound()) {
+			return null;
 		}
-		if (enchanted) {
-			stack.set(DataComponents.ENCHANTMENT_GLINT_OVERRIDE, Boolean.TRUE);
+		try {
+			ItemStack stack = new ItemStack(item, count);
+			if (maxDamage > 0 && maxDamage != stack.getMaxDamage()) {
+				stack.set(DataComponents.MAX_DAMAGE, Integer.valueOf(maxDamage));
+			}
+			if (damage > 0) {
+				stack.set(DataComponents.DAMAGE, Integer.valueOf(damage));
+			}
+			if (enchanted) {
+				stack.set(DataComponents.ENCHANTMENT_GLINT_OVERRIDE, Boolean.TRUE);
+			}
+			return stack;
+		} catch (Throwable t) {
+			return null;
 		}
-		return stack;
 	}
 
 	private static int nativeFloorInt(final double v) {
@@ -3493,8 +3751,14 @@ public class ModsScreen extends Screen {
 		final @Nullable Screen parentScreen;
 		private Component hostTitle;
 		private boolean closingFromJs;
+		private boolean loggedRenderError;
 		private int lastSentW = -1;
 		private int lastSentH = -1;
+		private boolean fallbackVisible;
+		private int fallbackBackX;
+		private int fallbackBackY;
+		private int fallbackBackW;
+		private int fallbackBackH;
 
 		public ModConfigHostScreen(final @Nullable Screen parentScreen, final @Nullable String title) {
 			super(Component.literal((title == null || title.isEmpty()) ? "Mod Settings" : title));
@@ -3570,6 +3834,12 @@ public class ModsScreen extends Screen {
 
 		@Override
 		public boolean mouseClicked(final MouseButtonEvent event, final boolean doubleClick) {
+			if (this.fallbackVisible && event.button() == 1
+					&& event.x() >= this.fallbackBackX && event.x() <= this.fallbackBackX + this.fallbackBackW
+					&& event.y() >= this.fallbackBackY && event.y() <= this.fallbackBackY + this.fallbackBackH) {
+				this.onClose();
+				return true;
+			}
 			return WebMods.dispatchModScreenMouse("down", event.x(), event.y(), event.button(), 0.0, 0.0);
 		}
 
@@ -3628,11 +3898,60 @@ public class ModsScreen extends Screen {
 
 			this.syncResizeIfNeeded();
 			int cmdCount = WebMods.renderModScreenNative(this.width, this.height, mouseX, mouseY, a);
-			if (cmdCount <= 0) {
+			this.fallbackVisible = false;
+			if (cmdCount <= 1) {
+				if (cmdCount == 1) {
+					boolean inWorld = this.minecraft != null && this.minecraft.level != null;
+					try {
+						replayNativeDrawCommands(graphics, this.font, cmdCount, inWorld);
+					} catch (Throwable ignored) {
+					}
+				}
+				this.renderEmptyConfigFallback(graphics, mouseX, mouseY);
 				return;
 			}
 			boolean inWorld = this.minecraft != null && this.minecraft.level != null;
-			replayNativeDrawCommands(graphics, this.font, cmdCount, inWorld);
+			try {
+				replayNativeDrawCommands(graphics, this.font, cmdCount, inWorld);
+			} catch (Throwable t) {
+				if (!this.loggedRenderError) {
+					this.loggedRenderError = true;
+					System.err.println("[webmods] ModConfigHostScreen draw replay error (" + this.hostTitle.getString() + "): " + t);
+				}
+				this.renderEmptyConfigFallback(graphics, mouseX, mouseY);
+			}
+		}
+
+		private void renderEmptyConfigFallback(final GuiGraphicsExtractor graphics, final int mouseX, final int mouseY) {
+			this.fallbackVisible = true;
+			int boxW = Math.min(340, Math.max(220, this.width - 40));
+			int boxH = 112;
+			int bx = (this.width - boxW) / 2;
+			int by = (this.height - boxH) / 2;
+			graphics.fill(bx, by, bx + boxW, by + boxH, 0xE014171D);
+			graphics.outline(bx, by, boxW, boxH, 0xFF475063);
+			graphics.centeredText(this.font, this.hostTitle, this.width / 2, by + 14, 0xFFFFFFFF);
+			String err = WebMods.getLastConfigScreenError();
+			String msg = (err != null && !err.isEmpty())
+				? err
+				: "This mod's config screen rendered no interactive controls.";
+			if (this.font.width(msg) > boxW - 24) {
+				msg = this.font.plainSubstrByWidth(msg, boxW - 36) + "...";
+			}
+			graphics.centeredText(this.font, msg, this.width / 2, by + 38, 0xFFB8C0CC);
+			graphics.centeredText(this.font, "Press Esc or click Back to return.", this.width / 2, by + 56, 0xFF8A94A6);
+			int btnW = 100;
+			int btnH = 20;
+			int btnX = (this.width - btnW) / 2;
+			int btnY = by + boxH - 30;
+			this.fallbackBackX = btnX;
+			this.fallbackBackY = btnY;
+			this.fallbackBackW = btnW;
+			this.fallbackBackH = btnH;
+			boolean hovered = mouseX >= btnX && mouseX <= btnX + btnW && mouseY >= btnY && mouseY <= btnY + btnH;
+			graphics.fill(btnX, btnY, btnX + btnW, btnY + btnH, hovered ? 0xFF3A4966 : 0xFF283042);
+			graphics.outline(btnX, btnY, btnW, btnH, hovered ? 0xFF7DA3FF : 0xFF556075);
+			graphics.centeredText(this.font, CommonComponents.GUI_BACK, btnX + btnW / 2, btnY + 6, 0xFFFFFFFF);
 		}
 	}
 }

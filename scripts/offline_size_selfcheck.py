@@ -356,7 +356,7 @@ def verify_bundle(
                 errors.append(f"p-boot expected >=6 slots, got {len(slots)}")
             else:
                 loader_wasm = slots[0]
-                if loader_wasm[:4] != b"\x00asm":
+                if len(loader_wasm) > 0 and loader_wasm[:4] != b"\x00asm":
                     errors.append(f"p-boot/slot[0] loader_wasm invalid magic {loader_wasm[:8]!r}")
                 css_txt = slots[1].decode("utf-8")
                 if "</style" in css_txt.lower() or "]]>" in css_txt:
@@ -414,7 +414,13 @@ def verify_bundle(
                 rest_enc_used = enc_used
                 rest_comp_bytes = comp
             magic8 = comp[:8]
-            if magic8 in (mxz.CONTAINER_MAGIC, mxz.GZIP_CONTAINER_MAGIC):
+            valid_magics = (
+                mxz.CONTAINER_MAGIC,
+                mxz.GZIP_CONTAINER_MAGIC,
+                getattr(mxz, "DEFLATE_CONTAINER_MAGIC", b"MCDC001\x00"),
+                getattr(mxz, "RAW_CONTAINER_MAGIC", b"MCSC001\x00"),
+            )
+            if magic8 in valid_magics:
                 entries_dict = mxz.unpack_container(comp)
                 raw_total = sum(len(v) for v in entries_dict.values())
                 print(
@@ -539,7 +545,7 @@ def verify_bundle(
         except Exception as e:
             errors.append(f"p-ppmd decode/unpack FAILED: {e}")
 
-    # 4b. Verify __minecraftReadJvmModSources hook (inline shell, p-boot scripts, OR unpacked js_boot_main)
+    # 4b. Verify __minecraftReadJvmModSources hook & __minecraftOffline flag (inline shell, p-boot scripts, OR unpacked js_boot_main)
     has_inline_jvm_hook = any(b"__minecraftReadJvmModSources" in b for b in exec_bodies)
     has_boot_jvm_hook = any(b"__minecraftReadJvmModSources" in sb for _, sb in boot_scripts)
     has_packed_jvm_hook = b"__minecraftReadJvmModSources" in unpacked_entries.get("js_boot_main", b"")
@@ -548,13 +554,25 @@ def verify_bundle(
         print(f"  [PASS] offline server-side mod source hook (__minecraftReadJvmModSources) present in {loc}")
     else:
         errors.append("missing __minecraftReadJvmModSources hook in inline shell, p-boot, and js_boot_main!")
+    offline_flag_re = re.compile(rb"\b__minecraftOffline\s*=")
+    has_offline_flag = (
+        any(offline_flag_re.search(b) for b in exec_bodies)
+        or any(offline_flag_re.search(sb) for _, sb in boot_scripts)
+        or bool(offline_flag_re.search(unpacked_entries.get("js_boot_main", b"")))
+    )
+    if has_offline_flag:
+        print("  [PASS] offline server-worker flag (window.__minecraftOffline) set")
+    else:
+        errors.append("missing window.__minecraftOffline = true flag (WebWorkerLifecycle.isWorkerHttpImportScriptsJs would skip server mods over HTTP!)")
 
-    # 4c. Cross-verify embedded loader_wasm (0 imports, uutf4/xutf3, PPMd7) + WSC04/WSC03 JS unpacker + V8 WASM compile in Node
-    if NODE_BIN.is_file() and loader_wasm and inline_loader_js:
+    # 4c. Cross-verify embedded loader (uutf4/xutf3/b64 streaming, PPMd7, WSC) + V8 WASM compile in Node
+    if NODE_BIN.is_file() and loader_wasm is not None and inline_loader_js:
         with tempfile.TemporaryDirectory(prefix="offwasm-") as td:
-            loader_wasm_path = os.path.join(td, "loader.wasm")
+            loader_wasm_path = ""
+            if len(loader_wasm) > 0:
+                loader_wasm_path = os.path.join(td, "loader.wasm")
+                Path(loader_wasm_path).write_bytes(loader_wasm)
             loader_js_path = os.path.join(td, "loader.js")
-            Path(loader_wasm_path).write_bytes(loader_wasm)
             Path(loader_js_path).write_text(inline_loader_js, encoding="utf-8")
 
             arg: dict = {
@@ -567,6 +585,17 @@ def verify_bundle(
                 Path(rest_txt_path).write_bytes(rest_raw_text.encode("utf-8"))
                 arg["restTxtPath"] = rest_txt_path
                 arg["restSha"] = hashlib.sha256(rest_comp_bytes).hexdigest()
+            elif rest_raw_text and rest_comp_bytes and rest_enc_used in ("base64", "b64") and rest_comp_bytes[:8] in (
+                mxz.GZIP_CONTAINER_MAGIC,
+                getattr(mxz, "DEFLATE_CONTAINER_MAGIC", b"MCDC001\x00"),
+                getattr(mxz, "RAW_CONTAINER_MAGIC", b"MCSC001\x00"),
+            ):
+                rest_txt_path = os.path.join(td, "rest.b64")
+                Path(rest_txt_path).write_bytes(rest_raw_text.encode("ascii"))
+                arg["restB64Path"] = rest_txt_path
+                arg["restRawLen"] = struct.unpack_from("<I", rest_comp_bytes, 8)[0]
+                if "meta" in unpacked_entries:
+                    arg["restMetaSha"] = hashlib.sha256(unpacked_entries["meta"]).hexdigest()
 
             if ppmd_raw_bytes and ppmd_py_shas:
                 ppmd_path = os.path.join(td, "ppmd.bin")
@@ -594,6 +623,11 @@ def verify_bundle(
                 Path(p).write_bytes(unpacked_entries["wsc01"])
                 arg["wsc01Path"] = p
                 arg["wsc01Sha"] = hashlib.sha256(unpacked_entries["wasm"]).hexdigest()
+            elif "wasm" in unpacked_entries:
+                p = os.path.join(td, "classes.wasm")
+                Path(p).write_bytes(unpacked_entries["wasm"])
+                arg["rawWasmPath"] = p
+                arg["rawWasmSha"] = hashlib.sha256(unpacked_entries["wasm"]).hexdigest()
 
             if "wgsl_wsc05" in unpacked_entries and "wgsl_wasm_unpacked" in unpacked_entries:
                 p = os.path.join(td, "wgsl.wsc05")
@@ -640,23 +674,48 @@ const fs = require('fs'), crypto = require('crypto'), vm = require('vm');
 const arg = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
 (async () => {
   const res = { ok: true, errs: [] };
-  const lwBytes = new Uint8Array(fs.readFileSync(arg.loaderWasm));
-  const lwMod = new WebAssembly.Module(lwBytes);
-  const lwImports = WebAssembly.Module.imports(lwMod).length;
-  const lwExports = WebAssembly.Module.exports(lwMod).map(e => e.name);
-  res.loaderImports = lwImports;
-  if (lwImports !== 0) res.errs.push('loader_wasm has non-zero imports: ' + lwImports);
-  for (const req of ['decode', 'malloc']) {
-    if (!lwExports.includes(req)) res.errs.push('loader_wasm missing export: ' + req);
+  let lwMod = null, lwExports = [];
+  if (arg.loaderWasm) {
+    const lwBytes = new Uint8Array(fs.readFileSync(arg.loaderWasm));
+    lwMod = new WebAssembly.Module(lwBytes);
+    const lwImports = WebAssembly.Module.imports(lwMod).length;
+    lwExports = WebAssembly.Module.exports(lwMod).map(e => e.name);
+    res.loaderImports = lwImports;
+    if (lwImports !== 0) res.errs.push('loader_wasm has non-zero imports: ' + lwImports);
+    for (const req of ['decode', 'malloc']) {
+      if (!lwExports.includes(req)) res.errs.push('loader_wasm missing export: ' + req);
+    }
+  } else {
+    res.loaderImports = 'none';
   }
   const ctx = {
     Uint8Array, Int8Array, Int16Array, Uint16Array, Int32Array, Uint32Array,
     DataView, ArrayBuffer, Error, Math, WebAssembly, TextDecoder, TextEncoder,
+    ReadableStream, DecompressionStream, Response,
     atob, btoa, Promise, Object, Array, Number, String, Boolean, RegExp, console,
   };
   ctx.globalThis = ctx;
   ctx.window = ctx;
   vm.runInNewContext(fs.readFileSync(arg.loaderJs, 'utf8'), ctx);
+
+  if (arg.restB64Path) {
+    const b64Txt = fs.readFileSync(arg.restB64Path, 'ascii');
+    if (typeof ctx.__minecraftStreamB64ContainerDecode !== 'function') {
+      res.errs.push('missing __minecraftStreamB64ContainerDecode in embedded loader_js');
+    } else {
+      const raw = await ctx.__minecraftStreamB64ContainerDecode(b64Txt);
+      if (!raw || raw.byteLength !== arg.restRawLen) {
+        res.errs.push('stream b64 container length mismatch: ' + (raw && raw.byteLength) + ' vs ' + arg.restRawLen);
+      } else {
+        const ents = ctx.__minecraftArchiveUnpack(raw);
+        if (arg.restMetaSha) {
+          const msha = crypto.createHash('sha256').update(ents.meta).digest('hex');
+          if (msha !== arg.restMetaSha) res.errs.push('stream b64 meta SHA mismatch: ' + msha + ' vs ' + arg.restMetaSha);
+        }
+        res.streamB64Parity = true;
+      }
+    }
+  }
 
   if (arg.restTxtPath) {
     for (const req of ['u4_inbuf', 'u4_init', 'u4_feed', 'u4_finish']) {
@@ -718,6 +777,14 @@ const arg = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
     res.wscImports = WebAssembly.Module.imports(mod).length;
     res.wscExports = WebAssembly.Module.exports(mod).length;
     if (!res.wsc05Parity) res.errs.push('wsc05 JS+PPMd7 unpack SHA mismatch: ' + sha + ' vs ' + arg.wsc05Sha);
+  } else if (arg.rawWasmPath) {
+    const out = new Uint8Array(fs.readFileSync(arg.rawWasmPath));
+    const sha = crypto.createHash('sha256').update(out).digest('hex');
+    const mod = await WebAssembly.compile(out, { builtins: ['js-string'] });
+    res.rawWasmParity = (sha === arg.rawWasmSha);
+    res.wscImports = WebAssembly.Module.imports(mod).length;
+    res.wscExports = WebAssembly.Module.exports(mod).length;
+    if (!res.rawWasmParity) res.errs.push('raw wasm SHA mismatch');
   } else if (arg.wsc04Path) {
     const packed = new Uint8Array(fs.readFileSync(arg.wsc04Path));
     const out = ctx.__minecraftUnpackWsc04(packed, ppmdFn);
@@ -809,8 +876,12 @@ const arg = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
                 parts = [f"loader_wasm(imp={out.get('loaderImports')})"]
                 if out.get("u4Parity"):
                     parts.append(f"{rest_enc_used}-WASM32=EXACT")
+                if out.get("streamB64Parity"):
+                    parts.append("b64-stream-deflate=EXACT")
                 if out.get("ppmdParity"):
                     parts.append(f"PP7P01({out.get('ppmdCount')})=WASM32-EXACT")
+                if out.get("rawWasmParity"):
+                    parts.append(f"raw-wasm=EXACT+V8(imp={out.get('wscImports')},exp={out.get('wscExports')})")
                 if out.get("wsc05Parity"):
                     parts.append(f"wsc05=EXACT+V8(imp={out.get('wscImports')},exp={out.get('wscExports')})")
                 elif out.get("wsc04Parity"):
@@ -1361,10 +1432,15 @@ const arg = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
             else:
                 audio_blobs = []
                 probe_data = sfx_bytes
-                if probe_data[:8] in (mxz.CONTAINER_MAGIC, mxz.GZIP_CONTAINER_MAGIC):
+                if probe_data[:8] in (
+                    mxz.CONTAINER_MAGIC,
+                    mxz.GZIP_CONTAINER_MAGIC,
+                    getattr(mxz, "DEFLATE_CONTAINER_MAGIC", b"MCDC001\x00"),
+                    getattr(mxz, "RAW_CONTAINER_MAGIC", b"MCSC001\x00"),
+                ):
                     sfx_container = mxz.unpack_container(probe_data)
                     print(
-                        f"    [PASS] p-sfx MCXC/MCGC container unpacked: {list(sfx_container.keys())} "
+                        f"    [PASS] p-sfx {probe_data[:4].decode()} container unpacked: {list(sfx_container.keys())} "
                         f"({sum(len(v) for v in sfx_container.values()):,} B)"
                     )
                     if "sfx_bin" in sfx_container:
@@ -1378,6 +1454,12 @@ const arg = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
                 elif probe_data[:6] == b"\xfd7zXZ\x00":
                     probe_data = lzma.decompress(probe_data)
                     print(f"    [INFO] p-sfx XZ decompressed to {len(probe_data):,} B")
+                elif isinstance(meta_obj, dict) and meta_obj.get("sfxMode") == "raw-blobs" and meta_obj.get("sfxSha256"):
+                    actual_raw_sha = hashlib.sha256(probe_data).hexdigest()
+                    if actual_raw_sha != meta_obj["sfxSha256"]:
+                        errors.append(f"meta.sfxSha256 mismatch on raw-blobs p-sfx: meta={meta_obj['sfxSha256']} actual={actual_raw_sha}")
+                    else:
+                        print(f"  [PASS] meta.sfxSha256 matches raw-blobs p-sfx ({actual_raw_sha[:16]})")
 
                 if not audio_blobs and "sfx_idx" in unpacked_entries:
                     sidx = unpacked_entries["sfx_idx"]

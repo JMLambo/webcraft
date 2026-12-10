@@ -295,11 +295,11 @@
     return fetch(url, ctrl ? { signal: ctrl.signal } : undefined).then(function (res) {
       if (timer) { clearTimeout(timer); timer = null; }
       if (!res.ok) { throw new Error("HTTP " + res.status + " for " + url); }
-      var stream = res.body;
-      if (decompress) {
-        if (typeof DecompressionStream === "undefined") { throw new Error("DecompressionStream unavailable"); }
-        stream = res.body.pipeThrough(new DecompressionStream("gzip"));
+      if (!decompress) {
+        return res.arrayBuffer().then(function (b) { return new Uint8Array(b); });
       }
+      if (typeof DecompressionStream === "undefined") { throw new Error("DecompressionStream unavailable"); }
+      var stream = res.body.pipeThrough(new DecompressionStream("gzip"));
       return new Response(stream).arrayBuffer().then(function (b) { return new Uint8Array(b); });
     }).catch(function (e) {
       if (timer) { clearTimeout(timer); timer = null; }

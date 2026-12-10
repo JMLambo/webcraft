@@ -9,6 +9,7 @@ import org.teavm.jso.typedarrays.Int8Array;
 
 public final class WebMeshWorker implements Web263MeshOffload.Bridge {
 	private static WebMeshWorker instance;
+	private static int registryEpoch;
 	private boolean sentTagOn;
 	private float[] sentTagTable;
 	private int cachedCaps;
@@ -19,6 +20,14 @@ public final class WebMeshWorker implements Web263MeshOffload.Bridge {
 	private int lastResyncEpoch;
 
 	private WebMeshWorker() {
+	}
+
+	/**
+	 * Signals {@link Web263MeshOffload} to resize its per-state snapshot tables on the next chunk
+	 * submission after dynamic mod {@code BlockState}s are appended to {@code Block.BLOCK_STATE_REGISTRY}.
+	 */
+	public static void bumpRegistryEpoch() {
+		registryEpoch++;
 	}
 
 	public static void beginFrame() {
@@ -143,7 +152,7 @@ public final class WebMeshWorker implements Web263MeshOffload.Bridge {
 			this.canTagCached = false;
 			this.knownCapacity = -1;
 		}
-		return epoch;
+		return epoch + registryEpoch;
 	}
 
 	@JSBody(script = "if (globalThis.__twitMesh && globalThis.__twitMesh.dispose) { globalThis.__twitMesh.dispose(); }")

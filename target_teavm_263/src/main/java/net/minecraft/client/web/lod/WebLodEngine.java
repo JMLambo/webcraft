@@ -714,8 +714,8 @@ public final class WebLodEngine {
 			} catch (Throwable ignored) {
 			}
 			if (activeLevel != null) {
-				ClientLevel.webBlockChangeHook = WebLodEngine::onBlockChanged;
 				blockChangeHookInstalled = true;
+				net.minecraft.client.web.mods.WebMods.syncBlockChangeHook();
 			}
 			final boolean lowEnd = isLowEndDevice();
 			Minecraft mc = Minecraft.getInstance();
@@ -729,8 +729,8 @@ public final class WebLodEngine {
 			}
 		} else {
 			if (blockChangeHookInstalled) {
-				ClientLevel.webBlockChangeHook = null;
 				blockChangeHookInstalled = false;
+				net.minecraft.client.web.mods.WebMods.syncBlockChangeHook();
 			}
 			try {
 				net.minecraft.client.Options.web263LodApproxChangedHook = null;
@@ -1280,6 +1280,10 @@ public final class WebLodEngine {
 		markRegionDirtyForChunk(cx, cz, true);
 	}
 
+	public static boolean wantsBlockChangeHook() {
+		return enabled && blockChangeHookInstalled;
+	}
+
 	public static void onBlockChanged(final int x, final int y, final int z) {
 		if (!enabled) {
 			return;
@@ -1692,8 +1696,8 @@ public final class WebLodEngine {
 			atlasUvCache.clear();
 		}
 		if (blockChangeHookInstalled) {
-			ClientLevel.webBlockChangeHook = null;
 			blockChangeHookInstalled = false;
+			net.minecraft.client.web.mods.WebMods.syncBlockChangeHook();
 		}
 		activeLevel = null;
 		activeSessionKey = "";
@@ -1764,8 +1768,8 @@ public final class WebLodEngine {
 			WebWorkerLodBridge.clearPendingBatches();
 		}
 		activeLevel = level;
-		ClientLevel.webBlockChangeHook = WebLodEngine::onBlockChanged;
 		blockChangeHookInstalled = true;
+		net.minecraft.client.web.mods.WebMods.syncBlockChangeHook();
 		activeSessionKey = sessionKey;
 		activeDimKey = dimKey;
 		sessionEpoch++;

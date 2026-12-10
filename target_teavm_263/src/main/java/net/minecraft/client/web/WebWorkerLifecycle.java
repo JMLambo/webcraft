@@ -46,6 +46,7 @@ public final class WebWorkerLifecycle {
 
 	public static void attach(final WebLifecycleMsg.Pipe out) {
 		pipe = out;
+		workerModsRuntimeSent = false;
 	}
 
 	private static void post(final byte[] message) {
@@ -394,6 +395,7 @@ public final class WebWorkerLifecycle {
 			}
 			for (String filename : files) {
 				if (!LanGate.isSafeModFilename(filename)) {
+					System.out.println("[26.3-web] skipping server mod " + filename + " (rejected by filename safety check)");
 					continue;
 				}
 				byte[] bytes = net.minecraft.client.web.mods.WebMods.readStoredModBytes(filename);
@@ -407,13 +409,47 @@ public final class WebWorkerLifecycle {
 				String env = m != null && m.info != null ? m.info.environment : "*";
 				spec.mods.add(new WebLifecycleMsg.ServerModBlob(filename, modId, env, bytes));
 			}
+			if (spec.mods.size() > 1) {
+				java.util.List<net.minecraft.client.web.mods.ModJarInspector.ModInfo> infos =
+					new java.util.ArrayList<>(spec.mods.size());
+				for (WebLifecycleMsg.ServerModBlob b : spec.mods) {
+					net.minecraft.client.web.mods.WebMods.InstalledMod m = byFile.get(b.filename);
+					infos.add(m != null ? m.info : null);
+				}
+				java.util.List<Integer> order = net.minecraft.client.web.mods.ModJarInspector.topoSortIndices(infos);
+				java.util.List<WebLifecycleMsg.ServerModBlob> sorted = new java.util.ArrayList<>(spec.mods.size());
+				for (int idx : order) {
+					if (idx >= 0 && idx < spec.mods.size()) {
+						sorted.add(spec.mods.get(idx));
+					}
+				}
+				if (sorted.size() == spec.mods.size()) {
+					spec.mods.clear();
+					spec.mods.addAll(sorted);
+				}
+			}
 		}
-		if (!spec.mods.isEmpty()) {
+		if (!spec.mods.isEmpty() && !workerModsRuntimeSent && !isWorkerHttpImportScriptsJs()) {
 			spec.translatorSource = readOfflineScriptSourceJs("translator");
 			spec.bridgeSource = readOfflineScriptSourceJs("bridge");
+			if (!spec.translatorSource.isEmpty() && !spec.bridgeSource.isEmpty()) {
+				workerModsRuntimeSent = true;
+			}
 		}
 		post(WebLifecycleMsg.encodeServerMods(spec));
 	}
+
+	private static boolean workerModsRuntimeSent;
+
+	@org.teavm.jso.JSBody(script = ""
+		+ "try {"
+		+ "  if (typeof window === 'undefined' || !window.location) { return false; }"
+		+ "  if (window.__minecraftServerRuntimeSource || window.__minecraftOffline || window.__minecraftOfflineMode"
+		+ "      || window.__minecraftServerModuleUrl === 'embedded:'"
+		+ "      || typeof window.__minecraftReadJvmModSources === 'function') { return false; }"
+		+ "  return /^https?:$/i.test(String(window.location.protocol || ''));"
+		+ "} catch (e) { return false; }")
+	private static native boolean isWorkerHttpImportScriptsJs();
 
 	public static void requestLanSettings() {
 		if (open) {
@@ -591,6 +627,7 @@ public final class WebWorkerLifecycle {
 	}
 
 	private static void onFatal(final String message) {
+		workerModsRuntimeSent = false;
 		afterStop = null;
 		pending = null;
 		current = null;

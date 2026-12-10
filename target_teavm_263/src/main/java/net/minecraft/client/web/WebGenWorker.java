@@ -102,6 +102,8 @@ public final class WebGenWorker {
 		SharedConstants.CHECK_DATA_FIXER_SCHEMA = false;
 		SharedConstants.tryDetectVersion();
 		long t = System.currentTimeMillis();
+		// Set via system property BEFORE touching Language so Language.<clinit> does not run first!
+		System.setProperty("minecraft.web.suppressMissingLangWarn", "true");
 		Bootstrap.bootStrap();
 		WebPackResources.preload();
 		WebSimdKernels.install();
@@ -157,7 +159,15 @@ public final class WebGenWorker {
 				access = getOrLoadWorldgenRegistries(config, true);
 				String mine = WebGenCodec.registryFingerprint(WebGenCodec.biomes(access));
 				if (!mine.equals(fingerprint)) {
-					throw new IllegalStateException("pruned registry fingerprint " + mine + " != server " + fingerprint);
+					// Full WORLD_REGISTRIES loads the exact same vanilla pack & static Block registry,
+					// so a fingerprint mismatch cannot be resolved by falling back to pruned=false
+					// (which also omits non-worldgen registries in the worker snapshot).
+					Dimension d = new Dimension();
+					d.name = dimension;
+					d.declined = "registry fingerprint " + mine + " != server " + fingerprint;
+					dimensions.put(dimension, d);
+					log("gen worker " + workerIndex + ": " + d.declined);
+					return;
 				}
 				DynamicOps<Tag> ops = RegistryOps.create(NbtOps.INSTANCE, access);
 				generator = ChunkGenerator.CODEC.parse(ops, generatorTag).getOrThrow();
@@ -168,18 +178,27 @@ public final class WebGenWorker {
 			}
 		}
 		if (access == null) {
-			access = getOrLoadWorldgenRegistries(config, false);
-			String mine = WebGenCodec.registryFingerprint(WebGenCodec.biomes(access));
-			if (!mine.equals(fingerprint)) {
+			try {
+				access = getOrLoadWorldgenRegistries(config, false);
+				String mine = WebGenCodec.registryFingerprint(WebGenCodec.biomes(access));
+				if (!mine.equals(fingerprint)) {
+					Dimension d = new Dimension();
+					d.name = dimension;
+					d.declined = "registry fingerprint " + mine + " != server " + fingerprint;
+					dimensions.put(dimension, d);
+					log("gen worker " + workerIndex + ": " + d.declined);
+					return;
+				}
+				DynamicOps<Tag> ops = RegistryOps.create(NbtOps.INSTANCE, access);
+				generator = ChunkGenerator.CODEC.parse(ops, generatorTag).getOrThrow();
+			} catch (Throwable e) {
 				Dimension d = new Dimension();
 				d.name = dimension;
-				d.declined = "registry fingerprint " + mine + " != server " + fingerprint;
+				d.declined = "worldgen registries unavailable (" + e.getClass().getSimpleName() + ": " + e.getMessage() + ")";
 				dimensions.put(dimension, d);
 				log("gen worker " + workerIndex + ": " + d.declined);
 				return;
 			}
-			DynamicOps<Tag> ops = RegistryOps.create(NbtOps.INSTANCE, access);
-			generator = ChunkGenerator.CODEC.parse(ops, generatorTag).getOrThrow();
 		}
 		Dimension d = new Dimension();
 		d.name = dimension;

@@ -6,12 +6,15 @@ import com.mojang.renderpearl.api.device.BackendCreationException;
 import com.mojang.renderpearl.api.device.GpuBackend;
 import com.mojang.renderpearl.api.device.GpuDebugOptions;
 import com.mojang.renderpearl.api.device.GpuDevice;
+import com.mojang.renderpearl.api.textures.GpuTexture;
 import com.mojang.renderpearl.frontend.FrontendGpuDevice;
 import com.mojang.renderpearl.frontend.shaders.GlslCompiler;
+import java.nio.ByteBuffer;
 import org.jspecify.annotations.Nullable;
 import org.lwjgl.sdl.SDLBrowser;
 import org.lwjgl.sdl.SDLVideo;
 import org.teavm.jso.JSBody;
+import org.teavm.jso.typedarrays.Int8Array;
 
 public class WebGpuBackend implements GpuBackend {
 	public static final boolean DEFAULT_ON = true;
@@ -289,4 +292,47 @@ public class WebGpuBackend implements GpuBackend {
 		+ "  if (window.__minecraftWebGpuState === 'probing') { window.__minecraftWebGpuState = 'error: ' + e; }\n"
 		+ "});")
 	private static native void startProbeJs();
+
+	/**
+	 * Uploads RGBA8 pixel data from a JS TypedArray directly to a WebGPU texture via
+	 * {@code queue.writeTexture} with zero WASM linear-memory allocation and zero transient
+	 * scratch-buffer growth. Returns {@code false} on non-WebGPU backends so callers can fall back.
+	 */
+	public static boolean writeTextureDirectJs(final GpuTexture destination, final int x, final int y,
+			final int w, final int h, final Int8Array rgba) {
+		if (!(destination instanceof WebGpuTexture tex) || tex.isClosed() || tex.handle == null
+				|| rgba == null || w <= 0 || h <= 0 || x < 0 || y < 0
+				|| x + w > tex.getWidth(0) || y + h > tex.getHeight(0)) {
+			return false;
+		}
+		int bpp = Math.max(1, tex.getFormat().blockSize());
+		long needed = (long) w * (long) h * (long) bpp;
+		if (rgba.getByteLength() < needed) {
+			return false;
+		}
+		tex.pendingClear = false;
+		WebGpuNatives.writeTexture(tex.handle, 0, x, y, 0, w, h, rgba, w * bpp);
+		return true;
+	}
+
+	/**
+	 * Uploads RGBA8 pixel data from a Java {@code byte[]} directly to a WebGPU texture without
+	 * allocating a {@code NativeImage} or growing per-frame transient linear-memory scratch blocks.
+	 */
+	public static boolean writeTextureDirectBytes(final GpuTexture destination, final int x, final int y,
+			final int w, final int h, final byte[] rgba) {
+		if (!(destination instanceof WebGpuTexture tex) || tex.isClosed() || tex.handle == null
+				|| rgba == null || w <= 0 || h <= 0 || x < 0 || y < 0
+				|| x + w > tex.getWidth(0) || y + h > tex.getHeight(0)) {
+			return false;
+		}
+		int bpp = Math.max(1, tex.getFormat().blockSize());
+		long needed = (long) w * (long) h * (long) bpp;
+		if (rgba.length < needed) {
+			return false;
+		}
+		tex.pendingClear = false;
+		WebGpuDevice.writeTex(tex, ByteBuffer.wrap(rgba, 0, (int) needed), 0, 0, x, y, w, h);
+		return true;
+	}
 }
