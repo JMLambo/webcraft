@@ -16373,7 +16373,7 @@ if(ev&&ev.cancelled){return;}
 var args=argBuilder(ev);
 var r=inv.apply(null,args);
 if(r&&r._enumName&&r._enumName!=="PASS"&&r._enumName!=="CONSUME_PARTIAL"){
-if(ev){ev.cancelled=true;}}else if(r===false||r===0){
+if(ev){ev.cancelled=true;}}else if(r===false){
 if(ev){ev.cancelled=true;}}});});}
 var mainHandRef=function(){
 var hd=_ND[_MW+"InteractionHand"];
@@ -26909,6 +26909,7 @@ if(isInst(_MB+"DoorBlock")){return "door";}
 if(isInst(_MB+"TrapDoorBlock")){return "trapdoor";}
 if(isInst(_MB+"ButtonBlock")){return "button";}
 if(isInst(_MB+"PressurePlateBlock")||isInst(_MB+"WeightedPressurePlateBlock")||isInst(_MB+"BasePressurePlateBlock")){return "pressure_plate";}
+if(isInst(_MB+"ShelfBlock")){return "shelf";}
 if(isInst(_MB+"WallSignBlock")){return "wall_sign";}
 if(isInst(_MB+"WallHangingSignBlock")){return "wall_hanging_sign";}
 if(isInst(_MB+"CeilingHangingSignBlock")){return "hanging_sign";}
@@ -26920,9 +26921,9 @@ if(isInst(_MB+"SaplingBlock")){return "sapling";}
 if(isInst(_MB+"CarpetBlock")||isInst(_MB+"WoolCarpetBlock")||isInst(_MB+"PinkPetalsBlock")||isInst(_MB+"LeafLitterBlock")){return "carpet";}
 if(isInst(_MB+"VineBlock")||isInst(_MB+"GrowingPlantBlock")||isInst(_MB+"MultifaceBlock")||isInst(_MB+"LadderBlock")){return "vine";}
 if(isInst(_MB+"WebBlock")){return "web";}
-if(isInst(_MB+"VegetationBlock")||isInst(_MB+"BushBlock")||isInst(_MB+"FlowerBlock")||isInst(_MB+"DoublePlantBlock")||isInst(_MB+"TallGrassBlock")||isInst(_MB+"MushroomBlock")||isInst(_MB+"DeadBushBlock")||isInst(_MB+"RootsBlock")||isInst(_MB+"SeagrassBlock")){return "bush";}
+if(isInst(_MB+"DoublePlantBlock")){return "double_plant";}
+if(isInst(_MB+"VegetationBlock")||isInst(_MB+"BushBlock")||isInst(_MB+"FlowerBlock")||isInst(_MB+"TallGrassBlock")||isInst(_MB+"MushroomBlock")||isInst(_MB+"DeadBushBlock")||isInst(_MB+"RootsBlock")||isInst(_MB+"SeagrassBlock")){return "bush";}
 if(isInst(_MB+"IronBarsBlock")||isInst(_MB+"StainedGlassPaneBlock")||isInst(_MB+"CrossCollisionBlock")){return "pane";}
-if(isInst(_MB+"TransparentBlock")||isInst(_MB+"StainedGlassBlock")){return "glass";}
 if(isInst(_MB+"RotatedPillarBlock")){return "pillar";}
 if(isInst(_MB+"FallingBlock")||isInst(_MB+"ColoredFallingBlock")||isInst(_MB+"SandBlock")){return "falling";}
 return "";}
@@ -63240,6 +63241,7 @@ if(kind==="item"){
 var itemStk=(typeof obj.getDefaultInstance==="function")?obj.getDefaultInstance():ctx0.makeObj(_MI+"ItemStack",{_id:String(id||""),_name:(ctx0._formatItemDisplayName?ctx0._formatItemDisplayName(String(id||"")):String(id||"")),_count:1,_maxStack:64,_damage:0,_maxDamage:0,_item:obj});
 if(itemStk&&!itemStk._item){itemStk._item=obj;}
 if(ev==="use"){
+if(obj.__cls===_MI+"BucketItem"||obj.__cls===_MI+"BoatItem"){return "PASS";}
 var prevHeld=plr?plr._tempHeldItem:undefined;
 if(plr){plr._tempHeldItem=itemStk;}
 try{return resultToStr(ctx0.rt.invokeVirtual(obj,"use","(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/InteractionHand;)Lnet/minecraft/world/InteractionResult;",[lvl,plr,hand]));}

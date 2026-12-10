@@ -28,16 +28,22 @@ import net.minecraft.core.registries.Registries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.stats.StatFormatter;
 import net.minecraft.stats.Stats;
 import net.minecraft.util.Mth;
+import net.minecraft.util.RandomSource;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntitySelector;
+import net.minecraft.world.entity.EntitySpawnReason;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.EntityTypes;
+import net.minecraft.world.entity.InsideBlockEffectApplier;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.ai.attributes.Attribute;
 import net.minecraft.world.entity.ai.attributes.RangedAttribute;
@@ -63,8 +69,11 @@ import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.LevelAccessor;
 import net.minecraft.world.level.LevelReader;
+import net.minecraft.world.level.ScheduledTickAccess;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.BonemealSource;
+import net.minecraft.world.level.block.BonemealableBlock;
 import net.minecraft.world.level.block.BucketPickup;
 import net.minecraft.world.level.block.SoundType;
 import net.minecraft.world.level.block.state.BlockBehaviour;
@@ -75,8 +84,10 @@ import net.minecraft.world.level.block.state.properties.IntegerProperty;
 import net.minecraft.world.level.block.state.properties.Property;
 import net.minecraft.world.level.gameevent.GameEvent;
 import net.minecraft.world.level.material.Fluids;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
+import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.CollisionContext;
 import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.phys.shapes.VoxelShape;
@@ -142,6 +153,30 @@ public final class WebModDynamicRegistry {
 		} catch (Throwable t) {
 			System.err.println("[WebModDynamicRegistry] blockstate property scan error: " + t.getMessage());
 		}
+	}
+
+	/**
+	 * Returns true when {@code propName=propVal} is a valid {@link Property} entry on a registered
+	 * dynamic {@link Block} (used by {@link ModJarInspector} to strip unsupported blockstate properties
+	 * from worldgen features before {@code BlockState.CODEC} decodes them).
+	 */
+	public static boolean isValidBlockStatePropertyValue(final String blockId, final String propName, final String propVal) {
+		if (blockId == null || propName == null || propName.isEmpty()) {
+			return false;
+		}
+		Identifier loc = Identifier.tryParse(blockId);
+		if (loc == null || !BuiltInRegistries.BLOCK.containsKey(loc)) {
+			return false;
+		}
+		Block blk = BuiltInRegistries.BLOCK.getValue(loc);
+		if (blk == null) {
+			return false;
+		}
+		Property<?> prop = blk.getStateDefinition().getProperty(propName);
+		if (prop == null) {
+			return false;
+		}
+		return propVal != null && prop.getValue(propVal).isPresent();
 	}
 
 	/**
@@ -1060,6 +1095,7 @@ public final class WebModDynamicRegistry {
 		if (path.endsWith("_door")) return "door";
 		if (path.endsWith("_button")) return "button";
 		if (path.endsWith("_pressure_plate")) return "pressure_plate";
+		if (path.endsWith("_shelf")) return "shelf";
 		if (path.endsWith("_wall_hanging_sign")) return "wall_hanging_sign";
 		if (path.endsWith("_hanging_sign")) return "hanging_sign";
 		if (path.endsWith("_wall_sign")) return "wall_sign";
@@ -1080,7 +1116,7 @@ public final class WebModDynamicRegistry {
 			return true;
 		}
 		return switch (blockKind) {
-			case "bush", "sapling", "sign", "wall_sign", "hanging_sign", "wall_hanging_sign",
+			case "bush", "double_plant", "sapling", "sign", "wall_sign", "hanging_sign", "wall_hanging_sign",
 				"torch", "wall_torch", "vine", "liquid", "web", "button", "pressure_plate" -> true;
 			default -> false;
 		};
@@ -1088,9 +1124,9 @@ public final class WebModDynamicRegistry {
 
 	private static boolean isNonOccludingKind(final String blockKind) {
 		return switch (blockKind) {
-			case "stair", "slab", "fence", "fence_gate", "wall", "door", "trapdoor",
+			case "stair", "slab", "fence", "fence_gate", "wall", "door", "trapdoor", "shelf",
 				"button", "pressure_plate", "sign", "wall_sign", "hanging_sign", "wall_hanging_sign",
-				"torch", "wall_torch", "leaves", "sapling", "carpet", "vine", "web", "bush",
+				"torch", "wall_torch", "leaves", "sapling", "carpet", "vine", "web", "bush", "double_plant",
 				"pane", "glass", "liquid" -> true;
 			default -> false;
 		};
@@ -1100,7 +1136,7 @@ public final class WebModDynamicRegistry {
 			final ResourceKey<Block> key, final String blockKind, final @Nullable JsonObject props) {
 		BlockBehaviour.Properties bp = BlockBehaviour.Properties.of().setId(key);
 		if (getBool(props, "instabreak", false)
-				|| "bush".equals(blockKind) || "sapling".equals(blockKind)
+				|| "bush".equals(blockKind) || "double_plant".equals(blockKind) || "sapling".equals(blockKind)
 				|| "torch".equals(blockKind) || "wall_torch".equals(blockKind)) {
 			bp.instabreak();
 		} else {
@@ -1111,7 +1147,7 @@ public final class WebModDynamicRegistry {
 				case "button", "pressure_plate" -> 0.5F;
 				case "glass", "pane" -> 0.3F;
 				case "falling" -> 0.5F;
-				case "pillar", "door", "trapdoor", "fence", "fence_gate" -> 2.0F;
+				case "pillar", "door", "trapdoor", "fence", "fence_gate", "shelf" -> 2.0F;
 				default -> 1.5F;
 			};
 			float hardness = getFloat(props, "hardness", defHard);
@@ -1150,15 +1186,7 @@ public final class WebModDynamicRegistry {
 		if (!sound.isEmpty()) {
 			bp.sound(resolveSoundType(sound));
 		} else {
-			switch (blockKind) {
-				case "leaves", "bush", "sapling", "vine" -> bp.sound(SoundType.GRASS);
-				case "pillar", "sign", "wall_sign", "hanging_sign", "wall_hanging_sign",
-					"door", "trapdoor", "fence", "fence_gate" -> bp.sound(SoundType.WOOD);
-				case "glass", "pane" -> bp.sound(SoundType.GLASS);
-				case "falling" -> bp.sound(SoundType.SAND);
-				case "carpet" -> bp.sound(SoundType.WOOL);
-				default -> { }
-			}
+			bp.sound(inferFallbackSoundType(key.identifier().getPath(), blockKind));
 		}
 		return bp;
 	}
@@ -1229,26 +1257,139 @@ public final class WebModDynamicRegistry {
 		return ip;
 	}
 
+	private static boolean isStoneLikePath(final String path) {
+		return path.contains("stone") || path.contains("brick") || path.contains("slate")
+			|| path.contains("basalt") || path.contains("quartz") || path.contains("obsidian")
+			|| path.contains("granite") || path.contains("diorite") || path.contains("andesite")
+			|| path.contains("calcite") || path.contains("tuff") || path.contains("brimstone")
+			|| path.contains("orpiment") || path.contains("sphalerite") || path.contains("rock")
+			|| path.contains("ore") || path.contains("marble") || path.contains("limestone");
+	}
+
+	private static SoundType inferFallbackSoundType(final String path, final String blockKind) {
+		if ("shelf".equals(blockKind)) return SoundType.SHELF;
+		if ("hanging_sign".equals(blockKind) || "wall_hanging_sign".equals(blockKind)) return SoundType.HANGING_SIGN;
+		if ("leaves".equals(blockKind) || "bush".equals(blockKind) || "double_plant".equals(blockKind)
+				|| "sapling".equals(blockKind) || "vine".equals(blockKind)) return SoundType.GRASS;
+		if ("pillar".equals(blockKind) || "sign".equals(blockKind) || "wall_sign".equals(blockKind)
+				|| "fence".equals(blockKind) || "fence_gate".equals(blockKind)) return SoundType.WOOD;
+		if ("door".equals(blockKind) || "trapdoor".equals(blockKind)
+				|| "button".equals(blockKind) || "pressure_plate".equals(blockKind)) {
+			return isStoneLikePath(path) ? SoundType.STONE : SoundType.WOOD;
+		}
+		if ("glass".equals(blockKind) || "pane".equals(blockKind)) return SoundType.GLASS;
+		if ("falling".equals(blockKind)) return SoundType.SAND;
+		if ("carpet".equals(blockKind)) return path.contains("moss") ? SoundType.MOSS_CARPET : (path.contains("petal") ? SoundType.PINK_PETALS : (path.contains("litter") ? SoundType.LEAF_LITTER : SoundType.WOOL));
+		if ("web".equals(blockKind)) return SoundType.COBWEB;
+		if ("liquid".equals(blockKind)) return SoundType.EMPTY;
+		if (path.endsWith("_planks") || path.contains("wood") || path.contains("plank")) return SoundType.WOOD;
+		if (path.contains("sand") && !path.contains("sandstone")) return SoundType.SAND;
+		if (path.contains("dirt") || path.contains("gravel") || path.contains("loam")) return SoundType.GRAVEL;
+		if (path.contains("mud")) return SoundType.MUD;
+		if (path.contains("moss")) return SoundType.MOSS;
+		if (path.contains("grass") || path.contains("clover") || path.contains("foliage")) return SoundType.GRASS;
+		if (path.contains("cobweb")) return SoundType.COBWEB;
+		if (path.contains("wool") || path.contains("flesh")) return SoundType.WOOL;
+		if (path.contains("bone")) return SoundType.BONE_BLOCK;
+		if (path.contains("coral")) return SoundType.CORAL_BLOCK;
+		if (path.contains("amethyst") || path.contains("crystal")) return SoundType.AMETHYST;
+		if (("stair".equals(blockKind) || "slab".equals(blockKind)) && !isStoneLikePath(path)) return SoundType.WOOD;
+		return SoundType.STONE;
+	}
+
 	private static SoundType resolveSoundType(final String name) {
 		String k = name.trim().toLowerCase(Locale.ROOT);
 		return switch (k) {
 			case "wood", "planks" -> SoundType.WOOD;
+			case "cherry_wood" -> SoundType.CHERRY_WOOD;
+			case "cherry_leaves" -> SoundType.CHERRY_LEAVES;
+			case "cherry_sapling" -> SoundType.CHERRY_SAPLING;
+			case "cherry_wood_hanging_sign" -> SoundType.CHERRY_WOOD_HANGING_SIGN;
+			case "bamboo_wood" -> SoundType.BAMBOO_WOOD;
+			case "bamboo_wood_hanging_sign" -> SoundType.BAMBOO_WOOD_HANGING_SIGN;
+			case "nether_wood" -> SoundType.NETHER_WOOD;
+			case "nether_wood_hanging_sign" -> SoundType.NETHER_WOOD_HANGING_SIGN;
+			case "hanging_sign" -> SoundType.HANGING_SIGN;
+			case "shelf" -> SoundType.SHELF;
+			case "chiseled_bookshelf" -> SoundType.CHISELED_BOOKSHELF;
+			case "poplar_leaves" -> SoundType.POPLAR_LEAVES;
 			case "grass" -> SoundType.GRASS;
+			case "wet_grass" -> SoundType.WET_GRASS;
+			case "lily_pad" -> SoundType.LILY_PAD;
+			case "big_dripleaf" -> SoundType.BIG_DRIPLEAF;
+			case "small_dripleaf" -> SoundType.SMALL_DRIPLEAF;
+			case "pink_petals" -> SoundType.PINK_PETALS;
+			case "leaf_litter" -> SoundType.LEAF_LITTER;
+			case "moss" -> SoundType.MOSS;
+			case "moss_carpet" -> SoundType.MOSS_CARPET;
+			case "azalea" -> SoundType.AZALEA;
+			case "flowering_azalea" -> SoundType.FLOWERING_AZALEA;
+			case "azalea_leaves" -> SoundType.AZALEA_LEAVES;
+			case "sweet_berry_bush" -> SoundType.SWEET_BERRY_BUSH;
+			case "spore_blossom" -> SoundType.SPORE_BLOSSOM;
+			case "glow_lichen" -> SoundType.GLOW_LICHEN;
+			case "cave_vines" -> SoundType.CAVE_VINES;
+			case "weeping_vines" -> SoundType.WEEPING_VINES;
+			case "twisting_vines" -> SoundType.TWISTING_VINES;
+			case "roots" -> SoundType.ROOTS;
+			case "hanging_roots" -> SoundType.HANGING_ROOTS;
+			case "rooted_dirt" -> SoundType.ROOTED_DIRT;
+			case "fungus" -> SoundType.FUNGUS;
+			case "stem" -> SoundType.STEM;
+			case "nylium" -> SoundType.NYLIUM;
+			case "wart_block" -> SoundType.WART_BLOCK;
+			case "shroomlight" -> SoundType.SHROOMLIGHT;
+			case "netherrack" -> SoundType.NETHERRACK;
+			case "nether_bricks" -> SoundType.NETHER_BRICKS;
+			case "soul_sand" -> SoundType.SOUL_SAND;
+			case "soul_soil" -> SoundType.SOUL_SOIL;
+			case "basalt" -> SoundType.BASALT;
+			case "deepslate" -> SoundType.DEEPSLATE;
+			case "deepslate_bricks" -> SoundType.DEEPSLATE_BRICKS;
+			case "deepslate_tiles" -> SoundType.DEEPSLATE_TILES;
+			case "bone_block" -> SoundType.BONE_BLOCK;
+			case "coral_block" -> SoundType.CORAL_BLOCK;
+			case "amethyst" -> SoundType.AMETHYST;
+			case "amethyst_cluster" -> SoundType.AMETHYST_CLUSTER;
+			case "small_amethyst_bud" -> SoundType.SMALL_AMETHYST_BUD;
+			case "medium_amethyst_bud" -> SoundType.MEDIUM_AMETHYST_BUD;
+			case "large_amethyst_bud" -> SoundType.LARGE_AMETHYST_BUD;
+			case "calcite" -> SoundType.CALCITE;
+			case "tuff" -> SoundType.TUFF;
+			case "dripstone_block" -> SoundType.DRIPSTONE_BLOCK;
+			case "pointed_dripstone" -> SoundType.POINTED_DRIPSTONE;
+			case "mud" -> SoundType.MUD;
+			case "mud_bricks" -> SoundType.MUD_BRICKS;
+			case "packed_mud" -> SoundType.PACKED_MUD;
+			case "sculk" -> SoundType.SCULK;
+			case "copper" -> SoundType.COPPER;
+			case "chain" -> SoundType.CHAIN;
+			case "candle" -> SoundType.CANDLE;
+			case "cobweb" -> SoundType.COBWEB;
+			case "froglight" -> SoundType.FROGLIGHT;
+			case "frogspawn" -> SoundType.FROGSPAWN;
+			case "resin" -> SoundType.RESIN;
+			case "resin_bricks" -> SoundType.RESIN_BRICKS;
 			case "gravel", "dirt" -> SoundType.GRAVEL;
 			case "metal", "iron" -> SoundType.METAL;
 			case "glass" -> SoundType.GLASS;
 			case "wool", "cloth" -> SoundType.WOOL;
 			case "sand" -> SoundType.SAND;
+			case "suspicious_sand" -> SoundType.SUSPICIOUS_SAND;
+			case "suspicious_gravel" -> SoundType.SUSPICIOUS_GRAVEL;
 			case "snow" -> SoundType.SNOW;
+			case "powder_snow" -> SoundType.POWDER_SNOW;
 			case "ladder" -> SoundType.LADDER;
 			case "anvil" -> SoundType.ANVIL;
 			case "slime", "slime_block" -> SoundType.SLIME_BLOCK;
 			case "honey", "honey_block" -> SoundType.HONEY_BLOCK;
 			case "bamboo" -> SoundType.BAMBOO;
+			case "bamboo_sapling" -> SoundType.BAMBOO_SAPLING;
 			case "crop" -> SoundType.CROP;
 			case "vine" -> SoundType.VINE;
 			case "lantern" -> SoundType.LANTERN;
 			case "sponge" -> SoundType.SPONGE;
+			case "wet_sponge" -> SoundType.WET_SPONGE;
 			case "empty", "none" -> SoundType.EMPTY;
 			default -> SoundType.STONE;
 		};
@@ -1469,11 +1610,12 @@ public final class WebModDynamicRegistry {
 		}
 	}
 
-	public static final class WebModBlock extends Block implements BucketPickup {
+	public static final class WebModBlock extends Block implements BucketPickup, BonemealableBlock {
 		private static final VoxelShape SHAPE_SLAB_BOTTOM = Block.box(0, 0, 0, 16, 8, 16);
 		private static final VoxelShape SHAPE_SLAB_TOP = Block.box(0, 8, 0, 16, 16, 16);
 		private static final VoxelShape SHAPE_CARPET = Block.box(0, 0, 0, 16, 1, 16);
 		private static final VoxelShape SHAPE_PLATE = Block.box(1, 0, 1, 15, 1, 15);
+		private static final VoxelShape SHAPE_PLATE_PRESSED = Block.box(1, 0, 1, 15, 0.5, 15);
 		private static final VoxelShape SHAPE_SIGN = Block.box(4, 0, 4, 12, 16, 12);
 		private static final VoxelShape SHAPE_HANGING_SIGN = Block.box(1, 0, 7, 15, 10, 9);
 		private static final VoxelShape SHAPE_BUSH = Block.box(2, 0, 2, 14, 12, 14);
@@ -1489,16 +1631,26 @@ public final class WebModDynamicRegistry {
 		private static final VoxelShape SHAPE_PANEL_SOUTH = Block.box(0, 0, 0, 16, 16, 3);
 		private static final VoxelShape SHAPE_PANEL_WEST = Block.box(13, 0, 0, 16, 16, 16);
 		private static final VoxelShape SHAPE_PANEL_EAST = Block.box(0, 0, 0, 3, 16, 16);
+		private static final VoxelShape SHAPE_SHELF_NORTH = Block.box(0, 0, 11, 16, 16, 16);
+		private static final VoxelShape SHAPE_SHELF_SOUTH = Block.box(0, 0, 0, 16, 16, 5);
+		private static final VoxelShape SHAPE_SHELF_WEST = Block.box(11, 0, 0, 16, 16, 16);
+		private static final VoxelShape SHAPE_SHELF_EAST = Block.box(0, 0, 0, 5, 16, 16);
 		private static final VoxelShape SHAPE_WALL_SIGN_NORTH = Block.box(0, 4.5, 14, 16, 12.5, 16);
 		private static final VoxelShape SHAPE_WALL_SIGN_SOUTH = Block.box(0, 4.5, 0, 16, 12.5, 2);
 		private static final VoxelShape SHAPE_WALL_SIGN_WEST = Block.box(14, 4.5, 0, 16, 12.5, 16);
 		private static final VoxelShape SHAPE_WALL_SIGN_EAST = Block.box(0, 4.5, 0, 2, 12.5, 16);
 		private static final VoxelShape SHAPE_BUTTON_FLOOR = Block.box(5, 0, 6, 11, 2, 10);
+		private static final VoxelShape SHAPE_BUTTON_FLOOR_P = Block.box(5, 0, 6, 11, 1, 10);
 		private static final VoxelShape SHAPE_BUTTON_CEIL = Block.box(5, 14, 6, 11, 16, 10);
+		private static final VoxelShape SHAPE_BUTTON_CEIL_P = Block.box(5, 15, 6, 11, 16, 10);
 		private static final VoxelShape SHAPE_BUTTON_NORTH = Block.box(5, 6, 14, 11, 10, 16);
+		private static final VoxelShape SHAPE_BUTTON_NORTH_P = Block.box(5, 6, 15, 11, 10, 16);
 		private static final VoxelShape SHAPE_BUTTON_SOUTH = Block.box(5, 6, 0, 11, 10, 2);
+		private static final VoxelShape SHAPE_BUTTON_SOUTH_P = Block.box(5, 6, 0, 11, 10, 1);
 		private static final VoxelShape SHAPE_BUTTON_WEST = Block.box(14, 6, 5, 16, 10, 11);
+		private static final VoxelShape SHAPE_BUTTON_WEST_P = Block.box(15, 6, 5, 16, 10, 11);
 		private static final VoxelShape SHAPE_BUTTON_EAST = Block.box(0, 6, 5, 2, 10, 11);
+		private static final VoxelShape SHAPE_BUTTON_EAST_P = Block.box(0, 6, 5, 1, 10, 11);
 		private static final VoxelShape SHAPE_STAIR_BN = Shapes.or(SHAPE_SLAB_BOTTOM, Block.box(0, 8, 0, 16, 16, 8));
 		private static final VoxelShape SHAPE_STAIR_BS = Shapes.or(SHAPE_SLAB_BOTTOM, Block.box(0, 8, 8, 16, 16, 16));
 		private static final VoxelShape SHAPE_STAIR_BW = Shapes.or(SHAPE_SLAB_BOTTOM, Block.box(0, 8, 0, 8, 16, 16));
@@ -1593,7 +1745,14 @@ public final class WebModDynamicRegistry {
 					yield top ? SHAPE_STAIR_TN : SHAPE_STAIR_BN;
 				}
 				case "carpet" -> SHAPE_CARPET;
-				case "pressure_plate" -> SHAPE_PLATE;
+				case "pressure_plate" -> "true".equals(propVal(state, "powered")) ? SHAPE_PLATE_PRESSED : SHAPE_PLATE;
+				case "shelf" -> {
+					String f = propVal(state, "facing");
+					if ("south".equals(f)) yield SHAPE_SHELF_SOUTH;
+					if ("west".equals(f)) yield SHAPE_SHELF_WEST;
+					if ("east".equals(f)) yield SHAPE_SHELF_EAST;
+					yield SHAPE_SHELF_NORTH;
+				}
 				case "sign" -> SHAPE_SIGN;
 				case "hanging_sign", "wall_hanging_sign" -> SHAPE_HANGING_SIGN;
 				case "wall_sign" -> {
@@ -1603,7 +1762,7 @@ public final class WebModDynamicRegistry {
 					if ("east".equals(f)) yield SHAPE_WALL_SIGN_EAST;
 					yield SHAPE_WALL_SIGN_NORTH;
 				}
-				case "bush", "sapling" -> SHAPE_BUSH;
+				case "bush", "double_plant", "sapling" -> SHAPE_BUSH;
 				case "torch", "wall_torch" -> SHAPE_TORCH;
 				case "trapdoor" -> {
 					if ("true".equals(propVal(state, "open"))) {
@@ -1636,14 +1795,15 @@ public final class WebModDynamicRegistry {
 					};
 				}
 				case "button" -> {
+					boolean p = "true".equals(propVal(state, "powered"));
 					String face = propVal(state, "face");
-					if ("floor".equals(face)) yield SHAPE_BUTTON_FLOOR;
-					if ("ceiling".equals(face)) yield SHAPE_BUTTON_CEIL;
+					if ("floor".equals(face)) yield p ? SHAPE_BUTTON_FLOOR_P : SHAPE_BUTTON_FLOOR;
+					if ("ceiling".equals(face)) yield p ? SHAPE_BUTTON_CEIL_P : SHAPE_BUTTON_CEIL;
 					String f = propVal(state, "facing");
-					if ("south".equals(f)) yield SHAPE_BUTTON_SOUTH;
-					if ("west".equals(f)) yield SHAPE_BUTTON_WEST;
-					if ("east".equals(f)) yield SHAPE_BUTTON_EAST;
-					yield SHAPE_BUTTON_NORTH;
+					if ("south".equals(f)) yield p ? SHAPE_BUTTON_SOUTH_P : SHAPE_BUTTON_SOUTH;
+					if ("west".equals(f)) yield p ? SHAPE_BUTTON_WEST_P : SHAPE_BUTTON_WEST;
+					if ("east".equals(f)) yield p ? SHAPE_BUTTON_EAST_P : SHAPE_BUTTON_EAST;
+					yield p ? SHAPE_BUTTON_NORTH_P : SHAPE_BUTTON_NORTH;
 				}
 				case "fence" -> collision ? SHAPE_FENCE_COL_POST : SHAPE_FENCE_POST;
 				case "fence_gate" -> {
@@ -1686,10 +1846,43 @@ public final class WebModDynamicRegistry {
 			return super.canBeReplaced(state, ctx);
 		}
 
+		private boolean isTwoTallBlock() {
+			if ("door".equals(this.blockKind) || "double_plant".equals(this.blockKind)) {
+				return true;
+			}
+			Property<?> hp = this.getStateDefinition().getProperty("half");
+			return hp != null && hp.getValue("lower").isPresent() && hp.getValue("upper").isPresent();
+		}
+
+		private boolean isWoodenKind() {
+			int colon = this.modBlockId.indexOf(':');
+			String path = colon >= 0 ? this.modBlockId.substring(colon + 1) : this.modBlockId;
+			return !isStoneLikePath(path);
+		}
+
+		private Direction buttonAttachedDirection(final BlockState state) {
+			String face = propVal(state, "face");
+			if ("floor".equals(face)) return Direction.UP;
+			if ("ceiling".equals(face)) return Direction.DOWN;
+			String f = propVal(state, "facing");
+			return switch (f != null ? f : "north") {
+				case "south" -> Direction.SOUTH;
+				case "west" -> Direction.WEST;
+				case "east" -> Direction.EAST;
+				default -> Direction.NORTH;
+			};
+		}
+
 		@Override
 		public @Nullable BlockState getStateForPlacement(final BlockPlaceContext ctx) {
 			BlockPos pos = ctx.getClickedPos();
-			BlockState existing = ctx.getLevel().getBlockState(pos);
+			Level level = ctx.getLevel();
+			if (isTwoTallBlock()) {
+				if (pos.getY() >= level.getMaxY() || !level.getBlockState(pos.above()).canBeReplaced(ctx)) {
+					return null;
+				}
+			}
+			BlockState existing = level.getBlockState(pos);
 			if ("slab".equals(this.blockKind) && existing.is(this)) {
 				return trySetProp(trySetProp(existing, "type", "double"), "waterlogged", "false");
 			}
@@ -1704,6 +1897,9 @@ public final class WebModDynamicRegistry {
 			}
 			if ("stair".equals(this.blockKind) || "trapdoor".equals(this.blockKind)) {
 				st = trySetProp(st, "half", topHalf ? "top" : "bottom");
+			}
+			if (isTwoTallBlock()) {
+				st = trySetProp(st, "half", "lower");
 			}
 			if ("wall_sign".equals(this.blockKind) || "wall_hanging_sign".equals(this.blockKind)
 					|| "wall_torch".equals(this.blockKind)) {
@@ -1725,6 +1921,8 @@ public final class WebModDynamicRegistry {
 			} else if ("stair".equals(this.blockKind) || "door".equals(this.blockKind)
 					|| "fence_gate".equals(this.blockKind)) {
 				st = trySetProp(st, "facing", horiz.getName());
+			} else if ("shelf".equals(this.blockKind)) {
+				st = trySetProp(st, "facing", horiz.getOpposite().getName());
 			} else {
 				Property<?> fp = this.getStateDefinition().getProperty("facing");
 				if (fp != null) {
@@ -1738,18 +1936,74 @@ public final class WebModDynamicRegistry {
 				st = trySetProp(st, "rotation", Integer.toString(rot));
 			}
 			if (this.getStateDefinition().getProperty("waterlogged") != null) {
-				boolean wl = ctx.getLevel().getFluidState(pos).getType() == Fluids.WATER;
+				boolean wl = level.getFluidState(pos).getType() == Fluids.WATER;
 				st = trySetProp(st, "waterlogged", wl ? "true" : "false");
 			}
 			return st;
 		}
 
 		@Override
+		public void setPlacedBy(
+				final Level level, final BlockPos pos, final BlockState state,
+				final @Nullable LivingEntity placer, final ItemStack stack) {
+			super.setPlacedBy(level, pos, state, placer, stack);
+			if (isTwoTallBlock() && "lower".equals(propVal(state, "half"))) {
+				BlockState upper = trySetProp(state, "half", "upper");
+				if (!upper.equals(state)) {
+					level.setBlock(pos.above(), upper, 3);
+				}
+			}
+		}
+
+		@Override
+		public BlockState playerWillDestroy(
+				final Level level, final BlockPos pos, final BlockState state, final Player player) {
+			if (!level.isClientSide() && isTwoTallBlock()) {
+				String half = propVal(state, "half");
+				if ("upper".equals(half)) {
+					BlockPos below = pos.below();
+					if (level.getBlockState(below).is(this)) {
+						level.setBlock(below, Blocks.AIR.defaultBlockState(), 35);
+					}
+				} else if ("lower".equals(half)) {
+					BlockPos above = pos.above();
+					if (level.getBlockState(above).is(this)) {
+						level.setBlock(above, Blocks.AIR.defaultBlockState(), 35);
+					}
+				}
+			}
+			return super.playerWillDestroy(level, pos, state, player);
+		}
+
+		@Override
+		protected BlockState updateShape(
+				final BlockState state, final LevelReader level, final ScheduledTickAccess ticks,
+				final BlockPos pos, final Direction dir, final BlockPos neighborPos,
+				final BlockState neighborState, final RandomSource random) {
+			if (isTwoTallBlock()) {
+				String half = propVal(state, "half");
+				if ("lower".equals(half) && dir == Direction.UP && !neighborState.is(this)) {
+					return Blocks.AIR.defaultBlockState();
+				}
+				if ("upper".equals(half) && dir == Direction.DOWN && !neighborState.is(this)) {
+					return Blocks.AIR.defaultBlockState();
+				}
+			}
+			if (!this.canSurvive(state, level, pos)) {
+				return Blocks.AIR.defaultBlockState();
+			}
+			return super.updateShape(state, level, ticks, pos, dir, neighborPos, neighborState, random);
+		}
+
+		@Override
 		protected boolean canSurvive(final BlockState state, final LevelReader level, final BlockPos pos) {
+			if (isTwoTallBlock() && "upper".equals(propVal(state, "half"))) {
+				return level.getBlockState(pos.below()).is(this);
+			}
 			return switch (this.blockKind) {
 				case "sign", "carpet", "pressure_plate", "torch", "door" ->
 					level.getBlockState(pos.below()).isSolid();
-				case "bush", "sapling" -> {
+				case "bush", "double_plant", "sapling" -> {
 					BlockState below = level.getBlockState(pos.below());
 					yield !below.isAir() && below.isSolid();
 				}
@@ -1766,6 +2020,163 @@ public final class WebModDynamicRegistry {
 				case "hanging_sign" -> !level.getBlockState(pos.above()).isAir();
 				default -> true;
 			};
+		}
+
+		@Override
+		protected boolean isSignalSource(final BlockState state) {
+			return "button".equals(this.blockKind) || "pressure_plate".equals(this.blockKind);
+		}
+
+		@Override
+		protected int getSignal(
+				final BlockState state, final BlockGetter level, final BlockPos pos, final Direction dir) {
+			if (("button".equals(this.blockKind) || "pressure_plate".equals(this.blockKind))
+					&& "true".equals(propVal(state, "powered"))) {
+				return 15;
+			}
+			return 0;
+		}
+
+		@Override
+		protected int getDirectSignal(
+				final BlockState state, final BlockGetter level, final BlockPos pos, final Direction dir) {
+			if (!"true".equals(propVal(state, "powered"))) {
+				return 0;
+			}
+			if ("pressure_plate".equals(this.blockKind)) {
+				return dir == Direction.UP ? 15 : 0;
+			}
+			if ("button".equals(this.blockKind)) {
+				return buttonAttachedDirection(state) == dir ? 15 : 0;
+			}
+			return 0;
+		}
+
+		private void notifyRedstoneNeighbors(final Level level, final BlockPos pos, final BlockState state) {
+			level.updateNeighborsAt(pos, this);
+			if ("pressure_plate".equals(this.blockKind)) {
+				level.updateNeighborsAt(pos.below(), this);
+			} else if ("button".equals(this.blockKind)) {
+				level.updateNeighborsAt(pos.relative(buttonAttachedDirection(state).getOpposite()), this);
+			}
+		}
+
+		@Override
+		protected void affectNeighborsAfterRemoval(
+				final BlockState state, final ServerLevel level, final BlockPos pos, final boolean moved) {
+			if (!moved && ("button".equals(this.blockKind) || "pressure_plate".equals(this.blockKind))
+					&& "true".equals(propVal(state, "powered"))) {
+				notifyRedstoneNeighbors(level, pos, state);
+			}
+			super.affectNeighborsAfterRemoval(state, level, pos, moved);
+		}
+
+		@Override
+		protected void entityInside(
+				final BlockState state, final Level level, final BlockPos pos,
+				final Entity entity, final InsideBlockEffectApplier applier, final boolean isPrecise) {
+			if (!level.isClientSide() && "pressure_plate".equals(this.blockKind)) {
+				Property<?> powProp = this.getStateDefinition().getProperty("powered");
+				if (powProp instanceof BooleanProperty bp && !state.getValue(bp)) {
+					BlockState next = state.setValue(bp, Boolean.TRUE);
+					level.setBlock(pos, next, 2);
+					notifyRedstoneNeighbors(level, pos, next);
+					level.playSound(null, pos,
+						isWoodenKind() ? SoundEvents.WOODEN_PRESSURE_PLATE_CLICK_ON : SoundEvents.STONE_PRESSURE_PLATE_CLICK_ON,
+						SoundSource.BLOCKS, 0.3F, 0.8F);
+					level.scheduleTick(pos, this, 20);
+				}
+			}
+		}
+
+		@Override
+		protected void tick(
+				final BlockState state, final ServerLevel level, final BlockPos pos, final RandomSource random) {
+			Property<?> powProp = this.getStateDefinition().getProperty("powered");
+			if (!(powProp instanceof BooleanProperty bp) || !state.getValue(bp)) {
+				return;
+			}
+			if ("pressure_plate".equals(this.blockKind)) {
+				AABB box = new AABB(pos.getX() + 0.125, pos.getY(), pos.getZ() + 0.125,
+					pos.getX() + 0.875, pos.getY() + 0.25, pos.getZ() + 0.875);
+				if (!level.getEntitiesOfClass(Entity.class, box, EntitySelector.NO_SPECTATORS).isEmpty()) {
+					level.scheduleTick(pos, this, 20);
+					return;
+				}
+				BlockState next = state.setValue(bp, Boolean.FALSE);
+				level.setBlock(pos, next, 2);
+				notifyRedstoneNeighbors(level, pos, next);
+				level.playSound(null, pos,
+					isWoodenKind() ? SoundEvents.WOODEN_PRESSURE_PLATE_CLICK_OFF : SoundEvents.STONE_PRESSURE_PLATE_CLICK_OFF,
+					SoundSource.BLOCKS, 0.3F, 0.7F);
+			} else if ("button".equals(this.blockKind)) {
+				BlockState next = state.setValue(bp, Boolean.FALSE);
+				level.setBlock(pos, next, 3);
+				notifyRedstoneNeighbors(level, pos, next);
+				level.playSound(null, pos,
+					isWoodenKind() ? SoundEvents.WOODEN_BUTTON_CLICK_OFF : SoundEvents.STONE_BUTTON_CLICK_OFF,
+					SoundSource.BLOCKS, 0.3F, 0.5F);
+			}
+		}
+
+		@Override
+		public boolean isValidBonemealTarget(
+				final LevelReader level, final BlockPos pos, final BlockState state, final BonemealSource source) {
+			return "sapling".equals(this.blockKind);
+		}
+
+		@Override
+		public boolean isBonemealSuccess(
+				final Level level, final RandomSource random, final BlockPos pos,
+				final BlockState state, final BonemealSource source) {
+			return "sapling".equals(this.blockKind) && random.nextFloat() < 0.45F;
+		}
+
+		@Override
+		public void performBonemeal(
+				final ServerLevel level, final RandomSource random, final BlockPos pos,
+				final BlockState state, final BonemealSource source) {
+			if (!"sapling".equals(this.blockKind)) {
+				return;
+			}
+			BlockState logState = Blocks.OAK_LOG.defaultBlockState();
+			BlockState leavesState = Blocks.OAK_LEAVES.defaultBlockState();
+			Identifier selfLoc = Identifier.tryParse(this.modBlockId);
+			if (selfLoc != null) {
+				String p = selfLoc.getPath();
+				String prefix = p.endsWith("_sapling") ? p.substring(0, p.length() - 8) : p;
+				Identifier logLoc = Identifier.fromNamespaceAndPath(selfLoc.getNamespace(), prefix + "_log");
+				if (BuiltInRegistries.BLOCK.containsKey(logLoc)) {
+					logState = BuiltInRegistries.BLOCK.getValue(logLoc).defaultBlockState();
+				}
+				Identifier leafLoc = Identifier.fromNamespaceAndPath(selfLoc.getNamespace(), prefix + "_leaves");
+				if (BuiltInRegistries.BLOCK.containsKey(leafLoc)) {
+					leavesState = BuiltInRegistries.BLOCK.getValue(leafLoc).defaultBlockState();
+				}
+			}
+			int height = 4 + random.nextInt(3);
+			level.setBlock(pos, logState, 3);
+			for (int y = 1; y < height; y++) {
+				BlockPos tp = pos.above(y);
+				BlockState cur = level.getBlockState(tp);
+				if (cur.isAir() || cur.canBeReplaced()) {
+					level.setBlock(tp, logState, 3);
+				}
+			}
+			for (int dy = height - 2; dy <= height; dy++) {
+				int rad = (dy == height) ? 1 : 2;
+				for (int dx = -rad; dx <= rad; dx++) {
+					for (int dz = -rad; dz <= rad; dz++) {
+						if (dx == 0 && dz == 0 && dy < height) continue;
+						if (Math.abs(dx) == rad && Math.abs(dz) == rad && (dy == height || random.nextBoolean())) continue;
+						BlockPos lp = pos.offset(dx, dy, dz);
+						BlockState cur = level.getBlockState(lp);
+						if (cur.isAir() || cur.canBeReplaced()) {
+							level.setBlock(lp, leavesState, 3);
+						}
+					}
+				}
+			}
 		}
 
 		@Override
@@ -1806,6 +2217,14 @@ public final class WebModDynamicRegistry {
 				if (openProp instanceof BooleanProperty bp) {
 					boolean nextOpen = !state.getValue(bp);
 					level.setBlock(pos, state.setValue(bp, nextOpen), 10);
+					if ("door".equals(this.blockKind)) {
+						String half = propVal(state, "half");
+						BlockPos otherPos = "upper".equals(half) ? pos.below() : pos.above();
+						BlockState otherState = level.getBlockState(otherPos);
+						if (otherState.is(this)) {
+							level.setBlock(otherPos, otherState.setValue(bp, nextOpen), 10);
+						}
+					}
 					SoundEvent snd = "fence_gate".equals(this.blockKind)
 						? (nextOpen ? SoundEvents.FENCE_GATE_OPEN : SoundEvents.FENCE_GATE_CLOSE)
 						: ("trapdoor".equals(this.blockKind)
@@ -1817,10 +2236,15 @@ public final class WebModDynamicRegistry {
 			}
 			if ("button".equals(this.blockKind)) {
 				Property<?> powProp = this.getStateDefinition().getProperty("powered");
-				if (powProp instanceof BooleanProperty bp) {
-					boolean nextPow = !state.getValue(bp);
-					level.setBlock(pos, state.setValue(bp, nextPow), 3);
-					level.playSound(player, pos, nextPow ? SoundEvents.WOODEN_BUTTON_CLICK_ON : SoundEvents.WOODEN_BUTTON_CLICK_OFF, SoundSource.BLOCKS, 0.3F, 0.6F);
+				if (powProp instanceof BooleanProperty bp && !state.getValue(bp)) {
+					BlockState next = state.setValue(bp, Boolean.TRUE);
+					level.setBlock(pos, next, 3);
+					notifyRedstoneNeighbors(level, pos, next);
+					boolean wood = isWoodenKind();
+					level.playSound(player, pos, wood ? SoundEvents.WOODEN_BUTTON_CLICK_ON : SoundEvents.STONE_BUTTON_CLICK_ON, SoundSource.BLOCKS, 0.3F, 0.6F);
+					if (!level.isClientSide()) {
+						level.scheduleTick(pos, this, wood ? 30 : 20);
+					}
 					return InteractionResult.SUCCESS;
 				}
 			}
@@ -1923,6 +2347,21 @@ public final class WebModDynamicRegistry {
 			}
 			BlockPos hitPos = hit.getBlockPos();
 			Direction dir = hit.getDirection();
+			return tryPlaceFluid(level, player, hand, stack, hitPos, dir);
+		}
+
+		@Override
+		public InteractionResult useOn(final UseOnContext ctx) {
+			Player player = ctx.getPlayer();
+			if (player == null) {
+				return InteractionResult.PASS;
+			}
+			return tryPlaceFluid(ctx.getLevel(), player, ctx.getHand(), ctx.getItemInHand(), ctx.getClickedPos(), ctx.getClickedFace());
+		}
+
+		private InteractionResult tryPlaceFluid(
+				final Level level, final Player player, final InteractionHand hand,
+				final ItemStack stack, final BlockPos hitPos, final Direction dir) {
 			BlockPos targetPos = level.getBlockState(hitPos).canBeReplaced() ? hitPos : hitPos.relative(dir);
 			if (!level.mayInteract(player, hitPos) || !player.mayUseItemAt(targetPos, dir, stack)) {
 				return InteractionResult.FAIL;
@@ -1963,6 +2402,7 @@ public final class WebModDynamicRegistry {
 
 	public static final class WebModBoatItem extends BoatItem {
 		private final String modItemId;
+		private final EntityType<? extends AbstractBoat> boatEntityType;
 
 		public WebModBoatItem(
 				final String modItemId,
@@ -1970,18 +2410,38 @@ public final class WebModDynamicRegistry {
 				final Properties properties) {
 			super(entityType, properties);
 			this.modItemId = modItemId;
+			this.boatEntityType = entityType;
+		}
+
+		@Override
+		public InteractionResult useOn(final UseOnContext ctx) {
+			Level level = ctx.getLevel();
+			Player player = ctx.getPlayer();
+			if (player == null) {
+				return InteractionResult.PASS;
+			}
+			Vec3 loc = ctx.getClickLocation();
+			AbstractBoat boat = this.boatEntityType.create(level, EntitySpawnReason.SPAWN_ITEM_USE);
+			if (boat == null) {
+				return InteractionResult.FAIL;
+			}
+			boat.setInitialPos(loc.x, loc.y, loc.z);
+			boat.setYRot(player.getYRot());
+			if (!level.noCollision(boat, boat.getBoundingBox())) {
+				return InteractionResult.FAIL;
+			}
+			if (!level.isClientSide()) {
+				level.addFreshEntity(boat);
+				level.gameEvent(player, GameEvent.ENTITY_PLACE, loc);
+				ctx.getItemInHand().consume(1, player);
+			}
+			player.awardStat(Stats.ITEM_USED.get(this));
+			return InteractionResult.SUCCESS;
 		}
 
 		@Override
 		public InteractionResult use(final Level level, final Player player, final InteractionHand hand) {
-			BlockPos pos = player != null ? player.blockPosition() : BlockPos.ZERO;
-			String r = jsDispatchCustomCallback("item", modItemId, "use",
-				level != null && level.isClientSide(),
-				pos.getX(), pos.getY(), pos.getZ(),
-				hand != null ? hand.ordinal() : 0, -1,
-				player != null ? player.getScoreboardName() : "");
-			InteractionResult parsed = parseResult(r);
-			return parsed != InteractionResult.PASS ? parsed : super.use(level, player, hand);
+			return super.use(level, player, hand);
 		}
 	}
 

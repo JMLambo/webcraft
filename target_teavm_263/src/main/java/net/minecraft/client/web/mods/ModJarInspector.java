@@ -36,7 +36,7 @@ public final class ModJarInspector {
 	private static final int MAX_NESTED_JARS = 128;
 	private static final int MAX_HEADER_SCAN_BYTES = 4096;
 	/** Format revision stamped into extracted mod datapack {@code pack.mcmeta} for cache auto-healing. */
-	public static final int DATA_PACK_REVISION = 13;
+	public static final int DATA_PACK_REVISION = 14;
 	/** Format revision stamped into extracted mod resource-pack {@code pack.mcmeta} for cache auto-healing. */
 	public static final int ASSET_PACK_REVISION = 16;
 
@@ -4721,6 +4721,8 @@ public final class ModJarInspector {
 							drop = true;
 							droppedConfigured.add(fullId);
 							definedConfiguredFeatures.remove(fullId);
+						} else if (round == 0 && sanitizeDynamicBlockStateProperties(root)) {
+							modified = true;
 						}
 					} else if ("configured_feature".equals(sub)) {
 						drop = true;
@@ -4734,6 +4736,8 @@ public final class ModJarInspector {
 							drop = true;
 							droppedPlaced.add(fullId);
 							definedPlacedFeatures.remove(fullId);
+						} else if (round == 0 && sanitizeDynamicBlockStateProperties(root)) {
+							modified = true;
 						}
 					} else if ("biome".equals(sub)) {
 						if (sanitizeBiomeOptionalRefs(root, definedCarvers)) {
@@ -5204,6 +5208,55 @@ public final class ModJarInspector {
 		return "fabric:load_conditions".equals(key) || "neoforge:conditions".equals(key) || "forge:conditions".equals(key);
 	}
 
+	@SuppressWarnings("unchecked")
+	private static boolean sanitizeDynamicBlockStateProperties(final Object node) {
+		if (node instanceof Map<?, ?> rawMap) {
+			Map<String, Object> map = (Map<String, Object>) rawMap;
+			boolean changed = false;
+			Object idObj = map.get("id");
+			if (!(idObj instanceof String)) {
+				idObj = map.get("Name");
+			}
+			if (idObj instanceof String blockId && isNonVanillaCodecId(blockId)
+					&& WebModDynamicRegistry.isRegisteredBlockId(blockId)) {
+				String propKey = map.containsKey("properties") ? "properties"
+					: (map.containsKey("Properties") ? "Properties" : null);
+				if (propKey != null && map.get(propKey) instanceof Map<?, ?> rawProps) {
+					Map<String, Object> props = (Map<String, Object>) rawProps;
+					Iterator<Map.Entry<String, Object>> pit = props.entrySet().iterator();
+					while (pit.hasNext()) {
+						Map.Entry<String, Object> pe = pit.next();
+						String pk = asString(pe.getKey());
+						String pv = pe.getValue() != null ? String.valueOf(pe.getValue()) : "";
+						if (!WebModDynamicRegistry.isValidBlockStatePropertyValue(blockId, pk, pv)) {
+							pit.remove();
+							changed = true;
+						}
+					}
+					if (props.isEmpty()) {
+						map.remove(propKey);
+						changed = true;
+					}
+				}
+			}
+			for (Object v : map.values()) {
+				if (sanitizeDynamicBlockStateProperties(v)) {
+					changed = true;
+				}
+			}
+			return changed;
+		} else if (node instanceof List<?> list) {
+			boolean changed = false;
+			for (Object item : list) {
+				if (sanitizeDynamicBlockStateProperties(item)) {
+					changed = true;
+				}
+			}
+			return changed;
+		}
+		return false;
+	}
+
 	private static boolean hasUnregisteredFeatureRef(
 			final Object node,
 			final Set<String> droppedConfigured,
@@ -5212,15 +5265,37 @@ public final class ModJarInspector {
 			final Set<String> definedPlaced) {
 		if (node instanceof Map<?, ?> map) {
 			Object typeObj = map.get("type");
-			if (typeObj instanceof String typeStr && "multiface_growth".equals(stripMinecraftPrefix(typeStr))) {
-				// MC 26.3 MultifaceGrowthFeature.validateBlock rejects any Block that is not a
-				// MultifaceSpreadeableBlock, so non-vanilla dynamic WebModBlock placeholders fail codec validation.
-				Object blockObj = map.get("block");
-				if (blockObj == null && map.get("config") instanceof Map<?, ?> cfgMap) {
-					blockObj = cfgMap.get("block");
-				}
-				if (blockObj instanceof String blockStr && isNonVanillaCodecId(blockStr)) {
-					return true;
+			if (typeObj instanceof String typeStr) {
+				String shortType = stripMinecraftPrefix(typeStr);
+				if ("multiface_growth".equals(shortType)) {
+					// MC 26.3 MultifaceGrowthFeature.validateBlock rejects any Block that is not a
+					// MultifaceSpreadeableBlock, so non-vanilla dynamic WebModBlock placeholders fail codec validation.
+					Object blockObj = map.get("block");
+					if (blockObj == null && map.get("config") instanceof Map<?, ?> cfgMap) {
+						blockObj = cfgMap.get("block");
+					}
+					if (blockObj instanceof String blockStr && isNonVanillaCodecId(blockStr)) {
+						return true;
+					}
+				} else if ("spring_feature".equals(shortType)) {
+					// MC 26.3 SpringConfiguration.state decodes a FluidState against BuiltInRegistries.FLUID,
+					// which never contains dynamic mod fluids even when a matching block exists.
+					Object stateObj = map.get("state");
+					if (stateObj == null && map.get("config") instanceof Map<?, ?> cfgMap) {
+						stateObj = cfgMap.get("state");
+					}
+					if (stateObj instanceof String fluidStr && isNonVanillaCodecId(fluidStr)) {
+						return true;
+					}
+					if (stateObj instanceof Map<?, ?> sm) {
+						Object fId = sm.get("id");
+						if (fId == null) {
+							fId = sm.get("Name");
+						}
+						if (fId instanceof String fluidStr && isNonVanillaCodecId(fluidStr)) {
+							return true;
+						}
+					}
 				}
 			}
 			for (Map.Entry<?, ?> e : map.entrySet()) {
