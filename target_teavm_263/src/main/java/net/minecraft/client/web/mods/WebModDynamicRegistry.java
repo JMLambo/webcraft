@@ -1328,6 +1328,24 @@ public final class WebModDynamicRegistry {
 
 	private static @Nullable FlowingFluid resolveSourceFlowingFluid(
 			final String fluidId, final @Nullable Identifier itemOrBlockLoc) {
+		boolean genericFluidId = fluidId == null || fluidId.isEmpty()
+			|| "minecraft:empty".equals(fluidId) || "minecraft:water".equals(fluidId);
+		if (itemOrBlockLoc != null && !"minecraft".equals(itemOrBlockLoc.getNamespace()) && genericFluidId) {
+			String p = itemOrBlockLoc.getPath();
+			String base = p.endsWith("_bucket") && p.length() > 7 ? p.substring(0, p.length() - 7) : fluidBasePath(p);
+			WebModFluidPair pair = DYNAMIC_FLUID_PAIRS.get(itemOrBlockLoc.getNamespace() + ":" + base);
+			if (pair != null && pair.source != null) {
+				return pair.source;
+			}
+			Identifier cand = Identifier.fromNamespaceAndPath(itemOrBlockLoc.getNamespace(), base);
+			if (BuiltInRegistries.FLUID.containsKey(cand)) {
+				Fluid f = BuiltInRegistries.FLUID.getValue(cand);
+				if (f instanceof FlowingFluid ff) {
+					Fluid src = ff.getSource();
+					return src instanceof FlowingFluid sff ? sff : ff;
+				}
+			}
+		}
 		if (fluidId != null && !fluidId.isEmpty()) {
 			Identifier fl = Identifier.tryParse(fluidId);
 			if (fl != null) {
@@ -1356,7 +1374,8 @@ public final class WebModDynamicRegistry {
 			if (BuiltInRegistries.FLUID.containsKey(cand)) {
 				Fluid f = BuiltInRegistries.FLUID.getValue(cand);
 				if (f instanceof FlowingFluid ff) {
-					return ff;
+					Fluid src = ff.getSource();
+					return src instanceof FlowingFluid sff ? sff : ff;
 				}
 			}
 		}

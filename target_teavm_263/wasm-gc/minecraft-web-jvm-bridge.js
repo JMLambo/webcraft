@@ -26966,6 +26966,12 @@ if(isInst(_MI+"BucketItem")){
 props.itemKind="bucket";
 var fl=val.content;
 var flId=(fl&&fl._id)?String(fl._id):((fl&&fl._key&&fl._key._id)?javaToString(rt,fl._key._id):"");
+if((!flId||flId==="minecraft:empty")&&idStr&&idStr.indexOf("minecraft:")!==0){
+var bNp=parseIdNsPath(idStr);
+var bBase=bNp.path.endsWith("_bucket")&&bNp.path.length>7?bNp.path.slice(0,-7):bNp.path;
+var fCand=bNp.ns+":"+bBase;
+if(ctx._customRegObjects&&ctx._customRegObjects["fluid:"+fCand]){flId=fCand;}
+else{flId="";}}
 if(flId){props.fluidId=flId;}}
 else if(isInst(_MI+"BoatItem")){
 props.itemKind="boat";
@@ -26977,7 +26983,7 @@ else if(isInst(_MI+"HangingSignItem")){
 props.itemKind="hanging_sign";
 props.signText=true;}
 else if(isInst(_MI+"SignItem")){
-props.itemKind="standing_and_wall";
+props.itemKind="sign";
 props.signText=true;}
 else if(isInst(_MI+"StandingAndWallBlockItem")){
 props.itemKind="standing_and_wall";}
@@ -27002,6 +27008,9 @@ if(bk){props.blockKind=bk;}
 var bfObj=val.fluid||val._fluid||null;
 if(bfObj&&(bfObj._id||(bfObj._key&&bfObj._key._id))){
 var bfId=bfObj._id?String(bfObj._id):javaToString(rt,bfObj._key._id);
+if((bfId==="minecraft:water"||bfId==="minecraft:empty")&&idStr&&idStr.indexOf("minecraft:")!==0){
+if(ctx._customRegObjects&&ctx._customRegObjects["fluid:"+idStr]){bfId=String(idStr);}
+else{bfId="";}}
 if(bfId){props.fluidId=bfId;}}
 if(val._blockSetType&&val._blockSetType._name){props.blockSetType=String(val._blockSetType._name);}
 if(val._woodType&&val._woodType._name){props.woodType=String(val._woodType._name);}
@@ -57841,7 +57850,7 @@ mapAll(["setTooltipForNextFrame","setTooltipForNextFrameInternal","tooltip","ren
 add(_MGS+"inventory/tooltip/ClientTooltipComponent",{create:"tooltipRender"});
 add(_MI+"ItemStack",Object.assign(
 mapAll(["getTooltipLines","addDetailsToTooltip","addToTooltip","getTooltipImage"],"tooltipRender"),
-mapAll(["use","finishUsingItem"],"itemUse")));
+{use:"itemUse",finishUsingItem:"itemFinishUse"}));
 add([
 _MGS+"Screen",_MGS+"TitleScreen",
 _MGS+"PauseScreen",_MGS+"worldselection/CreateWorldScreen",
@@ -61492,7 +61501,18 @@ if(!rdIsNum){canWriteBack=false;}
 else if(retVal!=null&&typeof retVal==="object"){wbVal=toNum(retVal);}}
 if(aKind==="WrapWithCondition"){
 if(retVal===false||retVal===0){ev.cancelled=true;}}else if(ciObj){
-if(ciObj._cancelled){ev.cancelled=true;}
+if(ciObj._cancelled){
+var isInteractHk=(hkName==="itemUse"||hkName==="blockUse"||hkName==="serverBlockUse"||hkName==="entityInteract"||hkName==="blockBreak");
+if(!isInteractHk){ev.cancelled=true;}
+else if(!ciObj._hasReturnValue){ev.cancelled=true;}
+else{
+var cv0=ciObj._returnValue;
+if(cv0===false||cv0===0){ev.cancelled=true;}
+else if(cv0&&typeof cv0==="object"){
+var cCls=String(cv0.__cls||"");
+var cNm=typeof cv0._enumName==="string"?cv0._enumName:"";
+if(cCls.indexOf("InteractionResult")>=0||cNm){
+if(cNm!=="PASS"&&cNm!=="CONSUME_PARTIAL"&&cCls.indexOf("InteractionResult$Pass")<0){ev.cancelled=true;}}}}}
 if(ciObj._hasReturnValue){
 var cirVal=ciObj._returnValue;
 if(isNumericHook&&cirVal!=null&&typeof cirVal==="object"&&

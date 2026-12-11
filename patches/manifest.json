@@ -2916,7 +2916,7 @@
         {
           "path": "port263/java/net/minecraft/world/level/chunk/ChunkAccess.java",
           "edits": "port263/net/minecraft/world/level/chunk/ChunkAccess.json",
-          "sha256": "a615c17924f1701dc735c16c14abbf26198cbaaa458ebbd84d679891e2668090"
+          "sha256": "f3e1168661e594f7bbb12b2f836714a8730c47e5f2d74a47082f60dd66f33e98"
         }
       ]
     },
