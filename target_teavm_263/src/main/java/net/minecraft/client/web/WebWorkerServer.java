@@ -2632,15 +2632,7 @@ public final class WebWorkerServer extends MinecraftServer {
 			if (presetHolder.isPresent()) {
 				net.minecraft.world.level.biome.Climate.ParameterList<net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>> baseParams =
 					presetHolder.get().value().parameters();
-				if (isNether) {
-					nextSource = buildNetherRegionBiomeSource(baseParams, regionsJson, worldSeed, biomesById);
-				} else {
-					net.minecraft.world.level.biome.Climate.ParameterList<net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>> mergedList =
-						mergeTerraBlenderParameterList(baseParams, regionsJson, worldSeed, biomesById, false);
-					if (mergedList != null) {
-						nextSource = net.minecraft.world.level.biome.MultiNoiseBiomeSource.createFromList(mergedList);
-					}
-				}
+				nextSource = buildRegionBiomeSource(baseParams, regionsJson, worldSeed, biomesById, isNether);
 			}
 		}
 		net.minecraft.core.Holder<net.minecraft.world.level.levelgen.NoiseGeneratorSettings> settingsHolder =
@@ -2907,25 +2899,42 @@ public final class WebWorkerServer extends MinecraftServer {
 		}
 	}
 
-	private static WebModRegionBiomeSource buildNetherRegionBiomeSource(
+	private static WebModRegionBiomeSource buildRegionBiomeSource(
 			final net.minecraft.world.level.biome.Climate.ParameterList<net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>> baseList,
 			final String regionsJson,
 			final long worldSeed,
-			final java.util.Map<String, net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>> biomesById) {
+			final java.util.Map<String, net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>> biomesById,
+			final boolean isNether) {
 		ParsedTerraBlenderPayload payload = parseTerraBlenderPayload(regionsJson, biomesById);
 		if (payload == null || payload.regions.isEmpty()) {
 			return null;
 		}
+		java.util.List<com.mojang.datafixers.util.Pair<net.minecraft.world.level.biome.Climate.ParameterPoint, net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>>> baseEntries =
+			baseList.values();
 		java.util.List<net.minecraft.world.level.biome.Climate.ParameterList<net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>>> regionLists = new java.util.ArrayList<>();
 		java.util.List<Integer> regionWeights = new java.util.ArrayList<>();
 		int totalModWeight = 0;
 		java.util.Set<String> uniqueModBiomes = new java.util.HashSet<>();
 		for (ParsedTerraBlenderRegion r : payload.regions) {
-			if (r.pointEntries.isEmpty()) {
+			java.util.List<com.mojang.datafixers.util.Pair<net.minecraft.world.level.biome.Climate.ParameterPoint, net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>>> entries;
+			if (isNether || r.pointEntries.size() >= Math.max(32, baseEntries.size() / 2)) {
+				entries = r.pointEntries;
+			} else if (!r.replacements.isEmpty() || !r.pointEntries.isEmpty()) {
+				entries = new java.util.ArrayList<>(baseEntries.size() + r.pointEntries.size());
+				for (com.mojang.datafixers.util.Pair<net.minecraft.world.level.biome.Climate.ParameterPoint, net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>> be : baseEntries) {
+					String baseId = holderIdOf(be.getSecond());
+					net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> rep = r.replacements.get(baseId);
+					entries.add(rep != null ? com.mojang.datafixers.util.Pair.of(be.getFirst(), rep) : be);
+				}
+				entries.addAll(r.pointEntries);
+			} else {
+				continue;
+			}
+			if (entries.isEmpty()) {
 				continue;
 			}
 			boolean hasMod = false;
-			for (com.mojang.datafixers.util.Pair<net.minecraft.world.level.biome.Climate.ParameterPoint, net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>> entry : r.pointEntries) {
+			for (com.mojang.datafixers.util.Pair<net.minecraft.world.level.biome.Climate.ParameterPoint, net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>> entry : entries) {
 				String bid = holderIdOf(entry.getSecond());
 				if (!bid.isEmpty() && !bid.startsWith("minecraft:")) {
 					hasMod = true;
@@ -2935,7 +2944,7 @@ public final class WebWorkerServer extends MinecraftServer {
 			if (!hasMod) {
 				continue;
 			}
-			regionLists.add(new net.minecraft.world.level.biome.Climate.ParameterList<>(r.pointEntries));
+			regionLists.add(new net.minecraft.world.level.biome.Climate.ParameterList<>(entries));
 			int w = Math.max(2, r.weight);
 			regionWeights.add(w);
 			totalModWeight += w;
@@ -2943,13 +2952,16 @@ public final class WebWorkerServer extends MinecraftServer {
 		if (regionLists.isEmpty()) {
 			return null;
 		}
-		// Add vanilla Nether region with balanced weight so modded Nether regions are never drowned out.
+		// Add vanilla region with balanced weight so modded regions (including rare regions)
+		// are never drowned out when mod configs default to low weights.
 		int vanillaW = Math.max(2, Math.min(payload.vanillaWeight, Math.max(4, totalModWeight)));
 		regionLists.add(0, baseList);
 		regionWeights.add(0, vanillaW);
-		System.out.println("[26.3-server] TerraBlender Voronoi Nether source: " + uniqueModBiomes.size()
-			+ " mod biome(s) across " + (regionLists.size() - 1) + " mod region(s) (vanillaW=" + vanillaW + ", modW=" + totalModWeight + ")");
-		return new WebModRegionBiomeSource(regionLists, regionWeights, worldSeed, 56);
+		int cellQuarts = isNether ? 56 : 128;
+		System.out.println("[26.3-server] TerraBlender Voronoi " + (isNether ? "Nether" : "Overworld") + " source: "
+			+ uniqueModBiomes.size() + " mod biome(s) across " + (regionLists.size() - 1)
+			+ " mod region(s) (vanillaW=" + vanillaW + ", modW=" + totalModWeight + ", cellQuarts=" + cellQuarts + ")");
+		return new WebModRegionBiomeSource(regionLists, regionWeights, worldSeed, cellQuarts);
 	}
 
 	private static final class WebModRegionBiomeSource extends net.minecraft.world.level.biome.BiomeSource {
