@@ -33,7 +33,6 @@ import net.minecraft.server.permissions.PermissionSet;
 import net.minecraft.server.players.NameAndId;
 import net.minecraft.server.players.PlayerList;
 import net.minecraft.util.datafix.DataFixers;
-import net.minecraft.util.debugchart.LocalSampleLogger;
 import net.minecraft.util.debugchart.SampleLogger;
 import net.minecraft.world.level.chunk.storage.RegionStorageInfo;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
@@ -59,7 +58,8 @@ public final class WebWorkerServer extends MinecraftServer {
 
 	private static WebWorkerServer current;
 
-	private final LocalSampleLogger sampleLogger = new LocalSampleLogger(4);
+	private final SampleLogger sampleLogger = new net.minecraft.util.debugchart.RemoteSampleLogger(
+		4, this.debugSubscribers(), net.minecraft.util.debugchart.RemoteDebugSampleType.TICK_TIME);
 	private int viewDistance;
 	private int simulationDistance;
 	private int previousSimulationDistance;
@@ -715,6 +715,104 @@ public final class WebWorkerServer extends MinecraftServer {
 		pipe = out;
 	}
 
+	private static long statsLastNanos;
+	private static int statsLastTick = -1;
+
+	/**
+	 * The F3 lines vanilla reads straight from the integrated server. The page cannot see this worker's
+	 * levels, so they are formatted here (same wording as the vanilla debug entries), one per "\n".
+	 */
+	private static String serverF3Lines(final MinecraftServer server) {
+		StringBuilder out = new StringBuilder();
+		try {
+			if (server.getPlayerList().getPlayers().isEmpty()) {
+				return "";
+			}
+			net.minecraft.server.level.ServerPlayer player = server.getPlayerList().getPlayers().get(0);
+			net.minecraft.server.level.ServerLevel level = (net.minecraft.server.level.ServerLevel)player.level();
+			net.minecraft.core.BlockPos pos = player.blockPosition();
+			net.minecraft.server.level.ServerChunkCache chunks = level.getChunkSource();
+			net.minecraft.world.level.chunk.LevelChunk chunk = chunks.getChunkNow(pos.getX() >> 4, pos.getZ() >> 4);
+
+			net.minecraft.world.level.NaturalSpawner.SpawnState spawn = chunks.getLastSpawnState();
+			if (spawn != null) {
+				out.append("\nSC: ").append(spawn.getSpawnableChunkCount());
+				for (net.minecraft.world.entity.MobCategory category : net.minecraft.world.entity.MobCategory.values()) {
+					if (spawn.getMobCategoryCounts().containsKey(category)) {
+						out.append(", ").append(Character.toUpperCase(category.getName().charAt(0))).append(": ")
+							.append(spawn.getMobCategoryCounts().getInt(category));
+					}
+				}
+			}
+			out.append("\n").append(level.gatherChunkSourceStats());
+			if (chunk == null || !level.isInsideBuildHeight(pos.getY())) {
+				return out.toString();
+			}
+			out.append("\nServer Biome: ").append(level.getBiome(pos).unwrapKey().map(k -> k.identifier().toString()).orElse("?"));
+			out.append("\nServer Light: (")
+				.append(level.getLightEngine().getLayerListener(net.minecraft.world.level.LightLayer.SKY).getLightValue(pos))
+				.append(" sky, ")
+				.append(level.getLightEngine().getLayerListener(net.minecraft.world.level.LightLayer.BLOCK).getLightValue(pos))
+				.append(" block)");
+
+			net.minecraft.world.DifficultyInstance difficulty = new net.minecraft.world.DifficultyInstance(
+				level.getDifficulty(), level.getOverworldClockTime(), chunk.getInhabitedTime(), level.getMoonBrightness(pos));
+			out.append("\n").append(String.format(java.util.Locale.ROOT, "Local Difficulty: %.2f // %.2f",
+				difficulty.getEffectiveDifficulty(), difficulty.getSpecialMultiplier()));
+
+			out.append("\nSH");
+			appendHeight(out, "S", chunk, net.minecraft.world.level.levelgen.Heightmap.Types.WORLD_SURFACE, pos);
+			appendHeight(out, "O", chunk, net.minecraft.world.level.levelgen.Heightmap.Types.OCEAN_FLOOR, pos);
+			appendHeight(out, "M", chunk, net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING, pos);
+			appendHeight(out, "ML", chunk, net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, pos);
+
+			java.util.List<String> gen = new java.util.ArrayList<>();
+			net.minecraft.world.level.levelgen.densityfunction.SamplerContext context =
+				net.minecraft.world.level.levelgen.densityfunction.SamplerContext.builder().enableCaches().build();
+			chunks.getGenerator().addDebugScreenInfo(gen, chunks.randomState(), pos, context);
+			chunks.getGenerator().getBiomeSource().addDebugInfo(gen, pos, chunks.randomState().createClimateSampler(context));
+			if (chunk.isOldNoiseGeneration()) {
+				gen.add("Blending: Old");
+			}
+			for (String line : gen) {
+				out.append("\n").append(line);
+			}
+		} catch (Throwable t) {
+			out.append("\nServer F3 info failed: ").append(t);
+		}
+		return out.toString();
+	}
+
+	private static void appendHeight(final StringBuilder out, final String name,
+			final net.minecraft.world.level.chunk.LevelChunk chunk,
+			final net.minecraft.world.level.levelgen.Heightmap.Types type, final net.minecraft.core.BlockPos pos) {
+		out.append(" ").append(name).append(": ").append(chunk.getHeight(type, pos.getX(), pos.getZ()));
+	}
+
+	/** Sends tick stats and the server-side F3 lines to the page about once a second, for the F3 screen. */
+	public static void publishStats(final MinecraftServer server) {
+		if (pipe == null || server == null) {
+			return;
+		}
+		long now = System.nanoTime();
+		if (statsLastTick >= 0 && now - statsLastNanos < 1_000_000_000L) {
+			return;
+		}
+		int tick = server.getTickCount();
+		WebLifecycleMsg.Stats stats = new WebLifecycleMsg.Stats();
+		stats.tps = statsLastTick >= 0 ? (float)Math.max(0.0, (tick - statsLastTick) / ((now - statsLastNanos) / 1e9)) : -1.0F;
+		stats.details = serverF3Lines(server);
+		stats.msPerTick = server.getAverageTickTimeNanos() / 1_000_000.0F;
+		long worst = 0L;
+		for (long t : server.getTickTimesNanos()) {
+			worst = Math.max(worst, t);
+		}
+		stats.worstMsPerTick = worst / 1_000_000.0F;
+		statsLastNanos = now;
+		statsLastTick = tick;
+		reply(WebLifecycleMsg.encodeStats(stats));
+	}
+
 	private static void reply(final byte[] message) {
 		if (pipe == null) {
 			System.out.println("[26.3-server] no page channel attached; dropping a lifecycle reply");
@@ -941,6 +1039,22 @@ public final class WebWorkerServer extends MinecraftServer {
 				if (distances != null && current != null) {
 					current.viewDistance = distances[0];
 					current.simulationDistance = distances[1];
+				}
+				break;
+			}
+			case WebLifecycleMsg.CHUNK_DEBUG_REQUEST: {
+				int[] center = WebLifecycleMsg.decodeChunkDebugRequest(message);
+				if (center != null && current != null && !current.getPlayerList().getPlayers().isEmpty()) {
+					net.minecraft.server.level.ServerChunkCache chunks =
+						((net.minecraft.server.level.ServerLevel)current.getPlayerList().getPlayers().get(0).level()).getChunkSource();
+					int r = WebLifecycleMsg.CHUNK_DEBUG_RADIUS;
+					java.util.List<String> values = new java.util.ArrayList<>();
+					for (int x = center[0] - r; x <= center[0] + r; x++) {
+						for (int z = center[1] - r; z <= center[1] + r; z++) {
+							values.add("Server: " + chunks.getChunkDebugData(new net.minecraft.world.level.ChunkPos(x, z)));
+						}
+					}
+					reply(WebLifecycleMsg.encodeChunkDebug(center[0], center[1], values));
 				}
 				break;
 			}
@@ -1738,7 +1852,7 @@ public final class WebWorkerServer extends MinecraftServer {
 
 	@Override
 	public boolean isTickTimeLoggingEnabled() {
-		return false;
+		return this.debugSubscribers().hasAnySubscriberFor(net.minecraft.util.debug.DebugSubscriptions.DEDICATED_SERVER_TICK_TIME);
 	}
 
 	@Override

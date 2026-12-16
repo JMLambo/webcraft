@@ -31,6 +31,11 @@ public final class WebLifecycleMsg {
 	public static final byte P2P_HOST_OPEN = 15;
 	public static final byte P2P_FRAME = 16;
 	public static final byte HOST_MOD_BLOBS = 17;
+	public static final byte STATS = 18;
+	public static final byte CHUNK_DEBUG_REQUEST = 19;
+	public static final byte CHUNK_DEBUG = 20;
+	/** Vanilla's chunk debug view covers 12 chunks each way. */
+	public static final int CHUNK_DEBUG_RADIUS = 12;
 
 	public static final int MAX_SERVER_MODS = 128;
 	public static final int MAX_SERVER_MOD_BYTES = 32 * 1024 * 1024;
@@ -493,6 +498,53 @@ public final class WebLifecycleMsg {
 		});
 	}
 
+	public static byte[] encodeChunkDebugRequest(final int chunkX, final int chunkZ) {
+		return encode(out -> {
+			out.writeByte(CHUNK_DEBUG_REQUEST);
+			out.writeInt(chunkX);
+			out.writeInt(chunkZ);
+		});
+	}
+
+	public static int[] decodeChunkDebugRequest(final byte[] message) {
+		try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(message))) {
+			return in.readByte() != CHUNK_DEBUG_REQUEST ? null : new int[] {in.readInt(), in.readInt()};
+		} catch (IOException | RuntimeException e) {
+			return null;
+		}
+	}
+
+	/** Chunk statuses around (chunkX, chunkZ), x outer and z inner. */
+	public static byte[] encodeChunkDebug(final int chunkX, final int chunkZ, final java.util.List<String> values) {
+		return encode(out -> {
+			out.writeByte(CHUNK_DEBUG);
+			out.writeInt(chunkX);
+			out.writeInt(chunkZ);
+			for (String value : values) {
+				out.writeUTF(truncate(value));
+			}
+		});
+	}
+
+	public static java.util.Map<net.minecraft.world.level.ChunkPos, String> decodeChunkDebug(final byte[] message) {
+		try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(message))) {
+			if (in.readByte() != CHUNK_DEBUG) {
+				return null;
+			}
+			int chunkX = in.readInt();
+			int chunkZ = in.readInt();
+			java.util.Map<net.minecraft.world.level.ChunkPos, String> values = new java.util.HashMap<>();
+			for (int x = chunkX - CHUNK_DEBUG_RADIUS; x <= chunkX + CHUNK_DEBUG_RADIUS; x++) {
+				for (int z = chunkZ - CHUNK_DEBUG_RADIUS; z <= chunkZ + CHUNK_DEBUG_RADIUS; z++) {
+					values.put(new net.minecraft.world.level.ChunkPos(x, z), in.readUTF());
+				}
+			}
+			return values;
+		} catch (IOException | RuntimeException e) {
+			return null;
+		}
+	}
+
 	public static byte[] encodeDistances(final int viewDistance, final int simulationDistance) {
 		return encode(out -> {
 			out.writeByte(DISTANCES);
@@ -773,4 +825,39 @@ public final class WebLifecycleMsg {
 		}
 		return bytes.toByteArray();
 	}
+	/** Server -> page, about once a second: what F3 shows about the server. */
+	public static final class Stats {
+		public float tps;
+		public float msPerTick;
+		public float worstMsPerTick;
+		/** Server-side F3 lines, each preceded by "\\n". */
+		public String details = "";
+	}
+
+	public static byte[] encodeStats(final Stats stats) {
+		return encode(out -> {
+			out.writeByte(STATS);
+			out.writeFloat(stats.tps);
+			out.writeFloat(stats.msPerTick);
+			out.writeFloat(stats.worstMsPerTick);
+			out.writeUTF(truncate(stats.details));
+		});
+	}
+
+	public static Stats decodeStats(final byte[] message) {
+		try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(message))) {
+			if (in.readByte() != STATS) {
+				return null;
+			}
+			Stats stats = new Stats();
+			stats.tps = in.readFloat();
+			stats.msPerTick = in.readFloat();
+			stats.worstMsPerTick = in.readFloat();
+			stats.details = in.readUTF();
+			return stats;
+		} catch (IOException | RuntimeException e) {
+			return null;
+		}
+	}
+
 }

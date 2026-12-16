@@ -124,6 +124,7 @@ public final class WebServerMain {
 				}
 			}
 			WebGenLane.drainResults();
+			WebServerPump.publishStats();
 			if (!hold) {
 				WebServerPump.pumpIfRunning();
 			}

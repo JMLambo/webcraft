@@ -179,8 +179,6 @@ public final class WebWorkerNet {
 		lodInbound = WebWorkerLodBridge::receiveOnClient;
 		pageReady = true;
 		System.out.println("[26.3-web] worker READY: server realm owns integrated-server worlds");
-		System.out.println("[26.3-web] worker diagnostics currently unavailable:"
-			+ " F3's TPS graph is flat; the chunk debug grid is empty.");
 	}
 
 	public static boolean pageStarted() {

@@ -357,3 +357,4 @@ relays.local.json
 /target_teavm_263/src/main/java/net/minecraft/client/resources/language/ClientLanguage.java
 /target_teavm_263/src/main/java/net/minecraft/server/jsonrpc/IncomingRpcMethods.java
 /target_teavm_263/src/main/java/net/minecraft/server/jsonrpc/OutgoingRpcMethods.java
+port263/java/net/minecraft/client/renderer/debug/ChunkDebugRenderer.java

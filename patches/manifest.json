@@ -75,7 +75,7 @@
       "sha256": "2037be378980d3ba9333e97955f3b2cde392aa124d04ca73ce2eee6657199297"
     }
   ],
-  "jar_sources": 228,
+  "jar_sources": 229,
   "compiler": {
     "repository": "https://github.com/Eaglercraft-TeaVM-Fork/eagler-teavm.git",
     "commit": "c0bac887ae63dba929ca546f07394eca3bd09b80",
@@ -748,7 +748,7 @@
         {
           "path": "port263/java/net/minecraft/client/gui/components/debug/DebugEntrySystemSpecs.java",
           "edits": "port263/net/minecraft/client/gui/components/debug/DebugEntrySystemSpecs.json",
-          "sha256": "19e99645c467e42759717688abbeda1f1942f66ef5105c612d5789fd9997615d"
+          "sha256": "6613481b2abb77dcb07d3a89098a2719f6b01792976f272ccb458d7cbe8da947"
         }
       ]
     },
@@ -3362,6 +3362,17 @@
           "path": "target_teavm_263/src/main/java/net/minecraft/world/level/validation/PathAllowList.java",
           "edits": "twins/net/minecraft/world/level/validation/PathAllowList.json",
           "sha256": "a679217b20de966066d9f63dc9581ece028f87cb7abaade08ed18cb77dede163"
+        }
+      ]
+    },
+    "net/minecraft/client/renderer/debug/ChunkDebugRenderer": {
+      "raw": "577e1e12af5766e5a2ebb2bbbcbb93f7066e426e36147cd6fe15c5dfe626b6ce",
+      "isolated": true,
+      "outputs": [
+        {
+          "path": "port263/java/net/minecraft/client/renderer/debug/ChunkDebugRenderer.java",
+          "edits": "port263/net/minecraft/client/renderer/debug/ChunkDebugRenderer.json",
+          "sha256": "d078ca5ed55d92178475bc48fde0579051e11e34e50765ee8ee8f73ba0534d9b"
         }
       ]
     }

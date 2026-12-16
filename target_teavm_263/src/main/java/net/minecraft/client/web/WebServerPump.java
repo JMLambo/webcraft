@@ -288,6 +288,14 @@ public final class WebServerPump implements MinecraftServer.ServerLoopHost {
 		return nanos <= 0L ? 0 : (int)Math.min(cap, nanos / 1_000_000L);
 	}
 
+	/** Sends F3 stats; called every loop turn, including while ticks are held for missing player chunks. */
+	public static void publishStats() {
+		MinecraftServer current = server;
+		if (current != null && current.isRunning()) {
+			WebWorkerServer.publishStats(current);
+		}
+	}
+
 	public static void pumpIfRunning() {
 		MinecraftServer current = server;
 		if (current == null) {

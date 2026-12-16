@@ -436,6 +436,24 @@ public final class WebWorkerLifecycle {
 		return open && !stopping && lanState.state != WebLifecycleMsg.HOST_BOUND;
 	}
 
+	private static java.util.Map<net.minecraft.world.level.ChunkPos, String> chunkDebug = java.util.Map.of();
+
+	/** True while this page runs a world in the server worker. */
+	public static boolean isLocalWorld() {
+		return open && !stopping;
+	}
+
+	/** Asks the worker for chunk statuses around a chunk; the answer arrives in {@link #chunkDebugData()}. */
+	public static void requestChunkDebug(final int chunkX, final int chunkZ) {
+		if (isLocalWorld()) {
+			post(WebLifecycleMsg.encodeChunkDebugRequest(chunkX, chunkZ));
+		}
+	}
+
+	public static java.util.Map<net.minecraft.world.level.ChunkPos, String> chunkDebugData() {
+		return chunkDebug;
+	}
+
 	public static void setPaused(final boolean paused) {
 		if (!open || stopping) {
 			pauseSent = -1;
@@ -917,6 +935,33 @@ public final class WebWorkerLifecycle {
 		}
 	}
 
+	private static WebLifecycleMsg.Stats serverStats;
+
+	static {
+		net.minecraft.client.gui.components.debug.DebugEntrySystemSpecs.serverLines = WebWorkerLifecycle::serverDebugLines;
+		net.minecraft.client.renderer.debug.ChunkDebugRenderer.web263RemoteWorld = WebWorkerLifecycle::isLocalWorld;
+		net.minecraft.client.renderer.debug.ChunkDebugRenderer.web263Request = WebWorkerLifecycle::requestChunkDebug;
+		net.minecraft.client.renderer.debug.ChunkDebugRenderer.web263Response = WebWorkerLifecycle::chunkDebugData;
+	}
+	private static long serverStatsAtMillis;
+
+	/** F3 lines for the worker-hosted server; empty when no local world is running. */
+	public static java.util.List<String> serverDebugLines() {
+		WebLifecycleMsg.Stats s = serverStats;
+		if (s == null || !open || System.currentTimeMillis() - serverStatsAtMillis > 5000L) {
+			return java.util.List.of();
+		}
+		String tps = s.tps < 0.0F ? "--" : String.format(java.util.Locale.ROOT, "%.1f", s.tps);
+		java.util.List<String> lines = new java.util.ArrayList<>();
+		lines.add(String.format(java.util.Locale.ROOT, "Server: %s TPS, %.1f ms/tick (worst %.0f ms)", tps, s.msPerTick, s.worstMsPerTick));
+		for (String line : s.details.split("\n")) {
+			if (!line.isEmpty()) {
+				lines.add(line);
+			}
+		}
+		return lines;
+	}
+
 	public static void receive(final byte[] message) {
 		switch (WebLifecycleMsg.opOf(message)) {
 			case WebLifecycleMsg.READY:
@@ -931,6 +976,21 @@ public final class WebWorkerLifecycle {
 			case WebLifecycleMsg.PROGRESS:
 				onProgress(WebLifecycleMsg.decodeProgress(message));
 				break;
+			case WebLifecycleMsg.CHUNK_DEBUG: {
+				java.util.Map<net.minecraft.world.level.ChunkPos, String> values = WebLifecycleMsg.decodeChunkDebug(message);
+				if (values != null) {
+					chunkDebug = values;
+				}
+				break;
+			}
+			case WebLifecycleMsg.STATS: {
+				WebLifecycleMsg.Stats stats = WebLifecycleMsg.decodeStats(message);
+				if (stats != null) {
+					serverStats = stats;
+					serverStatsAtMillis = System.currentTimeMillis();
+				}
+				break;
+			}
 			case WebLifecycleMsg.HOST_STATE: {
 				WebLifecycleMsg.HostState state = WebLifecycleMsg.decodeHostState(message);
 				if (state != null) {
